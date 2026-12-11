@@ -106,8 +106,8 @@ std::string_view toString(ValidateResults::HashComparison comparison) {
     MONGO_UNREACHABLE;
 }
 
-bool ValidateResults::recordHashComparison(uint64_t accumulated, int64_t expected) {
-    const bool matches = static_cast<int64_t>(accumulated) == expected;
+bool ValidateResults::recordHashComparison(CollectionHash accumulated, CollectionHash expected) {
+    const bool matches = accumulated == expected;
     setExpectedXxh3CollectionHash(expected);
     setHashComparison(matches ? HashComparison::kMatched : HashComparison::kMismatched);
     if (!matches) {
@@ -208,21 +208,18 @@ void ValidateResults::appendToResultObj(BSONObjBuilder* resultObj,
     }
 
     if (_xxh3CollectionHash.has_value()) {
-        resultObj->append("xxh3All", static_cast<long long>(_xxh3CollectionHash.value()));
+        (*resultObj) << "xxh3All" << *_xxh3CollectionHash;
     }
 
     if (_expectedXxh3CollectionHash.has_value()) {
-        resultObj->append("expectedXxh3All",
-                          static_cast<long long>(_expectedXxh3CollectionHash.value()));
+        (*resultObj) << "expectedXxh3All" << *_expectedXxh3CollectionHash;
     }
 
     // The diff is what a repairReplicatedMetadata command folds into the replicated metadata
     // system's hash to yield the accumulated one.
     if (_hashComparison == HashComparison::kMismatched && _expectedXxh3CollectionHash.has_value() &&
         _xxh3CollectionHash.has_value()) {
-        resultObj->append("xxh3AllDiff",
-                          static_cast<long long>(*_expectedXxh3CollectionHash) ^
-                              static_cast<long long>(*_xxh3CollectionHash));
+        (*resultObj) << "xxh3AllDiff" << (*_expectedXxh3CollectionHash ^ *_xxh3CollectionHash);
     }
 
     if (_hashComparison.has_value()) {

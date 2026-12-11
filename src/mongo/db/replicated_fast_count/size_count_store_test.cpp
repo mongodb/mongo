@@ -19,23 +19,23 @@ namespace {
 
 using test_helpers::insertSizeCountEntry;
 
-int64_t makeTestHash() {
-    return 0x0102030405060708;
+CollectionHash makeTestHash() {
+    return CollectionHash{0x0102030405060708};
 }
 
 // Builds the `meta` subdocument of the on-disk shape, optionally carrying an `h` value.
-BSONObj makeMeta(boost::optional<int64_t> hash) {
+BSONObj makeMeta(boost::optional<CollectionHash> hash) {
     BSONObjBuilder meta;
     meta.append(kCountKey, int64_t{7});
     meta.append(kSizeKey, int64_t{42});
     if (hash) {
-        meta.append(kHashKey, *hash);
+        meta << kHashKey << *hash;
     }
     return meta.obj();
 }
 
 // Builds a persisted metadata document of the on-disk shape, optionally carrying an `h` value.
-BSONObj makeMetadataDoc(boost::optional<int64_t> hash) {
+BSONObj makeMetadataDoc(boost::optional<CollectionHash> hash) {
     return BSON(kValidAsOfKey << Timestamp(10, 1) << kMetadataKey << makeMeta(hash));
 }
 
@@ -94,7 +94,7 @@ TEST_F(SizeCountStoreTest, ReadWriteRoundTripNewEntry) {
         const SizeCountStore::Entry entry{.timestamp = Timestamp(10, 1),
                                           .size = 42,
                                           .count = 7,
-                                          .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)};
+                                          .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}};
 
         insertSizeCountEntry(operationContext(), *store, uuid, entry);
 
@@ -135,7 +135,7 @@ TEST_F(SizeCountStoreTest, WriteUpdateExistingEntryNoPersistentHash) {
     const SizeCountStore::Entry updatedEntry{.timestamp = Timestamp(11, 1),
                                              .size = 40,
                                              .count = 6,
-                                             .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)};
+                                             .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}};
 
     insertSizeCountEntry(operationContext(), *store, uuid, updatedEntry);
     const boost::optional<SizeCountStore::Entry> result = store->read(operationContext(), uuid);
@@ -156,18 +156,19 @@ TEST_F(SizeCountStoreTest, WriteUpdateExistingEntryPersistentHash) {
     const SizeCountStore::Entry initialEntry{.timestamp = Timestamp(10, 1),
                                              .size = 42,
                                              .count = 7,
-                                             .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)};
+                                             .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}};
     insertSizeCountEntry(operationContext(), *store, uuid, initialEntry);
 
     const SizeCountStore::Entry updatedEntry{
-        .timestamp = Timestamp(11, 1), .size = 40, .count = 6, .hash = 0x01};
+        .timestamp = Timestamp(11, 1), .size = 40, .count = 6, .hash = CollectionHash{0x01}};
 
     insertSizeCountEntry(operationContext(), *store, uuid, updatedEntry);
     const boost::optional<SizeCountStore::Entry> result = store->read(operationContext(), uuid);
     ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(*result,
-              (SizeCountStore::Entry{
-                  .timestamp = Timestamp(11, 1), .size = 40, .count = 6, .hash = 0x01}));
+    EXPECT_EQ(
+        *result,
+        (SizeCountStore::Entry{
+            .timestamp = Timestamp(11, 1), .size = 40, .count = 6, .hash = CollectionHash{0x01}}));
 }
 
 TEST_F(SizeCountStoreTest, WriteUpdateNoHashExistingEntryPersistentHash) {
@@ -176,7 +177,7 @@ TEST_F(SizeCountStoreTest, WriteUpdateNoHashExistingEntryPersistentHash) {
     const SizeCountStore::Entry initialEntry{.timestamp = Timestamp(10, 1),
                                              .size = 42,
                                              .count = 7,
-                                             .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)};
+                                             .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}};
     insertSizeCountEntry(operationContext(), *store, uuid, initialEntry);
 
     const SizeCountStore::Entry updatedEntry{
@@ -453,7 +454,7 @@ TEST_F(SizeCountStoreTest, EntryHashDeltaHashNoPreExistingHash) {
 
     ReplicatedMetadataDeltas deltas;
     deltas[uuid] = ReplicatedMetadataDelta{
-        .metadata = {.sizeCount = {.size = 8, .count = 1}, .hash = 0xDEADBEEF}};
+        .metadata = {.sizeCount = {.size = 8, .count = 1}, .hash = CollectionHash{0xDEADBEEF}}};
     Lock::GlobalLock writeLock(opCtx, MODE_IX);
     store->readAndIncrementReplicatedMetadata(opCtx, deltas);
     const ReplicatedMetadataDeltas expectedDeltas{
@@ -480,7 +481,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementPreExistingEntries) {
     ReplicatedMetadataDeltas deltas{
         {uuid1,
          ReplicatedMetadataDelta{.metadata = {.sizeCount = {.size = 8, .count = 1},
-                                              .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)}}},
+                                              .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}}}},
         {uuid2,
          ReplicatedMetadataDelta{
              .metadata = {.sizeCount = {.size = 29, .count = 14}, .hash = boost::none}}}};
@@ -491,7 +492,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementPreExistingEntries) {
         {uuid1,
          ReplicatedMetadataDelta{
              .metadata = {.sizeCount = {.size = 42 + 8, .count = 7 + 1},
-                          .hash = static_cast<int64_t>(*entry1.hash ^ 0xDEADBEEFDEADBEEF)}}},
+                          .hash = *entry1.hash ^ CollectionHash{0xDEADBEEFDEADBEEFULL}}}},
         {uuid2,
          ReplicatedMetadataDelta{
              .metadata = {.sizeCount = {.size = 81 + 29, .count = 5 + 14}, .hash = boost::none}}}};
@@ -510,7 +511,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementNoPreExistingEntries) {
     ReplicatedMetadataDeltas deltas{
         {uuid1,
          ReplicatedMetadataDelta{.metadata = {.sizeCount = {.size = 8, .count = 1},
-                                              .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)}}},
+                                              .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}}}},
         {uuid2,
          ReplicatedMetadataDelta{
              .metadata = {.sizeCount = {.size = 29, .count = 14}, .hash = boost::none}}}};
@@ -520,7 +521,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementNoPreExistingEntries) {
     const ReplicatedMetadataDeltas expectedDeltas{
         {uuid1,
          ReplicatedMetadataDelta{.metadata = {.sizeCount = {.size = 8, .count = 1},
-                                              .hash = static_cast<int64_t>(0xDEADBEEFDEADBEEF)}}},
+                                              .hash = CollectionHash{0xDEADBEEFDEADBEEFULL}}}},
         {uuid2,
          ReplicatedMetadataDelta{
              .metadata = {.sizeCount = {.size = 29, .count = 14}, .hash = boost::none}}}};
@@ -548,7 +549,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementHashExistenceMismatch) {
              .metadata = {.sizeCount = {.size = 8, .count = 1}, .hash = boost::none}}},
         {uuid2,
          ReplicatedMetadataDelta{.metadata = {.sizeCount = {.size = 29, .count = 14},
-                                              .hash = static_cast<int64_t>(0xBEEFDEADBEEFDEAD)}}}};
+                                              .hash = CollectionHash{0xBEEFDEADBEEFDEADULL}}}}};
     Lock::GlobalLock writeLock(opCtx, MODE_IX);
     store->readAndIncrementReplicatedMetadata(opCtx, deltas);
 
@@ -607,7 +608,7 @@ TEST_F(SizeCountStoreTest, ReadAndIncrementKeepsSetHash) {
         SizeCountStore::Entry{
             .timestamp = Timestamp(10, 1), .size = 81, .count = 5, .hash = boost::none});
 
-    const int64_t setHash = 0x0BADF00D0BADF00D;
+    constexpr CollectionHash setHash{0x0BADF00D0BADF00D};
     ReplicatedMetadataDeltas deltas{
         {uuid1,
          ReplicatedMetadataDelta{
@@ -645,7 +646,7 @@ TEST_F(SizeCountStoreTest, FoldAfterSetHashCombinesWithPersistedHash) {
             .timestamp = Timestamp(10, 1), .size = 42, .count = 7, .hash = boost::none});
 
     Lock::GlobalLock writeLock(opCtx, MODE_IX);
-    const int64_t setHash = 0x0BADF00D0BADF00D;
+    constexpr CollectionHash setHash{0x0BADF00D0BADF00D};
     {
         WriteUnitOfWork wuow(opCtx);
         store->insert(opCtx,
@@ -656,7 +657,7 @@ TEST_F(SizeCountStoreTest, FoldAfterSetHashCombinesWithPersistedHash) {
         wuow.commit();
     }
 
-    const int64_t foldHash = 0x0123456789abcdef;
+    constexpr CollectionHash foldHash{0x0123456789abcdef};
     ReplicatedMetadataDeltas deltas{
         {uuid,
          ReplicatedMetadataDelta{
@@ -689,7 +690,7 @@ TEST(ParseContainerValueTest, HashNoneWhenAbsent) {
 }
 
 TEST(ParseContainerValueTest, PopulatesHashWhenPresent) {
-    const int64_t hash = makeTestHash();
+    const CollectionHash hash = makeTestHash();
     const auto entry = parseDoc(makeMetadataDoc(hash));
     ASSERT_TRUE(entry.hash.has_value());
     EXPECT_EQ(hash, *entry.hash);
@@ -700,21 +701,21 @@ TEST(ParseContainerValueTest, PopulatesHashWhenPresent) {
 // A persisted zero is a real hash value and must be distinguishable from a missing field. This is
 // the property that motivates `hash` being optional rather than defaulting to 0.
 TEST(ParseContainerValueTest, RoundTripsZeroHash) {
-    const auto entry = parseDoc(makeMetadataDoc(int64_t{0}));
+    const auto entry = parseDoc(makeMetadataDoc(CollectionHash{0}));
     ASSERT_TRUE(entry.hash.has_value());
-    EXPECT_EQ(0, *entry.hash);
+    EXPECT_EQ(CollectionHash{0}, *entry.hash);
 }
 
-// The hash is a 64-bit value reinterpreted as int64_t, so roughly half of all real hashes are
-// negative and the extremes must survive a round trip.
-TEST(ParseContainerValueTest, RoundTripsNegativeAndBoundaryHashes) {
-    for (const int64_t hash : {int64_t{-1},
-                               int64_t{-0x0102030405060708},
-                               std::numeric_limits<int64_t>::min(),
-                               std::numeric_limits<int64_t>::max()}) {
+// Roughly half of all real hashes have their high bit set, so the full unsigned range must survive
+// a round trip.
+TEST(ParseContainerValueTest, RoundTripsHighBitAndBoundaryHashes) {
+    for (const CollectionHash hash : {CollectionHash{0xffff'ffff'ffff'ffffULL},
+                                      CollectionHash{0xfefd'fcfb'faf9'f8f8ULL},
+                                      CollectionHash{0x8000'0000'0000'0000ULL},
+                                      CollectionHash{0x7fff'ffff'ffff'ffffULL}}) {
         const auto entry = parseDoc(makeMetadataDoc(hash));
-        ASSERT_TRUE(entry.hash.has_value()) << "hash: " << hash;
-        EXPECT_EQ(hash, *entry.hash) << "hash: " << hash;
+        ASSERT_TRUE(entry.hash.has_value()) << "hash: " << hash.toString();
+        EXPECT_EQ(hash, *entry.hash) << "hash: " << hash.toString();
     }
 }
 
@@ -753,7 +754,7 @@ TEST(EntryEqualityTest, DiscriminatesOnHash) {
     EXPECT_EQ(withHash, withHash);
 
     SizeCountStore::Entry otherHash = withHash;
-    otherHash.hash = makeTestHash() + 1;
+    otherHash.hash = makeTestHash() ^ CollectionHash { 1 };
     EXPECT_NE(withHash, otherHash);
 }
 

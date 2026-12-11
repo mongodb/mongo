@@ -175,11 +175,11 @@ protected:
     const BSONObj kDoc2 = BSON("_id" << 2 << "x" << 2);
     const BSONObj kSetX3 = BSON("$set" << BSON("x" << 3));
     const BSONObj kDoc1Updated = BSON("_id" << 1 << "x" << 3);
-    const int64_t kDoc1Hash = computeDocValidationHash(kDoc1);
-    const int64_t kDoc2Hash = computeDocValidationHash(kDoc2);
+    const CollectionHash kDoc1Hash = computeDocValidationHash(kDoc1);
+    const CollectionHash kDoc2Hash = computeDocValidationHash(kDoc2);
     // Also the hash of an image of kDoc1 that a diverged node does not hold.
-    const int64_t kDoc1UpdatedHash = computeDocValidationHash(kDoc1Updated);
-    const int64_t kUpdateHash = computeUpdateValidationHash(kDoc1, kDoc1Updated);
+    const CollectionHash kDoc1UpdatedHash = computeDocValidationHash(kDoc1Updated);
+    const CollectionHash kUpdateHash = computeUpdateValidationHash(kDoc1, kDoc1Updated);
 
     const NamespaceString _nss =
         NamespaceString::createNamespaceString_forTest("test.checkpointHash");
@@ -338,7 +338,7 @@ DEATH_TEST_F(CheckpointHashValidationDeathTest,
     appendCheckpoint(
         secondBatch,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
-         .hash = kDoc1Hash ^ kDoc2Hash ^ int64_t{1}});
+         .hash = kDoc1Hash ^ kDoc2Hash ^ CollectionHash{1}});
     unittest::LogCaptureGuard logs;
     ASSERT_OK(runThroughApplyOplogBatch(std::move(secondBatch)));
     logs.stop();
@@ -352,7 +352,7 @@ DEATH_TEST_F(CheckpointHashValidationDeathTest,
     ASSERT_EQ(*storageEngine->getLastStableRecoveryTimestamp(), wt2Ts);
 
     const BSONObj kDoc3 = BSON("_id" << 3 << "x" << 3);
-    const int64_t kDoc3Hash = computeDocValidationHash(kDoc3);
+    const CollectionHash kDoc3Hash = computeDocValidationHash(kDoc3);
     std::vector<OplogEntry> thirdBatch;
     thirdBatch.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
         nextOpTime(), _nss, _uuid, kDoc3, RecordId(3), kDoc3Hash));
@@ -360,7 +360,7 @@ DEATH_TEST_F(CheckpointHashValidationDeathTest,
                      {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize() +
                                                            kDoc3.objsize(),
                                                        .count = 3},
-                      .hash = kDoc1Hash ^ kDoc2Hash ^ kDoc3Hash ^ int64_t{1}});
+                      .hash = kDoc1Hash ^ kDoc2Hash ^ kDoc3Hash ^ CollectionHash{1}});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(thirdBatch)));
 }
 
@@ -572,7 +572,7 @@ TEST_F(CheckpointHashValidationTest, CheckpointCarriesPrimaryHashForReshardingCo
 
 TEST_F(CheckpointHashValidationTest, RepairHashSetValidatesThroughOplogApplication) {
     otel::metrics::OtelMetricsCapturer capturer;
-    const int64_t hash = 0b1111;
+    const CollectionHash hash{0b1111};
     std::vector<OplogEntry> oplog;
     oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
         nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
@@ -603,9 +603,9 @@ TEST_F(CheckpointHashValidationTest, SizeCountOnlyRepairLeavesHashUnchanged) {
 
 TEST_F(CheckpointHashValidationTest, RepairHashTrackedInCheckpoint) {
     otel::metrics::OtelMetricsCapturer capturer;
-    const int64_t firstDiff = 0b0010;
-    const int64_t setHash = 0b1000;
-    const int64_t secondDiff = 0b0111;
+    constexpr CollectionHash firstDiff{0b0010};
+    constexpr CollectionHash setHash{0b1000};
+    constexpr CollectionHash secondDiff{0b0111};
     std::vector<OplogEntry> oplog;
     oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
         nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
@@ -629,14 +629,15 @@ TEST_F(CheckpointValidationTest, RepairHashSetForUnknownUuidValidates) {
     std::vector<OplogEntry> oplog;
     oplog.push_back(makeRepairNoopEntry(nextOpTime().getTimestamp(),
                                         unknownUuid,
-                                        BSON("sz" << 5 << "ct" << 2 << "hSet" << 0b1111)));
+                                        BSON("sz" << 5 << "ct" << 2 << "hSet" << 0b1111LL)));
     const Timestamp watermarkTs = nextOpTime().getTimestamp();
     oplog.push_back(makeWatermarkEntry(watermarkTs));
     oplog.push_back(makeCheckpointEntry(
         watermarkTs,
         {{.uuid = unknownUuid,
-          .metadata = CollectionReplicatedMetadata{
-              .sizeCount = CollectionSizeCount{.size = 5, .count = 2}, .hash = 0b1111}}}));
+          .metadata =
+              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 5, .count = 2},
+                                           .hash = CollectionHash{0b1111}}}}));
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
@@ -684,7 +685,7 @@ TEST_F(CheckpointHashValidationTest, RepairWithBothHashFieldsIgnored) {
     oplog.push_back(makeRepairNoopEntry(
         nextOpTime().getTimestamp(),
         _uuid,
-        BSON("sz" << 10 << "ct" << 2 << "hDiff" << 0b0010 << "hSet" << 0b1111)));
+        BSON("sz" << 10 << "ct" << 2 << "hDiff" << 0b0010 << "hSet" << 0b1111LL)));
     appendCheckpoint(
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
@@ -700,7 +701,7 @@ DEATH_TEST_F(CheckpointHashValidationDeathTest,
     oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
         nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
     oplog.push_back(makeRepairNoopEntry(
-        nextOpTime().getTimestamp(), _uuid, BSON("sz" << 3 << "ct" << 1 << "hSet" << 0b1111)));
+        nextOpTime().getTimestamp(), _uuid, BSON("sz" << 3 << "ct" << 1 << "hSet" << 0b1111LL)));
     appendCheckpoint(
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
@@ -736,7 +737,9 @@ protected:
         op.setRecordId(rid);
         SingleOpSizeMetadata sizeMetadata;
         sizeMetadata.setSz(delta.sizeCount.size);
-        sizeMetadata.setH(delta.hash);
+        if (delta.hash) {
+            sizeMetadata.setH(delta.hash);
+        }
         op.setSizeMetadata(OplogEntrySizeMetadata{sizeMetadata});
         return op;
     }
@@ -779,9 +782,9 @@ protected:
     const BSONObj kDoc1 = BSON("_id" << 1 << "x" << 1);
     const BSONObj kDoc2 = BSON("_id" << 2 << "x" << 2);
     const BSONObj kDoc1Updated = BSON("_id" << 1 << "x" << 3 << "y" << 1);
-    const int64_t kDoc1Hash = computeDocValidationHash(kDoc1);
-    const int64_t kDoc2Hash = computeDocValidationHash(kDoc2);
-    const int64_t kUpdateHash = computeUpdateValidationHash(kDoc1, kDoc1Updated);
+    const CollectionHash kDoc1Hash = computeDocValidationHash(kDoc1);
+    const CollectionHash kDoc2Hash = computeDocValidationHash(kDoc2);
+    const CollectionHash kUpdateHash = computeUpdateValidationHash(kDoc1, kDoc1Updated);
 
     const NamespaceString _nss =
         NamespaceString::createNamespaceString_forTest("test.preparedTxnHash");
@@ -1636,7 +1639,7 @@ DEATH_TEST_F(CheckpointHashValidationDeathTest,
     // The standby and primary agree on size and count but disagree on the hash of the collection.
     appendCheckpoint(oplog,
                      {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
-                      .hash = kDoc1Hash ^ 1});
+                      .hash = kDoc1Hash ^ CollectionHash{1}});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
 }
 
@@ -1969,7 +1972,7 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
     const UUID uuid = getCollectionUUID(_opCtx.get(), nss);
 
     const BSONObj doc1 = BSON("_id" << 1);
-    const int64_t doc1Hash = computeDocValidationHash(doc1);
+    const CollectionHash doc1Hash = computeDocValidationHash(doc1);
     {
         std::vector<OplogEntry> oplog;
         oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
@@ -1992,7 +1995,8 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
     const BSONObj doc2 = BSON("_id" << 2);
     // Deliberately skew the adopted hash as well as the size. The next checkpoint must use this
     // new baseline rather than retain the pre-reset hash.
-    const int64_t adoptedHash = doc1Hash ^ computeDocValidationHash(doc2) ^ int64_t { 1 };
+    const CollectionHash adoptedHash =
+        doc1Hash ^ computeDocValidationHash(doc2) ^ CollectionHash { 1 };
     {
         std::vector<OplogEntry> oplog;
         oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
@@ -2013,7 +2017,7 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
         capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 
     const BSONObj doc3 = BSON("_id" << 3);
-    const int64_t doc3Hash = computeDocValidationHash(doc3);
+    const CollectionHash doc3Hash = computeDocValidationHash(doc3);
     {
         std::vector<OplogEntry> oplog;
         oplog.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(

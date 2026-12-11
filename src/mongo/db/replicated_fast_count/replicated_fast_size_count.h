@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "mongo/db/replicated_fast_count/collection_hash.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/str.h"
 #include "mongo/util/uuid.h"
@@ -16,28 +17,11 @@
 
 namespace mongo {
 
-[[MONGO_MOD_PUBLIC]] inline constexpr int64_t kEmptyCollectionValidationHash = 0;
-
 /**
  * The `o.msg` value identifying a no-op oplog entry as a replicated collection metadata
  * watermark.
  */
 inline constexpr std::string_view kWatermarkMsg = "replicated collection metadata watermark";
-
-/**
- * Combines two validation hashes with XOR, which is its own inverse: folding a contribution in and
- * back out again restores the original value, and the order of the contributions does not matter.
- *
- * An absent operand makes the result absent, since a value that is missing one of its contributions
- * is indistinguishable from a wrong one.
- */
-[[MONGO_MOD_PUBLIC]] inline boost::optional<int64_t> combineValidationHashes(
-    const boost::optional<int64_t>& lhs, const boost::optional<int64_t>& rhs) {
-    if (!lhs || !rhs) {
-        return boost::none;
-    }
-    return *lhs ^ *rhs;
-}
 
 /**
  * Stores the last committed size and count values for a collection.
@@ -72,7 +56,7 @@ inline std::ostream& operator<<(std::ostream& s, const CollectionSizeCount& coll
 struct [[MONGO_MOD_PUBLIC]] CollectionReplicatedMetadata {
     CollectionSizeCount sizeCount;
 
-    boost::optional<int64_t> hash;
+    boost::optional<CollectionHash> hash;
 
     bool operator==(const CollectionReplicatedMetadata&) const = default;
 
@@ -91,7 +75,7 @@ struct [[MONGO_MOD_PUBLIC]] CollectionReplicatedMetadata {
         str::stream s;
         s << sizeCount.toString();
         if (hash) {
-            s << ", hash: " << *hash;
+            s << ", hash: " << hash->toString();
         }
         return s;
     }

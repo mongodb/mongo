@@ -479,18 +479,30 @@ TEST(SizeCountCheckpointBufferTest, PartialScanThenWriteConflictDoesNotDoubleCou
 // than produce an obviously wrong value. The three hashes overlap in their set bits, so the
 // expectation does not also hold for a sum or a bitwise or.
 TEST(SizeCountCheckpointBufferTest, PartialScanThenWriteConflictFoldsEachHashOnce) {
-    constexpr int64_t kHashA = 0x0123456789ABCDEF;
-    constexpr int64_t kHashB = static_cast<int64_t>(0xF0E1D2C3B4A59687);
-    constexpr int64_t kHashC = 0x00FF00FF00FF00FF;
+    constexpr CollectionHash kHashA{0x0123456789ABCDEF};
+    constexpr CollectionHash kHashB{0xF0E1D2C3B4A59687ULL};
+    constexpr CollectionHash kHashC{0x00FF00FF00FF00FF};
 
     const UUID oplogUuid = UUID::gen();
     const NsAndUUID coll{.nss = NamespaceString::createNamespaceString_forTest("collA"),
                          .uuid = UUID::gen()};
 
     const std::list<repl::OplogEntry> entries{
-        makeOplogEntry(Timestamp(2, 1), coll, repl::OpTypeEnum::kInsert, /*sizeDelta=*/10, kHashA),
-        makeOplogEntry(Timestamp(2, 2), coll, repl::OpTypeEnum::kInsert, /*sizeDelta=*/20, kHashB),
-        makeOplogEntry(Timestamp(2, 3), coll, repl::OpTypeEnum::kInsert, /*sizeDelta=*/30, kHashC),
+        makeOplogEntry(Timestamp(2, 1),
+                       coll,
+                       repl::OpTypeEnum::kInsert,
+                       /*sizeDelta=*/10,
+                       kHashA),
+        makeOplogEntry(Timestamp(2, 2),
+                       coll,
+                       repl::OpTypeEnum::kInsert,
+                       /*sizeDelta=*/20,
+                       kHashB),
+        makeOplogEntry(Timestamp(2, 3),
+                       coll,
+                       repl::OpTypeEnum::kInsert,
+                       /*sizeDelta=*/30,
+                       kHashC),
         makeWatermarkOplogEntry(Timestamp(2, 4)),
     };
 

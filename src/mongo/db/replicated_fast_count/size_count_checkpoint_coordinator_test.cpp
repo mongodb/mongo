@@ -286,9 +286,9 @@ protected:
     // The three hashes overlap in their set bits, so an expectation written as an XOR of them does
     // not also hold for a sum or a bitwise or. `kHashB` has its high bit set so a value that does
     // not survive the int64 encoding on the wire or on disk is caught.
-    static constexpr int64_t kHashA = 0x0123456789ABCDEF;
-    static constexpr int64_t kHashB = static_cast<int64_t>(0xF0E1D2C3B4A59687);
-    static constexpr int64_t kHashC = 0x00FF00FF00FF00FF;
+    static constexpr CollectionHash kHashA{0x0123456789ABCDEF};
+    static constexpr CollectionHash kHashB{0xF0E1D2C3B4A59687ULL};
+    static constexpr CollectionHash kHashC{0x00FF00FF00FF00FF};
 
     void setUp() override {
         CatalogTestFixture::setUp();
@@ -337,14 +337,14 @@ protected:
                         const test_helpers::NsAndUUID& coll,
                         repl::OpTypeEnum opType,
                         int32_t sizeDelta,
-                        boost::optional<int64_t> hash) {
+                        boost::optional<CollectionHash> hash) {
         writeOplogEntry(test_helpers::makeOplogEntry(ts, coll, opType, sizeDelta, hash));
     }
 
     // Builds one applyOps entry of a chained (unprepared) transaction on '_collA', holding a single
     // insert of 10 bytes whose size metadata carries 'hash'.
     repl::OplogEntry makeChainedApplyOps(Timestamp ts,
-                                         int64_t hash,
+                                         CollectionHash hash,
                                          repl::OpTime prevOpTime,
                                          bool isPartialTxn = true) {
         BSONObjBuilder oBuilder;
@@ -699,15 +699,15 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, RepairHashDiffFoldsIntoCreatedCol
 // A repair noop's hash set replaces the persisted hash, absent or present, with exactly the set
 // value while its size and count diffs still apply. Later checkpoints fold into the set value.
 TEST_F(SizeCountCheckpointCoordinatorHashTest, RepairHashSetReplacesPersistedHashThenFolds) {
-    const std::vector<boost::optional<int64_t>> persistedHashes{boost::none, kHashC};
-    const std::vector<int64_t> setHashes{kEmptyCollectionValidationHash,
-                                         -1,
-                                         std::numeric_limits<int64_t>::min(),
-                                         std::numeric_limits<int64_t>::max(),
-                                         kHashA};
+    const std::vector<boost::optional<CollectionHash>> persistedHashes{boost::none, kHashC};
+    const std::vector<CollectionHash> setHashes{kEmptyCollectionValidationHash,
+                                                CollectionHash{0xffff'ffff'ffff'ffffULL},
+                                                CollectionHash{0x8000'0000'0000'0000ULL},
+                                                CollectionHash{0x7fff'ffff'ffff'ffffULL},
+                                                kHashA};
 
     for (const auto& persistedHash : persistedHashes) {
-        for (const int64_t setHash : setHashes) {
+        for (const CollectionHash& setHash : setHashes) {
             const test_helpers::NsAndUUID coll{.nss = _collA.nss, .uuid = UUID::gen()};
             test_helpers::insertSizeCountEntry(
                 _opCtx,
@@ -753,7 +753,7 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, RepairHashSetAfterCreateThenFolds
         EXPECT_EQ(expectedEntry, *entry);
     }
 
-    const int64_t repairHash = 0x0F0F0F0F0F0F0F0F;
+    constexpr CollectionHash repairHash{0x0F0F0F0F0F0F0F0F};
     writeCrudEntry(nextTs(), _collA, repl::OpTypeEnum::kInsert, 20 /*sizeDelta=*/, kHashC);
     writeRepairNoop(_collA, BSON("hDiff" << repairHash));
 

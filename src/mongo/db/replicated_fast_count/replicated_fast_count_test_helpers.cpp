@@ -618,7 +618,7 @@ absl::flat_hash_map<UUID, CollectionSizeCount> extractSizeCountDeltasForApplyOps
 
 namespace {
 repl::OplogEntrySizeMetadata makeOperationSizeMetadata(int32_t replicatedSizeDelta,
-                                                       boost::optional<int64_t> hash) {
+                                                       boost::optional<CollectionHash> hash) {
     SingleOpSizeMetadata m;
     m.setSz(replicatedSizeDelta);
     m.setH(hash);
@@ -630,7 +630,7 @@ repl::OplogEntry makeOplogEntry(Timestamp ts,
                                 NsAndUUID userColl,
                                 repl::OpTypeEnum opType,
                                 int32_t sizeDelta,
-                                boost::optional<int64_t> hash) {
+                                boost::optional<CollectionHash> hash) {
     return repl::DurableOplogEntry{repl::DurableOplogEntryParams{
         .opTime = repl::OpTime(ts, 1),
         .opType = opType,
@@ -911,7 +911,7 @@ repl::OplogEntry makeCheckpointEntry(CheckpointTimestamps timestamps,
             metaBuilder.append("ct", spec.metadata->sizeCount.count);
             metaBuilder.append("sz", spec.metadata->sizeCount.size);
             if (spec.metadata->hash) {
-                metaBuilder.append(kHashKey, *spec.metadata->hash);
+                metaBuilder << kHashKey << *spec.metadata->hash;
             }
             const BSONObj value =
                 BSON("valid-as-of" << timestamps.validAsOf << "meta" << metaBuilder.obj());

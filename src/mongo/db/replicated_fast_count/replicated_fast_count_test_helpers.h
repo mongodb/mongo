@@ -406,7 +406,7 @@ repl::OplogEntry makeOplogEntry(Timestamp ts,
                                 NsAndUUID userColl,
                                 repl::OpTypeEnum opType,
                                 int32_t sizeDelta,
-                                boost::optional<int64_t> hash = boost::none);
+                                boost::optional<CollectionHash> hash = boost::none);
 repl::OplogEntry makeOplogEntry(Timestamp ts, NsAndUUID userColl, repl::OpTypeEnum opType);
 
 /**

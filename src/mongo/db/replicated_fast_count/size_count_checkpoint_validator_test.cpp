@@ -71,7 +71,7 @@ TEST(ValidateCheckpointTest, UnobservedWriteLogsError) {
     CheckpointContents expected;
     CheckpointContents actual;
     actual[UUID::gen()] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 5, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 5, .count = 1}, .hash = CollectionHash{42}};
 
     unittest::LogCaptureGuard logs;
     validateCheckpoint(expected, actual, ReportingStrategy::kLogError);
@@ -167,7 +167,7 @@ TEST(ValidateCheckpointTest, WriteForObservedDropLogsError) {
     expected[uuid] = boost::none;
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 5, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 5, .count = 1}, .hash = CollectionHash{42}};
 
     unittest::LogCaptureGuard logs;
     validateCheckpoint(expected, actual, ReportingStrategy::kLogError);
@@ -251,10 +251,10 @@ TEST(ValidateCheckpointTest, MatchingHashPasses) {
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     validateCheckpoint(expected, actual, ReportingStrategy::kFassert);
 }
 
@@ -262,10 +262,10 @@ DEATH_TEST(ValidateCheckpointDeathTest, HashMismatchFasserts, "13626005") {
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 43};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{43}};
     validateCheckpoint(expected, actual, ReportingStrategy::kFassert);
 }
 
@@ -273,10 +273,10 @@ TEST(ValidateCheckpointTest, HashMismatchLogsError) {
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 43};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{43}};
 
     unittest::LogCaptureGuard logs;
     validateCheckpoint(expected, actual, ReportingStrategy::kLogError);
@@ -292,7 +292,7 @@ DEATH_TEST(ValidateCheckpointDeathTest, HashAbsentOnStandbyFasserts, "13626005")
         .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = boost::none};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     validateCheckpoint(expected, actual, ReportingStrategy::kFassert);
 }
 
@@ -303,7 +303,7 @@ TEST(ValidateCheckpointTest, HashAbsentOnStandbyLogsError) {
         .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = boost::none};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
 
     unittest::LogCaptureGuard logs;
     validateCheckpoint(expected, actual, ReportingStrategy::kLogError);
@@ -316,7 +316,7 @@ DEATH_TEST(ValidateCheckpointDeathTest, HashAbsentOnPrimaryFasserts, "13626005")
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
         .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = boost::none};
@@ -327,7 +327,7 @@ TEST(ValidateCheckpointTest, HashAbsentOnPrimaryLogsError) {
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     CheckpointContents actual;
     actual[uuid] = CollectionReplicatedMetadata{
         .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = boost::none};
@@ -356,14 +356,14 @@ TEST(ValidateCheckpointTest, ValidationCountsMetrics) {
 
     CheckpointContents expected;
     expected[hashedUuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     expected[plainUuid] = CollectionReplicatedMetadata{
         .sizeCount = CollectionSizeCount{.size = 20, .count = 2}, .hash = boost::none};
     expected[droppedUuid] = boost::none;
 
     CheckpointContents actual;
     actual[hashedUuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     actual[plainUuid] = CollectionReplicatedMetadata{
         .sizeCount = CollectionSizeCount{.size = 20, .count = 2}, .hash = boost::none};
     actual[droppedUuid] = boost::none;
@@ -387,15 +387,15 @@ TEST(ValidateCheckpointTest, HashMismatchCountsHashComparisons) {
 
     CheckpointContents expected;
     expected[mismatchedHashUuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{42}};
     // This expected hash does not increment the number of hashes validated because the hash is not
     // present in the actual checkpoint, i.e., the primary's checkpoint.
     expected[absentHashUuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 20, .count = 2}, .hash = 43};
+        .sizeCount = CollectionSizeCount{.size = 20, .count = 2}, .hash = CollectionHash{43}};
 
     CheckpointContents actual;
     actual[mismatchedHashUuid] = CollectionReplicatedMetadata{
-        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = 43};
+        .sizeCount = CollectionSizeCount{.size = 10, .count = 1}, .hash = CollectionHash{43}};
     actual[absentHashUuid] = CollectionReplicatedMetadata{
         .sizeCount = CollectionSizeCount{.size = 20, .count = 2}, .hash = boost::none};
 
@@ -571,7 +571,7 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
             .deltas = {{uuidA,
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                         .hash = 12345}}},
+                                         .hash = CollectionHash{12345}}}},
                        {uuidB,
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount =
@@ -587,7 +587,7 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
             .checkpoint = {{uuidA,
                             CollectionReplicatedMetadata{
                                 .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                .hash = 12345}},
+                                .hash = CollectionHash{12345}}},
                            {uuidB,
                             CollectionReplicatedMetadata{
                                 .sizeCount = CollectionSizeCount{.size = 50, .count = 5}}}},
@@ -602,7 +602,7 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
             .deltas = {{uuidA,
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                         .hash = 5}}},
+                                         .hash = CollectionHash{5}}}},
                        {uuidB,
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount =
@@ -617,7 +617,7 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
             .checkpoint = {{uuidA,
                             CollectionReplicatedMetadata{
                                 .sizeCount = CollectionSizeCount{.size = 60, .count = 4},
-                                .hash = 12348}},
+                                .hash = CollectionHash{12348}}},
                            {uuidB,
                             CollectionReplicatedMetadata{
                                 .sizeCount = CollectionSizeCount{.size = 100, .count = 10}}}},
@@ -741,7 +741,7 @@ TEST(ParseCheckpointTest, TimestampStoreFirstReturnsContentsAndValidAsOf) {
     const UUID uuid = UUID::gen();
     const Timestamp validAsOf(5, 2);
     const CollectionReplicatedMetadata metadata{
-        .sizeCount = CollectionSizeCount{.size = 30, .count = 2}, .hash = 42};
+        .sizeCount = CollectionSizeCount{.size = 30, .count = 2}, .hash = CollectionHash{42}};
     const repl::OplogEntry original = makeCheckpointEntry(validAsOf, {{uuid, metadata}});
     const std::vector<BSONObj> operations =
         repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
@@ -964,15 +964,15 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, HasAdoptionCandidateUntilBaseli
     ASSERT_FALSE(validator.hasAdoptionCandidate());
     // A checkpoint whose watermark was never seen is a candidate until it is processed without
     // adoption.
-    validator.preprocessOplogEntry(
-        makeCheckpointEntry(kT0, {{UUID::gen(), CollectionReplicatedMetadata{{5, 1}, 3}}}));
+    validator.preprocessOplogEntry(makeCheckpointEntry(
+        kT0, {{UUID::gen(), CollectionReplicatedMetadata{{5, 1}, CollectionHash{3}}}}));
     ASSERT_TRUE(validator.hasAdoptionCandidate());
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT0);
     ASSERT_FALSE(validator.hasAdoptionCandidate());
     validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
     ASSERT_FALSE(validator.hasAdoptionCandidate());
-    const auto checkpoint =
-        makeCheckpointEntry(kT1, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
+    const auto checkpoint = makeCheckpointEntry(
+        kT1, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, CollectionHash{7}}}});
     validator.preprocessOplogEntry(checkpoint);
     ASSERT_TRUE(validator.hasAdoptionCandidate());
     // A merge for an earlier batch does not process the checkpoint.
@@ -980,8 +980,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, HasAdoptionCandidateUntilBaseli
     ASSERT_TRUE(validator.hasAdoptionCandidate());
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
     // After adoption, later checkpoints are not candidates.
-    const auto nextCheckpoint =
-        makeCheckpointEntry(kT4, {{UUID::gen(), CollectionReplicatedMetadata{{20, 2}, 9}}});
+    const auto nextCheckpoint = makeCheckpointEntry(
+        kT4, {{UUID::gen(), CollectionReplicatedMetadata{{20, 2}, CollectionHash{9}}}});
     validator.preprocessOplogEntry(nextCheckpoint);
     ASSERT_FALSE(validator.hasAdoptionCandidate());
     // Reset clears the baseline, so checkpoints in the next secondary term are candidates again.
@@ -1044,35 +1044,37 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
         operationContext(),
         *sizeCountStore,
         uuid,
-        SizeCountStore::Entry{.timestamp = kT2, .size = 10, .count = 1, .hash = 0b0011});
+        SizeCountStore::Entry{
+            .timestamp = kT2, .size = 10, .count = 1, .hash = CollectionHash{0b0011}});
     applyBatch(validator,
                {makeWatermarkEntry(kT2),
                 makeCheckpointEntry(kT2,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                          .hash = 0b0011}}})},
+                                          .hash = CollectionHash{0b0011}}}})},
                // This delta is ignored.
                {{.ts = kT1,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 7, .count = 3},
-                                  .hash = 0b1111}}}});
+                                  .hash = CollectionHash{0b1111}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
-    applyBatch(validator,
-               {makeWatermarkEntry(kEnd),
-                makeCheckpointEntry(kEnd,
-                                    {{uuid,
-                                      CollectionReplicatedMetadata{
-                                          .sizeCount = CollectionSizeCount{.size = 15, .count = 1},
-                                          .hash = 0b0011 ^ 0b0101}}})},
-               // This delta is not ignored!
-               {{.ts = kT3,
-                 .uuid = uuid,
-                 .delta = ReplicatedMetadataDelta{
-                     .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 0},
-                                  .hash = 0b0101}}}});
+    applyBatch(
+        validator,
+        {makeWatermarkEntry(kEnd),
+         makeCheckpointEntry(kEnd,
+                             {{uuid,
+                               CollectionReplicatedMetadata{
+                                   .sizeCount = CollectionSizeCount{.size = 15, .count = 1},
+                                   .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101}}}})},
+        // This delta is not ignored!
+        {{.ts = kT3,
+          .uuid = uuid,
+          .delta = ReplicatedMetadataDelta{
+              .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 0},
+                           .hash = CollectionHash{0b0101}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
@@ -1133,23 +1135,24 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, RepairHashSetReplacesPersistent
         operationContext(),
         *sizeCountStore,
         uuid,
-        SizeCountStore::Entry{.timestamp = kT1, .size = 10, .count = 1, .hash = 0b0011});
+        SizeCountStore::Entry{
+            .timestamp = kT1, .size = 10, .count = 1, .hash = CollectionHash{0b0011}});
     applyBatch(validator,
                {makeWatermarkEntry(kT1),
                 makeCheckpointEntry(kT1,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                          .hash = 0b0011}}})},
+                                          .hash = CollectionHash{0b0011}}}})},
                {});
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT2, uuid, BSON("hSet" << 0b1111)),
+        makeRepairNoopEntry(kT2, uuid, BSON("hSet" << 0b1111LL)),
         makeWatermarkEntry(kT3),
         makeCheckpointEntry(
             kT3,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator, ops, {});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
@@ -1238,13 +1241,13 @@ TEST_F(SizeCountCheckpointValidatorTest, NoWatermarkNoCheckpointPasses) {
 TEST_F(SizeCountCheckpointValidatorTest, RepairPreprocessingCanRunConcurrentlyWithWorkerMerges) {
     const auto uuid = UUID::gen();
     constexpr uint32_t kRecords = 1000;
-    constexpr int64_t kRepairedHash = 0b0100;
-    constexpr int64_t kLaterHash = 0b1000;
+    constexpr CollectionHash kRepairedHash{0b0100};
+    constexpr CollectionHash kLaterHash{0b1000};
     validator.preprocessOplogEntry(makeWatermarkEntry(kEnd));
     // hSet must replace this already-merged hash, not XOR with it.
     validator.mergeAndValidate(
         operationContext(),
-        {{{kT0, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, 0b0001}}}}},
+        {{{kT0, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, CollectionHash{0b0001}}}}}},
         oplogUuid,
         kT0);
     Notification<void> repairRecorded;
@@ -1254,7 +1257,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairPreprocessingCanRunConcurrentlyWi
         repairRecorded.set();
         for (uint32_t i = 1; i <= kRecords; ++i) {
             validator.preprocessOplogEntry(makeRepairNoopEntry(
-                Timestamp(kT2.getSecs(), i), uuid, BSON("sz" << 1 << "ct" << 1 << "hDiff" << 1)));
+                Timestamp(kT2.getSecs(), i), uuid, BSON("sz" << 1 << "ct" << 1 << "hDiff" << 1LL)));
         }
     });
     ON_BLOCK_EXIT([&] {
@@ -1269,7 +1272,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairPreprocessingCanRunConcurrentlyWi
         const Timestamp ts(kT1.getSecs(), i);
         // This older hash arrives after hSet and must be ignored. Keep it nonzero only once so
         // incorrect folding cannot cancel itself out across the loop.
-        const int64_t hash = i == 1 ? 0b0010 : 0;
+        const CollectionHash hash = i == 1 ? CollectionHash{0b0010} : CollectionHash{0};
         validator.mergeAndValidate(
             operationContext(),
             {{{ts, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, hash}}}}},
@@ -1772,7 +1775,7 @@ TEST_F(SizeCountCheckpointValidatorTest, ValidationCountsIncludeHashComparisons)
             kT2,
             {{hashedUuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 42}},
+                                           .hash = CollectionHash{42}}},
              {plainUuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 20, .count = 2},
                                            .hash = boost::none}}})};
@@ -1784,7 +1787,7 @@ TEST_F(SizeCountCheckpointValidatorTest, ValidationCountsIncludeHashComparisons)
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                         .hash = 42}}},
+                                         .hash = CollectionHash{42}}}},
                    {.ts = kT1,
                     .uuid = plainUuid,
                     .delta = ReplicatedMetadataDelta{
@@ -1860,12 +1863,12 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
                  .delta =
                      ReplicatedMetadataDelta{
                          .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                      .hash = 0b0011}}},
+                                      .hash = CollectionHash{0b0011}}}},
                 {.ts = kT2,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                  .hash = 0b0101}}}});
+                                  .hash = CollectionHash{0b0101}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 
@@ -1878,29 +1881,31 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
         operationContext(),
         *sizeCountStore,
         uuid,
-        SizeCountStore::Entry{.timestamp = kT3, .size = 40, .count = 2, .hash = 0b1000});
+        SizeCountStore::Entry{
+            .timestamp = kT3, .size = 40, .count = 2, .hash = CollectionHash{0b1000}});
     applyBatch(validator,
                {makeWatermarkEntry(kT3),
                 makeCheckpointEntry(kT3,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 40, .count = 2},
-                                          .hash = 0b1000}}})},
+                                          .hash = CollectionHash{0b1000}}}})},
                {});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 0, .failed = 0});
-    applyBatch(validator,
-               {makeWatermarkEntry(kEnd),
-                makeCheckpointEntry(kEnd,
-                                    {{uuid,
-                                      CollectionReplicatedMetadata{
-                                          .sizeCount = CollectionSizeCount{.size = 45, .count = 3},
-                                          .hash = 0b1000 ^ 0b0010}}})},
-               {{.ts = kT4,
-                 .uuid = uuid,
-                 .delta = ReplicatedMetadataDelta{
-                     .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
-                                  .hash = 0b0010}}}});
+    applyBatch(
+        validator,
+        {makeWatermarkEntry(kEnd),
+         makeCheckpointEntry(kEnd,
+                             {{uuid,
+                               CollectionReplicatedMetadata{
+                                   .sizeCount = CollectionSizeCount{.size = 45, .count = 3},
+                                   .hash = CollectionHash{0b1000} ^ CollectionHash{0b0010}}}})},
+        {{.ts = kT4,
+          .uuid = uuid,
+          .delta = ReplicatedMetadataDelta{
+              .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
+                           .hash = CollectionHash{0b0010}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 3, .evicted = 3, .skipped = 1, .succeeded = 1, .failed = 0});
 }
@@ -1997,14 +2002,15 @@ DEATH_TEST_F(SizeCountCheckpointValidatorRecoveryDeathTest,
         operationContext(),
         *sizeCountStore,
         uuid,
-        SizeCountStore::Entry{.timestamp = kT1, .size = 10, .count = 1, .hash = 0b0011});
+        SizeCountStore::Entry{
+            .timestamp = kT1, .size = 10, .count = 1, .hash = CollectionHash{0b0011}});
     applyBatch(validator,
                {makeWatermarkEntry(kT1),
                 makeCheckpointEntry(kT1,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                          .hash = 0b0011}}})},
+                                          .hash = CollectionHash{0b0011}}}})},
                {});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
@@ -2016,12 +2022,13 @@ DEATH_TEST_F(SizeCountCheckpointValidatorRecoveryDeathTest,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                          .hash = 0b0011 ^ 0b0101 ^ 1}}})},
+                                          .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101} ^
+                                              CollectionHash{1}}}})},
                {{.ts = kT2,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                  .hash = 0b0101}}}});
+                                  .hash = CollectionHash{0b0101}}}}});
     logs.stop();
     ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626005)), 1);
     expectValidatorMetrics(
@@ -2036,12 +2043,13 @@ DEATH_TEST_F(SizeCountCheckpointValidatorRecoveryDeathTest,
                                     {{uuid,
                                       CollectionReplicatedMetadata{
                                           .sizeCount = CollectionSizeCount{.size = 999, .count = 3},
-                                          .hash = 0b0011 ^ 0b0101 ^ 1 ^ 0b0010}}})},
+                                          .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101} ^
+                                              CollectionHash{1} ^ CollectionHash{0b0010}}}})},
                {{.ts = kT4,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
-                                  .hash = 0b0010}}}});
+                                  .hash = CollectionHash{0b0010}}}}});
 }
 
 class SizeCountCheckpointValidatorDeathTest : public SizeCountCheckpointValidatorTest {};
@@ -2101,7 +2109,7 @@ DEATH_TEST_F(SizeCountCheckpointValidatorDeathTest, WrongHashInCheckpointFassert
             kT1,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 50, .count = 5},
-                                           .hash = 999}}})};
+                                           .hash = CollectionHash{999}}}})};
     applyBatch(validator,
                ops,
                std::vector<ValidatorDeltaRecord>{
@@ -2109,7 +2117,7 @@ DEATH_TEST_F(SizeCountCheckpointValidatorDeathTest, WrongHashInCheckpointFassert
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 50, .count = 5},
-                                     .hash = 7}}}});
+                                     .hash = CollectionHash{7}}}}});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossDeltasAndCheckpoints) {
@@ -2117,17 +2125,18 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossDeltasAndCheckpoints) {
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT1),
-        makeCheckpointEntry(
-            kT1,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                           .hash = 0b0011 ^ 0b0101}}}),
+        makeCheckpointEntry(kT1,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
+                                  .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101}}}}),
         makeWatermarkEntry(kT3),
         makeCheckpointEntry(
             kT3,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 40, .count = 3},
-                                           .hash = 0b0011 ^ 0b0101 ^ 0b1000}}})};
+                                           .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101} ^
+                                               CollectionHash{0b1000}}}})};
     applyBatch(validator,
                ops,
                std::vector<ValidatorDeltaRecord>{
@@ -2136,18 +2145,18 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossDeltasAndCheckpoints) {
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                         .hash = 0b0011}}},
+                                         .hash = CollectionHash{0b0011}}}},
                    {.ts = Timestamp(Seconds(100), 1),
                     .uuid = uuid,
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                         .hash = 0b0101}}},
+                                         .hash = CollectionHash{0b0101}}}},
                    {.ts = kT2,
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                     .hash = 0b1000}}}});
+                                     .hash = CollectionHash{0b1000}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
@@ -2158,11 +2167,11 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossIntervalsForLaterCheckp
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT1),
         makeWatermarkEntry(kT3),
-        makeCheckpointEntry(
-            kT3,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                           .hash = 0b0011 ^ 0b0101}}})};
+        makeCheckpointEntry(kT3,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
+                                  .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101}}}})};
     applyBatch(validator,
                ops,
                std::vector<ValidatorDeltaRecord>{
@@ -2171,12 +2180,12 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossIntervalsForLaterCheckp
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                         .hash = 0b0011}}},
+                                         .hash = CollectionHash{0b0011}}}},
                    {.ts = kT2,
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                     .hash = 0b0101}}}});
+                                     .hash = CollectionHash{0b0101}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2192,22 +2201,22 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossBatchesBeforeWatermark)
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                         .hash = 0b0011}}},
+                                         .hash = CollectionHash{0b0011}}}},
                    {.ts = Timestamp(Seconds(100), 1),
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                     .hash = 0b0101}}}});
+                                     .hash = CollectionHash{0b0101}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     // The delta past the watermark belongs to a later checkpoint.
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT1),
-        makeCheckpointEntry(
-            kT1,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 30, .count = 2},
-                                           .hash = 0b0011 ^ 0b0101}}})};
+        makeCheckpointEntry(kT1,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
+                                  .hash = CollectionHash{0b0011} ^ CollectionHash{0b0101}}}})};
     applyBatch(validator,
                ops,
                std::vector<ValidatorDeltaRecord>{
@@ -2215,7 +2224,7 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossBatchesBeforeWatermark)
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 40, .count = 1},
-                                     .hash = 0b1000}}}});
+                                     .hash = CollectionHash{0b1000}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2230,10 +2239,10 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesValidatePerCollection) {
             kT1,
             {{uuidA,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b0011}},
+                                           .hash = CollectionHash{0b0011}}},
              {uuidB,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                           .hash = 0b0101}}})};
+                                           .hash = CollectionHash{0b0101}}}})};
     applyBatch(validator,
                ops,
                std::vector<ValidatorDeltaRecord>{
@@ -2242,12 +2251,12 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesValidatePerCollection) {
                     .delta =
                         ReplicatedMetadataDelta{
                             .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                         .hash = 0b0011}}},
+                                         .hash = CollectionHash{0b0011}}}},
                    {.ts = Timestamp(Seconds(100), 1),
                     .uuid = uuidB,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
-                                     .hash = 0b0101}}}});
+                                     .hash = CollectionHash{0b0101}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2261,15 +2270,15 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetOverridesPreviousHashAcros
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0101}}}});
+                                  .hash = CollectionHash{0b0101}}}}});
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 5 << "ct" << 1 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 5 << "ct" << 1 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 15, .count = 2},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator, ops, {});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
@@ -2279,13 +2288,13 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetSkipsPreviousHashInSameBat
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
-        makeCheckpointEntry(
-            kT2,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 17, .count = 2},
-                                           .hash = 0b1111 ^ 0b0010}}})};
+        makeCheckpointEntry(kT2,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 17, .count = 2},
+                                  .hash = CollectionHash{0b1111} ^ CollectionHash{0b0010}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
@@ -2293,12 +2302,12 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetSkipsPreviousHashInSameBat
                  .delta =
                      ReplicatedMetadataDelta{
                          .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                      .hash = 0b0001}}},
+                                      .hash = CollectionHash{0b0001}}}},
                 {.ts = Timestamp(Seconds(220), 0),
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 7, .count = 1},
-                                  .hash = 0b0010}}}});
+                                  .hash = CollectionHash{0b0010}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2312,21 +2321,21 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetDoesNotChangeEarlierInterv
             kT1,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b0011}}}),
-        makeRepairNoopEntry(Timestamp(Seconds(290), 0), uuid, BSON("hSet" << 0b1111)),
+                                           .hash = CollectionHash{0b0011}}}}),
+        makeRepairNoopEntry(Timestamp(Seconds(290), 0), uuid, BSON("hSet" << 0b1111LL)),
         makeWatermarkEntry(kT3),
         makeCheckpointEntry(
             kT3,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0011}}}});
+                                  .hash = CollectionHash{0b0011}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
@@ -2335,23 +2344,23 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetNoWatermarkCheckedLater) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     applyBatch(
-        validator, {makeRepairNoopEntry(kT1, uuid, BSON("sz" << 2 << "hSet" << 0b1111))}, {});
+        validator, {makeRepairNoopEntry(kT1, uuid, BSON("sz" << 2 << "hSet" << 0b1111LL))}, {});
     expectValidatorMetrics(
         capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT2),
-        makeCheckpointEntry(
-            kT2,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
-                                           .hash = 0b1111 ^ 0b0010}}})};
+        makeCheckpointEntry(kT2,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 5, .count = 1},
+                                  .hash = CollectionHash{0b1111} ^ CollectionHash{0b0010}}}})};
     applyBatch(validator,
                ops,
                {{.ts = Timestamp(Seconds(220), 0),
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
-                                  .hash = 0b0010}}}});
+                                  .hash = CollectionHash{0b0010}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2407,7 +2416,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairNoopEmptyMetadataIgnored) {
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetForOplogUuidExcluded) {
     otel::metrics::OtelMetricsCapturer capturer;
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, oplogUuid, BSON("sz" << 100 << "ct" << 5 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, oplogUuid, BSON("sz" << 100 << "ct" << 5 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(kT2,
                             {{adoptUuid, makeSizeCount(CollectionSizeCount{.size = 7, .count = 2})},
@@ -2430,7 +2439,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairNoopBothHashFieldsIgnored) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("hDiff" << 0b0010 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("hDiff" << 0b0010LL << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2, {{adoptUuid, makeSizeCount(CollectionSizeCount{.size = 7, .count = 2})}})};
@@ -2455,14 +2464,14 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairSizeOnly) {
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 15, .count = 1},
-                                           .hash = 0b0011}}})};
+                                           .hash = CollectionHash{0b0011}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0011}}}});
+                                  .hash = CollectionHash{0b0011}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2477,14 +2486,14 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairCountOnly) {
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 3},
-                                           .hash = 0b0011}}})};
+                                           .hash = CollectionHash{0b0011}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0011}}}});
+                                  .hash = CollectionHash{0b0011}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2493,20 +2502,20 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairDiffOnly) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("hDiff" << 0b0100)),
+        makeRepairNoopEntry(kT1, uuid, BSON("hDiff" << 0b0100LL)),
         makeWatermarkEntry(kT2),
-        makeCheckpointEntry(
-            kT2,
-            {{uuid,
-              CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b0011 ^ 0b0100}}})};
+        makeCheckpointEntry(kT2,
+                            {{uuid,
+                              CollectionReplicatedMetadata{
+                                  .sizeCount = CollectionSizeCount{.size = 10, .count = 1},
+                                  .hash = CollectionHash{0b0011} ^ CollectionHash{0b0100}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0011}}}});
+                                  .hash = CollectionHash{0b0011}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2515,20 +2524,20 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairSetOnly) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                  .hash = 0b0011}}}});
+                                  .hash = CollectionHash{0b0011}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2537,15 +2546,15 @@ TEST_F(SizeCountCheckpointValidatorTest, LatestHashSetInBatchWins) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 1 << "hSet" << 0b0001)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 1 << "hSet" << 0b0001LL)),
         makeRepairNoopEntry(
-            Timestamp(Seconds(220), 0), uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1000)),
+            Timestamp(Seconds(220), 0), uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1000LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(kT2,
                             {{uuid,
                               CollectionReplicatedMetadata{
                                   .sizeCount = CollectionSizeCount{.size = 130, .count = 21},
-                                  .hash = 0b1000 ^ 0b0010}}})};
+                                  .hash = CollectionHash{0b1000} ^ CollectionHash{0b0010}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
@@ -2553,18 +2562,18 @@ TEST_F(SizeCountCheckpointValidatorTest, LatestHashSetInBatchWins) {
                  .delta =
                      ReplicatedMetadataDelta{
                          .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                      .hash = 0b0101}}},
+                                      .hash = CollectionHash{0b0101}}}},
                 {.ts = Timestamp(Seconds(210), 0),
                  .uuid = uuid,
                  .delta =
                      ReplicatedMetadataDelta{
                          .metadata = {.sizeCount = CollectionSizeCount{.size = 114, .count = 18},
-                                      .hash = 0b0100}}},
+                                      .hash = CollectionHash{0b0100}}}},
                 {.ts = Timestamp(Seconds(230), 0),
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
-                                  .hash = 0b0010}}}});
+                                  .hash = CollectionHash{0b0010}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2573,13 +2582,13 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithNoneHashBaseline) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 4, .count = 2},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
@@ -2597,20 +2606,20 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetAcrossIntervals) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 1 << "hSet" << 0b0001)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 1 << "hSet" << 0b0001LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 1, .count = 0},
-                                           .hash = 0b0001}}}),
-        makeRepairNoopEntry(kT3, uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1000)),
+                                           .hash = CollectionHash{0b0001}}}}),
+        makeRepairNoopEntry(kT3, uuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1000LL)),
         makeWatermarkEntry(kT4),
         makeCheckpointEntry(
             kT4,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
-                                           .hash = 0b1000}}})};
+                                           .hash = CollectionHash{0b1000}}}})};
     applyBatch(validator, ops, {});
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
@@ -2620,13 +2629,13 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithCreate) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 5 << "ct" << 2 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 5 << "ct" << 2 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 5, .count = 2},
-                                           .hash = 0b1111}}})};
+                                           .hash = CollectionHash{0b1111}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
@@ -2642,7 +2651,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithCreate) {
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetThenDrop) {
     otel::metrics::OtelMetricsCapturer capturer;
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, adoptUuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, adoptUuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(kT2, {{adoptUuid, boost::none}})};
     applyBatch(validator,
@@ -2657,7 +2666,7 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetThenDrop) {
 TEST_F(SizeCountCheckpointValidatorTest, DropThenRepairHashSet) {
     otel::metrics::OtelMetricsCapturer capturer;
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, adoptUuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, adoptUuid, BSON("sz" << 2 << "ct" << 1 << "hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(kT2, {{adoptUuid, boost::none}})};
     applyBatch(validator,
@@ -2673,15 +2682,17 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairCommandAndCRUD) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(Timestamp(Seconds(150), 0), uuid, BSON("sz" << 2 << "hDiff" << 0b0010)),
-        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 3 << "ct" << 1 << "hSet" << 0b1000)),
-        makeRepairNoopEntry(Timestamp(Seconds(240), 0), uuid, BSON("hDiff" << 0b0111)),
+        makeRepairNoopEntry(
+            Timestamp(Seconds(150), 0), uuid, BSON("sz" << 2 << "hDiff" << 0b0010LL)),
+        makeRepairNoopEntry(kT1, uuid, BSON("sz" << 3 << "ct" << 1 << "hSet" << 0b1000LL)),
+        makeRepairNoopEntry(Timestamp(Seconds(240), 0), uuid, BSON("hDiff" << 0b0111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 19, .count = 3},
-                                           .hash = 0b1000 ^ 0b0100 ^ 0b0111}}})};
+                                           .hash = CollectionHash{0b1000} ^ CollectionHash{0b0100} ^
+                                               CollectionHash{0b0111}}}})};
     applyBatch(validator,
                ops,
                {{.ts = kT0,
@@ -2689,12 +2700,12 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairCommandAndCRUD) {
                  .delta =
                      ReplicatedMetadataDelta{
                          .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
-                                      .hash = 0b0001}}},
+                                      .hash = CollectionHash{0b0001}}}},
                 {.ts = Timestamp(Seconds(230), 0),
                  .uuid = uuid,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 4, .count = 1},
-                                  .hash = 0b0100}}}});
+                                  .hash = CollectionHash{0b0100}}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
@@ -2704,13 +2715,13 @@ DEATH_TEST_F(SizeCountCheckpointValidatorDeathTest,
              "13626005") {
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
-        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111)),
+        makeRepairNoopEntry(kT1, uuid, BSON("hSet" << 0b1111LL)),
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
             kT2,
             {{uuid,
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 0, .count = 0},
-                                           .hash = 0b0000}}})};
+                                           .hash = CollectionHash{0b0000}}}})};
     applyBatch(validator, ops, {});
 }
 

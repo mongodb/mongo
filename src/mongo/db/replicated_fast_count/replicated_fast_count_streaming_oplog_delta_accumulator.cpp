@@ -246,7 +246,7 @@ boost::optional<int> tryRecordFastCrud(const ScanFields& f,
         // malformed; fall through to Layer 3.
         return boost::none;
     }
-    if (!hElem.eoo() && !hElem.isNumber()) {
+    if (!hElem.eoo() && hElem.type() != BSONType::numberLong) {
         // `h` must be numeric per SingleOpSizeMetadata. Anything else is malformed; fall through
         // to Layer 3.
         return boost::none;
@@ -291,9 +291,9 @@ boost::optional<int> tryRecordFastCrud(const ScanFields& f,
         default:
             MONGO_UNREACHABLE;
     }
-    boost::optional<int64_t> hash;
+    boost::optional<CollectionHash> hash;
     if (!hElem.eoo()) {
-        hash = hElem.safeNumberLong();
+        hash = CollectionHash::deserialize(hElem);
     }
     recordCollectionReplicatedMetadataDelta(
         entryUuid,
@@ -486,11 +486,14 @@ boost::optional<NoopRepair> tryExtractNoopRepair(const BSONObj& o2Obj) {
     }
     // `sz`, `ct`, `hDiff`, and `hSet` are each optional but a present field must be numeric;
     // malformed input invalidates the whole entry rather than partially applying it.
-    const auto isMalformed = [](const BSONElement& elem) {
+    const auto isMalformedNumber = [](const BSONElement& elem) {
         return !elem.eoo() && !elem.isNumber();
     };
-    if (isMalformed(szElem) || isMalformed(ctElem) || isMalformed(hDiffElem) ||
-        isMalformed(hSetElem) || (!hDiffElem.eoo() && !hSetElem.eoo())) {
+    const auto isMalformedHash = [](const BSONElement& elem) {
+        return !elem.eoo() && elem.type() != BSONType::numberLong;
+    };
+    if (isMalformedNumber(szElem) || isMalformedNumber(ctElem) || isMalformedHash(hDiffElem) ||
+        isMalformedHash(hSetElem) || (!hDiffElem.eoo() && !hSetElem.eoo())) {
         return boost::none;
     }
     auto uuid = UUID::parse(uuidElem);
@@ -500,17 +503,20 @@ boost::optional<NoopRepair> tryExtractNoopRepair(const BSONObj& o2Obj) {
     const CollectionSizeCount sizeCount{.size = szElem.eoo() ? 0 : szElem.safeNumberLong(),
                                         .count = ctElem.eoo() ? 0 : ctElem.safeNumberLong()};
     if (!hSetElem.eoo()) {
-        return NoopRepair{.uuid = uuid.getValue(),
-                          .metadata = {.sizeCount = sizeCount, .hash = hSetElem.safeNumberLong()},
-                          .hashUpdateMode = HashUpdateMode::kSet};
+        return NoopRepair{
+            .uuid = uuid.getValue(),
+            .metadata = {.sizeCount = sizeCount, .hash = CollectionHash::deserialize(hSetElem)},
+            .hashUpdateMode = HashUpdateMode::kSet};
     }
     // An absent `hDiff` folds as the XOR identity so that the window's accumulated hash is
     // preserved.
-    return NoopRepair{.uuid = uuid.getValue(),
-                      .metadata = {.sizeCount = sizeCount,
-                                   .hash = hDiffElem.eoo() ? kEmptyCollectionValidationHash
-                                                           : hDiffElem.safeNumberLong()},
-                      .hashUpdateMode = HashUpdateMode::kFold};
+    return NoopRepair{
+        .uuid = uuid.getValue(),
+        .metadata = {.sizeCount = sizeCount,
+                     .hash = hDiffElem.eoo()
+                         ? boost::optional<CollectionHash>{kEmptyCollectionValidationHash}
+                         : CollectionHash::deserialize(hDiffElem)},
+        .hashUpdateMode = HashUpdateMode::kFold};
 }
 
 // Layer 2: handle a no-op entry whose o2 repairs a collection's replicated metadata. A malformed

@@ -76,7 +76,7 @@ protected:
 
         // Establish the baseline with a drained batch before testing pipelined validation.
         const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-        auto checkpoint = checkpointEntry(watermark.getTimestamp(), {0, 0}, 0);
+        auto checkpoint = checkpointEntry(watermark.getTimestamp(), {0, 0}, CollectionHash{0});
         applyAndValidate({watermark, checkpoint});
     }
 
@@ -113,7 +113,7 @@ protected:
     // Gives a checkpoint its own oplog timestamp after the watermark.
     OplogEntry checkpointEntry(Timestamp watermark,
                                CollectionSizeCount sizeCount,
-                               boost::optional<int64_t> hash,
+                               boost::optional<CollectionHash> hash,
                                boost::optional<UUID> uuid = boost::none) {
         return makeCheckpointEntry(
             {.validAsOf = watermark, .ts = nextOpTime().getTimestamp()},
@@ -190,13 +190,14 @@ protected:
         const auto makeStream = [&](const NamespaceString& nss, UUID uuid) {
             std::vector<OplogEntry> ops;
             int64_t size = 0;
-            int64_t hash = 0;
+            CollectionHash hash{0};
             for (int id = 1; id <= 2; ++id) {
                 const auto doc = BSON("_id" << id << "x" << id);
                 size += doc.objsize();
-                hash ^= computeDocValidationHash(doc);
+                const CollectionHash docHash = computeDocValidationHash(doc);
+                hash ^= docHash;
                 ops.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
-                    nextOpTime(), nss, uuid, doc, RecordId(id), computeDocValidationHash(doc)));
+                    nextOpTime(), nss, uuid, doc, RecordId(id), docHash));
                 const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
                 ops.push_back(watermark);
                 ops.push_back(checkpointEntry(watermark.getTimestamp(), {size, id}, hash, uuid));
@@ -247,7 +248,8 @@ protected:
         };
         const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
         applyClassic(
-            {watermark, checkpointEntry(watermark.getTimestamp(), {0, 0}, 0, classicUuid)});
+            {watermark,
+             checkpointEntry(watermark.getTimestamp(), {0, 0}, CollectionHash{0}, classicUuid)});
         const auto classicOps = makeStream(classicNss, classicUuid);
         otel::metrics::OtelMetricsCapturer metrics;
         if (splitPipelinedBatches) {
@@ -366,7 +368,7 @@ TEST_F(SingleWorkerPipelinedCheckpointValidationTest, GroupedInsertFallbackRecor
     assertInsertRecords(batch, ops);
     validateAndPublish(batch);
     const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-    int64_t hash = 0;
+    CollectionHash hash{0};
     int64_t size = 0;
     for (const auto& op : ops) {
         hash ^= computeDocValidationHash(op.getObject());
@@ -418,10 +420,11 @@ TEST_F(SingleWorkerPipelinedCheckpointValidationTest, CombinedReplayMatchesClass
 
 TEST_F(PipelinedCheckpointValidationTest, PreprocessingSkipsEntriesAtOrBeforeBeginApplying) {
     const auto oldWatermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-    const auto oldCheckpoint = checkpointEntry(oldWatermark.getTimestamp(), {0, 0}, 0);
+    const auto oldCheckpoint =
+        checkpointEntry(oldWatermark.getTimestamp(), {0, 0}, CollectionHash{0});
     const auto op = insert(1);
     const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-    const auto checkpoint = checkpointEntry(watermark.getTimestamp(), {0, 0}, 0);
+    const auto checkpoint = checkpointEntry(watermark.getTimestamp(), {0, 0}, CollectionHash{0});
     InflightBatch batch{.ops = {oldWatermark, oldCheckpoint, op, watermark, checkpoint}};
     auto options = _options;
     options.beginApplyingOpTime = oldCheckpoint.getOpTime();
@@ -491,7 +494,7 @@ TEST_F(PipelinedCheckpointValidationTest,
 TEST_F(PipelinedCheckpointValidationTest, RepairHashSetPrecedesEarlierBatchMerge) {
     const auto first = insert(1);
     const auto firstHash = computeDocValidationHash(first.getObject());
-    const auto repairedHash = firstHash ^ 1;
+    const auto repairedHash = firstHash ^ CollectionHash { 1 };
     auto earlier = applyAndPop({first});
     const auto repair =
         makeRepairNoopEntry(nextOpTime().getTimestamp(), _uuid, BSON("hSet" << repairedHash));
@@ -524,7 +527,7 @@ TEST_F(PipelinedCheckpointValidationTest, FutureRepairDoesNotChangeEarlierCheckp
                                 checkpointEntry(firstWatermark.getTimestamp(),
                                                 {first.getObject().objsize(), 1},
                                                 firstHash)});
-    const auto repairedHash = firstHash ^ 1;
+    const auto repairedHash = firstHash ^ CollectionHash { 1 };
     const auto repair =
         makeRepairNoopEntry(nextOpTime().getTimestamp(), _uuid, BSON("hSet" << repairedHash));
     const auto second = insert(2);
@@ -695,13 +698,13 @@ TEST_F(PipelinedCheckpointValidationTest, NonSecondaryBatchesDoNotAllocateValida
 TEST_F(PipelinedCheckpointValidationTest, AdvancerValidatesAllWorkerBuffersBeforePublication) {
     const std::vector<OplogEntry> ops{insertOnWorker(0), insertOnWorker(1)};
     int64_t size = 0;
-    int64_t hash = 0;
+    CollectionHash hash{0};
     for (const auto& op : ops) {
         size += op.getObject().objsize();
         hash ^= computeDocValidationHash(op.getObject());
     }
     const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-    const auto checkpoint = checkpointEntry(watermark.getTimestamp(), {size, 2}, hash);
+    const OplogEntry checkpoint = checkpointEntry(watermark.getTimestamp(), {size, 2}, hash);
     std::vector<OpTime> published;
     std::vector<size_t> contributingWorkers;
     otel::metrics::OtelMetricsCapturer metrics;
@@ -764,11 +767,12 @@ DEATH_TEST_F(PipelinedCheckpointValidationDeathTest,
              "13626005") {
     const auto op = insert(1);
     const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
-    applyAndValidate({op,
-                      watermark,
-                      checkpointEntry(watermark.getTimestamp(),
-                                      {op.getObject().objsize(), 1},
-                                      computeDocValidationHash(op.getObject()) ^ 1)});
+    applyAndValidate(
+        {op,
+         watermark,
+         checkpointEntry(watermark.getTimestamp(),
+                         {op.getObject().objsize(), 1},
+                         computeDocValidationHash(op.getObject()) ^ CollectionHash{1})});
 }
 
 DEATH_TEST_F(PipelinedCheckpointValidationDeathTest,

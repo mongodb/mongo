@@ -110,12 +110,12 @@ protected:
     BSONObj makeRepairO2(const test_helpers::NsAndUUID& coll,
                          int64_t sz,
                          int64_t ct,
-                         boost::optional<int64_t> hDiff = boost::none) {
+                         boost::optional<CollectionHash> hDiff = boost::none) {
         BSONObjBuilder m;
         m.append("sz", sz);
         m.append("ct", ct);
         if (hDiff) {
-            m.append("hDiff", *hDiff);
+            m << "hDiff" << *hDiff;
         }
         return BSON("type" << "repairReplicatedMetadata"
                            << "uuid" << coll.uuid << "m" << m.obj());
@@ -257,11 +257,11 @@ protected:
     // Builds a raw insert inner-op BSON for use inside an applyOps array.
     BSONObj makeInnerInsertBson(const test_helpers::NsAndUUID& coll,
                                 int32_t sizeDelta,
-                                boost::optional<int64_t> hash = boost::none) {
+                                boost::optional<CollectionHash> hash = boost::none) {
         BSONObjBuilder m;
         m.append("sz", sizeDelta);
         if (hash) {
-            m.append("h", *hash);
+            m << "h" << *hash;
         }
         return BSON("op" << "i"
                          << "ns" << coll.nss.ns_forTest() << "ui" << coll.uuid << "o"
@@ -566,7 +566,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudMissingM_NoDeltas) {
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudWithHash_FoldsHashIntoDelta) {
     // The fast lane reads `h` off the size metadata with no feature-flag check, matching Layer 3.
     const Timestamp ts{1, 1};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto result = runAccumulatorRaw(
         {makeRawCrudBson(ts, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << hash))});
 
@@ -578,8 +578,8 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudWithHash_FoldsHashIntoDe
 
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_TwoCrudEntries_XorsHashesForOneCollection) {
     // Two operations on one collection fold together with XOR.
-    const int64_t hash1 = 0x0123456789abcdef;
-    const int64_t hash2 = 0x1122334455667788;
+    constexpr CollectionHash hash1{0x0123456789abcdef};
+    constexpr CollectionHash hash2{0x1122334455667788};
     const auto result = runAccumulatorRaw(
         {makeRawCrudBson(
              Timestamp{1, 1}, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << hash1)),
@@ -595,8 +595,8 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_TwoCrudEntries_XorsHashesFor
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_ApplyOpsInnerOpWithHash_FoldsHashIntoDelta) {
     // Layer 2.5 routes each inner op through the same fast CRUD path, so inner hashes fold too.
     const Timestamp ts{1, 1};
-    const int64_t hash1 = 0x0123456789abcdef;
-    const int64_t hash2 = 0x1122334455667788;
+    constexpr CollectionHash hash1{0x0123456789abcdef};
+    constexpr CollectionHash hash2{0x1122334455667788};
     const auto result =
         runAccumulatorRaw({makeApplyOpsBson(ts,
                                             BSON_ARRAY(makeInnerInsertBson(collA, 10, hash1)
@@ -654,6 +654,38 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudNonNumericSz_FallsThroug
     ASSERT_THROWS(runAccumulatorRaw({makeRawCrudBson(
                       ts, "i"sv, collA.nss, collA.uuid, BSON("sz" << "notanumber"))}),
                   DBException);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudDoubleHash_FallsThroughToLayer3) {
+    // A `h` that is not a BSON long is malformed, so the fast lane falls back to Layer 3. Layer 3's
+    // IDL parser surfaces the type error.
+    const Timestamp ts{1, 1};
+    ASSERT_THROWS(runAccumulatorRaw({makeRawCrudBson(
+                      ts, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << 1.5))}),
+                  DBException);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairDoubleHashDiff_SkipsRepair) {
+    // A `hDiff` that is not a BSON long is malformed, so the fast lane records no repair. The
+    // command does not throw, though.
+    const Timestamp ts{1, 1};
+    const auto o2 =
+        BSON("type" << "repairReplicatedMetadata"
+                    << "uuid" << collA.uuid << "m" << BSON("sz" << 0 << "hDiff" << 1.5));
+    const auto result = runAccumulatorRaw({makeNoopWithO2Bson(ts, o2)});
+    EXPECT_TRUE(result.deltas.empty());
+    EXPECT_EQ(result.lastTimestamp, ts);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairDoubleHashSet_SkipsRepair) {
+    // A `hSet` that is not a BSON long is malformed, so the fast lane records no repair. The
+    // command does not throw, though.
+    const Timestamp ts{1, 1};
+    const auto o2 = BSON("type" << "repairReplicatedMetadata"
+                                << "uuid" << collA.uuid << "m" << BSON("sz" << 0 << "hSet" << 1.5));
+    const auto result = runAccumulatorRaw({makeNoopWithO2Bson(ts, o2)});
+    EXPECT_TRUE(result.deltas.empty());
+    EXPECT_EQ(result.lastTimestamp, ts);
 }
 
 // ----- Layer 2.5: tryFastApplyOps applyOps shapes -----
@@ -795,7 +827,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudHashWithoutSz_FallsThrou
     // The fast lane requires `sz`, so it must not handle a hash-only entry itself; it falls through
     // so Layer 3 reports it and folds the hash in against a zero size and count delta.
     const Timestamp ts{1, 1};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto result =
         runAccumulatorRaw({makeRawCrudBson(ts, "i"sv, collA.nss, collA.uuid, BSON("h" << hash))});
 
@@ -830,7 +862,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_PreservesExistingHashFromPriorCrud) {
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto result = runAccumulatorRaw(
         {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << hash)),
          makeNoopWithO2Bson(ts2, makeRepairO2(collA, -3, -1))});
@@ -843,7 +875,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_PreservesExisting
 
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_RecordsHashDiff) {
     const Timestamp ts{1, 1};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto result =
         runAccumulatorRaw({makeNoopWithO2Bson(ts, makeRepairO2(collA, 100, 5, hash))});
     ASSERT_TRUE(result.deltas.contains(collA.uuid));
@@ -855,7 +887,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_RecordsHashDiff) 
 
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairHashOnly_ZeroSizeCount) {
     const Timestamp ts{1, 1};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto o2 = BSON("type" << "repairReplicatedMetadata" << "uuid" << collA.uuid << "m"
                                 << BSON("hDiff" << hash));
     const auto result = runAccumulatorRaw({makeNoopWithO2Bson(ts, o2)});
@@ -869,8 +901,8 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairHashOnly_ZeroSizeC
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_FoldsHashDiffWithPriorCrudHash) {
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t crudHash = 0x0123456789abcdef;
-    const int64_t repairHash = 0x0011223344556677;
+    constexpr CollectionHash crudHash{0x0123456789abcdef};
+    constexpr CollectionHash repairHash{0x0011223344556677};
     const auto result = runAccumulatorRaw(
         {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << crudHash)),
          makeNoopWithO2Bson(ts2, makeRepairO2(collA, 0, 0, repairHash))});
@@ -884,10 +916,10 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_FoldsHashDiffWith
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepair_ZeroHashDiffIsIdentity) {
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t crudHash = 0x0123456789abcdef;
+    constexpr CollectionHash crudHash{0x0123456789abcdef};
     const auto result = runAccumulatorRaw(
         {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10 << "h" << crudHash)),
-         makeNoopWithO2Bson(ts2, makeRepairO2(collA, -3, -1, 0))});
+         makeNoopWithO2Bson(ts2, makeRepairO2(collA, -3, -1, CollectionHash{0}))});
     ASSERT_TRUE(result.deltas.contains(collA.uuid));
     EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
               (CollectionSizeCount{.size = 7, .count = 0}));
@@ -902,7 +934,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
     // seed a hash on its own.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t repairHash = 0x0011223344556677;
+    constexpr CollectionHash repairHash{0x0011223344556677};
     const auto result =
         runAccumulatorRaw({makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 10)),
                            makeNoopWithO2Bson(ts2, makeRepairO2(collA, 0, 0, repairHash))});
@@ -928,17 +960,14 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairNonNumericHashDiff
 // A set records exactly its value, overriding a nonzero hash already in the window.
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairHashSet_RecordsSetHash) {
     // Differs from every set value, so a set that folded instead would be caught.
-    const int64_t priorHash = 0x0f0f0f0f0f0f0f0f;
-    const std::vector<int64_t> setHashes{
+    constexpr CollectionHash priorHash{0x0f0f0f0f0f0f0f0f};
+    const std::vector<CollectionHash> setHashes{
         // The hash of an empty collection: XOR with it is the identity, so only the nonzero prior
         // distinguishes a set from a fold, and it must not be mistaken for an omitted field.
         kEmptyCollectionValidationHash,
-        -1,
-        std::numeric_limits<int64_t>::min(),
-        std::numeric_limits<int64_t>::max(),
-        0x0123456789abcdef,
+        CollectionHash{0x0123456789abcdef},
     };
-    for (const int64_t setHash : setHashes) {
+    for (const CollectionHash& setHash : setHashes) {
         const auto result = runAccumulatorRaw(
             {makeRawCrudBson(Timestamp(1, 1),
                              "i"sv,
@@ -948,13 +977,13 @@ TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairHashSet_RecordsSet
              makeNoopWithO2Bson(Timestamp(1, 2),
                                 BSON("type" << "repairReplicatedMetadata" << "uuid" << collA.uuid
                                             << "m" << BSON("hSet" << setHash)))});
-        ASSERT_TRUE(result.deltas.contains(collA.uuid)) << setHash;
+        ASSERT_TRUE(result.deltas.contains(collA.uuid)) << setHash.toString();
         const auto& delta = result.deltas.at(collA.uuid);
         EXPECT_EQ(delta.metadata.sizeCount, (CollectionSizeCount{.size = 10, .count = 1}))
-            << setHash;
-        EXPECT_EQ(delta.metadata.hash, setHash) << setHash;
-        EXPECT_EQ(delta.hashUpdateMode, HashUpdateMode::kSet) << setHash;
-        EXPECT_EQ(result.lastTimestamp, Timestamp(1, 2)) << setHash;
+            << setHash.toString();
+        EXPECT_EQ(delta.metadata.hash, setHash) << setHash.toString();
+        EXPECT_EQ(delta.hashUpdateMode, HashUpdateMode::kSet) << setHash.toString();
+        EXPECT_EQ(result.lastTimestamp, Timestamp(1, 2)) << setHash.toString();
     }
 }
 
@@ -963,9 +992,9 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
     // Whatever the window accumulated before the set (nothing, an absent hash, or a present one)
     // is overridden, and both CRUD hashes and repair diffs after it fold into the set value. Size
     // and count add up across the whole window regardless.
-    const int64_t setHash = 0x0011223344556677;
-    const int64_t laterCrudHash = 0x7766554433221100;
-    const int64_t laterRepairHash = 0x0f0f0f0f0f0f0f0f;
+    constexpr CollectionHash setHash{0x0011223344556677};
+    constexpr CollectionHash laterCrudHash{0x7766554433221100};
+    constexpr CollectionHash laterRepairHash{0x0f0f0f0f0f0f0f0f};
     struct PriorEntry {
         std::string name;
         boost::optional<BSONObj> m;
@@ -1009,9 +1038,9 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
 
 // A later set overrides an earlier one in the same window.
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_NoopRepairHashSet_LastSetWins) {
-    const int64_t firstSet = 0x0011223344556677;
-    const int64_t betweenHash = 0x0123456789abcdef;
-    const int64_t secondSet = 0x7766554433221100;
+    constexpr CollectionHash firstSet{0x0011223344556677};
+    constexpr CollectionHash betweenHash{0x0123456789abcdef};
+    constexpr CollectionHash secondSet{0x7766554433221100};
     const auto result = runAccumulatorRaw(
         {makeNoopWithO2Bson(Timestamp(1, 1),
                             BSON("type" << "repairReplicatedMetadata" << "uuid" << collA.uuid << "m"
@@ -1046,7 +1075,7 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
 // A set on a collection created in the same window keeps the create, so the checkpoint still
 // inserts a fresh entry, now carrying the set hash.
 TEST_F(StreamingOplogDeltaAccumulatorTest, NoopRepairHashSet_AfterCreateKeepsCreatedState) {
-    const int64_t setHash = 0x0011223344556677;
+    constexpr CollectionHash setHash{0x0011223344556677};
     const auto result = runAccumulatorRaw(
         {test_helpers::makeCreateOplogEntry(Timestamp(1, 1), collA).getEntry().toBSON(),
          makeNoopWithO2Bson(Timestamp(1, 2),

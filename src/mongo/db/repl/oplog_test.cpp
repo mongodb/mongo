@@ -126,7 +126,7 @@ TEST_F(OplogTest, HashSingleOpRoundTrip) {
     auto opCtx = cc().makeOperationContext();
 
     const NamespaceString nss = NamespaceString::createNamespaceString_forTest("test.coll");
-    const std::int64_t hash = 8622950721748590592LL;
+    const CollectionHash hash{0x779E29C907946C00ULL};
     SingleOpSizeMetadata expectedMetadata;
     expectedMetadata.setH(hash);
 
@@ -152,7 +152,7 @@ TEST_F(OplogTest, HashSingleOpRoundTrip) {
     const auto& sizeMetadata = entry.getSizeMetadata();
     ASSERT_TRUE(sizeMetadata.has_value());
     ASSERT_TRUE(std::holds_alternative<SingleOpSizeMetadata>(*sizeMetadata));
-    const boost::optional<std::int64_t> parsedDocHash =
+    const boost::optional<CollectionHash> parsedDocHash =
         std::get<SingleOpSizeMetadata>(*sizeMetadata).getH();
     ASSERT_TRUE(parsedDocHash.has_value());
     EXPECT_EQ(hash, *parsedDocHash);

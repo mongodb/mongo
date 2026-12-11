@@ -6,6 +6,7 @@
 #include "mongo/base/data_range.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/replicated_fast_count/collection_hash.h"
 #include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/util/modules.h"
 
@@ -20,19 +21,19 @@ namespace repl {
  *
  * Public so that offline validation can compute the same hash over a collection's documents.
  */
-[[MONGO_MOD_PUBLIC]] int64_t computeDocValidationHash(const BSONObj& doc);
+[[MONGO_MOD_PUBLIC]] CollectionHash computeDocValidationHash(const BSONObj& doc);
 
 /**
  * Computes the same hash over a document that is already held as a range of bytes.
  */
-[[MONGO_MOD_PUBLIC]] int64_t computeDocValidationHash(ConstDataRange doc);
+[[MONGO_MOD_PUBLIC]] CollectionHash computeDocValidationHash(ConstDataRange doc);
 
 /**
  * Computes the validation hash for an update. The pre-image and post-image are hashed independently
  * and XOR-ed together so the value composes with the delta-based collection validation hash:
  * XOR-ing removes the pre-image's contribution and adds the post-image's.
  */
-int64_t computeUpdateValidationHash(const BSONObj& preImage, const BSONObj& postImage);
+CollectionHash computeUpdateValidationHash(const BSONObj& preImage, const BSONObj& postImage);
 
 /**
  * Returns true if continuous internode validation per document is enabled for the given

@@ -416,7 +416,7 @@ void SizeCountCheckpointValidator::recordRepairDelta(const BSONObj& o2, Timestam
         return;
     }
 
-    boost::optional<int64_t> hash;
+    boost::optional<CollectionHash> hash;
     HashUpdateMode hashUpdateMode = HashUpdateMode::kFold;
     if (m.getHSet()) {
         hash = m.getHSet();
@@ -716,7 +716,7 @@ CheckpointContents SizeCountCheckpointValidator::computeExpectedCheckpoint(Times
     if (MONGO_unlikely(skewStandbyCheckpointHash.shouldFail())) {
         for (auto&& [uuid, metadata] : expected) {
             if (metadata && metadata->hash) {
-                *metadata->hash ^= 1;
+                *metadata->hash ^= CollectionHash{1};
             }
         }
     }

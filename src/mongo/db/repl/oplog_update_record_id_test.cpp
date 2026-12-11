@@ -342,7 +342,7 @@ DEATH_TEST_F(UpdateWithRecordIdAndValidationHashDeathTest,
                                                       BSON("_id" << 999),
                                                       BSON("$set" << BSON("a" << 1)),
                                                       nonExistentRid,
-                                                      /*hash=*/12345);
+                                                      CollectionHash{12345});
     std::ignore = runOpSteadyState(op);
 }
 
@@ -361,7 +361,7 @@ TEST_F(UpdateWithRecordIdAndLogOnlyValidationHashTest,
                                                       BSON("_id" << 999),
                                                       BSON("$set" << BSON("a" << 1)),
                                                       nonExistentRid,
-                                                      /*hash=*/12345);
+                                                      CollectionHash{12345});
     unittest::LogCaptureGuard logs;
     ASSERT_OK(runOpSteadyState(op));
     logs.stop();

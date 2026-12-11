@@ -2656,7 +2656,7 @@ TEST_F(OplogEntryTest, SizeMetadataSingleOpAbsentSzRoundTrip) {
 }
 
 TEST_F(OplogEntryTest, SizeMetadataMultiOpRoundTrip) {
-    const int64_t expectedHash = 0x0011223344556677LL;
+    const CollectionHash expectedHash{0x0011223344556677ULL};
 
     MultiOpSizeMetadata expectedMeta1;
     expectedMeta1.setUuid(UUID::gen());

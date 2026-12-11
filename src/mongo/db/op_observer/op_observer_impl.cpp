@@ -130,7 +130,7 @@ Date_t getWallClockTimeForOpLog(OperationContext* opCtx) {
  * Generates contents for the 'm' field of an OplogEntry.
  */
 repl::OplogEntrySizeMetadata makeOperationSizeMetadata(boost::optional<int32_t> replicatedSizeDelta,
-                                                       boost::optional<int64_t> docHash) {
+                                                       boost::optional<CollectionHash> docHash) {
     SingleOpSizeMetadata m;
     m.setSz(replicatedSizeDelta);
     m.setH(docHash);
@@ -157,7 +157,7 @@ bool shouldRecordValidationHash(OperationContext* opCtx, const CollectionPtr& co
 template <typename OplogEntryOrOperation>
 void setSizeMetadata(OplogEntryOrOperation& entry,
                      boost::optional<int32_t> replicatedSizeDelta,
-                     boost::optional<int64_t> docHash) {
+                     boost::optional<CollectionHash> docHash) {
     if (!replicatedSizeDelta && !docHash) {
         return;
     }
@@ -174,7 +174,7 @@ void setSizeMetadataIfNeeded(OplogEntryOrOperation& entry,
                              boost::optional<int32_t> replicatedSizeDelta,
                              const BSONObj& doc,
                              bool useValidationHash) {
-    boost::optional<int64_t> docHash;
+    boost::optional<CollectionHash> docHash;
     if (useValidationHash) {
         docHash = repl::computeDocValidationHash(doc);
     }
@@ -189,7 +189,7 @@ void setUpdateSizeMetadataIfNeeded(OplogEntryOrOperation& entry,
                                    const BSONObj& preImage,
                                    const BSONObj& postImage,
                                    bool useValidationHash) {
-    boost::optional<int64_t> docHash;
+    boost::optional<CollectionHash> docHash;
     if (useValidationHash) {
         docHash = repl::computeUpdateValidationHash(preImage, postImage);
     }
@@ -815,7 +815,7 @@ std::vector<repl::OpTime> _logInsertOps(OperationContext* opCtx,
     // reserved by an uncommitted write holds back the oplog visibility point, so work done between
     // the reservation and wuow.commit() delays oplog visibility for all concurrent writers.
     const bool useValidationHash = shouldRecordValidationHash(opCtx, collectionPtr);
-    std::vector<int64_t> docHashes;
+    std::vector<CollectionHash> docHashes;
     if (useValidationHash) {
         docHashes.reserve(count);
         for (size_t i = 0; i < count; i++) {
@@ -860,7 +860,7 @@ std::vector<repl::OpTime> _logInsertOps(OperationContext* opCtx,
         if (useReplicatedSizeCount) {
             replicatedSizeDelta = insertedDoc.objsize();
         }
-        boost::optional<int64_t> docHash;
+        boost::optional<CollectionHash> docHash;
         if (useValidationHash) {
             docHash = docHashes[i];
         }

@@ -2686,7 +2686,7 @@ TEST_F(OpObserverTransactionTest, CheckHashExistsOnTransactionInsertWithFlagAndR
     unittest::ServerParameterGuard continuousInternodeScope{
         "featureFlagContinuousInternodeValidationPerDocument", true};
     const BSONObj doc = BSON("_id" << 0 << "data" << "x");
-    const int64_t expectedHash = repl::computeDocValidationHash(doc);
+    const CollectionHash expectedHash = repl::computeDocValidationHash(doc);
     const auto sizeMetadata = txnInsertAndGetSizeMetadata(rridNss, doc, {RecordId(1)});
     ASSERT(sizeMetadata);
     ASSERT(sizeMetadata->getH());
@@ -2710,7 +2710,8 @@ TEST_F(OpObserverTransactionTest,
 TEST_F(OpObserverTransactionTest, CheckHashExistsOnTransactionUpdateWithFlagAndRecordId) {
     unittest::ServerParameterGuard continuousInternodeScope{
         "featureFlagContinuousInternodeValidationPerDocument", true};
-    const int64_t expectedHash = repl::computeUpdateValidationHash(kPreImageDoc, kUpdatedDoc);
+    const CollectionHash expectedHash =
+        repl::computeUpdateValidationHash(kPreImageDoc, kUpdatedDoc);
     const auto sizeMetadata =
         txnUpdateAndGetSizeMetadata(rridNss, kPreImageDoc, kUpdatedDoc, RecordId(1));
     ASSERT(sizeMetadata);
@@ -2736,7 +2737,7 @@ TEST_F(OpObserverTransactionTest, CheckHashExistsOnTransactionDeleteWithFlagAndR
     unittest::ServerParameterGuard continuousInternodeScope{
         "featureFlagContinuousInternodeValidationPerDocument", true};
     const BSONObj doc = BSON("_id" << 0 << "data" << "x");
-    const int64_t expectedHash = repl::computeDocValidationHash(doc);
+    const CollectionHash expectedHash = repl::computeDocValidationHash(doc);
     const auto sizeMetadata = txnDeleteAndGetSizeMetadata(rridNss, doc, RecordId(1));
     ASSERT(sizeMetadata);
     ASSERT(sizeMetadata->getH());
@@ -6874,8 +6875,8 @@ TEST_F(BatchedWriteOutputsTest, CheckHashExistsOnBatchedInsertWithFlagAndRecordI
     OperationContext* opCtx = opCtxRaii.get();
     const BSONObj doc1 = BSON("_id" << 0 << "data" << "x");
     const BSONObj doc2 = BSON("_id" << 1 << "data" << "y");
-    const int64_t expectedHash1 = repl::computeDocValidationHash(doc1);
-    const int64_t expectedHash2 = repl::computeDocValidationHash(doc2);
+    const CollectionHash expectedHash1 = repl::computeDocValidationHash(doc1);
+    const CollectionHash expectedHash2 = repl::computeDocValidationHash(doc2);
 
     const auto sizeMetadata =
         batchedInsertAndGetSizeMetadata(opCtx, rridNss, doc1, doc2, {RecordId(1), RecordId(2)});
@@ -6923,8 +6924,10 @@ TEST_F(BatchedWriteOutputsTest, CheckHashExistsOnBatchedUpdateWithFlagAndRecordI
     const BSONObj updatedDoc1 = BSON("_id" << 0 << "data" << "y");
     const BSONObj preImageDoc2 = BSON("_id" << 1 << "data" << 1);
     const BSONObj updatedDoc2 = BSON("_id" << 1 << "data" << 2);
-    const int64_t expectedHash1 = repl::computeUpdateValidationHash(preImageDoc1, updatedDoc1);
-    const int64_t expectedHash2 = repl::computeUpdateValidationHash(preImageDoc2, updatedDoc2);
+    const CollectionHash expectedHash1 =
+        repl::computeUpdateValidationHash(preImageDoc1, updatedDoc1);
+    const CollectionHash expectedHash2 =
+        repl::computeUpdateValidationHash(preImageDoc2, updatedDoc2);
     const auto sizeMetadata = batchedUpdateAndGetSizeMetadata(opCtx,
                                                               rridNss,
                                                               preImageDoc1,
@@ -6976,8 +6979,8 @@ TEST_F(BatchedWriteOutputsTest, CheckHashExistsOnBatchedDeleteWithFlagAndRecordI
     OperationContext* opCtx = opCtxRaii.get();
     const BSONObj doc1 = BSON("_id" << 0 << "data" << "x");
     const BSONObj doc2 = BSON("_id" << 1 << "data" << "y");
-    const int64_t expectedHash1 = repl::computeDocValidationHash(doc1);
-    const int64_t expectedHash2 = repl::computeDocValidationHash(doc2);
+    const CollectionHash expectedHash1 = repl::computeDocValidationHash(doc1);
+    const CollectionHash expectedHash2 = repl::computeDocValidationHash(doc2);
 
     const auto sizeMetadata =
         batchedDeleteAndGetSizeMetadata(opCtx, rridNss, doc1, doc2, RecordId(1), RecordId(2));

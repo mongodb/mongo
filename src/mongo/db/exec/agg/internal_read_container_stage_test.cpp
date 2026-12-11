@@ -142,8 +142,12 @@ TEST_F(InternalReadContainerStageTest, EmptyFastCountContainersReturnNoDocuments
 TEST_F(InternalReadContainerStageTest, ReadsEverySizeStoreEntry) {
     initializeStoresAndManager(operationContext());
 
-    const SizeEntry entryA{.timestamp = Timestamp(10, 1), .size = 42, .count = 7, .hash = 43};
-    const SizeEntry entryB{.timestamp = Timestamp(11, 1), .size = 5, .count = 1, .hash = -44};
+    const SizeEntry entryA{
+        .timestamp = Timestamp(10, 1), .size = 42, .count = 7, .hash = CollectionHash{43}};
+    const SizeEntry entryB{.timestamp = Timestamp(11, 1),
+                           .size = 5,
+                           .count = 1,
+                           .hash = CollectionHash{0xffff'ffff'ffff'ffd4ULL}};
     const UUID uuidA = UUID::gen();
     const UUID uuidB = UUID::gen();
     test_helpers::insertSizeCountEntry(operationContext(), sizeStore(), uuidA, entryA);
@@ -192,7 +196,8 @@ TEST_F(InternalReadContainerStageTest, ReadsTimestampStoreEntry) {
 TEST_F(InternalReadContainerStageTest, EachIdentReadsOnlyItsOwnContainer) {
     initializeStoresAndManager(operationContext());
 
-    const SizeEntry entry{.timestamp = Timestamp(10, 1), .size = 42, .count = 7, .hash = 43};
+    const SizeEntry entry{
+        .timestamp = Timestamp(10, 1), .size = 42, .count = 7, .hash = CollectionHash{43}};
     const UUID uuid = UUID::gen();
     test_helpers::insertSizeCountEntry(operationContext(), sizeStore(), uuid, entry);
     test_helpers::insertSizeCountTimestamp(operationContext(), timestampStore(), Timestamp(20, 1));
@@ -211,7 +216,8 @@ TEST_F(InternalReadContainerStageTest, EachIdentReadsOnlyItsOwnContainer) {
 TEST_F(InternalReadContainerStageTest, StaysAtEOFAfterExhaustion) {
     initializeStoresAndManager(operationContext());
 
-    const SizeEntry entry{.timestamp = Timestamp(10, 1), .size = 1, .count = 1, .hash = 43};
+    const SizeEntry entry{
+        .timestamp = Timestamp(10, 1), .size = 1, .count = 1, .hash = CollectionHash{43}};
     test_helpers::insertSizeCountEntry(operationContext(), sizeStore(), UUID::gen(), entry);
 
     auto stage = buildStage(ident::kFastCountMetadataStore);

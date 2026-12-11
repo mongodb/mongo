@@ -2032,7 +2032,7 @@ protected:
 
     OplogEntry checkpoint(Timestamp validAsOf, const std::vector<OplogEntry>& inserts = {}) {
         int64_t size = 0;
-        int64_t hash = 0;
+        CollectionHash hash{0};
         for (const auto& op : inserts) {
             size += op.getObject().objsize();
             hash ^= computeDocValidationHash(op.getObject());

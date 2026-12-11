@@ -69,6 +69,7 @@ idl_generator(
     name = "repair_replicated_metadata_gen",
     src = "repair_replicated_metadata.idl",
     deps = [
+        "durable_size_metadata_gen",
         "//src/mongo/db:basic_types_gen",
         "//src/mongo/idl:generic_argument_gen",
     ],
@@ -539,6 +540,7 @@ mongo_cc_unit_test(
         "server-collection-write-path",
     ],
     deps = [
+        ":durable_size_metadata_idl",
         "//src/mongo/db:server_base",
     ],
 )

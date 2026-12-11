@@ -238,7 +238,9 @@ boost::optional<CreateCollCatalogIdentifier> extractReplicatedCatalogIdentifier(
 
 // Records an entry that carries a document hash but no size delta. The primary folds such an entry
 // against a zero size and count, so this node does the same.
-void recordHashOnlyDelta(UUID uuid, const OplogEntry& op, boost::optional<int64_t> localHash) {
+void recordHashOnlyDelta(UUID uuid,
+                         const OplogEntry& op,
+                         boost::optional<CollectionHash> localHash) {
     // TODO(SERVER-138104): Add a metric for entries carrying a document hash with no size delta.
     static StaticImmortal<logv2::SeveritySuppressor> logSeverity{
         Seconds{1}, logv2::LogSeverity::Warning(), logv2::LogSeverity::Debug(2)};
@@ -264,7 +266,7 @@ void recordHashOnlyDelta(UUID uuid, const OplogEntry& op, boost::optional<int64_
 void recordSingleInsertDelta(UUID uuid,
                              const OplogEntry& op,
                              const BSONObj& o,
-                             boost::optional<int64_t> localHash) {
+                             boost::optional<CollectionHash> localHash) {
     const auto& insertSizeMeta = op.getDurableReplOperation().getSizeMetadata();
     if (insertSizeMeta) {
         if (const auto* singleOpMeta = std::get_if<SingleOpSizeMetadata>(&insertSizeMeta.value());
@@ -285,7 +287,7 @@ void recordSingleInsertDelta(UUID uuid,
 void recordGroupedInsertDelta(UUID uuid,
                               const std::vector<InsertStatement>& insertObjs,
                               const std::vector<ApplierOperation>& insertOps,
-                              const std::vector<boost::optional<int64_t>>& localHashes) {
+                              const std::vector<boost::optional<CollectionHash>>& localHashes) {
     invariant(localHashes.empty() || localHashes.size() == insertOps.size());
     for (size_t i = 0; i < insertObjs.size(); ++i) {
         recordSingleInsertDelta(uuid,
@@ -1729,7 +1731,7 @@ bool isReshardingInternalCollection(const NamespaceString& nss) {
 }
 
 // Extracts the per-document hash 'h' carried on an oplog entry, if present.
-boost::optional<int64_t> getValidationHash(const OplogEntry& op) {
+boost::optional<CollectionHash> getValidationHash(const OplogEntry& op) {
     const auto& sizeMeta = op.getDurableReplOperation().getSizeMetadata();
     if (!sizeMeta) {
         return boost::none;
@@ -1748,7 +1750,7 @@ std::string renderValidationHashImage(boost::optional<const BSONObj&> image) {
 }
 
 // Hashes one of the images a validation hash was taken over, where there is such an image.
-boost::optional<int64_t> hashValidationHashImage(boost::optional<const BSONObj&> image) {
+boost::optional<CollectionHash> hashValidationHashImage(boost::optional<const BSONObj&> image) {
     return image ? boost::make_optional(computeDocValidationHash(*image)) : boost::none;
 }
 
@@ -1791,12 +1793,12 @@ void verifyValidationHash(OperationContext* opCtx,
                           const RecordId& recordId,
                           boost::optional<const BSONObj&> preImage,
                           boost::optional<const BSONObj&> postImage,
-                          boost::optional<int64_t> actualHash,
+                          boost::optional<CollectionHash> actualHash,
                           const OplogEntry& op) {
-    const boost::optional<int64_t> expectedHash = getValidationHash(op);
+    const boost::optional<CollectionHash> expectedHash = getValidationHash(op);
     invariant(expectedHash);
     if (MONGO_unlikely(skewStandbyDocumentValidationHash.shouldFail()) && actualHash) {
-        *actualHash ^= 1;
+        *actualHash ^= CollectionHash{1};
     }
     if (actualHash && *expectedHash == *actualHash) {
         return;
@@ -1899,9 +1901,9 @@ bool isValidationHashVerifiableFor(OperationContext* opCtx,
 // Hashes this node's own image of 'op' wherever the primary recorded a hash on it. The checkpoint
 // validator records this hash rather than the primary's.
 template <typename ComputeHash>
-boost::optional<int64_t> computeLocalValidationHash(OplogApplication::Mode mode,
-                                                    const OplogEntry& op,
-                                                    ComputeHash&& computeHash) {
+boost::optional<CollectionHash> computeLocalValidationHash(OplogApplication::Mode mode,
+                                                           const OplogEntry& op,
+                                                           ComputeHash&& computeHash) {
     if (mode != OplogApplication::Mode::kSecondary || !getValidationHash(op)) {
         return boost::none;
     }
@@ -2300,7 +2302,7 @@ UpdateResult updateObjectByRid(OperationContext* opCtx,
         update::parseAndTransformOplogUpdate(opCtx, coll, obj, request, rid, cursor.get());
 
     // The update only reads 'obj', so it is still the pre-image here.
-    const boost::optional<int64_t> localHash = computeLocalValidationHash(
+    const boost::optional<CollectionHash> localHash = computeLocalValidationHash(
         mode, op, [&] { return computeUpdateValidationHash(obj.value(), postImage); });
     if (shouldVerifyValidationHash(opCtx, collPtr, mode, op)) {
         tassert(13629801, "Expected a local validation hash for a verified update", localHash);
@@ -2502,7 +2504,7 @@ DeleteResult deleteObjectByRid(OperationContext* opCtx,
         return deleteObject(opCtx, coll, request);
     }
 
-    const boost::optional<int64_t> localHash = computeLocalValidationHash(
+    const boost::optional<CollectionHash> localHash = computeLocalValidationHash(
         mode, op, [&] { return computeDocValidationHash(preImage.value()); });
     if (shouldVerifyValidationHash(opCtx, collPtr, mode, op)) {
         tassert(13629802, "Expected a local validation hash for a verified delete", localHash);
@@ -2961,7 +2963,7 @@ Status applyOperation_inlock(OperationContext* opCtx,
                 }
 
                 // Left empty unless an entry carries a hash.
-                std::vector<boost::optional<int64_t>> localHashes;
+                std::vector<boost::optional<CollectionHash>> localHashes;
                 if (mode == repl::OplogApplication::Mode::kSecondary) {
                     const bool verifyHashes =
                         isValidationHashVerifiableFor(opCtx, collection, mode);
@@ -3107,8 +3109,9 @@ Status applyOperation_inlock(OperationContext* opCtx,
                         opCtx, collection, insertStmt, nullOpDebug, /*fromMigrate=*/false);
 
                     if (status.isOK()) {
-                        const boost::optional<int64_t> localHash = computeLocalValidationHash(
-                            mode, op, [&] { return computeDocValidationHash(o); });
+                        const boost::optional<CollectionHash> localHash =
+                            computeLocalValidationHash(
+                                mode, op, [&] { return computeDocValidationHash(o); });
                         if (shouldVerifyValidationHash(opCtx, collection, mode, op)) {
                             tassert(13629804,
                                     "Expected a local validation hash for a verified insert",

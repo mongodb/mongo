@@ -18,7 +18,7 @@ BSONObj entryToContainerValue(const SizeCountStore::Entry& entry) {
     builder.append(kCountKey, entry.count);
     builder.append(kSizeKey, entry.size);
     if (entry.hash) {
-        builder.append(kHashKey, *entry.hash);
+        builder << kHashKey << *entry.hash;
     }
     const BSONObj metadata = builder.obj();
     return BSON(kValidAsOfKey << entry.timestamp << kMetadataKey << metadata);
@@ -40,7 +40,7 @@ void assertInWriteUnitOfWorkAndLocked(OperationContext* opCtx, std::string_view 
 
 // Extracts the 64-bit collection hash from a persisted `meta` subdocument. Returns boost::none if
 // the subdocument does not carry the field.
-boost::optional<int64_t> parseHash(const BSONObj& meta) {
+boost::optional<CollectionHash> parseHash(const BSONObj& meta) {
     const BSONElement hashElem = meta.getField(kHashKey);
     if (hashElem.eoo()) {
         return boost::none;
@@ -48,7 +48,7 @@ boost::optional<int64_t> parseHash(const BSONObj& meta) {
     tassert(13197400,
             "hash must be stored as a 64-bit integer",
             hashElem.type() == BSONType::numberLong);
-    return hashElem.Long();
+    return CollectionHash::deserialize(hashElem);
 }
 
 // Decodes a persisted metadata document into an Entry, extracting the `meta` subdocument once.
@@ -127,7 +127,7 @@ boost::optional<SizeCountStore::Entry> SizeCountStore::insert(OperationContext* 
         ? boost::make_optional<SizeCountStore::Entry>(
               SizeCountStore::parseContainerValue(*previousValue))
         : boost::none;
-    const auto hashToWrite = [&]() -> boost::optional<int64_t> {
+    const auto hashToWrite = [&]() -> boost::optional<CollectionHash> {
         // Check if a previous entry exists and contains a hash. A set hash replaces an absent
         // one.
         if (previousEntry.has_value() && !previousEntry->hash.has_value() &&

@@ -976,8 +976,8 @@ TEST_F(ReplicatedFastCountManagerFindPersistedTest, ReturnsPersistedSizeCountAnd
 }
 
 TEST_F(ReplicatedFastCountManagerFindPersistedTest, ReturnsPersistedValidationHash) {
-    // A negative value, since the hash is the full 64-bit range reinterpreted as signed.
-    const int64_t hash = -4472309216717240578;
+    // A high-bit-set value, since the hash covers the full unsigned 64-bit range.
+    constexpr CollectionHash hash{0xC1FEF0C1D0BB57B7ULL};
     test_helpers::insertSizeCountEntry(
         operationContext(),
         sizeCountStore(),

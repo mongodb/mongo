@@ -545,7 +545,7 @@ OplogEntry makeInsertOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const UUID& uuid,
                                                    const BSONObj& docToInsert,
                                                    const RecordId& rid,
-                                                   int64_t hash) {
+                                                   CollectionHash hash) {
     OplogEntry baseEntry = makeInsertOplogEntryWithRecordId(opTime, nss, uuid, docToInsert, rid);
 
     BSONObjBuilder builder;
@@ -574,7 +574,7 @@ OplogEntry makeDeleteOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const UUID& uuid,
                                                    const BSONObj& docToDelete,
                                                    const RecordId& rid,
-                                                   int64_t hash) {
+                                                   CollectionHash hash) {
     OplogEntry baseEntry = makeDeleteOplogEntryWithRecordId(opTime, nss, uuid, docToDelete, rid);
 
     BSONObjBuilder builder;
@@ -589,7 +589,7 @@ OplogEntry makeUpdateOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const BSONObj& documentToUpdate,
                                                    const BSONObj& updatedDocument,
                                                    const RecordId& rid,
-                                                   int64_t hash) {
+                                                   CollectionHash hash) {
     OplogEntry baseEntry =
         makeUpdateOplogEntryWithRecordId(opTime, nss, documentToUpdate, updatedDocument, rid);
 
@@ -636,7 +636,7 @@ OplogEntry makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const UUID& uuid,
                                                                const BSONObj& docToInsert,
                                                                const RecordId& rid,
-                                                               int64_t hash) {
+                                                               CollectionHash hash) {
     return withSizeMetadata(makeInsertOplogEntryWithRecordId(opTime, nss, uuid, docToInsert, rid),
                             BSON("sz" << docToInsert.objsize() << "h" << hash));
 }
@@ -647,7 +647,7 @@ OplogEntry makeUpdateOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const BSONObj& updatedDocument,
                                                                const RecordId& rid,
                                                                int sizeDelta,
-                                                               int64_t hash) {
+                                                               CollectionHash hash) {
     return withSizeMetadata(
         makeUpdateOplogEntryWithRecordId(opTime, nss, documentToUpdate, updatedDocument, rid),
         BSON("sz" << sizeDelta << "h" << hash));
@@ -659,7 +659,7 @@ OplogEntry makeDeleteOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const BSONObj& docToDelete,
                                                                const RecordId& rid,
                                                                int sizeDelta,
-                                                               int64_t hash) {
+                                                               CollectionHash hash) {
     return withSizeMetadata(makeDeleteOplogEntryWithRecordId(opTime, nss, uuid, docToDelete, rid),
                             BSON("sz" << sizeDelta << "h" << hash));
 }

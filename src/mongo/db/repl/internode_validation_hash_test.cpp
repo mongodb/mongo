@@ -86,7 +86,7 @@ otel::metrics::MetricName mismatchCounterName(OpTypeEnum opType) {
  * Returns 'entry' with the per-document validation hash 'hash' attached. Used for the entries a
  * primary would log for a clustered collection, which carry no 'rid' field.
  */
-OplogEntry withValidationHash(const OplogEntry& entry, int64_t hash) {
+OplogEntry withValidationHash(const OplogEntry& entry, CollectionHash hash) {
     BSONObjBuilder builder;
     builder.appendElements(entry.getEntry().toBSON());
     builder.append("m", BSON("h" << hash));
@@ -209,7 +209,7 @@ protected:
     bool shouldVerify(OperationContext* opCtx,
                       const NamespaceString& nss,
                       OplogApplication::Mode mode,
-                      boost::optional<int64_t> h) {
+                      boost::optional<CollectionHash> h) {
         const RecordId rid(1);
         const BSONObj doc = BSON("_id" << 1);
         const OplogEntry op = h
@@ -253,24 +253,24 @@ protected:
     /**
      * Returns 'hash' with a bit flipped, standing in for a hash this node disagrees with.
      */
-    static int64_t corrupt(int64_t hash) {
-        return hash ^ 0x1;
+    static CollectionHash corrupt(CollectionHash hash) {
+        return hash ^ CollectionHash { 1 };
     }
 
     /**
      * One non-fatal mismatch log line, as expected by assertOnlyLogsMismatches().
      */
     struct ExpectedMismatch {
-        int64_t expectedHash;
-        int64_t actualHash;
+        CollectionHash expectedHash;
+        CollectionHash actualHash;
         std::string_view opType;
         std::string fieldLevelDiff;
         // The images the hash was taken over and their individual hashes. An operation that has no
         // image on one side logs 'kNoImage' and no hash for it.
         std::string preImage;
         std::string postImage;
-        boost::optional<int64_t> preImageHash;
-        boost::optional<int64_t> postImageHash;
+        boost::optional<CollectionHash> preImageHash;
+        boost::optional<CollectionHash> postImageHash;
     };
 
     /**
@@ -278,7 +278,7 @@ protected:
      * the document it inserts, so that document is the whole of the recomputed hash.
      */
     static ExpectedMismatch insertMismatch(const BSONObj& doc) {
-        const int64_t actualHash = computeDocValidationHash(doc);
+        const CollectionHash actualHash = computeDocValidationHash(doc);
         return {.expectedHash = corrupt(actualHash),
                 .actualHash = actualHash,
                 .opType = "i",
@@ -293,7 +293,7 @@ protected:
      * the document it removes, so that document is the whole of the recomputed hash.
      */
     static ExpectedMismatch deleteMismatch(const BSONObj& doc) {
-        const int64_t actualHash = computeDocValidationHash(doc);
+        const CollectionHash actualHash = computeDocValidationHash(doc);
         return {.expectedHash = corrupt(actualHash),
                 .actualHash = actualHash,
                 .opType = "d",
@@ -309,8 +309,8 @@ protected:
      * XOR-ed together, so both are reported along with their component hashes.
      */
     static ExpectedMismatch updateMismatch(const BSONObj& preImage, const BSONObj& postImage) {
-        const int64_t preImageHash = computeDocValidationHash(preImage);
-        const int64_t postImageHash = computeDocValidationHash(postImage);
+        const CollectionHash preImageHash = computeDocValidationHash(preImage);
+        const CollectionHash postImageHash = computeDocValidationHash(postImage);
         return {.expectedHash = corrupt(preImageHash ^ postImageHash),
                 .actualHash = preImageHash ^ postImageHash,
                 .opType = "u",
@@ -373,15 +373,15 @@ protected:
 
         for (const auto& mismatch : expected) {
             BSONObjBuilder attr;
-            attr.append("expectedHash", mismatch.expectedHash);
-            attr.append("actualHash", mismatch.actualHash);
+            attr.append("expectedHash", mismatch.expectedHash.toString());
+            attr.append("actualHash", mismatch.actualHash.toString());
             // An operation with no image on one side logs no hash for that side, so the attribute
             // is only expected where there is an image to have hashed.
             if (mismatch.preImageHash) {
-                attr.append("preImageHash", *mismatch.preImageHash);
+                attr.append("preImageHash", mismatch.preImageHash->toString());
             }
             if (mismatch.postImageHash) {
-                attr.append("postImageHash", *mismatch.postImageHash);
+                attr.append("postImageHash", mismatch.postImageHash->toString());
             }
             attr.append("preImage", mismatch.preImage);
             attr.append("postImage", mismatch.postImage);
@@ -391,7 +391,8 @@ protected:
             EXPECT_EQ(logs.countBSONContainingSubset(
                           BSON("id" << kMismatchLogId << "attr" << attr.obj())),
                       1)
-                << "opType: " << mismatch.opType << ", expectedHash: " << mismatch.expectedHash;
+                << "opType: " << mismatch.opType
+                << ", expectedHash: " << mismatch.expectedHash.toString();
         }
         EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << kMismatchLogId)), expected.size());
 
@@ -477,7 +478,7 @@ protected:
 TEST_F(VerifyValidationHashTest, MatchingHashAppliesCleanly) {
     const RecordId rid(1);
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
-    const int64_t hash = computeDocValidationHash(doc);
+    const CollectionHash hash = computeDocValidationHash(doc);
 
     OplogEntry op =
         makeInsertOplogEntryWithRecordIdAndHash(nextOpTime(), _nss, _uuid, doc, rid, hash);
@@ -504,7 +505,8 @@ TEST_F(VerifyValidationHashTest, MatchingHashLeavesMismatchCountersAtZero) {
 // shouldVerifyValidationHash returns true with steady-state secondary, feature enabled, supported
 // collection, hash present.
 TEST_F(VerifyValidationHashTest, TrueWhenAllConditionsMet) {
-    EXPECT_TRUE(shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, int64_t{123}));
+    EXPECT_TRUE(
+        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
 }
 
 // shouldVerifyValidationHash returns false when the feature flag is disabled.
@@ -512,7 +514,7 @@ TEST_F(VerifyValidationHashTest, FalseWhenFeatureFlagDisabled) {
     unittest::ServerParameterGuard disableValidation(
         "featureFlagContinuousInternodeValidationPerDocument", false);
     EXPECT_FALSE(
-        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, int64_t{123}));
+        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
 }
 
 // shouldVerifyValidationHash returns false when the hash is absent.
@@ -526,15 +528,15 @@ TEST_F(VerifyValidationHashTest, FalseForNonSecondaryModes) {
                             OplogApplication::Mode::kUnstableRecovering,
                             OplogApplication::Mode::kStableRecovering,
                             OplogApplication::Mode::kApplyOpsCmd}) {
-        EXPECT_FALSE(shouldVerify(_opCtx.get(), _nss, mode, int64_t{123}))
+        EXPECT_FALSE(shouldVerify(_opCtx.get(), _nss, mode, CollectionHash{123}))
             << OplogApplication::modeToString(mode);
     }
 }
 
 // shouldVerifyValidationHash returns false for an unsupported (non-recordIdsReplicated) collection.
 TEST_F(VerifyValidationHashTest, FalseForUnsupportedCollection) {
-    EXPECT_FALSE(
-        shouldVerify(_opCtx.get(), _plainNss, OplogApplication::Mode::kSecondary, int64_t{123}));
+    EXPECT_FALSE(shouldVerify(
+        _opCtx.get(), _plainNss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
 }
 
 TEST_F(VerifyValidationHashTest, PerCollectionEnabledByPerDocumentFeatureFlag) {
@@ -662,15 +664,17 @@ TEST_F(VerifyValidationHashTest, OverrideTakesEffectAtRuntime) {
     // Restores whatever the override held on the way out, including the store() calls below.
     unittest::ServerParameterGuard restoreOverride("disableContinuousInternodeValidation", false);
 
-    ASSERT_TRUE(shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, int64_t{123}));
+    ASSERT_TRUE(
+        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
 
     disableContinuousInternodeValidation.store(true);
     EXPECT_FALSE(
-        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, int64_t{123}));
+        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
     EXPECT_TRUE(isContinuousInternodeValidationPerDocumentEnabled(_opCtx.get()));
 
     disableContinuousInternodeValidation.store(false);
-    EXPECT_TRUE(shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, int64_t{123}));
+    EXPECT_TRUE(
+        shouldVerify(_opCtx.get(), _nss, OplogApplication::Mode::kSecondary, CollectionHash{123}));
 }
 
 // Validation hashes travel on the oplog and are checked as it is applied, so they are meaningless
@@ -766,7 +770,7 @@ using VerifyValidationHashLogOnlyTest = LogOnlyMismatchTest<VerifyValidationHash
 DEATH_TEST_F(VerifyValidationHashDeathTest, MismatchedHashFasserts, "12851600") {
     const RecordId rid(1);
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
-    const int64_t wrongHash = computeDocValidationHash(doc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(doc) ^ CollectionHash { 1 };
 
     OplogEntry op =
         makeInsertOplogEntryWithRecordIdAndHash(nextOpTime(), _nss, _uuid, doc, rid, wrongHash);
@@ -802,7 +806,7 @@ TEST_F(VerifyValidationHashStartupTest, MismatchDuringStartupOnlyLogs) {
         const RecordId rid(nextId);
         const BSONObj doc = BSON("_id" << nextId << "x" << 100);
         ++nextId;
-        const int64_t actualHash = computeDocValidationHash(doc);
+        const CollectionHash actualHash = computeDocValidationHash(doc);
         OplogEntry op = makeInsertOplogEntryWithRecordIdAndHash(
             nextOpTime(), _nss, _uuid, doc, rid, corrupt(actualHash));
 
@@ -812,10 +816,10 @@ TEST_F(VerifyValidationHashStartupTest, MismatchDuringStartupOnlyLogs) {
 
         assertDocumentIs(rid, doc);
         // The same log a fatal mismatch emits.
-        EXPECT_EQ(logs.countBSONContainingSubset(
-                      BSON("id" << kMismatchLogId << "attr"
-                                << BSON("expectedHash" << corrupt(actualHash) << "actualHash"
-                                                       << actualHash << "opType" << "i"))),
+        EXPECT_EQ(logs.countBSONContainingSubset(BSON(
+                      "id" << kMismatchLogId << "attr"
+                           << BSON("expectedHash" << corrupt(actualHash).toString() << "actualHash"
+                                                  << actualHash.toString() << "opType" << "i"))),
                   1)
             << "memberState: " << MemberState(state).toString();
         // The decision to survive it is recorded on its own line.
@@ -851,7 +855,7 @@ TEST_F(VerifyValidationHashDurableStartupTest,
 
     const RecordId rid(2);
     const BSONObj doc = BSON("_id" << 2 << "x" << 200);
-    const int64_t actualHash = computeDocValidationHash(doc);
+    const CollectionHash actualHash = computeDocValidationHash(doc);
     OplogEntry op = makeInsertOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, _uuid, doc, rid, corrupt(actualHash));
 
@@ -862,8 +866,8 @@ TEST_F(VerifyValidationHashDurableStartupTest,
     assertDocumentIs(rid, doc);
     EXPECT_EQ(logs.countBSONContainingSubset(
                   BSON("id" << kMismatchLogId << "attr"
-                            << BSON("expectedHash" << corrupt(actualHash) << "actualHash"
-                                                   << actualHash << "opType" << "i"))),
+                            << BSON("expectedHash" << corrupt(actualHash).toString() << "actualHash"
+                                                   << actualHash.toString() << "opType" << "i"))),
               1);
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << kContinuingStartupLogId)), 1);
 }
@@ -1085,7 +1089,7 @@ TEST_F(VerifyValidationHashTest, InsertWithNestedArraysMatchingHashAppliesCleanl
         BSON("_id" << 1 << "tags" << BSON_ARRAY("a" << "b") << "items"
                    << BSON_ARRAY(BSON("sku" << 1 << "qty" << 5)
                                  << BSON("sku" << 2 << "qty" << BSON_ARRAY(1 << 2))));
-    const int64_t hash = computeDocValidationHash(doc);
+    const CollectionHash hash = computeDocValidationHash(doc);
 
     OplogEntry op =
         makeInsertOplogEntryWithRecordIdAndHash(nextOpTime(), _nss, _uuid, doc, rid, hash);
@@ -1125,7 +1129,7 @@ DEATH_TEST_F(VerifyValidationHashDeathTest,
     OplogEntry op1 = makeInsertOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, _uuid, doc1, rid1, computeDocValidationHash(doc1));
     OplogEntry op2 = makeInsertOplogEntryWithRecordIdAndHash(
-        nextOpTime(), _nss, _uuid, doc2, rid2, computeDocValidationHash(doc2) ^ 0x1);
+        nextOpTime(), _nss, _uuid, doc2, rid2, computeDocValidationHash(doc2) ^ CollectionHash{1});
     std::vector<ApplierOperation> ops = {ApplierOperation{&op1}, ApplierOperation{&op2}};
 
     std::ignore = applyGroupedInsertsSteadyState(ops);
@@ -1157,7 +1161,7 @@ TEST_F(VerifyValidationHashTest, DeleteMatchingHashAppliesCleanly) {
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
     insertDocumentAtRecordId(_opCtx.get(), _nss, doc, rid);
 
-    const int64_t hash = computeDocValidationHash(doc);
+    const CollectionHash hash = computeDocValidationHash(doc);
     OplogEntry op = makeDeleteOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, _uuid, BSON("_id" << 1), rid, hash);
     ASSERT_OK(runOpSteadyState(op));
@@ -1170,7 +1174,7 @@ DEATH_TEST_F(VerifyValidationHashDeathTest, DeleteMismatchedHashFasserts, "12851
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
     insertDocumentAtRecordId(_opCtx.get(), _nss, doc, rid);
 
-    const int64_t wrongHash = computeDocValidationHash(doc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(doc) ^ CollectionHash { 1 };
     OplogEntry op = makeDeleteOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, _uuid, BSON("_id" << 1), rid, wrongHash);
     std::ignore = runOpSteadyState(op);
@@ -1190,7 +1194,7 @@ TEST_F(VerifyValidationHashTest, UpdateMatchingHashAppliesCleanly) {
 
     const BSONObj query = BSON("_id" << 1);
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t hash = computeUpdateValidationHash(preImage, postImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, postImage);
 
     OplogEntry op =
         makeUpdateOplogEntryWithRecordIdAndHash(nextOpTime(), _nss, query, postImage, rid, hash);
@@ -1220,7 +1224,8 @@ DEATH_TEST_F(VerifyValidationHashDeathTest, UpdateMismatchedHashFasserts, "12851
 
     const BSONObj query = BSON("_id" << 1);
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t wrongHash = computeUpdateValidationHash(preImage, postImage) ^ 0x1;
+    const CollectionHash wrongHash =
+        computeUpdateValidationHash(preImage, postImage) ^ CollectionHash { 1 };
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, query, postImage, rid, wrongHash);
@@ -1259,7 +1264,8 @@ TEST_F(VerifyValidationHashLogOnlyTest, UpdateWithDeltaDivergentPreImageOnlyLogs
 
     const BSONObj primaryPreImage = BSON("_id" << 1 << "x" << 150);
     const BSONObj sharedPostImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t primaryHash = computeUpdateValidationHash(primaryPreImage, sharedPostImage);
+    const CollectionHash primaryHash =
+        computeUpdateValidationHash(primaryPreImage, sharedPostImage);
 
     OplogEntry op =
         makeUpdateOplogEntryWithRecordIdAndHash(nextOpTime(),
@@ -1299,7 +1305,8 @@ TEST_F(VerifyValidationHashTest, UpdateWrongHashInInitialSyncModeIsIgnored) {
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t wrongHash = computeUpdateValidationHash(preImage, postImage) ^ 0x1;
+    const CollectionHash wrongHash =
+        computeUpdateValidationHash(preImage, postImage) ^ CollectionHash { 1 };
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, BSON("_id" << 1), postImage, rid, wrongHash);
@@ -1319,7 +1326,7 @@ TEST_F(VerifyValidationHashTest, UpdateWithDeltaMatchingHashAppliesCleanly) {
 
     const BSONObj query = BSON("_id" << 1);
     const BSONObj expectedPostImage = BSON("_id" << 1 << "x" << 200 << "y" << 7);
-    const int64_t hash = computeUpdateValidationHash(preImage, expectedPostImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, expectedPostImage);
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, query, makeDelta(preImage, expectedPostImage), rid, hash);
@@ -1337,7 +1344,7 @@ TEST_F(VerifyValidationHashTest, UpdateAddingFieldWithDeltaMatchingHashAppliesCl
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj expectedPostImage = BSON("_id" << 1 << "x" << 100 << "added" << "new field");
-    const int64_t hash = computeUpdateValidationHash(preImage, expectedPostImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, expectedPostImage);
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, BSON("_id" << 1), makeDelta(preImage, expectedPostImage), rid, hash);
@@ -1355,7 +1362,7 @@ TEST_F(VerifyValidationHashTest, UpdateRemovingFieldWithDeltaMatchingHashApplies
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj expectedPostImage = BSON("_id" << 1 << "x" << 100);
-    const int64_t hash = computeUpdateValidationHash(preImage, expectedPostImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, expectedPostImage);
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, BSON("_id" << 1), makeDelta(preImage, expectedPostImage), rid, hash);
@@ -1378,7 +1385,8 @@ DEATH_TEST_F(VerifyValidationHashDeathTest,
     const BSONObj primaryPreImage = BSON("_id" << 1 << "x" << 150);
     const BSONObj sharedPostImage = BSON("_id" << 1 << "x" << "grown into a string");
     ASSERT_GT(sharedPostImage.objsize(), localPreImage.objsize());
-    const int64_t primaryHash = computeUpdateValidationHash(primaryPreImage, sharedPostImage);
+    const CollectionHash primaryHash =
+        computeUpdateValidationHash(primaryPreImage, sharedPostImage);
 
     OplogEntry op =
         makeUpdateOplogEntryWithRecordIdAndHash(nextOpTime(),
@@ -1405,7 +1413,8 @@ DEATH_TEST_F(VerifyValidationHashDeathTest, UpdateWithDeltaDivergentPreImageFass
     const BSONObj sharedPostImage = BSON("_id" << 1 << "x" << 200);
 
     const BSONObj query = BSON("_id" << 1);
-    const int64_t primaryHash = computeUpdateValidationHash(primaryPreImage, sharedPostImage);
+    const CollectionHash primaryHash =
+        computeUpdateValidationHash(primaryPreImage, sharedPostImage);
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, query, makeDelta(primaryPreImage, sharedPostImage), rid, primaryHash);
@@ -1425,7 +1434,7 @@ TEST_F(VerifyValidationHashTest, UpdateWithNestedArraysMatchingHashAppliesCleanl
         BSON("_id" << 1 << "tags" << BSON_ARRAY("a" << "b" << "c") << "items"
                    << BSON_ARRAY(BSON("sku" << 1 << "qty" << 6)
                                  << BSON("sku" << 2 << "qty" << BSON_ARRAY(1 << 2 << 3))));
-    const int64_t hash = computeUpdateValidationHash(preImage, postImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, postImage);
 
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
         nextOpTime(), _nss, BSON("_id" << 1), postImage, rid, hash);
@@ -1442,7 +1451,7 @@ TEST_F(VerifyValidationHashTest, UpdateWithArrayElementDeltaMatchingHashAppliesC
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj expectedPostImage = BSON("_id" << 1 << "arr" << BSON_ARRAY(10 << 99 << 30));
-    const int64_t hash = computeUpdateValidationHash(preImage, expectedPostImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, expectedPostImage);
 
     // Rewrites arr[1].
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
@@ -1462,7 +1471,7 @@ TEST_F(VerifyValidationHashTest, UpdateGrowingArrayWithDeltaMatchingHashAppliesC
 
     const BSONObj expectedPostImage =
         BSON("_id" << 1 << "arr" << BSON_ARRAY(10 << 20 << "appended"));
-    const int64_t hash = computeUpdateValidationHash(preImage, expectedPostImage);
+    const CollectionHash hash = computeUpdateValidationHash(preImage, expectedPostImage);
 
     // Appends a third element.
     OplogEntry op = makeUpdateOplogEntryWithRecordIdAndHash(
@@ -1950,7 +1959,7 @@ protected:
                               const BSONObj& object,
                               boost::optional<BSONObj> object2,
                               const RecordId& rid,
-                              int64_t hash) {
+                              CollectionHash hash) {
         ReplOperation op;
         op.setOpType(opType);
         op.setNss(_nss);
@@ -1977,7 +1986,7 @@ protected:
                                        OpTypeEnum opType,
                                        const BSONObj& object,
                                        boost::optional<BSONObj> object2,
-                                       int64_t hash) {
+                                       CollectionHash hash) {
         ReplOperation op;
         op.setOpType(opType);
         op.setNss(nss);
@@ -2149,7 +2158,8 @@ DEATH_TEST_F(TransactionValidationHashDeathTest,
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t wrongHash = computeUpdateValidationHash(preImage, postImage) ^ 0x1;
+    const CollectionHash wrongHash =
+        computeUpdateValidationHash(preImage, postImage) ^ CollectionHash { 1 };
     std::ignore = runTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kUpdate, postImage, BSON("_id" << 1), rid, wrongHash)});
 }
@@ -2159,7 +2169,7 @@ DEATH_TEST_F(TransactionValidationHashDeathTest,
              "12851600") {
     const RecordId rid(1);
     const BSONObj insertDoc = BSON("_id" << 1 << "x" << 100);
-    const int64_t wrongHash = computeDocValidationHash(insertDoc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(insertDoc) ^ CollectionHash { 1 };
 
     std::ignore = runTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kInsert, insertDoc, boost::none, rid, wrongHash)});
@@ -2172,7 +2182,7 @@ DEATH_TEST_F(TransactionValidationHashDeathTest,
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
     insertDocumentAtRecordId(_opCtx.get(), _nss, doc, rid);
 
-    const int64_t wrongHash = computeDocValidationHash(doc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(doc) ^ CollectionHash { 1 };
     std::ignore = runTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kDelete, BSON("_id" << 1), boost::none, rid, wrongHash)});
 }
@@ -2252,7 +2262,8 @@ DEATH_TEST_F(TransactionValidationHashDeathTest, BatchedWriteMismatchedHashFasse
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t wrongHash = computeUpdateValidationHash(preImage, postImage) ^ 0x1;
+    const CollectionHash wrongHash =
+        computeUpdateValidationHash(preImage, postImage) ^ CollectionHash { 1 };
     std::ignore = runTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kUpdate, postImage, BSON("_id" << 1), rid, wrongHash)},
         MultiOplogEntryType::kApplyOpsAppliedSeparately);
@@ -2373,7 +2384,8 @@ DEATH_TEST_F(PreparedTransactionValidationHashDeathTest,
     insertDocumentAtRecordId(_opCtx.get(), _nss, preImage, rid);
 
     const BSONObj postImage = BSON("_id" << 1 << "x" << 200);
-    const int64_t wrongHash = computeUpdateValidationHash(preImage, postImage) ^ 0x1;
+    const CollectionHash wrongHash =
+        computeUpdateValidationHash(preImage, postImage) ^ CollectionHash { 1 };
     std::ignore = runPreparedTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kUpdate, postImage, BSON("_id" << 1), rid, wrongHash)});
 }
@@ -2383,7 +2395,7 @@ DEATH_TEST_F(PreparedTransactionValidationHashDeathTest,
              "12851600") {
     const RecordId rid(1);
     const BSONObj insertDoc = BSON("_id" << 1 << "x" << 100);
-    const int64_t wrongHash = computeDocValidationHash(insertDoc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(insertDoc) ^ CollectionHash { 1 };
 
     std::ignore = runPreparedTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kInsert, insertDoc, boost::none, rid, wrongHash)});
@@ -2396,7 +2408,7 @@ DEATH_TEST_F(PreparedTransactionValidationHashDeathTest,
     const BSONObj doc = BSON("_id" << 1 << "x" << 100);
     insertDocumentAtRecordId(_opCtx.get(), _nss, doc, rid);
 
-    const int64_t wrongHash = computeDocValidationHash(doc) ^ 0x1;
+    const CollectionHash wrongHash = computeDocValidationHash(doc) ^ CollectionHash { 1 };
     std::ignore = runPreparedTransactionSteadyState(
         {makeInnerOp(OpTypeEnum::kDelete, BSON("_id" << 1), boost::none, rid, wrongHash)});
 }
@@ -2424,7 +2436,9 @@ protected:
     /**
      * Asserts that 'doc' has exactly the expected on-disk bytes and hashes to the expected value.
      */
-    void assertKnownHash(const BSONObj& doc, std::string_view expectedHex, int64_t expectedHash) {
+    void assertKnownHash(const BSONObj& doc,
+                         std::string_view expectedHex,
+                         CollectionHash expectedHash) {
         EXPECT_EQ(hexblob::encodeLower(std::string_view(doc.objdata(), doc.objsize())),
                   expectedHex);
         EXPECT_EQ(computeDocValidationHash(doc), expectedHash);
@@ -2433,7 +2447,8 @@ protected:
 
 // Sized to land in xxHash's 0-to-16-byte path.
 TEST_F(DocValidationHashKnownAnswerTest, TinyDoc) {
-    assertKnownHash(BSON("a" << 1), "0c0000001061000100000000", 8182952154619646941LL);
+    assertKnownHash(
+        BSON("a" << 1), "0c0000001061000100000000", CollectionHash{8182952154619646941LL});
 }
 
 // Sized to land in xxHash's 17-to-128-byte path.
@@ -2441,21 +2456,21 @@ TEST_F(DocValidationHashKnownAnswerTest, SmallDoc) {
     assertKnownHash(BSON("_id" << 1 << "x" << 100 << "s"
                                << "abc"),
                     "20000000105f6964000100000010780064000000027300040000006162630000",
-                    -4811079693095661071LL);
+                    CollectionHash{0xbd3b'9c82'62f0'11f1ULL});
 }
 
 // Sized to land in xxHash's 129-to-240-byte path.
 TEST_F(DocValidationHashKnownAnswerTest, MediumDoc) {
     const BSONObj doc = BSON("_id" << 5 << "pad" << std::string(150, 'z'));
     EXPECT_EQ(doc.objsize(), 174);
-    EXPECT_EQ(computeDocValidationHash(doc), 3310436893767801287LL);
+    EXPECT_EQ(computeDocValidationHash(doc), CollectionHash{3310436893767801287LL});
 }
 
 // Sized to land in xxHash's over-240-byte path.
 TEST_F(DocValidationHashKnownAnswerTest, LargeDoc) {
     const BSONObj doc = BSON("_id" << 4 << "pad" << std::string(2576, 'm'));
     EXPECT_EQ(doc.objsize(), 2600);
-    EXPECT_EQ(computeDocValidationHash(doc), 7043491338923751776LL);
+    EXPECT_EQ(computeDocValidationHash(doc), CollectionHash{7043491338923751776LL});
 }
 
 TEST_F(DocValidationHashKnownAnswerTest, UpdateHashIsXorOfDocHashes) {
@@ -2467,7 +2482,7 @@ TEST_F(DocValidationHashKnownAnswerTest, UpdateHashIsXorOfDocHashes) {
     // XOR-ing is symmetric.
     EXPECT_EQ(computeUpdateValidationHash(preImage, postImage),
               computeUpdateValidationHash(postImage, preImage));
-    EXPECT_EQ(computeUpdateValidationHash(preImage, preImage), 0);
+    EXPECT_EQ(computeUpdateValidationHash(preImage, preImage), CollectionHash{0});
 }
 
 // Transactions and prepared transactions over clustered and time-series collections. Their

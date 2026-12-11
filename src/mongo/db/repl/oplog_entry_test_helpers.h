@@ -9,6 +9,7 @@
 #include "mongo/db/repl/oplog_entry_gen.h"
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
+#include "mongo/db/replicated_fast_count/collection_hash.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/session/logical_session_id_gen.h"
 #include "mongo/util/modules.h"
@@ -280,7 +281,7 @@ OplogEntry makeInsertOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const UUID& uuid,
                                                    const BSONObj& docToInsert,
                                                    const RecordId& rid,
-                                                   int64_t hash);
+                                                   CollectionHash hash);
 
 /**
  * Creates an insert oplog entry with the given recordId and size metadata (m.sz), set to the
@@ -300,7 +301,7 @@ OplogEntry makeDeleteOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const UUID& uuid,
                                                    const BSONObj& docToDelete,
                                                    const RecordId& rid,
-                                                   int64_t hash);
+                                                   CollectionHash hash);
 
 /**
  * Creates an update oplog entry with the given recordId and document hash.
@@ -310,7 +311,7 @@ OplogEntry makeUpdateOplogEntryWithRecordIdAndHash(OpTime opTime,
                                                    const BSONObj& documentToUpdate,
                                                    const BSONObj& updatedDocument,
                                                    const RecordId& rid,
-                                                   int64_t hash);
+                                                   CollectionHash hash);
 
 /**
  * Creates an update oplog entry with the given recordId and size metadata (m.sz).
@@ -341,7 +342,7 @@ OplogEntry makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const UUID& uuid,
                                                                const BSONObj& docToInsert,
                                                                const RecordId& rid,
-                                                               int64_t hash);
+                                                               CollectionHash hash);
 
 /**
  * Creates an update oplog entry with the given recordId and size metadata carrying both a size
@@ -353,7 +354,7 @@ OplogEntry makeUpdateOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const BSONObj& updatedDocument,
                                                                const RecordId& rid,
                                                                int sizeDelta,
-                                                               int64_t hash);
+                                                               CollectionHash hash);
 
 /**
  * Creates a delete oplog entry with the given recordId and size metadata carrying both a size delta
@@ -365,7 +366,7 @@ OplogEntry makeDeleteOplogEntryWithRecordIdSizeMetadataAndHash(OpTime opTime,
                                                                const BSONObj& docToDelete,
                                                                const RecordId& rid,
                                                                int sizeDelta,
-                                                               int64_t hash);
+                                                               CollectionHash hash);
 
 OplogEntry makeUpdateOplogEntryWithRecordIdWithoutSz(OpTime opTime,
                                                      const NamespaceString& nss,

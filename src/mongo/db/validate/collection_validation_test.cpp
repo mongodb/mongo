@@ -2530,8 +2530,8 @@ protected:
 
     // Seeds the replicated metadata system with a persisted hash for 'uuid', standing in for what
     // a checkpoint flush would have written.
-    void seedPersistedHash(const UUID& uuid,
-                           boost::optional<int64_t> hash,
+    void seedPersistedHash(UUID uuid,
+                           boost::optional<CollectionHash> hash,
                            bool writeBackingOplogEntry = true,
                            const NamespaceString& nss = kNss) {
         auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(getServiceContext());
@@ -2574,7 +2574,7 @@ protected:
                 replicated_fast_count::test_helpers::NsAndUUID{kNss, uuid},
                 repl::OpTypeEnum::kInsert,
                 /*sizeDelta=*/0,
-                /*hash=*/0));
+                CollectionHash{0}));
         shard_role_details::getRecoveryUnit(operationContext())->abandonSnapshot();
     }
 
@@ -2591,10 +2591,10 @@ protected:
         shard_role_details::getRecoveryUnit(operationContext())->abandonSnapshot();
     }
 
-    static uint64_t xxh3Of(const std::vector<BSONObj>& docs) {
-        uint64_t hash = 0;
+    static CollectionHash xxh3Of(const std::vector<BSONObj>& docs) {
+        CollectionHash hash{0};
         for (const auto& doc : docs) {
-            hash ^= static_cast<uint64_t>(repl::computeDocValidationHash(doc));
+            hash ^= repl::computeDocValidationHash(doc);
         }
         return hash;
     }
@@ -2642,7 +2642,7 @@ protected:
     }
 
     // Writes a repair that sets the hash of 'uuid' to 'hash', with a wall clock time matching 'ts'.
-    void writeHashSetRepair(Timestamp ts, const UUID& uuid, int64_t hash) {
+    void writeHashSetRepair(Timestamp ts, UUID uuid, CollectionHash hash) {
         replicated_fast_count::test_helpers::writeToOplog(
             operationContext(),
             repl::OplogEntry{repl::DurableOplogEntry{repl::DurableOplogEntryParams{
@@ -2658,7 +2658,7 @@ protected:
     // Persists 'persistedHash', then replays a hash set followed by a later insert. The set value
     // replaces the persisted hash and the later insert folds into it, so the comparison holds
     // before the set is persisted.
-    void expectHashSetThenLaterWriteMatches(boost::optional<int64_t> persistedHash) {
+    void expectHashSetThenLaterWriteMatches(boost::optional<CollectionHash> persistedHash) {
         createFastCountContainers();
         const std::vector<BSONObj> beforeSet = {BSON("_id" << 1), BSON("_id" << 2)};
         const BSONObj afterSet = BSON("_id" << 3);
@@ -2668,7 +2668,7 @@ protected:
         const auto uuid = collectionUuid();
         seedPersistedHash(uuid, persistedHash);
 
-        writeHashSetRepair(Timestamp(2, 1), uuid, static_cast<int64_t>(xxh3Of(beforeSet)));
+        writeHashSetRepair(Timestamp(2, 1), uuid, xxh3Of(beforeSet));
         replicated_fast_count::test_helpers::writeToOplog(
             operationContext(),
             replicated_fast_count::test_helpers::makeOplogEntry(
@@ -2683,7 +2683,7 @@ protected:
         ASSERT_TRUE(results.getHashComparison().has_value());
         EXPECT_EQ(toString(*results.getHashComparison()), "matched");
         ASSERT_TRUE(results.getExpectedXxh3CollectionHash().has_value());
-        EXPECT_EQ(static_cast<uint64_t>(*results.getExpectedXxh3CollectionHash()),
+        EXPECT_EQ(*results.getExpectedXxh3CollectionHash(),
                   xxh3Of({beforeSet[0], beforeSet[1], afterSet}));
     }
 };
@@ -2701,7 +2701,7 @@ TEST_F(CollectionHashComparisonTest, MatchesWhenThePersistedHashAgrees) {
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)));
+    seedPersistedHash(collectionUuid(), xxh3Of(docs));
 
     const auto results = hashValidate();
     ASSERT_TRUE(results.getHashComparison().has_value());
@@ -2714,7 +2714,7 @@ TEST_F(CollectionHashComparisonTest, LogsTheExpectedAndAccumulatedHashWhenTheyMa
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
-    const auto hash = static_cast<int64_t>(xxh3Of(docs));
+    const CollectionHash hash = xxh3Of(docs);
     seedPersistedHash(collectionUuid(), hash);
 
     unittest::LogCaptureGuard logs;
@@ -2725,8 +2725,8 @@ TEST_F(CollectionHashComparisonTest, LogsTheExpectedAndAccumulatedHashWhenTheyMa
     EXPECT_EQ(toString(*results.getHashComparison()), "matched");
     EXPECT_EQ(logs.countBSONContainingSubset(
                   BSON("id" << 14087300 << "attr"
-                            << BSON("expectedHash" << std::to_string(hash) << "accumulatedHash"
-                                                   << std::to_string(hash)))),
+                            << BSON("expectedHash" << hash.toString() << "accumulatedHash"
+                                                   << hash.toString()))),
               1);
 }
 
@@ -2741,12 +2741,11 @@ TEST_F(CollectionHashComparisonTest, LogsMissingWhenThereIsNoPersistedHash) {
 
     ASSERT_TRUE(results.getHashComparison().has_value());
     EXPECT_EQ(toString(*results.getHashComparison()), "noPersistedEntry");
-    EXPECT_EQ(
-        logs.countBSONContainingSubset(BSON(
-            "id" << 14087300 << "attr"
-                 << BSON("expectedHash" << "missing" << "accumulatedHash"
-                                        << std::to_string(static_cast<int64_t>(xxh3Of(docs)))))),
-        1);
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr"
+                            << BSON("expectedHash" << "missing" << "accumulatedHash"
+                                                   << xxh3Of(docs).toString()))),
+              1);
 }
 
 TEST_F(CollectionHashComparisonTest, FoldsInOplogEntriesWrittenSinceTheHashWasPersisted) {
@@ -2761,7 +2760,7 @@ TEST_F(CollectionHashComparisonTest, FoldsInOplogEntriesWrittenSinceTheHashWasPe
     insertDocs({sinceFlush});
 
     const auto uuid = collectionUuid();
-    seedPersistedHash(uuid, static_cast<int64_t>(xxh3Of(flushed)));
+    seedPersistedHash(uuid, xxh3Of(flushed));
 
     // The entry is persisted as of Timestamp(1, 1), so this lands in the replayed range.
     replicated_fast_count::test_helpers::writeToOplog(
@@ -2781,7 +2780,7 @@ TEST_F(CollectionHashComparisonTest, FoldsInOplogEntriesWrittenSinceTheHashWasPe
 
     // Without the replay the expected value would still be the stale persisted hash.
     ASSERT_TRUE(results.getExpectedXxh3CollectionHash().has_value());
-    EXPECT_NE(static_cast<uint64_t>(*results.getExpectedXxh3CollectionHash()), xxh3Of(flushed));
+    EXPECT_NE(*results.getExpectedXxh3CollectionHash(), xxh3Of(flushed));
 }
 
 TEST_F(CollectionHashComparisonTest, ReplaysFromTheGlobalValidAsOfNotTheEntrysOwn) {
@@ -2794,7 +2793,7 @@ TEST_F(CollectionHashComparisonTest, ReplaysFromTheGlobalValidAsOfNotTheEntrysOw
     // The entry's hash already accounts for 'doc', and its own valid-as-of is old. The global
     // valid-as-of is later, which is the normal state for a collection that has not changed since
     // an earlier checkpoint.
-    seedPersistedHash(uuid, static_cast<int64_t>(xxh3Of({doc})));
+    seedPersistedHash(uuid, xxh3Of({doc}));
     seedGlobalValidAsOf(uuid, Timestamp(5, 1));
 
     // The write that produced that hash still sits in the oplog between the two timestamps.
@@ -2814,7 +2813,7 @@ TEST_F(CollectionHashComparisonTest, ReplaysFromTheGlobalValidAsOfNotTheEntrysOw
     ASSERT_TRUE(results.getHashComparison().has_value());
     EXPECT_EQ(toString(*results.getHashComparison()), "matched");
     ASSERT_TRUE(results.getExpectedXxh3CollectionHash().has_value());
-    EXPECT_EQ(static_cast<uint64_t>(*results.getExpectedXxh3CollectionHash()), xxh3Of({doc}));
+    EXPECT_EQ(*results.getExpectedXxh3CollectionHash(), xxh3Of({doc}));
 }
 
 TEST_F(CollectionHashComparisonTest, ReportsNoPersistedHashWhenTheEntryCarriesNone) {
@@ -2843,7 +2842,7 @@ TEST_F(CollectionHashComparisonTest, FoldsWritesAfterAHashSetOverAnAbsentHash) {
 }
 
 TEST_F(CollectionHashComparisonTest, FoldsWritesAfterAHashSetOverAPresentHash) {
-    expectHashSetThenLaterWriteMatches(0x1234);
+    expectHashSetThenLaterWriteMatches(CollectionHash{0x1234});
 }
 
 TEST_F(CollectionHashComparisonTest, ReportsIncompleteWhenAWriteAfterAHashSetCarriesNoHash) {
@@ -2854,7 +2853,7 @@ TEST_F(CollectionHashComparisonTest, ReportsIncompleteWhenAWriteAfterAHashSetCar
     seedPersistedHash(uuid, boost::none);
 
     // The set seeds a hash, but a later write whose contribution is unknown leaves it incomplete.
-    writeHashSetRepair(Timestamp(2, 1), uuid, static_cast<int64_t>(xxh3Of(docs)));
+    writeHashSetRepair(Timestamp(2, 1), uuid, xxh3Of(docs));
     replicated_fast_count::test_helpers::writeToOplog(
         operationContext(),
         replicated_fast_count::test_helpers::makeOplogEntry(
@@ -2875,7 +2874,7 @@ TEST_F(CollectionHashComparisonTest, SkipsWhenTheCallerPinsAReadTimestamp) {
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1)};
     insertDocs(docs);
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)));
+    seedPersistedHash(collectionUuid(), xxh3Of(docs));
 
     // The scan would read an earlier instant than the replayed oplog describes, so the two sides
     // would be measuring different moments and could disagree on a healthy collection.
@@ -2946,7 +2945,7 @@ TEST_F(CollectionHashComparisonTest, ReportsIncompleteWhenAReplayedEntryCarriesN
     insertDocs(docs, kIneligibleNss);
     const auto uuid = collectionUuid(kIneligibleNss);
     seedPersistedHash(uuid,
-                      static_cast<int64_t>(xxh3Of(docs)),
+                      xxh3Of(docs),
                       /*writeBackingOplogEntry=*/true,
                       kIneligibleNss);
 
@@ -2974,7 +2973,7 @@ TEST_F(CollectionHashComparisonTest, ReportsIncompleteWhenAReplayedEntryCarriesN
 TEST_F(CollectionHashComparisonTest, AFailedComparisonDoesNotCutValidationShort) {
     createFastCountContainers();
     insertDocs({BSON("_id" << 1), BSON("_id" << 2)});
-    seedPersistedHash(collectionUuid(), 0);
+    seedPersistedHash(collectionUuid(), CollectionHash{0});
 
     // Without an oplog the replay throws. That must be reported rather than propagated: validate's
     // outer handler records a warning and skips everything after it, index validation included,
@@ -3001,7 +3000,7 @@ TEST_F(CollectionHashComparisonTest, ErrorsWhenThePersistedHashDisagrees) {
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
     // Stands in for the collection having diverged from what replication believes it holds.
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)) ^ 0xabcd);
+    seedPersistedHash(collectionUuid(), xxh3Of(docs) ^ CollectionHash{0xabcd});
 
     unittest::LogCaptureGuard logs;
     const auto results = hashValidate();
@@ -3024,7 +3023,7 @@ TEST_F(CollectionHashComparisonTest, WarnsWhenTheHashDisagreesWithPreparedTransa
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)) ^ 0xabcd);
+    seedPersistedHash(collectionUuid(), xxh3Of(docs) ^ CollectionHash{0xabcd});
 
     unittest::LogCaptureGuard logs;
     const auto results = hashValidate();
@@ -3046,7 +3045,7 @@ TEST_F(CollectionHashComparisonTest, HashMismatchDoesNotHideMissingIndexEntries)
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)) ^ 0xabcd);
+    seedPersistedHash(collectionUuid(), xxh3Of(docs) ^ CollectionHash{0xabcd});
 
     {
         const AutoGetCollection coll(operationContext(), kNss, MODE_IX);
@@ -3099,7 +3098,7 @@ TEST_F(CollectionHashComparisonTest, SkipHashCorrectnessPreservesOtherValidation
     createFastCountContainers();
     const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
     insertDocs(docs);
-    seedPersistedHash(collectionUuid(), static_cast<int64_t>(xxh3Of(docs)) ^ 0xabcd);
+    seedPersistedHash(collectionUuid(), xxh3Of(docs) ^ CollectionHash{0xabcd});
 
     {
         FailPointEnableBlock skipHashCorrectness("skipEnforcingHashCorrectness");
@@ -3169,8 +3168,7 @@ TEST_F(CollectionHashComparisonTest, WarnsWhenAnEligibleCollectionHasAnIncomplet
     const std::vector<BSONObj> docs = {BSON("_id" << 1)};
     insertDocs(docs, kEligibleNss);
     const auto uuid = collectionUuid(kEligibleNss);
-    seedPersistedHash(
-        uuid, static_cast<int64_t>(xxh3Of(docs)), /*writeBackingOplogEntry=*/true, kEligibleNss);
+    seedPersistedHash(uuid, xxh3Of(docs), /*writeBackingOplogEntry=*/true, kEligibleNss);
 
     replicated_fast_count::test_helpers::writeToOplog(
         operationContext(),
@@ -3258,10 +3256,10 @@ protected:
 
     // XORs the per-document validation hashes the same way the replicated collection validation
     // hash accumulates them.
-    static uint64_t expectedXxh3(const std::vector<BSONObj>& docs) {
-        uint64_t hash = 0;
+    static CollectionHash expectedXxh3(const std::vector<BSONObj>& docs) {
+        CollectionHash hash = kEmptyCollectionValidationHash;
         for (const auto& doc : docs) {
-            hash ^= static_cast<uint64_t>(repl::computeDocValidationHash(doc));
+            hash ^= repl::computeDocValidationHash(doc);
         }
         return hash;
     }
@@ -3299,7 +3297,7 @@ TEST_F(CollectionValidationXxh3Test, ReportsWhyNoComparisonHappened) {
 TEST_F(CollectionValidationXxh3Test, EmptyCollectionHashesToZero) {
     const auto results = collectionHashValidate();
     ASSERT_TRUE(results.getXxh3CollectionHash().has_value());
-    EXPECT_EQ(*results.getXxh3CollectionHash(), 0U);
+    EXPECT_EQ(*results.getXxh3CollectionHash(), kEmptyCollectionValidationHash);
 }
 
 TEST_F(CollectionValidationXxh3Test, HashIsTheXorOfThePerDocumentHashes) {
@@ -3356,10 +3354,10 @@ TEST_F(CollectionValidationXxh3Test, RecordThatIsNotValidBSONIsStillHashed) {
     // The corrupt record contributes its raw bytes, which is what the accompanying warning is
     // about.
     const auto invalidBson = "\0\0\0\0\0"sv;
-    EXPECT_EQ(*results.getXxh3CollectionHash(),
-              static_cast<uint64_t>(repl::computeDocValidationHash(doc)) ^
-                  static_cast<uint64_t>(repl::computeDocValidationHash(
-                      ConstDataRange(invalidBson.data(), invalidBson.size()))));
+    EXPECT_EQ(
+        *results.getXxh3CollectionHash(),
+        repl::computeDocValidationHash(doc) ^
+            repl::computeDocValidationHash(ConstDataRange(invalidBson.data(), invalidBson.size())));
 }
 
 TEST_F(CollectionValidationTest, NoXxh3HashWithoutContinuousInternodeValidation) {

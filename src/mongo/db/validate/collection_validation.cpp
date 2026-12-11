@@ -419,7 +419,7 @@ boost::optional<std::string> getConfigOverrideOrThrow(const BSONElement& raw) {
 struct ExpectedCollectionHash {
     ValidateResults::HashComparison comparison;
     // Set only when 'comparison' is kComparable, i.e. a value was actually derived.
-    boost::optional<int64_t> hash;
+    boost::optional<CollectionHash> hash;
 };
 
 /**
@@ -477,8 +477,9 @@ ExpectedCollectionHash _expectedCollectionHash(OperationContext* opCtx,
     }
 
     // A collection with no entries in the replayed range contributes the XOR identity.
-    const boost::optional<int64_t> delta =
-        it == scanResult.deltas.end() ? boost::make_optional(int64_t{0}) : it->second.metadata.hash;
+    const boost::optional<CollectionHash> delta = it == scanResult.deltas.end()
+        ? boost::make_optional(CollectionHash{0})
+        : it->second.metadata.hash;
 
     const auto expected = combineValidationHashes(entry->first.hash, delta);
     if (!expected) {
@@ -497,16 +498,14 @@ void _compareCollectionHash(OperationContext* opCtx,
     auto [comparison, expected] =
         _expectedCollectionHash(opCtx, validateState.nss(), validateState.uuid());
 
-    const auto accumulated = results.getXxh3CollectionHash();
-    const auto hashToString = [](const auto& hash) {
-        return hash ? std::to_string(static_cast<long long>(*hash)) : std::string{"missing"};
-    };
+    const boost::optional<CollectionHash> accumulated = results.getXxh3CollectionHash();
     LOGV2_INFO_OPTIONS(14087300,
                        logv2::LogOptions{LogComponent::kStorage},
                        "Collection hash computed",
                        logAttrs(validateState.uuid()),
-                       "expectedHash"_attr = hashToString(expected),
-                       "accumulatedHash"_attr = hashToString(accumulated));
+                       "expectedHash"_attr = (expected ? expected->toString() : "missing"),
+                       "accumulatedHash"_attr =
+                           (accumulated ? accumulated->toString() : "missing"));
     if (!expected) {
         results.setHashComparison(comparison);
         // Collections written to by a prepared transaction, or written to while the per-document
@@ -544,9 +543,9 @@ void _compareCollectionHash(OperationContext* opCtx,
                    "Collection hash does not match the replicated collection validation hash",
                    logAttrs(validateState.nss()),
                    logAttrs(validateState.uuid()),
-                   "expectedHash"_attr = *expected,
-                   "accumulatedHash"_attr = *accumulated,
-                   "hashDiff"_attr = static_cast<int64_t>(*accumulated) ^ *expected);
+                   "expectedHash"_attr = expected,
+                   "accumulatedHash"_attr = accumulated,
+                   "hashDiff"_attr = (*accumulated ^ *expected).toString());
     }
 } catch (const DBException& e) {
     if (!opCtx->checkForInterruptNoAssert().isOK() || e.code() == ErrorCodes::Interrupted) {

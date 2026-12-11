@@ -783,7 +783,7 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
             results.validateResults.setCollectionHash(SHA256Block::computeHash({}));
         }
         if (computeXxh3Hash) {
-            results.validateResults.setXxh3CollectionHash(0);
+            results.validateResults.setXxh3CollectionHash(kEmptyCollectionValidationHash);
         }
         return results;
     }
@@ -803,7 +803,7 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
         // Accumulates the same records' XXH3 hashes, XORed together the same way the replicated
         // collection validation hash folds in its per-document hashes. Zero is both the XOR
         // identity and the value that hash carries for an empty collection.
-        uint64_t accumulatedXxh3 = 0;
+        CollectionHash accumulatedXxh3 = kEmptyCollectionValidationHash;
 
         // Set when a record that failed validation was folded into the hashes, which then cover
         // that record's raw bytes rather than a document.
@@ -868,8 +868,7 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
                     accumulatedBlock.xorInline(block);
                 }
                 if (computeXxh3Hash) {
-                    accumulatedXxh3 ^=
-                        static_cast<uint64_t>(repl::computeDocValidationHash(recordRange));
+                    accumulatedXxh3 ^= repl::computeDocValidationHash(recordRange);
                 }
 
                 hashedCorruptRecord |=

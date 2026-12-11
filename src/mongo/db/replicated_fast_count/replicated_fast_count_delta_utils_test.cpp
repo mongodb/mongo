@@ -276,17 +276,19 @@ TEST_F(ReadAndIncrementSizeCountsTest, ReadDocumentsDisjointSet) {
 // ---------------------------------------------------------------------------
 
 repl::OplogEntrySizeMetadata makeOperationSizeMetadata(
-    int32_t replicatedSizeDelta, boost::optional<int64_t> hash = boost::none) {
+    int32_t replicatedSizeDelta, boost::optional<CollectionHash> hash = boost::none) {
     SingleOpSizeMetadata m;
     m.setSz(replicatedSizeDelta);
-    m.setH(hash);
+    if (hash) {
+        m.setH(hash);
+    }
     return m;
 }
 
 repl::OplogEntry makeOplogEntryWithSizeMetadata(const NamespaceString& nss,
                                                 repl::OpTypeEnum opType,
                                                 int32_t sizeDelta,
-                                                boost::optional<int64_t> hash = boost::none,
+                                                boost::optional<CollectionHash> hash = boost::none,
                                                 boost::optional<UUID> uuid = boost::none) {
 
     auto sizeMetadata = makeOperationSizeMetadata(sizeDelta, hash);
@@ -343,7 +345,7 @@ repl::OplogEntry makeOplogEntryWithEmptySizeMetadata(const NamespaceString& nss,
 // contribution cannot be determined, so it makes the collection's hash untrackable.
 repl::OplogEntry makeOplogEntryWithHashButNoSizeDelta(const NamespaceString& nss,
                                                       boost::optional<UUID> uuid,
-                                                      int64_t hash) {
+                                                      CollectionHash hash) {
     SingleOpSizeMetadata perOpMetadata;
     perOpMetadata.setH(hash);
     const repl::OplogEntrySizeMetadata sizeMetadata = perOpMetadata;
@@ -412,7 +414,7 @@ TEST_F(ExtractReplicatedMetadataTest, HashCarriedWithoutSizeDeltaIsReportedAndFo
     // is durable in the oplog. The hash is still the operation's real contribution, so it is folded
     // in against a zero size and count delta. The log id is asserted because log ingestion is what
     // surfaces this.
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto op = makeOplogEntryWithHashButNoSizeDelta(_nss1, UUID::gen(), hash);
 
     unittest::LogCaptureGuard logs;
@@ -428,7 +430,8 @@ TEST_F(ExtractReplicatedMetadataTest, HashCarriedWithoutSizeDeltaIsReportedAndFo
 TEST_F(ExtractReplicatedMetadataTest, HashCarriedWithoutSizeDeltaOrUuidIsSkipped) {
     // Without a UUID there is no collection to attribute the hash to, and callers dereference the
     // entry's UUID as soon as a value is returned.
-    const auto op = makeOplogEntryWithHashButNoSizeDelta(_nss1, boost::none, 0x0123456789abcdef);
+    const auto op = makeOplogEntryWithHashButNoSizeDelta(
+        _nss1, boost::none, CollectionHash{0x0123456789abcdef});
 
     EXPECT_FALSE(extractReplicatedMetadataForOp(op).has_value());
 }
@@ -448,8 +451,8 @@ TEST_F(ExtractReplicatedMetadataTest, HashWithoutSizeDeltaOnIneligibleNamespaceI
     const auto ineligibleNss =
         NamespaceString::createNamespaceString_forTest("mydb", "system.profile");
     ASSERT_FALSE(isReplicatedFastCountEligible(ineligibleNss));
-    const auto op =
-        makeOplogEntryWithHashButNoSizeDelta(ineligibleNss, UUID::gen(), 0x0123456789abcdef);
+    const auto op = makeOplogEntryWithHashButNoSizeDelta(
+        ineligibleNss, UUID::gen(), CollectionHash{0x0123456789abcdef});
 
     EXPECT_FALSE(extractReplicatedMetadataForOp(op).has_value());
 }
@@ -459,8 +462,11 @@ TEST_F(ExtractReplicatedMetadataTest, NoMetadataForIneligibleNamespaceCarryingHa
     // outright rather than contributing its hash to anything.
     const auto ineligibleNss =
         NamespaceString::createNamespaceString_forTest("mydb", "system.profile");
-    const auto op = makeOplogEntryWithSizeMetadata(
-        ineligibleNss, repl::OpTypeEnum::kInsert, 400, int64_t{0x0123456789abcdef}, UUID::gen());
+    const auto op = makeOplogEntryWithSizeMetadata(ineligibleNss,
+                                                   repl::OpTypeEnum::kInsert,
+                                                   400,
+                                                   CollectionHash{0x0123456789abcdef},
+                                                   UUID::gen());
 
     EXPECT_FALSE(extractReplicatedMetadataForOp(op).has_value());
 
@@ -482,7 +488,7 @@ TEST_F(ExtractReplicatedMetadataTest, NoMetadataForPreimagesCollectionCRUD) {
                                             std::pair{repl::OpTypeEnum::kUpdate, 20},
                                             std::pair{repl::OpTypeEnum::kDelete, -120}}) {
         const auto op = makeOplogEntryWithSizeMetadata(
-            preimagesNss, opType, sizeDelta, int64_t{0x0123456789abcdef}, preimagesUuid);
+            preimagesNss, opType, sizeDelta, CollectionHash{0x0123456789abcdef}, preimagesUuid);
         EXPECT_FALSE(extractReplicatedMetadataForOp(op).has_value());
         EXPECT_EQ(0, processOplogEntry(op, deltas));
         EXPECT_TRUE(deltas.empty());
@@ -495,7 +501,7 @@ TEST_F(ExtractReplicatedMetadataTest, OpWithoutHashInvalidatesAccumulatedHash) {
     // size and count keep accumulating.
     const auto uuid = UUID::gen();
     const int32_t sizeDelta = 400;
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
 
     ReplicatedMetadataDeltas deltas;
     const auto insertOp =
@@ -523,7 +529,7 @@ TEST_F(ExtractReplicatedMetadataTest, InvalidatedHashIsNotResurrectedByLaterOps)
         makeOplogEntryWithSizeMetadata(_nss1, repl::OpTypeEnum::kInsert, 400, boost::none, uuid),
         deltas);
     processOplogEntry(makeOplogEntryWithSizeMetadata(
-                          _nss1, repl::OpTypeEnum::kInsert, 400, int64_t{0x2222}, uuid),
+                          _nss1, repl::OpTypeEnum::kInsert, 400, CollectionHash{0x2222}, uuid),
                       deltas);
 
     EXPECT_FALSE(deltas.at(uuid).metadata.hash);
@@ -567,7 +573,7 @@ TEST_F(ExtractReplicatedMetadataTest, ExtractSizeCountDeltaForDelete) {
 }
 
 TEST_F(ExtractCollectionHashTest, ExtractHashForInsert) {
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto insertOp =
         makeOplogEntryWithSizeMetadata(_nss1, repl::OpTypeEnum::kInsert, /*sizeDelta=*/400, hash);
     const auto extractedSizeCount = extractReplicatedMetadataForOp(insertOp);
@@ -579,7 +585,7 @@ TEST_F(ExtractCollectionHashTest, ExtractHashForInsert) {
 TEST_F(ExtractCollectionHashTest, ExtractHashForUpdate) {
     // For updates, 'h' is already the pre-image hash XOR-ed with the post-image hash, so it is
     // surfaced unchanged.
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto updateOp =
         makeOplogEntryWithSizeMetadata(_nss1, repl::OpTypeEnum::kUpdate, /*sizeDelta=*/400, hash);
     const auto extractedSizeCount = extractReplicatedMetadataForOp(updateOp);
@@ -591,7 +597,7 @@ TEST_F(ExtractCollectionHashTest, ExtractHashForUpdate) {
 TEST_F(ExtractCollectionHashTest, ExtractHashForDelete) {
     // For deletes, 'h' is the pre-image hash, and XOR-ing it back out removes the document's
     // contribution, so it is surfaced unchanged as well.
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto deleteOp =
         makeOplogEntryWithSizeMetadata(_nss1, repl::OpTypeEnum::kDelete, /*sizeDelta=*/400, hash);
     const auto extractedSizeCount = extractReplicatedMetadataForOp(deleteOp);
@@ -619,7 +625,7 @@ TEST_F(ExtractReplicatedMetadataTest, HashParsedWithEveryFeatureFlagOff) {
     // accumulation reads the same value from entries written before the flags were on. The fixture
     // leaves every validation flag off, so reaching a value here is the whole contract.
     const int32_t sizeDelta = 400;
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     const auto insertOp =
         makeOplogEntryWithSizeMetadata(_nss1, repl::OpTypeEnum::kInsert, sizeDelta, hash);
     const auto extractedSizeCount = extractReplicatedMetadataForOp(insertOp);
@@ -1194,9 +1200,9 @@ TEST_F(ExtractSizeCountDeltaForApplyOpsTest, NestedApplyOpsFoldsHashesPerCollect
     // Hashes fold across nesting levels the same way size and count do, and each collection keeps
     // its own: the two contributions to _uuid1 XOR together while _uuid2 keeps only its own.
     const BSONObj docA = BSON("_id" << 0 << "x" << "0");
-    const int64_t hash1 = 0x1111111111111111;
-    const int64_t hash2 = 0x2222222222222222;
-    const int64_t hash3 = 0x4444444444444444;
+    constexpr CollectionHash hash1{0x1111111111111111};
+    constexpr CollectionHash hash2{0x2222222222222222};
+    constexpr CollectionHash hash3{0x4444444444444444};
 
     const NamespaceString adminCmdNss =
         NamespaceString::createNamespaceString_forTest("admin", "$cmd");
@@ -1338,7 +1344,7 @@ TEST_F(ExtractSizeCountDeltaForApplyOpsTest, FromMigrateCreateAfterDropSeedsIden
     // it would for a fresh create, rather than carrying anything from before the drop.
     const NamespaceString cmdNss = _nss1.getCommandNS();
     const BSONObj document = BSON("_id" << 0 << "x" << "hello");
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
 
     const BSONObj dropOp = BSON("op" << "c"
                                      << "ns" << cmdNss.ns_forTest() << "ui" << _uuid1 << "o"
@@ -1483,7 +1489,7 @@ protected:
         int32_t sizeDelta = 0;
         bool includeSizeMetadata = true;
         boost::optional<BSONObj> commandObj;
-        boost::optional<int64_t> hash;
+        boost::optional<CollectionHash> hash;
     };
 
     /**
@@ -1525,7 +1531,7 @@ protected:
                 BSONObjBuilder sizeMetadataBuilder;
                 sizeMetadataBuilder.append("sz", spec.sizeDelta);
                 if (spec.hash) {
-                    sizeMetadataBuilder.append("h", *spec.hash);
+                    sizeMetadataBuilder << "h" << *spec.hash;
                 }
                 opBuilder.append("m", sizeMetadataBuilder.obj());
             }
@@ -1979,7 +1985,7 @@ TEST_F(AggregateSizeCountFromOplogTest, CollectionCreationThenInsertFoldsIntoIde
     // yields exactly that insert's hash.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     std::list<repl::OplogEntry> entries{
         test_helpers::makeCreateOplogEntry(ts1, collA),
         test_helpers::makeOplogEntry(ts2, collA, repl::OpTypeEnum::kInsert, 10, hash),
@@ -1997,7 +2003,7 @@ TEST_F(AggregateSizeCountFromOplogTest, CollectionCreationThenSameSizeUpdateFold
     // happened. Seeding the create with the identity is what makes that contribution visible.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     std::list<repl::OplogEntry> entries{
         test_helpers::makeCreateOplogEntry(ts1, collA),
         test_helpers::makeOplogEntry(ts2, collA, repl::OpTypeEnum::kUpdate, 0, hash),
@@ -2036,7 +2042,7 @@ TEST_F(AggregateSizeCountFromOplogTest, InsertThenDeleteOfSameDocumentRestoresId
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
     const Timestamp ts3{1, 3};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
     std::list<repl::OplogEntry> entries{
         test_helpers::makeCreateOplogEntry(ts1, collA),
         test_helpers::makeOplogEntry(ts2, collA, repl::OpTypeEnum::kInsert, 100, hash),
@@ -2058,7 +2064,7 @@ TEST_F(AggregateSizeCountFromOplogTest, OplogTruncateRangeInvalidatesAccumulated
     ReplicatedMetadataDeltas deltas{
         {oplogUuid,
          ReplicatedMetadataDelta{
-             .metadata = {.sizeCount = {.size = 1000, .count = 10}, .hash = int64_t{123}}}}};
+             .metadata = {.sizeCount = {.size = 1000, .count = 10}, .hash = CollectionHash{123}}}}};
     ASSERT_TRUE(deltas.at(oplogUuid).metadata.hash.has_value());
     const auto entry = test_helpers::makeTruncateRangeOplogEntry(
         Timestamp(1, 1),
@@ -2078,7 +2084,7 @@ TEST_F(AggregateSizeCountFromOplogTest, PreimagesTruncateRangeLeavesAccumulatedD
     const ReplicatedMetadataDeltas before{
         {collA.uuid,
          ReplicatedMetadataDelta{
-             .metadata = {.sizeCount = {.size = 1000, .count = 10}, .hash = int64_t{123}}}}};
+             .metadata = {.sizeCount = {.size = 1000, .count = 10}, .hash = CollectionHash{123}}}}};
     ReplicatedMetadataDeltas deltas = before;
     const auto entry = test_helpers::makeTruncateRangeOplogEntry(
         Timestamp(1, 1), preimages, /*bytesDeleted=*/120, /*docsDeleted=*/3);
@@ -2595,7 +2601,7 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, ChainedTxnCreateThenSameSiz
     // seeded identity rather than skip it for having nothing else to contribute.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t hash = 0x0123456789abcdef;
+    constexpr CollectionHash hash{0x0123456789abcdef};
 
     std::list<repl::OplogEntry> entries{
         makeApplyOpsOplogEntry(
@@ -2626,8 +2632,8 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest,
     // Each collection in the chain keeps its own hash; contributions must not cross UUIDs.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
-    const int64_t hashA = 0x1111111111111111;
-    const int64_t hashB = 0x2222222222222222;
+    constexpr CollectionHash hashA{0x1111111111111111};
+    constexpr CollectionHash hashB{0x2222222222222222};
 
     std::list<repl::OplogEntry> entries{
         makeApplyOpsOplogEntry(
@@ -2658,7 +2664,7 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, ChainedTxnHashDiscardedWith
         {{.coll = collA,
           .opType = repl::OpTypeEnum::kInsert,
           .sizeDelta = 10,
-          .hash = 0x0123456789abcdef}},
+          .hash = CollectionHash{0x0123456789abcdef}}},
         ApplyOpsTxnFields{.isPartialTxn = true, .prevOpTime = repl::OpTime{}})};
     OplogCursorMock oplogCursor(std::move(entries));
 
@@ -2687,7 +2693,7 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, PreparedTxnCommitInvalidate
                                {{.coll = collA,
                                  .opType = repl::OpTypeEnum::kInsert,
                                  .sizeDelta = 50,
-                                 .hash = 0x0123456789abcdef}},
+                                 .hash = CollectionHash{0x0123456789abcdef}}},
                                ApplyOpsTxnFields{.prepared = true, .prevOpTime = repl::OpTime{}}),
         makeCommitTxnOplogEntry(ts3, {metaA}, opTimeAt(ts2)),
     };

@@ -51,7 +51,7 @@ public:
         Timestamp timestamp{0, 0};
         int64_t size{0};
         int64_t count{0};
-        boost::optional<int64_t> hash;
+        boost::optional<CollectionHash> hash;
         bool operator==(const Entry&) const = default;
     };
 
@@ -142,7 +142,7 @@ inline std::ostream& operator<<(std::ostream& os, const SizeCountStore::Entry& e
     os << "{ timestamp: " << e.timestamp.toString() << ", size: " << e.size
        << ", count: " << e.count << ", hash: ";
     if (e.hash) {
-        os << *e.hash;
+        os << e.hash->toString();
     } else {
         os << "none";
     }

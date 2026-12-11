@@ -8,6 +8,7 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/record_id.h"
+#include "mongo/db/replicated_fast_count/collection_hash.h"
 #include "mongo/db/validate/size_limited_bsonobj_heap.h"
 #include "mongo/db/validate/validate_state.h"
 #include "mongo/util/duration.h"
@@ -212,10 +213,10 @@ public:
         _collectionHash = std::move(collectionHash);
     }
 
-    boost::optional<uint64_t> getXxh3CollectionHash() const {
+    boost::optional<CollectionHash> getXxh3CollectionHash() const {
         return _xxh3CollectionHash;
     }
-    void setXxh3CollectionHash(uint64_t xxh3CollectionHash) {
+    void setXxh3CollectionHash(CollectionHash xxh3CollectionHash) {
         _xxh3CollectionHash = xxh3CollectionHash;
     }
 
@@ -226,10 +227,10 @@ public:
      * forward to the validate timestamp by replaying the oplog from the point it is valid-as-of.
      * Absent when no expected value could be derived.
      */
-    boost::optional<int64_t> getExpectedXxh3CollectionHash() const {
+    boost::optional<CollectionHash> getExpectedXxh3CollectionHash() const {
         return _expectedXxh3CollectionHash;
     }
-    void setExpectedXxh3CollectionHash(int64_t expected) {
+    void setExpectedXxh3CollectionHash(CollectionHash expected) {
         _expectedXxh3CollectionHash = expected;
     }
 
@@ -263,7 +264,7 @@ public:
      * transaction precise checkpoints are enabled. Returns true if they matched.
      * TODO SERVER-139224: Remove the prepared transaction precise checkpoints exception.
      */
-    bool recordHashComparison(uint64_t accumulated, int64_t expected);
+    bool recordHashComparison(CollectionHash accumulated, CollectionHash expected);
 
     /**
      * Why the comparison against the replicated collection hash did or did not happen.
@@ -476,8 +477,8 @@ private:
 
     // Hashes computed for extended validate.
     boost::optional<SHA256Block> _collectionHash;
-    boost::optional<uint64_t> _xxh3CollectionHash;
-    boost::optional<int64_t> _expectedXxh3CollectionHash;
+    boost::optional<CollectionHash> _xxh3CollectionHash;
+    boost::optional<CollectionHash> _expectedXxh3CollectionHash;
     boost::optional<HashComparison> _hashComparison;
     boost::optional<SHA256Block> _metadataHash;
     boost::optional<stdx::unordered_map<std::string, std::pair<std::string, int>>> _partialHashes;

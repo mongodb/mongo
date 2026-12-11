@@ -303,8 +303,8 @@ TEST_F(FlusherTest, FlushPersistsNegativeDeltaForUntrackedCollection) {
 }
 
 TEST_F(FlusherTest, FlushAppliesRepairHashDiffToPersistedMetadata) {
-    const int64_t persistedHash = 0x0f0f0f0f0f0f0f0f;
-    const int64_t repairHash = 0x0123456789abcdef;
+    constexpr CollectionHash persistedHash{0x0f0f0f0f0f0f0f0f};
+    constexpr CollectionHash repairHash{0x0123456789abcdef};
     test_helpers::insertSizeCountEntry(
         operationContext(),
         *sizeCountStore,
@@ -333,8 +333,8 @@ TEST_F(FlusherTest, FlushAppliesRepairHashDiffToPersistedMetadata) {
 TEST_F(FlusherTest, FlushPersistsPresentAndAbsentHashesForEachDDLState) {
     int increment = 1;
     for (const auto state : {DDLState::kCreated, DDLState::kNone, DDLState::kDroppedAndRecreated}) {
-        for (const auto hash :
-             std::array{boost::optional<int64_t>{}, boost::optional<int64_t>{0x1234}}) {
+        for (const auto& hash : std::array{boost::optional<CollectionHash>{},
+                                           boost::optional<CollectionHash>{0x1234}}) {
             const auto uuid = UUID::gen();
             if (state != DDLState::kCreated) {
                 test_helpers::insertSizeCountEntry(
@@ -344,7 +344,8 @@ TEST_F(FlusherTest, FlushPersistsPresentAndAbsentHashesForEachDDLState) {
                     {.timestamp = Timestamp::min(),
                      .size = 10,
                      .count = 2,
-                     .hash = hash ? boost::optional<int64_t>{0} : boost::none});
+                     .hash =
+                         hash ? boost::optional<CollectionHash>{CollectionHash{0}} : boost::none});
             }
             const Timestamp ts(1, increment++);
             ASSERT_TRUE(
@@ -373,12 +374,14 @@ TEST_F(FlusherTest, FlushDropAndRecreateTracksHashAcrossBatches) {
     EXPECT_FALSE(readSizeCount(collA.uuid));
     ASSERT_TRUE(flushBatch(
         {.deltas = {{collA.uuid,
-                     ReplicatedMetadataDelta{.metadata = {.sizeCount = {25, 1}, .hash = 0x1234},
-                                             .state = DDLState::kCreated}}},
+                     ReplicatedMetadataDelta{
+                         .metadata = {.sizeCount = {25, 1}, .hash = CollectionHash{0x1234}},
+                         .state = DDLState::kCreated}}},
          .lastTimestamp = Timestamp(1, 2)}));
-    EXPECT_EQ(readSizeCount(collA.uuid),
-              (SizeCountStore::Entry{
-                  .timestamp = Timestamp(1, 2), .size = 25, .count = 1, .hash = 0x1234}));
+    EXPECT_EQ(
+        readSizeCount(collA.uuid),
+        (SizeCountStore::Entry{
+            .timestamp = Timestamp(1, 2), .size = 25, .count = 1, .hash = CollectionHash{0x1234}}));
 }
 
 TEST_F(FlusherTest, FlushDropAndRecreatePreservesAbsentHashWithinBatch) {
@@ -388,8 +391,9 @@ TEST_F(FlusherTest, FlushDropAndRecreatePreservesAbsentHashWithinBatch) {
                                        {.timestamp = Timestamp::min(), .size = 1, .count = 2});
     ASSERT_TRUE(flushBatch(
         {.deltas = {{collA.uuid,
-                     ReplicatedMetadataDelta{.metadata = {.sizeCount = {25, 1}, .hash = 0x1234},
-                                             .state = DDLState::kDroppedAndRecreated}}},
+                     ReplicatedMetadataDelta{
+                         .metadata = {.sizeCount = {25, 1}, .hash = CollectionHash{0x1234}},
+                         .state = DDLState::kDroppedAndRecreated}}},
          .lastTimestamp = Timestamp(1, 1)}));
     // TODO SERVER-133557: Decide if this is the behavior we want.
     EXPECT_EQ(readSizeCount(collA.uuid),
