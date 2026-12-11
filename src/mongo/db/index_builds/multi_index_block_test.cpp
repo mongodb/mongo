@@ -3064,6 +3064,7 @@ TEST_F(MultiIndexBlockTest, CommitToleratesKeysAlreadyInContainer) {
                  &keys,
                  &multikeyMetadataKeys,
                  multikeyPaths.get(),
+                 /*maxKeyBytes=*/0,
                  recordId);
     ASSERT_EQ(keys.size(), 1);
 

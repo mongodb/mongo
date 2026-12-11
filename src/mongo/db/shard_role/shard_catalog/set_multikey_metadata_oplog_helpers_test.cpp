@@ -27,7 +27,7 @@ KeyStringSet generateMultikeyMetadataIndexKeys(const BSONObj& keyPattern,
     SharedBufferFragmentBuilder buf(key_string::HeapBuilder::kHeapAllocatorDefaultBytes);
     KeyStringSet indexKeys;
     KeyStringSet metadataKeys;
-    gen.generateKeys(buf, doc, &indexKeys, &metadataKeys);
+    gen.generateKeys(buf, doc, &indexKeys, &metadataKeys, /*maxKeyBytes=*/0);
     return metadataKeys;
 }
 

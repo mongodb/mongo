@@ -70,6 +70,7 @@ KeyStringSet generateS2KeysForValidationImpl(const BSONObj& indexSpec,
                              keyStringVersion,
                              SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
                              ordering,
+                             /*maxKeyBytes=*/0,
                              recordId);
 
     return keys;
@@ -320,6 +321,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                                KeyStringSet* keys,
                                KeyStringSet* multikeyMetadataKeys,
                                MultikeyPaths* multikeyPaths,
+                               size_t maxKeyBytes,
                                const boost::optional<RecordId>& id) const {
     uassert(12113200,
             str::stream() << IndexNames::GEO_2DSPHERE_BUCKET
@@ -336,6 +338,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                              getSortedDataInterface()->getKeyStringVersion(),
                              context,
                              getSortedDataInterface()->getOrdering(),
+                             maxKeyBytes,
                              id);
 }
 

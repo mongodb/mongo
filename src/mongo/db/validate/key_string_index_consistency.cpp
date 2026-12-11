@@ -964,6 +964,7 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
                      documentKeySet.get(),
                      multikeyMetadataKeys.get(),
                      documentMultikeyPaths.get(),
+                     /*maxKeyBytes=*/0,
                      recordId);
     } catch (const ExceptionFor<ErrorCodes::GeoKeyExtractionFailed>& ex) {
         emitStructuredKeyExtractionError(results,

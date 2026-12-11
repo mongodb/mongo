@@ -33,6 +33,7 @@ public:
                         KeyStringSet* keys,
                         key_string::Version keyStringVersion,
                         Ordering ordering,
+                        size_t maxKeyBytes,
                         const boost::optional<RecordId>& id = boost::none);
 
     /**
@@ -101,6 +102,7 @@ private:
                              KeyStringSet* keys,
                              key_string::Version keyStringVersion,
                              Ordering ordering,
+                             size_t maxKeyBytes,
                              const boost::optional<RecordId>& id,
                              ExtractorFunction extractFn);
 };

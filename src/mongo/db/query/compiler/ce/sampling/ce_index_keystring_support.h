@@ -96,6 +96,7 @@ public:
                 // Sampling does not consume multikey metadata.
                 /*multikeyMetadataKeys=*/nullptr,
                 /*multikeyPaths=*/nullptr,
+                /*maxKeyBytes=*/0,
                 // Do not append RecordId to the generated keystrings.
                 /*id=*/boost::none);
         } catch (const DBException& ex) {

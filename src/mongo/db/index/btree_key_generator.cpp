@@ -8,6 +8,7 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/dotted_path/dotted_path_support.h"
 #include "mongo/db/field_ref.h"
+#include "mongo/db/index/index_key_byte_limit.h"
 #include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
 #include "mongo/util/assert_util.h"
@@ -155,6 +156,8 @@ void BtreeKeyGenerator::_getKeysArrEltFixed(const std::vector<const char*>& fiel
                                             SharedBufferFragmentBuilder& pooledBufferBuilder,
                                             const BSONElement& arrEntry,
                                             KeyStringSet::sequence_type* keys,
+                                            size_t& cumulativeKeyBytes,
+                                            size_t maxKeyBytes,
                                             unsigned numNotFound,
                                             const BSONElement& arrObjElt,
                                             const std::set<size_t>& arrIdxs,
@@ -186,6 +189,8 @@ void BtreeKeyGenerator::_getKeysArrEltFixed(const std::vector<const char*>& fiel
                       pooledBufferBuilder,
                       arrEntry.type() == BSONType::object ? arrEntry.embeddedObject() : BSONObj(),
                       keys,
+                      cumulativeKeyBytes,
+                      maxKeyBytes,
                       numNotFound,
                       positionalInfo,
                       multikeyPaths,
@@ -198,8 +203,10 @@ void BtreeKeyGenerator::getKeys(SharedBufferFragmentBuilder& pooledBufferBuilder
                                 bool skipMultikey,
                                 KeyStringSet* keys,
                                 MultikeyPaths* multikeyPaths,
+                                size_t maxKeyBytes,
                                 const CollatorInterface* collator,
                                 const boost::optional<RecordId>& id) const {
+    size_t cumulativeKeyBytes = 0;
     if (_isIdIndex) {
         // we special case for speed
         BSONElement e = obj["_id"];
@@ -234,7 +241,8 @@ void BtreeKeyGenerator::getKeys(SharedBufferFragmentBuilder& pooledBufferBuilder
             invariant(multikeyPaths->empty());
             multikeyPaths->resize(_fieldNames.size());
         }
-        _getKeysWithoutArray(pooledBufferBuilder, obj, collator, id, keys);
+        _getKeysWithoutArray(
+            pooledBufferBuilder, obj, cumulativeKeyBytes, maxKeyBytes, collator, id, keys);
     } else {
         if (multikeyPaths) {
             invariant(multikeyPaths->empty());
@@ -251,6 +259,8 @@ void BtreeKeyGenerator::getKeys(SharedBufferFragmentBuilder& pooledBufferBuilder
                           pooledBufferBuilder,
                           obj,
                           &seq,
+                          cumulativeKeyBytes,
+                          maxKeyBytes,
                           0,
                           _emptyPositionalInfo,
                           multikeyPaths,
@@ -298,6 +308,8 @@ size_t BtreeKeyGenerator::PositionalPathInfo::getApproximateSize() const {
 
 void BtreeKeyGenerator::_getKeysWithoutArray(SharedBufferFragmentBuilder& pooledBufferBuilder,
                                              const BSONObj& obj,
+                                             size_t& cumulativeKeyBytes,
+                                             size_t maxKeyBytes,
                                              const CollatorInterface* collator,
                                              const boost::optional<RecordId>& id,
                                              KeyStringSet* keys) const {
@@ -312,7 +324,9 @@ void BtreeKeyGenerator::_getKeysWithoutArray(SharedBufferFragmentBuilder& pooled
             SharedBufferFragmentBuilder arrayKeyPool{
                 key_string::HeapBuilder::kHeapAllocatorDefaultBytes};
             KeyStringSet arrayKeys;
-            getKeys(arrayKeyPool, obj, false, &arrayKeys, nullptr, collator, id);
+            // Passing along maxKeyBytes is not necessary as the call to getKeys(..) is simply used
+            // to validate that the sparse index _doesn't_ include an array from this document.
+            getKeys(arrayKeyPool, obj, false, &arrayKeys, nullptr, /*maxKeyBytes=*/0, collator, id);
             if (arrayKeys.empty()) {
                 return;
             }
@@ -338,6 +352,8 @@ void BtreeKeyGenerator::_getKeysWithoutArray(SharedBufferFragmentBuilder& pooled
     if (id) {
         keyString.appendRecordId(*id);
     }
+    cumulativeKeyBytes += keyString.getSize();
+    index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
     keys->insert(keyString.release());
 }
 
@@ -359,6 +375,8 @@ void BtreeKeyGenerator::_getKeysWithArray(std::vector<const char*>* fieldNames,
                                           SharedBufferFragmentBuilder& pooledBufferBuilder,
                                           const BSONObj& obj,
                                           KeyStringSet::sequence_type* keys,
+                                          size_t& cumulativeKeyBytes,
+                                          size_t maxKeyBytes,
                                           unsigned numNotFound,
                                           const std::vector<PositionalPathInfo>& positionalInfo,
                                           MultikeyPaths* multikeyPaths,
@@ -445,6 +463,8 @@ void BtreeKeyGenerator::_getKeysWithArray(std::vector<const char*>* fieldNames,
         if (id) {
             keyString.appendRecordId(*id);
         }
+        cumulativeKeyBytes += keyString.getSize();
+        index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
         keys->push_back(keyString.release());
     } else if (arrElt.embeddedObject().firstElement().eoo()) {
         // We've encountered an empty array.
@@ -473,6 +493,8 @@ void BtreeKeyGenerator::_getKeysWithArray(std::vector<const char*>* fieldNames,
                             pooledBufferBuilder,
                             undefinedElt,
                             keys,
+                            cumulativeKeyBytes,
+                            maxKeyBytes,
                             numNotFound,
                             arrElt,
                             arrIdxs,
@@ -562,6 +584,8 @@ void BtreeKeyGenerator::_getKeysWithArray(std::vector<const char*>* fieldNames,
                                 pooledBufferBuilder,
                                 arrObjElem,
                                 keys,
+                                cumulativeKeyBytes,
+                                maxKeyBytes,
                                 numNotFound,
                                 arrElt,
                                 arrIdxs,

@@ -28,6 +28,7 @@
 #include "mongo/db/storage/lazy_record_store.h"
 #include "mongo/db/storage/record_data.h"
 #include "mongo/db/storage/storage_engine.h"
+#include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -164,6 +165,9 @@ Status SkippedRecordTracker::retrySkippedRecords(
         progress.get(lk)->hit();
     };
 
+    const auto maxIndexKeyBytes =
+        static_cast<size_t>(gIndexMaxSizeGeneratedKeysPerDocumentKB.load()) * 1024;
+
     SharedBufferFragmentBuilder pooledBuilder(key_string::HeapBuilder::kHeapAllocatorDefaultBytes);
     auto& containerPool = PreallocatedContainerPool::get(opCtx);
 
@@ -210,6 +214,7 @@ Status SkippedRecordTracker::retrySkippedRecords(
                              keys.get(),
                              multikeyMetadataKeys.get(),
                              multikeyPaths.get(),
+                             maxIndexKeyBytes,
                              skippedRecordId);
 
                 if (keyGenerationOnly) {

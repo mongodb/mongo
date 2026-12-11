@@ -965,6 +965,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 id1);
 
             auto removeStatus = iam->removeKeys(&_opCtx,
@@ -1330,6 +1331,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 rid);
             auto removeStatus = iam->removeKeys(&_opCtx,
                                                 *shard_role_details::getRecoveryUnit(&_opCtx),
@@ -1685,6 +1687,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 rid);
             auto removeStatus = iam->removeKeys(&_opCtx,
                                                 *shard_role_details::getRecoveryUnit(&_opCtx),
@@ -2024,6 +2027,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -2288,6 +2292,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -2547,6 +2552,7 @@ public:
                     &keys,
                     nullptr,
                     nullptr,
+                    /*maxKeyBytes=*/0,
                     rid1);
                 auto removeStatus = iam->removeKeys(&_opCtx,
                                                     *shard_role_details::getRecoveryUnit(&_opCtx),
@@ -2609,6 +2615,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -2658,6 +2665,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -2889,6 +2897,7 @@ public:
                     &keys,
                     nullptr,
                     nullptr,
+                    /*maxKeyBytes=*/0,
                     id1);
                 ASSERT_EQ(keys.size(), 1);
 
@@ -3092,6 +3101,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 rid);
             auto removeStatus = iam->removeKeys(&_opCtx,
                                                 *shard_role_details::getRecoveryUnit(&_opCtx),
@@ -3135,6 +3145,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 rid);
             auto removeStatus = iam->removeKeys(&_opCtx,
                                                 *shard_role_details::getRecoveryUnit(&_opCtx),
@@ -3249,6 +3260,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -3298,6 +3310,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 
@@ -3658,6 +3671,7 @@ public:
                     &keys,
                     nullptr,
                     nullptr,
+                    /*maxKeyBytes=*/0,
                     id1);
                 ASSERT_EQ(keys.size(), 1);
 
@@ -3704,6 +3718,7 @@ public:
                     &keys,
                     nullptr,
                     &multikeyPaths,
+                    /*maxKeyBytes=*/0,
                     id1);
                 ASSERT_EQ(keys.size(), 2);
                 ASSERT_EQ(multikeyPaths.size(), 1);
@@ -3896,6 +3911,7 @@ public:
                     &keys,
                     nullptr,
                     &oldMultikeyPaths,
+                    /*maxKeyBytes=*/0,
                     id1);
                 ASSERT_EQ(keys.size(), 2);
 
@@ -3943,6 +3959,7 @@ public:
                     &keys,
                     nullptr,
                     nullptr,
+                    /*maxKeyBytes=*/0,
                     id1);
                 ASSERT_EQ(keys.size(), 2);
 
@@ -4387,6 +4404,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 record->id);
 
             ASSERT_GTE(keys.size(), 2u);
@@ -4651,6 +4669,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 record->id);
             ASSERT_GT(keys.size(), 1U);
 
@@ -4774,6 +4793,7 @@ public:
                 &keys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 record->id);
             ASSERT_GT(keys.size(), 1U);
 
@@ -5118,6 +5138,7 @@ public:
                              &keys,
                              nullptr,
                              nullptr,
+                             /*maxKeyBytes=*/0,
                              swRecordId.getValue());
                 ASSERT_EQ(1, keys.size());
 

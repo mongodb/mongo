@@ -46,7 +46,8 @@ static size_t countUniqueKeysBtree(
     for (const auto& doc : docs) {
         SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
         KeyStringSet docKeys;
-        keyGen.getKeys(allocator, doc, /*skipMultikey=*/false, &docKeys, nullptr);
+        keyGen.getKeys(
+            allocator, doc, /*skipMultikey=*/false, &docKeys, nullptr, /*maxKeyBytes=*/0);
         allKeys.insert(docKeys.begin(), docKeys.end());
     }
 

@@ -87,6 +87,7 @@ private:
                    KeyStringSet* keys,
                    KeyStringSet* multikeyMetadataKeys,
                    MultikeyPaths* multikeyPaths,
+                   size_t maxKeyBytes,
                    const boost::optional<RecordId>& id) const final;
 
     fts::FTSSpec _ftsSpec;

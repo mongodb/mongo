@@ -3,6 +3,7 @@
 
 #include "mongo/db/index/geo/2d_key_generator.h"
 
+#include "mongo/db/index/index_key_byte_limit.h"
 #include "mongo/db/query/bson/multikey_dotted_path_support.h"
 
 namespace mongo::index2d {
@@ -14,6 +15,7 @@ void get2DKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
                KeyStringSet* keys,
                key_string::Version keyStringVersion,
                Ordering ordering,
+               size_t maxKeyBytes,
                const boost::optional<RecordId>& id) {
     BSONElementMultiSet bSet;
 
@@ -25,6 +27,7 @@ void get2DKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
         return;
 
     auto keysSequence = keys->extract_sequence();
+    size_t cumulativeKeyBytes = 0;
     for (BSONElementMultiSet::iterator setI = bSet.begin(); setI != bSet.end(); ++setI) {
         BSONElement geo = *setI;
 
@@ -91,6 +94,8 @@ void get2DKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
             if (id) {
                 keyString.appendRecordId(*id);
             }
+            cumulativeKeyBytes += keyString.getSize();
+            index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
             keysSequence.push_back(keyString.release());
             if (singleElement)
                 break;
