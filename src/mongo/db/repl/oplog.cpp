@@ -797,12 +797,15 @@ long long getNewOplogSizeBytes(OperationContext* opCtx, const ReplSettings& repl
 
 void createOplog(OperationContext* opCtx,
                  const NamespaceString& oplogCollectionName,
-                 bool isReplSet) {
+                 bool isReplSet,
+                 boost::optional<Timestamp> commitTimestamp) {
     Lock::GlobalWrite lk(opCtx);
 
-    // Nothing supplies a commit timestamp when the oplog is created: 'local' is unreplicated so no
-    // oplog entry is logged, and this runs before any timestamp exists.
-    shard_role_details::allowOneUntimestampedWrite(opCtx);
+    // The catalog write is untimestamped unless the caller supplies a commit timestamp. In the
+    // untimestamped case, no oplog entry supplies a timestamp because 'local' is unreplicated.
+    if (!commitTimestamp) {
+        shard_role_details::allowOneUntimestampedWrite(opCtx);
+    }
 
     const auto service = opCtx->getServiceContext();
 
@@ -852,11 +855,16 @@ void createOplog(OperationContext* opCtx,
 
     Database* db = nullptr;
     writeConflictRetry(opCtx, "createCollection", oplogCollectionName, [&] {
+        // Declared before the WUOW, so the commit timestamp is cleared after it closes.
+        TimestampBlock tsBlock(opCtx, commitTimestamp.value_or(Timestamp()));
         WriteUnitOfWork uow(opCtx);
-        // The oplog is created before we have timestamping available, so when using schema epochs
-        // we need to explicitly set the epoch
-        shard_role_details::getRecoveryUnit(opCtx)->setSchemaEpoch(
-            KVEngine::kUntimestampedSchemaEpoch);
+        // Without a commit timestamp the oplog is created before we have timestamping available,
+        // so when using schema epochs we need to explicitly set the epoch. With one, this publishes
+        // the new table at the commit timestamp's epoch.
+        if (!commitTimestamp) {
+            shard_role_details::getRecoveryUnit(opCtx)->setSchemaEpoch(
+                KVEngine::kUntimestampedSchemaEpoch);
+        }
 
         if (!db) {
             auto databaseHolder = DatabaseHolder::get(opCtx);

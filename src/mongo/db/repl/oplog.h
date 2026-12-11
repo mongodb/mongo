@@ -109,10 +109,14 @@ void appendOplogEntryChainInfo(OperationContext* opCtx,
  * Create a new capped collection for the oplog if it doesn't yet exist.
  * If the collection already exists (and isReplSet is false),
  * set the 'last' Timestamp from the last entry of the oplog collection (side effect!)
+ *
+ * The catalog write is untimestamped by default. If 'commitTimestamp' is set, the oplog is created
+ * at that timestamp instead. Set it when the storage engine would discard an untimestamped write.
  */
 void createOplog(OperationContext* opCtx,
                  const NamespaceString& oplogCollectionName,
-                 bool isReplSet);
+                 bool isReplSet,
+                 boost::optional<Timestamp> commitTimestamp = boost::none);
 
 /*
  * Shortcut for above function using oplogCollectionName = _oplogCollectionName,

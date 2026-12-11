@@ -635,16 +635,23 @@ Timestamp FeatureCompatibilityVersion::setIfCleanStartup(
     repl::StorageInterface* storageInterface,
     const multiversion::FeatureCompatibilityVersion& minimumRequiredFCV,
     long long term) {
-
-    auto defaultStartupFCVSnapshot = gDefaultStartupFCV.get();
-
     if (!hasNoReplicatedCollections(opCtx)) {
-        if (!defaultStartupFCVSnapshot.empty()) {
+        if (!gDefaultStartupFCV.get().empty()) {
             LOGV2(7557701,
                   "Ignoring the provided defaultStartupFCV parameter since the FCV already exists");
         }
         return {};
     }
+    return setStartupFCVDocument(opCtx, storageInterface, minimumRequiredFCV, term);
+}
+
+Timestamp FeatureCompatibilityVersion::setStartupFCVDocument(
+    OperationContext* opCtx,
+    repl::StorageInterface* storageInterface,
+    const multiversion::FeatureCompatibilityVersion& minimumRequiredFCV,
+    long long term,
+    bool createCollection) {
+    auto defaultStartupFCVSnapshot = gDefaultStartupFCV.get();
 
     // If an FCV was specified at startup through a startup parameter, set it to that FCV.
     // Otherwise, set it to an FCV implicitly selected as per the node's configuration.
@@ -702,9 +709,11 @@ Timestamp FeatureCompatibilityVersion::setIfCleanStartup(
     auto action = [&]() {
         Timestamp timestamp;
         NamespaceString nss(NamespaceString::kServerConfigurationNamespace);
-        CollectionOptions options;
-        options.uuid = UUID::gen();
-        uassertStatusOK(storageInterface->createCollection(opCtx, nss, options));
+        if (createCollection) {
+            CollectionOptions options;
+            options.uuid = UUID::gen();
+            uassertStatusOK(storageInterface->createCollection(opCtx, nss, options));
+        }
 
         writeConflictRetry(opCtx, "setFCVOnCleanStartup", nss, [&] {
             WriteUnitOfWork wuow(opCtx);

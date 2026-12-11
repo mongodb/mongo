@@ -19,6 +19,7 @@
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_control.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
+#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/storage/record_store_write_conflict_fail_points.h"
 #include "mongo/db/topology/vector_clock/vector_clock_mutable.h"
@@ -184,6 +185,44 @@ TEST_P(StartupFCVSequenceTestFixtureWithDefaultStartupFCV,
     ASSERT_EQ(currentFcv, params.currentFCV);
 }
 
+
+TEST_F(FeatureCompatibilityVersionTestFixture,
+       SetIfCleanStartupDoesNothingWhenServerConfigurationCollectionExists) {
+    const NamespaceString nss(NamespaceString::kServerConfigurationNamespace);
+    ASSERT_OK(storageInterface()->createCollection(operationContext(), nss, CollectionOptions{}));
+
+    Lock::GlobalWrite lock(operationContext());
+    ASSERT_EQ(FeatureCompatibilityVersion::setIfCleanStartup(
+                  operationContext(), storageInterface(), multiversion::GenericFCV::kLastLTS),
+              Timestamp());
+    ASSERT_NOT_OK(storageInterface()->findById(
+        operationContext(), nss, BSON("_id" << multiversion::kParameterName).firstElement()));
+}
+
+TEST_F(FeatureCompatibilityVersionTestFixture,
+       SetStartupFCVDocumentWritesIntoExistingServerConfigurationCollection) {
+    const NamespaceString nss(NamespaceString::kServerConfigurationNamespace);
+    CollectionOptions options;
+    options.uuid = UUID::gen();
+    ASSERT_OK(storageInterface()->createCollection(operationContext(), nss, options));
+
+    {
+        Lock::GlobalWrite lock(operationContext());
+        FeatureCompatibilityVersion::setStartupFCVDocument(operationContext(),
+                                                           storageInterface(),
+                                                           multiversion::GenericFCV::kLastLTS,
+                                                           repl::OpTime::kUninitializedTerm,
+                                                           /*createCollection=*/false);
+        FeatureCompatibilityVersion::initializeForStartup(operationContext());
+        FeatureCompatibilityVersion::fassertInitializedAfterStartup(operationContext());
+    }
+
+    // The document went into the existing collection, which keeps its UUID.
+    ASSERT_EQ(CollectionCatalog::get(operationContext())->lookupUUIDByNSS(operationContext(), nss),
+              options.uuid);
+    ASSERT_EQ(serverGlobalParams.featureCompatibility.acquireFCVSnapshot().getVersion(),
+              multiversion::GenericFCV::kLatest);
+}
 
 TEST_F(FeatureCompatibilityVersionTestFixture, ResolveStartNewUpgrade) {
     const Timestamp lastChangeTimestamp =

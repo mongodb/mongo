@@ -122,6 +122,19 @@ public:
         long long term = repl::OpTime::kUninitializedTerm);
 
     /**
+     * Stores the featureCompatibilityVersion document setIfCleanStartup would store without
+     * checking for a clean startup. Creates the server configuration collection first unless
+     * 'createCollection' is false, in which case the collection must already exist and hold no FCV
+     * document. Returns FCV's timestamp.
+     */
+    static Timestamp setStartupFCVDocument(
+        OperationContext* opCtx,
+        repl::StorageInterface* storageInterface,
+        const multiversion::FeatureCompatibilityVersion& minimumRequiredFCV,
+        long long term = repl::OpTime::kUninitializedTerm,
+        bool createCollection = true);
+
+    /**
      * Returns true if the server has no replicated collections.
      */
     static bool hasNoReplicatedCollections(OperationContext* opCtx);

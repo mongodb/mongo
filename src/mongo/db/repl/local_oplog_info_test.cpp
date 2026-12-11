@@ -9,11 +9,17 @@
 #include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
+#include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/kv/kv_engine.h"
+#include "mongo/db/storage/mdb_catalog.h"
 #include "mongo/db/storage/record_store.h"
+#include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/storage/storage_oplog_manager.h"
 #include "mongo/unittest/unittest.h"
+
+#include <algorithm>
+#include <string>
 
 namespace mongo {
 namespace repl {
@@ -46,6 +52,23 @@ protected:
         return engine()->getOplogManager();
     }
 
+    // Whether the oplog's table is in the catalog as of 'ts'. A null 'ts' reads the latest catalog.
+    bool oplogInCatalogAt(Timestamp ts) {
+        auto opCtx = _opCtx.get();
+        const std::string ident{LocalOplogInfo::get(opCtx)->getRecordStore()->getIdent()};
+        auto ru = shard_role_details::getRecoveryUnit(opCtx);
+        ru->abandonSnapshot();
+        if (ts.isNull()) {
+            ru->setTimestampReadSource(RecoveryUnit::ReadSource::kNoTimestamp);
+        } else {
+            ru->setTimestampReadSource(RecoveryUnit::ReadSource::kProvided, ts);
+        }
+        const auto idents = MDBCatalog::get(opCtx)->getAllIdents(opCtx);
+        ru->abandonSnapshot();
+        ru->setTimestampReadSource(RecoveryUnit::ReadSource::kNoTimestamp);
+        return std::find(idents.begin(), idents.end(), ident) != idents.end();
+    }
+
     ServiceContext::UniqueOperationContext _opCtx;
 };
 
@@ -53,6 +76,24 @@ TEST_F(LocalOplogInfoTest, CreateOplogStartsOplogManager) {
     ASSERT_FALSE(oplogManager()->isRunning_forTest());
     createOplog(_opCtx.get());
     ASSERT_TRUE(oplogManager()->isRunning_forTest());
+}
+
+TEST_F(LocalOplogInfoTest, CreateOplogWithoutCommitTimestampIsInCatalogAtEveryTimestamp) {
+    createOplog(_opCtx.get());
+
+    ASSERT_TRUE(oplogInCatalogAt(Timestamp(1, 1)));
+    ASSERT_TRUE(oplogInCatalogAt(Timestamp()));
+}
+
+TEST_F(LocalOplogInfoTest, CreateOplogWithCommitTimestampIsInCatalogFromThatTimestamp) {
+    const Timestamp commitTimestamp(10, 2);
+    createOplog(_opCtx.get(), NamespaceString::kRsOplogNamespace, true, commitTimestamp);
+    ASSERT_TRUE(shard_role_details::getRecoveryUnit(_opCtx.get())->getCommitTimestamp().isNull());
+
+    ASSERT_FALSE(oplogInCatalogAt(Timestamp(10, 1)));
+    ASSERT_TRUE(oplogInCatalogAt(commitTimestamp));
+    ASSERT_TRUE(oplogInCatalogAt(Timestamp(11, 1)));
+    ASSERT_TRUE(oplogInCatalogAt(Timestamp()));
 }
 
 TEST_F(LocalOplogInfoTest, ResetRecordStoreStopsOplogManager) {
