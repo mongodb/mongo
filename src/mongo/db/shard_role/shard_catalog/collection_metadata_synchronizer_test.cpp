@@ -326,6 +326,8 @@ TEST_F(MetadataSynchronizerFixture, RecoverySkipsExpiredHistoricalChunksWhenFlag
 }
 
 TEST_F(MetadataSynchronizerFixture, RecoveryKeepsExpiredHistoricalChunksWhenFlagDisabled) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               false};
     OperationContext* opCtx = operationContext();
     const auto chunks = seedMixedHistoryCollection(opCtx);
 
@@ -429,6 +431,8 @@ TEST_F(MetadataSynchronizerFixture,
 // With the filter disabled nothing is removed, so the filtering information is complete and no
 // floor is recorded.
 TEST_F(MetadataSynchronizerFixture, RecoveryStoresNoHistoryFloorWhenFlagDisabled) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               false};
     OperationContext* opCtx = operationContext();
     seedMixedHistoryCollection(opCtx);
     setOldestTimestamp(kOldest);

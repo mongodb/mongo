@@ -101,7 +101,7 @@ feature_flags:
     featureFlagShardCatalogExpiredHistoryFiltering:
         description: "Feature flag to enable filtering out expired unreachable chunk ownership metadata during shard catalog metadata recovery."
         cpp_varname: feature_flags::gShardCatalogExpiredHistoryFiltering
-        default: false
+        default: true
         fcv_gated: false
     featureFlagTerminateSecondaryReadsUponRangeDeletion:
         description: "Feature flag to enable the termination of secondary reads due to range deletions."

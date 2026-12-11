@@ -59,6 +59,9 @@ std::pair<CollectionType, std::vector<ChunkType>> makeShardedMetadataForDisk(
         auto range = ChunkRange(min, max);
         auto& chunkInserted = chunks.emplace_back(uuid, std::move(range), chunkVersion, shardId);
         chunkInserted.setName(OID::gen());
+        // Recent history so the expired-history filter never skips these chunks on recovery.
+        chunkInserted.setOnCurrentShardSince(Timestamp::max());
+        chunkInserted.setHistory({ChunkHistory(Timestamp::max(), shardId)});
         chunkVersion.incMajor();
     }
 
