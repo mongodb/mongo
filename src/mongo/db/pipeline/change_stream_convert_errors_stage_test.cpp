@@ -8,16 +8,22 @@
 #include "mongo/db/exec/agg/mock_stage.h"
 #include "mongo/db/exec/agg/stage.h"
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/exec/document_value/document_value_test_util.h"
+#include "mongo/db/exec/document_value/value.h"
+#include "mongo/db/pipeline/change_stream_error_source.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream_convert_errors.h"
 #include "mongo/db/pipeline/document_source_change_stream_gen.h"
 #include "mongo/db/pipeline/document_source_mock.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/pipeline.h"
+#include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/query/explain_options.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/uuid.h"
 
 #include <string>
 #include <string_view>
@@ -260,6 +266,186 @@ TEST(ChangeStreamConvertErrorsConstraintTest, MustBeFinalStage) {
 
     // The stage placed below another stage: invalid.
     ASSERT_THROWS_CODE(Pipeline::create({converter, mock}, expCtx), AssertionException, 40601);
+}
+
+namespace {
+
+// The identity of an invalidate event, as the check-invalidate stage records it: the token is
+// both '_id' and the single-element sort key, and it carries the 'fromInvalidate' bit.
+Document invalidateIdentity() {
+    auto tokenData = ResumeTokenData(Timestamp(100, 1),
+                                     ResumeTokenData::kDefaultTokenVersion,
+                                     0,
+                                     UUID::gen(),
+                                     Value(Document{{"_id"sv, 1}}),
+                                     ResumeTokenData::FromInvalidate::kFromInvalidate);
+    return recordedIdentity(Value(ResumeToken(tokenData).toDocument()));
+}
+
+}  // namespace
+
+// A failure on the invalidate is converted, and the stage reconstructs the invalidate for the
+// next pull: the client must see the stream's end.
+TEST_F(ChangeStreamConvertErrorsStageTest, ConvertedInvalidateIsDeliveredAfterTheErrorEvent) {
+    enableErrorEvents();
+    const auto identity = invalidateIdentity();
+    _expCtx->setActiveChangeStreamEvent(identity);
+
+    auto throwing = make_intrusive<ThrowingStage>(_expCtx, ErrorCodes::BadValue);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, throwing.get());
+
+    // The failure converts, attributed to the invalidate event's token.
+    auto errorResult = converter->getNext();
+    ASSERT_TRUE(errorResult.isAdvanced());
+    ASSERT_EQ(errorResult.getDocument()["operationType"].getString(), "error");
+    ASSERT_EQ(errorResult.getDocument()["error"]["source"].getString(), "user-pipeline");
+
+    // And the reconstructed invalidate follows on the next pull, without reading the source.
+    // The error event is keyed just before it (the invalidate token with 'fromInvalidate' unset).
+    auto invalidateResult = converter->getNext();
+    ASSERT_TRUE(invalidateResult.isAdvanced());
+    ASSERT_EQ(invalidateResult.getDocument()["operationType"].getString(), "invalidate");
+    const auto invalidateToken = identity[DocumentSourceChangeStream::kIdField];
+    auto errorTokenData = ResumeToken::parse(invalidateToken.getDocument()).getData();
+    errorTokenData.fromInvalidate = ResumeTokenData::FromInvalidate::kNotFromInvalidate;
+    ASSERT_VALUE_EQ(errorResult.getDocument()[DocumentSourceChangeStream::kIdField],
+                    Value(ResumeToken(errorTokenData).toDocument()));
+    ASSERT_VALUE_EQ(invalidateResult.getDocument()[DocumentSourceChangeStream::kIdField],
+                    invalidateToken);
+    ASSERT_TRUE(invalidateResult.getDocument()["error"].missing());
+}
+
+// A failure on an ordinary event is not followed by an invalidate: only invalidate-attributed
+// error events regenerate one.
+TEST_F(ChangeStreamConvertErrorsStageTest, ConvertedOrdinaryEventDoesNotRegenerateInvalidate) {
+    enableErrorEvents();
+    _expCtx->setActiveChangeStreamEvent(recordedIdentity(Value(Document{{"_id"sv, 42}})));
+
+    auto throwing = make_intrusive<ThrowingStage>(_expCtx, ErrorCodes::BadValue);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, throwing.get());
+
+    auto first = converter->getNext();
+    ASSERT_TRUE(first.isAdvanced());
+    ASSERT_EQ(first.getDocument()["operationType"].getString(), "error");
+
+    // No invalidate was stashed behind it: the next pull reads the source again, and its failure
+    // now finds no identity to convert (fail closed) rather than an invalidate event.
+    ASSERT_THROWS_CODE(converter->getNext(), AssertionException, ErrorCodes::BadValue);
+}
+
+// A shard already regenerated its invalidate: don't send a second one from the router.
+TEST_F(ChangeStreamConvertErrorsStageTest, ForwardedInvalidateAttributedErrorEventIsNotDuplicated) {
+    enableErrorEvents();
+    const auto token = invalidateIdentity()[DocumentSourceChangeStream::kIdField];
+    auto forwarded = MutableDocument(Document{
+        {DocumentSourceChangeStream::kIdField, token},
+        {DocumentSourceChangeStream::kOperationTypeField, Value("error"sv)},
+        {DocumentSourceChangeStream::kErrorField, Value(Document{{"source"sv, "user-pipeline"sv}})},
+    });
+    forwarded.metadata().setSortKey(token, /* isSingleElementKey = */ true);
+    auto mock = exec::agg::MockStage::createForTest(
+        std::deque<exec::agg::GetNextResult>{exec::agg::GetNextResult(forwarded.freeze())},
+        _expCtx);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, mock.get());
+
+    auto errorResult = converter->getNext();
+    ASSERT_TRUE(errorResult.isAdvanced());
+    ASSERT_EQ(errorResult.getDocument()["operationType"].getString(), "error");
+
+    // No duplicate was stashed.
+    ASSERT_FALSE(converter->getNext().isAdvanced());
+}
+
+// A bypassed error event was built on this node, so its invalidate is regenerated here.
+TEST_F(ChangeStreamConvertErrorsStageTest, BypassedInvalidateAttributedErrorEventRegenerates) {
+    enableErrorEvents();
+    const auto token = invalidateIdentity()[DocumentSourceChangeStream::kIdField];
+    auto errorEvent = MutableDocument(Document{
+        {DocumentSourceChangeStream::kOperationTypeField, Value("error"sv)},
+        {DocumentSourceChangeStream::kIdField, token},
+    });
+    errorEvent.metadata().setSortKey(token, /* isSingleElementKey = */ true);
+    _expCtx->setPendingChangeStreamRouterErrorEvent(errorEvent.freeze());
+
+    auto throwing =
+        make_intrusive<ThrowingStage>(_expCtx, ErrorCodes::ChangeStreamErrorEventBypass);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, throwing.get());
+
+    auto errorResult = converter->getNext();
+    ASSERT_TRUE(errorResult.isAdvanced());
+    ASSERT_EQ(errorResult.getDocument()["operationType"].getString(), "error");
+
+    auto invalidateResult = converter->getNext();
+    ASSERT_TRUE(invalidateResult.isAdvanced());
+    ASSERT_EQ(invalidateResult.getDocument()["operationType"].getString(), "invalidate");
+    ASSERT_VALUE_EQ(invalidateResult.getDocument()[DocumentSourceChangeStream::kIdField], token);
+}
+
+// A bypassed resume gap for a stream started after an invalidate carries the client's
+// 'fromInvalidate' token, but it consumed no invalidate: it keeps its token and none follows it.
+TEST_F(ChangeStreamConvertErrorsStageTest, BypassedResumeGapAfterInvalidateDoesNotRegenerate) {
+    enableErrorEvents();
+    const auto token = invalidateIdentity()[DocumentSourceChangeStream::kIdField];
+    const auto tokenData = ResumeToken::parse(token.getDocument()).getData();
+    _expCtx->setPendingChangeStreamRouterErrorEvent(change_stream::makeResumeGapEvent(
+        tokenData, ErrorCodes::ChangeStreamHistoryLost, "history lost", Timestamp(200, 1)));
+
+    auto throwing =
+        make_intrusive<ThrowingStage>(_expCtx, ErrorCodes::ChangeStreamErrorEventBypass);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, throwing.get());
+
+    auto gapResult = converter->getNext();
+    ASSERT_TRUE(gapResult.isAdvanced());
+    ASSERT_EQ(gapResult.getDocument()["operationType"].getString(), "error");
+    ASSERT_EQ(gapResult.getDocument()["error"]["source"].getString(),
+              toString(ChangeStreamErrorSource::kResumeGap));
+    ASSERT_VALUE_EQ(gapResult.getDocument()[DocumentSourceChangeStream::kIdField], token);
+
+    // The next pull reads the source again rather than delivering a stashed invalidate.
+    _expCtx->setPendingChangeStreamRouterErrorEvent(Document{{"operationType"sv, "error"sv}});
+    auto nextResult = converter->getNext();
+    ASSERT_TRUE(nextResult.isAdvanced());
+    ASSERT_EQ(nextResult.getDocument()["operationType"].getString(), "error");
+}
+
+// A user stage relabels the invalidate as an error and makes it oversized. The body is not trusted:
+// the oversized error event is followed by the invalidate, so resuming from it cannot loop.
+TEST_F(ChangeStreamConvertErrorsStageTest, OversizedRelabeledInvalidateRegeneratesInvalidate) {
+    enableErrorEvents();
+    const auto identity = invalidateIdentity();
+    const auto token = identity[DocumentSourceChangeStream::kIdField];
+    _expCtx->setActiveChangeStreamEvent(identity);
+
+    // A single string this large is rejected, so split it.
+    const std::string half(BSONObjMaxInternalSize / 2, 'x');
+    MutableDocument relabeled(Document{
+        {DocumentSourceChangeStream::kIdField, token},
+        {DocumentSourceChangeStream::kOperationTypeField, Value("error"sv)},
+        {"a"sv, half},
+        {"b"sv, half},
+    });
+    relabeled.metadata().setSortKey(token, /* isSingleElementKey = */ true);
+    auto mock = exec::agg::MockStage::createForTest(
+        std::deque<exec::agg::GetNextResult>{exec::agg::GetNextResult(relabeled.freeze())},
+        _expCtx);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, mock.get());
+
+    auto errorResult = converter->getNext();
+    ASSERT_TRUE(errorResult.isAdvanced());
+    ASSERT_EQ(errorResult.getDocument()["operationType"].getString(), "error");
+    ASSERT_EQ(errorResult.getDocument()["error"]["source"].getString(),
+              toString(ChangeStreamErrorSource::kOversizedEvent));
+
+    auto invalidateResult = converter->getNext();
+    ASSERT_TRUE(invalidateResult.isAdvanced());
+    ASSERT_EQ(invalidateResult.getDocument()["operationType"].getString(), "invalidate");
+    ASSERT_VALUE_EQ(invalidateResult.getDocument()[DocumentSourceChangeStream::kIdField], token);
 }
 
 }  // namespace

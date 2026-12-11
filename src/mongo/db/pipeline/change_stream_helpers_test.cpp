@@ -680,5 +680,35 @@ TEST_F(ChangeStreamHelpersTest, ClassifyLookupFailureRequiredImageMissingFailsCl
     ASSERT_FALSE(getExpCtx()->getActiveChangeStreamErrorSource().has_value());
 }
 
+// A failure attributed to an invalidate IS converted to an error event with the invalidate's own
+// token; the conversion stage reconstructs the invalidate from that token.
+TEST_F(ChangeStreamHelpersTest, TryBuildErrorEventOnInvalidateIsAttributedToIt) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    auto invalidateToken = ResumeTokenData(Timestamp(100, 1),
+                                           ResumeTokenData::kDefaultTokenVersion,
+                                           0,
+                                           UUID::gen(),
+                                           Value(Document{{"_id", 1}}),
+                                           ResumeTokenData::FromInvalidate::kFromInvalidate);
+    MutableDocument md;
+    md.metadata().setSortKey(Value(ResumeToken(invalidateToken).toDocument()), true);
+    md.addField(DocumentSourceChangeStream::kIdField,
+                Value(ResumeToken(invalidateToken).toDocument()));
+    md.addField(std::string{DocumentSourceChangeStream::kOperationTypeField},
+                Value(DocumentSourceChangeStream::kInvalidateOpType));
+    change_stream::recordActiveEventIdentity(getExpCtx(), md.freeze());
+
+    auto error = change_stream::tryBuildErrorEvent(
+        ExceptionFor<ErrorCodes::BadValue>(Status(ErrorCodes::BadValue, "user stage failed")),
+        getExpCtx());
+    // The failure converts, attributed to the invalidate event's token.
+    ASSERT_TRUE(error.has_value());
+    ASSERT_VALUE_EQ((*error)[DocumentSourceChangeStream::kIdField],
+                    Value(ResumeToken(invalidateToken).toDocument()));
+}
+
 }  // namespace
 }  // namespace mongo

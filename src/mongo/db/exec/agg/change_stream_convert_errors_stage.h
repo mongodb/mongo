@@ -9,6 +9,7 @@
 
 #include <string_view>
 
+#include <boost/optional/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo::exec::agg {
@@ -35,6 +36,10 @@ public:
 
 private:
     GetNextResult doGetNext() final;
+
+    // An invalidate whose delivery a converted failure consumed: released right after the error
+    // event, so the client still sees the stream's end.
+    boost::optional<Document> _pendingInvalidateEvent;
 };
 
 }  // namespace mongo::exec::agg

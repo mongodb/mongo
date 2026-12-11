@@ -142,12 +142,12 @@ GetNextResult ChangeStreamCheckInvalidateStage::doGetNext() {
 
     switch (_classifyInvalidation(resumeTokenData)) {
         case ClassificationType::kRethrowForResumeTokenVerification: {
-            Document result = _buildInvalidateEvent(resumeTokenData, doc);
+            Document result = change_stream::makeInvalidateEvent(resumeTokenData, doc);
             uasserted(ChangeStreamStartAfterInvalidateInfo(result.toBsonWithMetaData()),
                       "Change stream 'startAfter' invalidate event");
         }
         case ClassificationType::kGenerateInvalidateEvent: {
-            _queuedInvalidate = _buildInvalidateEvent(resumeTokenData, doc);
+            _queuedInvalidate = change_stream::makeInvalidateEvent(resumeTokenData, doc);
             _queuedException = ChangeStreamInvalidationInfo(
                 _queuedInvalidate->metadata().getSortKey().getDocument().toBson());
         }
@@ -213,30 +213,6 @@ ChangeStreamCheckInvalidateStage::_classifyInvalidation(const ResumeTokenData& r
     // Different token at the same or earlier clusterTime. Since this
     // is part of the same logical event the client already moved past, suppress the invalidation.
     return ClassificationType::kSwallow;
-}
-
-Document ChangeStreamCheckInvalidateStage::_buildInvalidateEvent(
-    const ResumeTokenData& resumeTokenData, const Document& doc) const {
-    auto resumeTokenDoc = ResumeToken(resumeTokenData).toDocument();
-
-    // Note: if 'showExpandedEvents' is false, 'wallTime' will be missing in the input
-    // document.
-    MutableDocument result(Document{{DocumentSourceChangeStream::kIdField, resumeTokenDoc},
-                                    {DocumentSourceChangeStream::kOperationTypeField,
-                                     DocumentSourceChangeStream::kInvalidateOpType},
-                                    {DocumentSourceChangeStream::kClusterTimeField,
-                                     doc[DocumentSourceChangeStream::kClusterTimeField]},
-                                    {DocumentSourceChangeStream::kWallTimeField,
-                                     doc[DocumentSourceChangeStream::kWallTimeField]}});
-    result.copyMetaDataFrom(doc);
-
-    // We set the resume token as the document's sort key in both the sharded and
-    // non-sharded cases, since we will later rely upon it to generate a correct
-    // postBatchResumeToken. We must therefore update the sort key to match the new resume
-    // token that we generated above.
-    const bool isSingleElementKey = true;
-    result.metadata().setSortKey(Value{resumeTokenDoc}, isSingleElementKey);
-    return result.freeze();
 }
 
 }  // namespace exec::agg

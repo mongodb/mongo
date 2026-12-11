@@ -355,6 +355,48 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
     return event.freeze();
 }
 
+Document makeInvalidateEvent(const ResumeTokenData& resumeTokenData, const Document& sourceDoc) {
+    auto resumeTokenDoc = ResumeToken(resumeTokenData).toDocument();
+
+    // Note: if 'showExpandedEvents' is false, 'wallTime' will be missing in the input document.
+    MutableDocument result(Document{{DocumentSourceChangeStream::kIdField, resumeTokenDoc},
+                                    {DocumentSourceChangeStream::kOperationTypeField,
+                                     DocumentSourceChangeStream::kInvalidateOpType},
+                                    {DocumentSourceChangeStream::kClusterTimeField,
+                                     sourceDoc[DocumentSourceChangeStream::kClusterTimeField]},
+                                    {DocumentSourceChangeStream::kWallTimeField,
+                                     sourceDoc[DocumentSourceChangeStream::kWallTimeField]}});
+    result.copyMetaDataFrom(sourceDoc);
+
+    // We set the resume token as the sort key: the postBatchResumeToken must match it.
+    const bool isSingleElementKey = true;
+    result.metadata().setSortKey(Value{resumeTokenDoc}, isSingleElementKey);
+    return result.freeze();
+}
+
+Document withPreInvalidateResumeToken(const Document& errorEvent) {
+    const auto& metadata = errorEvent.metadata();
+    if (!metadata.hasSortKey() || !metadata.isSingleElementKey() ||
+        metadata.getSortKey().getType() != BSONType::object) {
+        return errorEvent;
+    }
+    const auto sortKey = metadata.getSortKey().getDocument();
+    if (sortKey[ResumeToken::kDataFieldName].getType() != BSONType::string) {
+        return errorEvent;
+    }
+    auto tokenData = ResumeToken::parse(sortKey).getData();
+    if (tokenData.fromInvalidate != ResumeTokenData::FromInvalidate::kFromInvalidate) {
+        return errorEvent;
+    }
+    tokenData.fromInvalidate = ResumeTokenData::FromInvalidate::kNotFromInvalidate;
+    const Value token(ResumeToken(tokenData).toDocument());
+
+    MutableDocument result(errorEvent);
+    result[DocumentSourceChangeStream::kIdField] = token;
+    result.metadata().setSortKey(token, /* isSingleElementKey = */ true);
+    return result.freeze();
+}
+
 boost::optional<Document> tryBuildOversizedEventError(
     const DBException& ex,
     const Document& doc,
@@ -378,11 +420,11 @@ boost::optional<Document> tryBuildOversizedEventError(
     // built in isolation in unit tests).
     const auto& activeEvent = expCtx->getActiveChangeStreamEvent();
     const Document source = activeEvent ? *activeEvent : doc;
-    return makeChangeStreamErrorEvent(
+    return withPreInvalidateResumeToken(makeChangeStreamErrorEvent(
         ex,
         ChangeStreamErrorSource::kOversizedEvent,
         source,
-        expCtx->getMongoProcessInterface()->getShardId(expCtx->getOperationContext()));
+        expCtx->getMongoProcessInterface()->getShardId(expCtx->getOperationContext())));
 }
 
 namespace {

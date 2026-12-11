@@ -51,13 +51,6 @@ private:
 
     ClassificationType _classifyInvalidation(const ResumeTokenData& resumeTokenData);
 
-    /**
-     * Build an "invalidate" change event from an invalidation event (e.g. "drop", "dropDatabase",
-     * "rename").
-     */
-    Document _buildInvalidateEvent(const ResumeTokenData& resumeTokenData,
-                                   const Document& doc) const;
-
     boost::optional<ResumeTokenData> _startAfterInvalidate;
 
     // The stream's resume point, set only when the stream was rebuilt for an end-of-transaction

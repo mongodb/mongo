@@ -169,6 +169,14 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
                             boost::optional<bool> lookback = boost::none,
                             boost::optional<Timestamp> resumeGapTimestamp = boost::none);
 
+// Builds an invalidate event for 'resumeTokenData': the token as '_id' and sort key, carrying
+// the cluster time and wall time (when present) of 'sourceDoc'.
+Document makeInvalidateEvent(const ResumeTokenData& resumeTokenData, const Document& sourceDoc);
+
+// If 'errorEvent' has an invalidate's resume token, clears its 'fromInvalidate' bit, so resuming
+// from the error event does not skip the invalidate. Otherwise returns 'errorEvent' unchanged.
+Document withPreInvalidateResumeToken(const Document& errorEvent);
+
 // Classifies a failed enrichment lookup: marks it as an internal-pipeline error event, or makes the
 // stream fail closed (required image, internal check).
 void classifyLookupFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx,

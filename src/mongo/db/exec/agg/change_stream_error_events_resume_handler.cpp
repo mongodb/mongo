@@ -169,6 +169,10 @@ ChangeStreamErrorEventsResumeHandler::_classifyPositioningStep(GetNextResult& in
     // resume point.
     _hasSeenResumeToken |= (_resumeStatus == ResumeStatus::kFoundToken);
 
+    // The token's own invalidate means its event existed, even if it was filtered out.
+    _hasSeenResumeToken |= (_resumeStatus == ResumeStatus::kSurpassedToken &&
+                            _isInvalidateOfClientTokenEvent(input.getDocument()));
+
     if (_resumeStatus != ResumeStatus::kSurpassedToken) {
         // The token's event itself is swallowed: it accounts for the resume point.
         return Action::kSwallow;
@@ -210,6 +214,22 @@ bool ChangeStreamErrorEventsResumeHandler::_isFragmentOfClientTokenEvent(
         return false;
     }
     eventToken.fragmentNum = boost::none;
+    eventToken.version = _tokenFromClient.version;
+    return eventToken == _tokenFromClient;
+}
+
+bool ChangeStreamErrorEventsResumeHandler::_isInvalidateOfClientTokenEvent(
+    const Document& event) const {
+    if (_tokenFromClient.fromInvalidate == ResumeTokenData::FromInvalidate::kFromInvalidate ||
+        !event.metadata().hasSortKey()) {
+        return false;
+    }
+    auto eventToken =
+        ResumeToken::parse(event.metadata().getSortKey().getDocument().toBson()).getData();
+    if (eventToken.fromInvalidate != ResumeTokenData::FromInvalidate::kFromInvalidate) {
+        return false;
+    }
+    eventToken.fromInvalidate = ResumeTokenData::FromInvalidate::kNotFromInvalidate;
     eventToken.version = _tokenFromClient.version;
     return eventToken == _tokenFromClient;
 }
