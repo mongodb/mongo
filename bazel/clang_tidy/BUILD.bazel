@@ -1,0 +1,83 @@
+# MongoDB substantially adapted the original Bazel clang-tidy rules for its own
+# build in a separate fork. We moved the rules from the fork's v1.7 release and
+# maintain them directly in the Server repository.
+# https://github.com/mongodb-forks/bazel_clang_tidy/tree/v1.7
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":clang_tidy.bzl", "clang_tidy_excludes_rule")
+
+filegroup(
+    name = "clang_tidy_config_default",
+    srcs = [
+        ".clang-tidy",
+    ],
+)
+
+filegroup(
+    name = "clang_tidy_additional_configs_default",
+    srcs = [],
+)
+
+label_flag(
+    name = "clang_tidy_config",
+    build_setting_default = ":clang_tidy_config_default",
+    visibility = ["//visibility:public"],
+)
+
+label_flag(
+    name = "clang_tidy_additional_configs",
+    build_setting_default = ":clang_tidy_additional_configs_default",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "clang_tidy_executable_default",
+    srcs = [],  # empty list: system clang-tidy
+)
+
+label_flag(
+    name = "clang_tidy_merge_tool",
+    build_setting_default = ":clang_tidy_additional_configs_default",
+    visibility = ["//visibility:public"],
+)
+
+label_flag(
+    name = "clang_tidy_executable",
+    build_setting_default = ":clang_tidy_executable_default",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "clang_tidy_additional_deps_default",
+    srcs = [],
+)
+
+label_flag(
+    name = "clang_tidy_additional_deps",
+    build_setting_default = ":clang_tidy_additional_deps_default",
+    visibility = ["//visibility:public"],
+)
+
+label_flag(
+    name = "clang_tidy_plugin_deps",
+    build_setting_default = ":clang_tidy_additional_deps_default",
+    visibility = ["//visibility:public"],
+)
+
+clang_tidy_excludes_rule(
+    name = "clang_tidy_excludes",
+    build_setting_default = "",
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "clang_tidy",
+    srcs = ["run_clang_tidy.sh"],
+    data = [":clang_tidy_config"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "status",
+    srcs = ["check_status.sh"],
+    visibility = ["//visibility:public"],
+)

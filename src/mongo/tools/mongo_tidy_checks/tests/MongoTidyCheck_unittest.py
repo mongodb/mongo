@@ -32,7 +32,7 @@ class MongoTidyTests(unittest.TestCase):
             "--skip_archive=False",
             *self.extra_bazel_args,
             "--build_tag_filters=mongo-tidy-tests",
-            f"--@bazel_clang_tidy//:clang_tidy_config={base_path}_tidy_config",
+            f"--//bazel/clang_tidy:clang_tidy_config={base_path}_tidy_config",
             f"{base_path}_with_debug",
         ]
         p = subprocess.run(

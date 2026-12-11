@@ -17,17 +17,6 @@ mongo_tcmalloc_repository = use_repo_rule(
     "mongo_tcmalloc_repository",
 )
 
-http_archive(
-    name = "bazel_clang_tidy",
-    integrity = "sha256-PLwbo3dS1ZgeuSiaUctGRIU/O3ScB64+U2mEsN7fgtA=",
-    strip_prefix = "bazel_clang_tidy-1.7",
-    urls = [
-        # Implements retry by relisting each url multiple times to be used as a failover.
-        # TODO(SERVER-86719): Re-implement http_archive to allow sleeping between retries
-        "https://github.com/mongodb-forks/bazel_clang_tidy/archive/refs/tags/v1.7.tar.gz",
-    ] * 5,
-)
-
 # Downloads the llvm-bolt toolchain (arm64 or amd64) matching the host architecture.
 setup_bolt_binaries = use_repo_rule("//bazel/repository_rules:bolt_binaries.bzl", "setup_bolt_binaries")
 
