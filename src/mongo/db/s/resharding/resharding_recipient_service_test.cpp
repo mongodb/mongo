@@ -702,6 +702,23 @@ std::vector<TestOptions> makeAllTestOptions() {
     return testOptions;
 }
 
+std::vector<TestOptions> makeTransitionValidationTestOptions() {
+    std::vector<TestOptions> testOptions;
+    for (bool performVerification : {false, true}) {
+        testOptions.push_back(
+            {.storeOplogFetcherProgress = false, .performVerification = performVerification});
+        testOptions.push_back({.skipCloning = true,
+                               .noChunksToCopy = true,
+                               .storeOplogFetcherProgress = false,
+                               .performVerification = performVerification});
+        testOptions.push_back({.skipCloningAndApplying = true,
+                               .noChunksToCopy = true,
+                               .storeOplogFetcherProgress = false,
+                               .performVerification = performVerification});
+    }
+    return testOptions;
+}
+
 BSONObj makeTestDocumentForInsert(int i, UUID& id) {
     return BSON("_id" << id.toBSON() << "x" << i << "y" << i);
 }
@@ -897,6 +914,12 @@ public:
         return doc;
     }
 
+    RecipientShardContext makeCoordinatorSideRecipientContext() {
+        RecipientShardContext recipientContext;
+        recipientContext.setState(RecipientStateEnum::kUnused);
+        return recipientContext;
+    }
+
     ReshardingCoordinatorDocument makeCoordinatorDocument(
         const ReshardingRecipientDocument& recipientDoc) {
         ReshardingCoordinatorDocument coordinatorDoc;
@@ -912,7 +935,7 @@ public:
         coordinatorDoc.setDonorShards(donorShards);
 
         std::vector<RecipientShardEntry> recipientShards;
-        recipientShards.push_back({recipientShardId, recipientDoc.getMutableState()});
+        recipientShards.push_back({recipientShardId, makeCoordinatorSideRecipientContext()});
         coordinatorDoc.setRecipientShards(recipientShards);
 
         return coordinatorDoc;
@@ -1034,7 +1057,7 @@ public:
 
 protected:
     // The state that makeRecipientDocument() creates documents in.
-    RecipientStateEnum _initialRecipientState = RecipientStateEnum::kUnused;
+    RecipientStateEnum _initialRecipientState = RecipientStateEnum::kAwaitingFetchTimestamp;
 
     void setNoChunksToCopy(const TestOptions& testOptions) {
         _noChunksToCopy = testOptions.noChunksToCopy;
@@ -1552,10 +1575,15 @@ private:
     // Set the batch size 1 to test multi-batch processing in unit tests with multiple events.
     unittest::ServerParameterGuard _batchSize{
         "reshardingVerificationChangeStreamsEventsBatchSizeLimit", 1};
+
+    unittest::ServerParameterGuard _validationsFeatureFlag{
+        "featureFlagReshardingPrePostConditionsValidations", true};
+    unittest::ServerParameterGuard _validationsServerParameter{
+        "reshardingPerformPrePostConditionValidations", true};
 };
 
 TEST_F(ReshardingRecipientServiceTest, CanTransitionThroughEachStateToCompletion) {
-    for (const auto& testOptions : makeBasicTestOptions()) {
+    for (const auto& testOptions : makeTransitionValidationTestOptions()) {
         LOGV2(5551105,
               "Running case",
               "test"_attr = unittest::getTestName(),
@@ -1654,7 +1682,7 @@ TEST_F(ReshardingRecipientServiceTest, StepDownStepUpEachTransition) {
                                                           RecipientStateEnum::kApplying,
                                                           RecipientStateEnum::kStrictConsistency,
                                                           RecipientStateEnum::kDone};
-    for (const auto& testOptions : makeBasicTestOptions()) {
+    for (const auto& testOptions : makeTransitionValidationTestOptions()) {
         LOGV2(5551106,
               "Running case",
               "test"_attr = unittest::getTestName(),
@@ -2755,11 +2783,21 @@ TEST_F(ReshardingRecipientServiceTest, RestoreMetricsAfterStepUpWithMissingProgr
                                                     doc.getCommonReshardingMetadata());
         }
 
+        for (unsigned i = 0; i < donorShards.size(); i++) {
+            donorShards[i].setMinFetchTimestamp(Timestamp{10 + i, i});
+        }
+        doc.setDonorShards(donorShards);
+        ReshardingRecipientMetrics metrics;
+        metrics.setApproxDocumentsToCopy(approxDocumentsToCopy);
+        metrics.setApproxBytesToCopy(approxBytesToCopy);
+        doc.setMetrics(std::move(metrics));
+
         auto mutableState = doc.getMutableState();
         mutableState.setState(RecipientStateEnum::kApplying);
         mutableState.setNumDocumentsCloned(0);  // Needed for performVerification.
+        mutableState.setTotalDocumentSize(0);
         doc.setMutableState(mutableState);
-        doc.setCloneTimestamp(Timestamp{10, 0});
+        doc.setCloneTimestamp(*donorShards.back().getMinFetchTimestamp());
         doc.setStartConfigTxnCloneTime(Date_t::now());
 
         auto metadata = doc.getCommonReshardingMetadata();
@@ -2767,7 +2805,7 @@ TEST_F(ReshardingRecipientServiceTest, RestoreMetricsAfterStepUpWithMissingProgr
         metadata.setPerformVerification(testOptions.performVerification);
         doc.setCommonReshardingMetadata(metadata);
 
-        if (testOptions.performVerification) {
+        if (testOptions.performVerification && !testOptions.skipCloningAndApplying) {
             doc.setChangeStreamsMonitor(createChangeStreamsMonitorContext(opCtx.get()));
         }
 
@@ -3562,7 +3600,7 @@ TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotReadsThePersistedField
 
     auto snapshot = recipient.readDurableSnapshotForTest(opCtx.get());
     ASSERT(snapshot);
-    ASSERT_EQ(snapshot->ctx.getState(), RecipientStateEnum::kUnused);
+    ASSERT_EQ(snapshot->ctx.getState(), _initialRecipientState);
     ASSERT_EQ(snapshot->ctx.getNumDocumentsCloned(), int64_t{55});
     ASSERT_EQ(snapshot->cloneTimestamp, Timestamp(12, 1));
     ASSERT_EQ(snapshot->approxDocumentsToCopy, int64_t{100});
@@ -3679,12 +3717,6 @@ size_t countTripwiresReporting(const unittest::LogCaptureGuard& logs, const std:
 // persisted document before it is written.
 class ReshardingRecipientServiceValidationTest : public ReshardingRecipientServiceTest {
 public:
-    ReshardingRecipientServiceValidationTest() {
-        // Production creates recipient documents in kAwaitingFetchTimestamp, and the table of legal
-        // transitions has no edge out of kUnused.
-        _initialRecipientState = RecipientStateEnum::kAwaitingFetchTimestamp;
-    }
-
     struct StartedRecipient {
         ReshardingRecipientDocument doc;
         ServiceContext::UniqueOperationContext opCtx;
@@ -3748,10 +3780,6 @@ public:
         ASSERT_OK(recipient.getCompletionFuture().getNoThrow());
         checkRecipientDocumentRemoved(opCtx);
     }
-
-private:
-    unittest::ServerParameterGuard _validations{"featureFlagReshardingPrePostConditionsValidations",
-                                                true};
 };
 
 TEST_F(ReshardingRecipientServiceValidationTest, TransitionsAreNotCheckedWhileTheFeatureFlagIsOff) {
