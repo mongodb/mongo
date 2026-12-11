@@ -1,0 +1,71 @@
+- name: balancer_extends
+  value:
+    selector:
+      exclude_with_any_tags:
+        - assumes_balancer_off
+        # implicitly_retry_on_migration_in_progress.js alters find/aggregate commands
+        # so that the whole result set is returned through a single batch
+        - assumes_no_implicit_cursor_exhaustion
+        # implicit retries are not compatible with non-retryable writes
+        - requires_non_retryable_writes
+        # fastCount doesn't filter out orphans which causes it to return incorrect counts with the
+        # balancer enabled.
+        - requires_fastcount
+      exclude_files:
+        # Random migrations spread implicitly sharded collections across shards. $indexStats
+        # reports each shard's local indexes, so an index shows up once per shard as a duplicate.
+        - jstests/core/timeseries/ddl/timeseries_index_stats.js
+        # These tests use dropIndexes, which drops the hashed shard key index (_id_hashed) on
+        # implicitly sharded collections. Orphaned documents left by balancer migrations need that
+        # index to be range deleted, so their range deletions are rescheduled indefinitely and the
+        # check orphans hook fails.
+        - jstests/core/query/sort/sort4.js
+        - jstests/core/index/index_partial_create_drop.js
+        - jstests/core/query/and/and_or_nested.js
+        - jstests/core/index/fts/fts_mix.js
+        - jstests/core/index/hashed/hashed_index_queries_with_logical_operators.js
+        - jstests/core/index/geo/geo_or.js
+        - jstests/core/index/indexp.js
+        - jstests/core/query/exists/existsb.js
+        - jstests/core/index/wildcard/wildcard_index_return_key.js
+        - jstests/core/index/hashed/hashed_index_with_arrays.js
+        - jstests/core/query/project/projection_meta_index_key.js
+        - jstests/core/query/sort/sort8.js
+        - jstests/core/query/and/and_or_index_sort.js
+        - jstests/core/index/fts/fts_spanish.js
+        # These tests call dropIndexes and then create only indexes that don't start with _id, so
+        # _id_hashed is never recreated. The same orphan range deletion failure applies.
+        - jstests/core/index/index_plugins.js
+        - jstests/core/query/hashed_partial_and_sparse_index.js
+        - jstests/core/query/internal_hash_eq/expr_rewrites.js
+        # Random migrations can move a chunk without data to another shard. The 2dsphere index is
+        # not multikey on that shard, so its explain contains $_internalBoundedSort, but the test
+        # expects the bounded sort rewrite to never happen.
+        - jstests/core/timeseries/query/bucket_unpacking_with_sort_with_geo.js
+
+- name: balancer_overrides
+  value:
+    executor:
+      config:
+        # We use override here for both shell options and testData because they don't support
+        # extends.
+        shell_options:
+          eval: >-
+            await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+            await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");
+            await import("jstests/libs/override_methods/implicitly_retry_on_migration_in_progress.js");
+          global_vars:
+            TestData:
+              runningWithBalancer: true
+              pauseMigrationsDuringMultiUpdates: true
+      fixture:
+        mongod_options:
+          set_parameters:
+            reshardingMinimumOperationDurationMillis: 0
+        num_rs_nodes_per_shard: 2
+        enable_balancer: true
+        random_migrations: true
+        set_cluster_parameter:
+          parameter: pauseMigrationsDuringMultiUpdates
+          value:
+            enabled: true

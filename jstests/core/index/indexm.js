@@ -1,4 +1,11 @@
-// Check proper range combinations with or clauses overlapping non or portion of query SERVER-2302
+/**
+ * Check proper range combinations with or clauses overlapping non or portion of query SERVER-2302
+ *
+ * @tags: [
+ *   # This test drops all indexes including the shard key index causing range deletions to hang
+ *   assumes_balancer_off,
+ * ]
+ */
 
 let t = db.jstests_indexm;
 t.drop();

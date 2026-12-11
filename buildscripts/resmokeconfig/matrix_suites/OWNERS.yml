@@ -103,6 +103,6 @@ filters:
   - "generated_suites/no_causal_consistency_replica_sets_kill_stepdown_terminate_jscore_passthrough.yml":
     approvers:
       - 10gen/server-replication-reviewers
-  - "generated_suites/sharded_collections_jscore_passthrough_with_balancer_drop_config_cache_collections.yml":
+  - "generated_suites/sharded_collections_jscore_passthrough_with_balancer.yml":
     approvers:
-      - 10gen/server-catalog-and-routing-shard-catalog
+      - 10gen/server-catalog-and-routing-routing-and-topology

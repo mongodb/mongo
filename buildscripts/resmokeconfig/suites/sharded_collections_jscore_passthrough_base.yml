@@ -74,9 +74,10 @@ executor:
     - class: RunQueryStats
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground
-    - class: ValidateCollections
     - class: CheckShardFilteringMetadata
     - class: CheckOrphansDeleted
+    # Validation can get tripped up by orphans, so this goes after the orphans check.
+    - class: ValidateCollections
     - class: CleanEveryN
       n: 20
   fixture:

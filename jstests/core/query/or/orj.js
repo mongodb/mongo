@@ -1,6 +1,8 @@
 // Test nested $or clauses SERVER-2585 SERVER-3192
 // @tags: [
 //   requires_getmore,
+//   # This test drops all indexes including the shard key index causing range deletions to hang
+//   assumes_balancer_off,
 // ]
 
 let t = db.jstests_orj;

@@ -1,0 +1,5 @@
+base_suite: sharded_collections_jscore_passthrough_base
+extends:
+  - "balancer_overrides.balancer_extends"
+overrides:
+  - "balancer_overrides.balancer_overrides"

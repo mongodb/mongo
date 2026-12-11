@@ -3,7 +3,7 @@
 # IF YOU WISH TO MODIFY THIS SUITE, MODIFY THE CORRESPONDING MATRIX SUITE MAPPING FILE
 # AND REGENERATE THE MATRIX SUITES.
 #
-# matrix suite mapping file: buildscripts/resmokeconfig/matrix_suites/mappings/sharded_collections_jscore_passthrough_with_balancer_drop_config_cache_collections.yml
+# matrix suite mapping file: buildscripts/resmokeconfig/matrix_suites/mappings/sharded_collections_jscore_passthrough_with_balancer.yml
 # regenerate matrix suites: buildscripts/resmoke.py generate-matrix-suites
 ##########################################################
 executor:
@@ -17,6 +17,11 @@ executor:
       eval:
         await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");
+        await import("jstests/libs/override_methods/implicitly_retry_on_migration_in_progress.js");
+      global_vars:
+        TestData:
+          pauseMigrationsDuringMultiUpdates: true
+          runningWithBalancer: true
   fixture:
     class: ShardedClusterFixture
     enable_balancer: true
@@ -26,6 +31,7 @@ executor:
         internalQueryStatsErrorsAreCommandFatal: true
         internalQueryStatsSampleRate: 1.0
         internalQueryStatsWriteCmdSampleRate: 1
+        reshardingMinimumOperationDurationMillis: 0
     mongos_options:
       set_parameters:
         enableTestCommands: 1
@@ -35,16 +41,20 @@ executor:
     num_mongos: 3
     num_rs_nodes_per_shard: 2
     num_shards: 2
+    random_migrations: true
+    set_cluster_parameter:
+      parameter: pauseMigrationsDuringMultiUpdates
+      value:
+        enabled: true
   hooks:
     - class: RunQueryStats
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground
-    - class: ValidateCollections
     - class: CheckShardFilteringMetadata
     - class: CheckOrphansDeleted
+    - class: ValidateCollections
     - class: CleanEveryN
       n: 20
-    - class: DropConfigCacheCollections
 matrix_suite: true
 selector:
   exclude_files:
@@ -73,6 +83,25 @@ selector:
     - jstests/core/**/index_multikey.js
     - jstests/core/**/query/explain/optimized_match_explain.js
     - jstests/core/**/sort_array.js
+    - jstests/core/timeseries/ddl/timeseries_index_stats.js
+    - jstests/core/query/sort/sort4.js
+    - jstests/core/index/index_partial_create_drop.js
+    - jstests/core/query/and/and_or_nested.js
+    - jstests/core/index/fts/fts_mix.js
+    - jstests/core/index/hashed/hashed_index_queries_with_logical_operators.js
+    - jstests/core/index/geo/geo_or.js
+    - jstests/core/index/indexp.js
+    - jstests/core/query/exists/existsb.js
+    - jstests/core/index/wildcard/wildcard_index_return_key.js
+    - jstests/core/index/hashed/hashed_index_with_arrays.js
+    - jstests/core/query/project/projection_meta_index_key.js
+    - jstests/core/query/sort/sort8.js
+    - jstests/core/query/and/and_or_index_sort.js
+    - jstests/core/index/fts/fts_spanish.js
+    - jstests/core/index/index_plugins.js
+    - jstests/core/query/hashed_partial_and_sparse_index.js
+    - jstests/core/query/internal_hash_eq/expr_rewrites.js
+    - jstests/core/timeseries/query/bucket_unpacking_with_sort_with_geo.js
   exclude_with_any_tags:
     - assumes_standalone_mongod
     - assumes_against_mongod_not_mongos
@@ -84,6 +113,9 @@ selector:
     - requires_profiling
     - requires_capped
     - assumes_balancer_off
+    - assumes_no_implicit_cursor_exhaustion
+    - requires_non_retryable_writes
+    - requires_fastcount
   roots:
     - jstests/core/**/*.js
     - jstests/core_sharding/**/*.js

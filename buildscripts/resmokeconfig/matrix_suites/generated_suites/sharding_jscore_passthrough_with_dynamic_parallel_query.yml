@@ -45,9 +45,9 @@ executor:
     - class: CheckSystemBucketsMetrics
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground
-    - class: ValidateCollections
     - class: CheckShardFilteringMetadata
     - class: CheckOrphansDeleted
+    - class: ValidateCollections
     - class: CheckConnectionCount
       max_connections_per_test: 1000
     - class: CleanEveryN

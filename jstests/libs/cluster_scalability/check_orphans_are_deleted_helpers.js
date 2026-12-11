@@ -61,6 +61,41 @@ export var CheckOrphansAreDeletedHelpers = (function () {
             );
         };
 
+        const hasUsableShardKeyIndex = (indexes, shardKey) => {
+            const shardKeyEntries = Object.entries(shardKey);
+            return indexes.some((index) => {
+                const indexKeyEntries = Object.entries(index.key);
+                const hasShardKeyPrefix =
+                    indexKeyEntries.length >= shardKeyEntries.length &&
+                    shardKeyEntries.every(([field, value], indexPosition) => {
+                        const [indexKeyField, indexKeyDirection] = indexKeyEntries[indexPosition];
+                        return (
+                            indexKeyField === field && bsonWoCompare(indexKeyDirection, value) === 0
+                        );
+                    });
+                const isSupportedIndexType = indexKeyEntries.every(
+                    ([field, value]) =>
+                        field !== "$**" &&
+                        !field.endsWith(".$**") &&
+                        (typeof value !== "string" || value === "hashed"),
+                );
+
+                // This mirrors the range deleter's requirements for its shard-key index scan.
+                return (
+                    hasShardKeyPrefix &&
+                    isSupportedIndexType &&
+                    !index.hidden &&
+                    !index.partialFilterExpression &&
+                    !index.sparse &&
+                    // listIndexes reports the simple collation explicitly for some system
+                    // collections, even though it is usable by the range deleter.
+                    ((index.clustered && indexKeyEntries.length === shardKeyEntries.length) ||
+                        !index.collation ||
+                        index.collation.locale === "simple")
+                );
+            });
+        };
+
         const configDB = shardConn.getDB("config");
 
         ensureMigrationsRecovered(shardConn, configDB);
@@ -90,9 +125,34 @@ export var CheckOrphansAreDeletedHelpers = (function () {
                 // TODO SERVER-131725: Remove this workaround once the long-term cursor-killing fix
                 // is in place.
                 let rangeDeletions = [];
+                const coll = shardConn.getDB(dbName)[collName];
+                // rawData returns catalog (buckets-encoded) index keys that match
+                // config.collections.key. On viewful timeseries, this nss is already
+                // system.buckets.*, which listIndexes also treats as raw.
+                const indexes = coll.getIndexes(getRawOperationSpec(configDB));
+                let hasShardKeyIndex = hasUsableShardKeyIndex(indexes, collDoc.key);
+
                 assert.soon(
                     () => {
                         rangeDeletions = configDB.rangeDeletions.find({nss: ns}).toArray();
+                        const currentCollectionRangeDeletions = rangeDeletions.filter(
+                            (task) => bsonWoCompare(task.collectionUuid, collDoc.uuid) === 0,
+                        );
+                        if (currentCollectionRangeDeletions.length > 0 && !hasShardKeyIndex) {
+                            throw new Error(
+                                "Cannot complete pending range deletions because no usable shard " +
+                                    "key index exists for " +
+                                    ns +
+                                    " @ " +
+                                    shardId +
+                                    ". Shard key: " +
+                                    tojson(collDoc.key) +
+                                    ", indexes: " +
+                                    tojson(indexes) +
+                                    ", range deletions: " +
+                                    tojson(rangeDeletions),
+                            );
+                        }
                         return rangeDeletions.length === 0;
                     },
                     () => {
@@ -123,8 +183,6 @@ export var CheckOrphansAreDeletedHelpers = (function () {
                     kRangeDeletionDrainTimeoutMS,
                     1000,
                 );
-
-                const coll = shardConn.getDB(dbName)[collName];
 
                 // Find chunks that are not owned by the shard.
                 const chunksQuery = collDoc.timestamp

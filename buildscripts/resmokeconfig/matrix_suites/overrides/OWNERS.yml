@@ -73,9 +73,9 @@ filters:
   - "no_causal_consistency.yml":
     approvers:
       - 10gen/server-replication-reviewers
-  - "drop_config_cache_collections_hook.yml":
+  - "balancer_overrides.yml":
     approvers:
-      - 10gen/server-catalog-and-routing-shard-catalog
+      - 10gen/server-catalog-and-routing-routing-and-topology
   - "write_blocking.yml":
     approvers:
       - 10gen/server-catalog-and-routing-shard-catalog

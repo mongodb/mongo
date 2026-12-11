@@ -52,9 +52,9 @@ executor:
     - class: RunQueryStats
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground
-    - class: ValidateCollections
     - class: CheckShardFilteringMetadata
     - class: CheckOrphansDeleted
+    - class: ValidateCollections
     - class: CleanEveryN
       n: 20
 matrix_suite: true
