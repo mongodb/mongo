@@ -23,6 +23,8 @@ struct c_api_to_cpp_api<::MongoExtensionHostQueryShapeOpts> {
     using CppApi_t = sdk::QueryShapeOptsAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionHostQueryShapeOpts);
+
 namespace sdk {
 
 /**

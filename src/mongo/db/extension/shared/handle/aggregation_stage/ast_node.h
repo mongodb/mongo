@@ -24,6 +24,8 @@ struct c_api_to_cpp_api<::MongoExtensionAggStageAstNode> {
     using CppApi_t = AggStageAstNodeAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionAggStageAstNode);
+
 /**
  * AggStageAstNodeAPI is a wrapper around a MongoExtensionAggStageAstNode vtable API.
  */

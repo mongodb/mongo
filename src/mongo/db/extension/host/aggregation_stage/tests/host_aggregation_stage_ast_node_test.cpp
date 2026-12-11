@@ -18,6 +18,7 @@
 namespace mongo::extension {
 
 namespace {
+constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
 
 /**
  * Helper that builds an IdLookupAstNode wrapping a $_internalSearchIdLookup LiteParsed.
@@ -58,7 +59,7 @@ host::DPLCallbackOwner::CallbackInvoker makeTestInvoker(
                                                     ::MongoExtensionByteBuf** mergeOut) {
     *sortOut = new ByteBuf(BSON("score" << -1));
     *mergeOut = nullptr;
-    return getExtensionStatusOK(sdk::SdkTest::kTestCapability);
+    return getExtensionStatusOK(kTestCapability);
 }
 
 class NoOpExtensionAstNode : public sdk::AggStageAstNode {
@@ -91,9 +92,8 @@ TEST(HostAstNodeTest, DRMGetName) {
 }
 
 TEST(HostAstNodeTest, IsHostAllocated) {
-    auto noOpAstNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{noOpAstNode};
+    auto noOpAstNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{noOpAstNode, kTestCapability};
 
     ASSERT_TRUE(host::HostAggStageAstNodeAdapter::isHostAllocated(*handle.get()));
 }
@@ -101,7 +101,7 @@ TEST(HostAstNodeTest, IsHostAllocated) {
 TEST(HostAstNodeTest, IsNotHostAllocated) {
     auto noOpExtensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(NoOpExtensionAstNode::make());
-    auto handle = AggStageAstNodeHandle{noOpExtensionAstNode};
+    auto handle = AggStageAstNodeHandle{noOpExtensionAstNode, kTestCapability};
 
     ASSERT_FALSE(host::HostAggStageAstNodeAdapter::isHostAllocated(*handle.get()));
 }
@@ -127,9 +127,8 @@ TEST(HostAstNodeCloneTest, CloneDRMPreservesNameAndType) {
 }
 
 TEST(HostAstNodeCloneTest, CloneHostAllocatedAstNodeIsIndependent) {
-    auto astNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     // Clone the AST node.
     auto clonedHandle = handle->clone();
@@ -146,9 +145,8 @@ TEST(HostAstNodeCloneTest, ClonedAstNodeSurvivesOriginalDestruction) {
     AggStageAstNodeHandle clonedHandle{nullptr};
 
     {
-        auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(),
-                                                            sdk::SdkTest::kTestCapability);
-        auto handle = AggStageAstNodeHandle{astNode};
+        auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+        auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
         // Clone before original goes out of scope.
         clonedHandle = handle->clone();
@@ -162,9 +160,8 @@ TEST(HostAstNodeCloneTest, ClonedAstNodeSurvivesOriginalDestruction) {
 }
 
 TEST(HostAstNodeCloneTest, MultipleCloneAreIndependent) {
-    auto astNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     // Create multiple clones.
     auto clone1 = handle->clone();
@@ -186,9 +183,8 @@ TEST(HostAstNodeCloneTest, MultipleCloneAreIndependent) {
 }
 
 TEST(HostAstNodeCloneTest, CloneDRMNodeViaAdapterPreservesName) {
-    auto astNode =
-        new host::HostAggStageAstNodeAdapter(makeDRMAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto astNode = new host::HostAggStageAstNodeAdapter(makeDRMAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     auto clonedHandle = handle->clone();
 
@@ -213,11 +209,10 @@ TEST(HostAstNodeCloneTest, CloneDRMNodePreservesDPLCallback) {
         return nullptr;
     };
     {
-        host::DPLCallbackOwner dplOwner{makeTestInvoker(callback, &destroyCount),
-                                        sdk::SdkTest::kTestCapability,
-                                        [&destroyCount]() {
-                                            ++destroyCount;
-                                        }};
+        host::DPLCallbackOwner dplOwner{
+            makeTestInvoker(callback, &destroyCount), kTestCapability, [&destroyCount]() {
+                ++destroyCount;
+            }};
         ASSERT_TRUE(dplOwner.hasCallback());
 
         auto drm = makeDRMAstNode(std::move(dplOwner));
@@ -240,7 +235,7 @@ TEST(HostAstNodeDplTest, NullInvokerHasCallbackReturnsFalse) {
     ASSERT_FALSE(owner.hasCallback());
 
     host::DPLCallbackOwner ownerWithEmptyInvoker(host::DPLCallbackOwner::CallbackInvoker{},
-                                                 sdk::SdkTest::kTestCapability);
+                                                 kTestCapability);
     ASSERT_FALSE(ownerWithEmptyInvoker.hasCallback());
 }
 
@@ -253,9 +248,9 @@ TEST(HostAstNodeDplTest, DplCallbackGetOrInvokeParsesSortAndMergePipeline) {
                        ::MongoExtensionByteBuf** mergeOut) -> ::MongoExtensionStatus* {
         *sortOut = new ByteBuf(BSON("score" << -1));
         *mergeOut = new ByteBuf(BSON_ARRAY(BSON("$limit" << 1) << BSON("$skip" << 2)));
-        return getExtensionStatusOK(sdk::SdkTest::kTestCapability);
+        return getExtensionStatusOK(kTestCapability);
     };
-    host::DPLCallbackOwner owner{makeTestInvoker(callback), sdk::SdkTest::kTestCapability};
+    host::DPLCallbackOwner owner{makeTestInvoker(callback), kTestCapability};
     ASSERT_TRUE(owner.hasCallback());
 
     auto expCtx = make_intrusive<ExpressionContextForTest>();
@@ -268,8 +263,7 @@ TEST(HostAstNodeDplTest, DplCallbackGetOrInvokeParsesSortAndMergePipeline) {
 }
 
 TEST(HostAstNodeDplTest, DplCallbackGetOrInvokeHandlesNullMergePipeline) {
-    host::DPLCallbackOwner owner{makeTestInvoker(scoreSortNoMergeDplCallback),
-                                 sdk::SdkTest::kTestCapability};
+    host::DPLCallbackOwner owner{makeTestInvoker(scoreSortNoMergeDplCallback), kTestCapability};
 
     auto expCtx = make_intrusive<ExpressionContextForTest>();
     const auto& result = owner.getOrInvoke(expCtx.get());
@@ -289,10 +283,9 @@ TEST(HostAstNodeDplTest, DplCallbackGetOrInvokeInvokesAtMostOnce) {
         ++*static_cast<int*>(userData);
         *sortOut = new ByteBuf(BSON("score" << -1));
         *mergeOut = nullptr;
-        return getExtensionStatusOK(sdk::SdkTest::kTestCapability);
+        return getExtensionStatusOK(kTestCapability);
     };
-    host::DPLCallbackOwner owner{makeTestInvoker(callback, &callCount),
-                                 sdk::SdkTest::kTestCapability};
+    host::DPLCallbackOwner owner{makeTestInvoker(callback, &callCount), kTestCapability};
 
     auto expCtx = make_intrusive<ExpressionContextForTest>();
     const auto& first = owner.getOrInvoke(expCtx.get());
@@ -306,8 +299,8 @@ TEST(HostAstNodeDplTest, DplCallbackGetOrInvokeInvokesAtMostOnce) {
 // sharded-plan provider, so the resulting DocumentSource's distributedPlanLogic() (owned by
 // SERVER-126255) produces the merge sort pattern from the callback.
 TEST(HostAstNodeDplBridgeTest, ExpandWiresCallbackIntoDistributedPlanLogic) {
-    auto drmNode = makeDRMAstNode(host::DPLCallbackOwner{
-        makeTestInvoker(scoreSortNoMergeDplCallback), sdk::SdkTest::kTestCapability});
+    auto drmNode = makeDRMAstNode(
+        host::DPLCallbackOwner{makeTestInvoker(scoreSortNoMergeDplCallback), kTestCapability});
 
     auto expCtx = make_intrusive<ExpressionContextForTest>();
     auto stages = drmNode->expandToDocumentSource(expCtx);
@@ -340,16 +333,14 @@ TEST(HostAstNodeExpandTest, DRMNodeExpandsToLiteParsedAfterClone) {
 DEATH_TEST(HostAstNodeViewPolicyTest,
            HostAstNodeCannotGetFirstStageViewApplicationPolicy,
            "11507401") {
-    auto astNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     handle->getFirstStageViewApplicationPolicy();
 }
 
 DEATH_TEST(HostAstNodeResolvedNamespaceTest, HostAstNodeCannotBindResolvedNamespace, "11507501") {
-    auto astNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto astNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     std::string dbName = "testDbName";
     std::string viewName = "testViewName";

@@ -19,6 +19,8 @@ struct c_api_to_cpp_api<::MongoExtensionAggStageParseNode> {
     using CppApi_t = AggStageParseNodeAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionAggStageParseNode);
+
 using AggStageParseNodeHandle = OwnedHandle<::MongoExtensionAggStageParseNode>;
 
 using LogicalAggStageHandle = OwnedHandle<::MongoExtensionLogicalAggStage>;

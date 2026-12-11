@@ -79,7 +79,7 @@ public:
 TEST_F(AggStageTest, CountingParseExpansionSucceedsTest) {
     auto countingParseNode =
         new ExtensionAggStageParseNodeAdapter(shared_test_stages::CountingParse::make());
-    auto handle = extension::AggStageParseNodeHandle{countingParseNode};
+    auto handle = extension::AggStageParseNodeHandle{countingParseNode, kTestCapability};
 
     auto expanded = handle->expand();
     ASSERT_EQUALS(expanded.size(), 1);
@@ -91,7 +91,7 @@ TEST_F(AggStageTest, CountingParseExpansionSucceedsTest) {
 TEST_F(AggStageTest, NestedExpansionSucceedsTest) {
     auto nestedDesugarParseNode = new ExtensionAggStageParseNodeAdapter(
         shared_test_stages::NestedDesugaringParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode};
+    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode, kTestCapability};
 
     auto expanded = handle->expand();
     ASSERT_EQUALS(expanded.size(), 2);
@@ -119,7 +119,8 @@ TEST_F(AggStageTest, ExpansionToHostParseNodeSucceeds) {
         shared_test_stages::ExpandToHostParseNode::make());
 
     // Transfer ownership from the SDK-style unique_ptr to the OwnedHandle.
-    auto handle = extension::AggStageParseNodeHandle{expandToHostParseNode.release()};
+    auto handle =
+        extension::AggStageParseNodeHandle{expandToHostParseNode.release(), kTestCapability};
 
     auto expanded = handle->expand();
     ASSERT_EQUALS(expanded.size(), 1);
@@ -137,7 +138,8 @@ TEST_F(AggStageTest, ExpansionToIdLookupSucceeds) {
         shared_test_stages::ExpandToHostAstParseNode::make());
 
     // Transfer ownership from the SDK-style unique_ptr to the OwnedHandle.
-    auto handle = extension::AggStageParseNodeHandle{expandToIdLookupAstNode.release()};
+    auto handle =
+        extension::AggStageParseNodeHandle{expandToIdLookupAstNode.release(), kTestCapability};
 
     auto expanded = handle->expand();
     ASSERT_EQUALS(expanded.size(), 1);
@@ -156,7 +158,7 @@ TEST_F(AggStageTest, HandlesPreventMemoryLeaksOnSuccess) {
         shared_test_stages::NestedDesugaringParseNode::make());
 
     {
-        auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode};
+        auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode, kTestCapability};
 
         [[maybe_unused]] auto expanded = handle->expand();
         ASSERT_EQUALS(shared_test_stages::CountingAst::alive, 1);
@@ -176,7 +178,7 @@ TEST_F(AggStageTest, HandlesPreventMemoryLeaksOnFailure) {
     auto nestedDesugarParseNode = new ExtensionAggStageParseNodeAdapter(
         shared_test_stages::NestedDesugaringParseNode::make());
 
-    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode};
+    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode, kTestCapability};
 
     auto failExpand = globalFailPointRegistry().find("failExtensionExpand");
     failExpand->setMode(FailPoint::skip, 1);
@@ -202,7 +204,7 @@ TEST_F(AggStageTest, ExtExpandPreventsMemoryLeaksOnFailure) {
 
     auto nestedDesugarParseNode = new ExtensionAggStageParseNodeAdapter(
         shared_test_stages::NestedDesugaringParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode};
+    auto handle = extension::AggStageParseNodeHandle{nestedDesugarParseNode, kTestCapability};
 
     auto failExpand = globalFailPointRegistry().find("failVariantNodeConversion");
     failExpand->setMode(FailPoint::skip, 1);
@@ -223,7 +225,7 @@ TEST_F(AggStageTest, ExtExpandPreventsMemoryLeaksOnFailure) {
 TEST_F(AggStageTest, TransformAstNodeTest) {
     auto transformAggStageAstNode =
         new ExtensionAggStageAstNodeAdapter(shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = extension::AggStageAstNodeHandle{transformAggStageAstNode};
+    auto handle = extension::AggStageAstNodeHandle{transformAggStageAstNode, kTestCapability};
 
     QueryTestServiceContext testCtx;
     auto opCtx = testCtx.makeOperationContext();
@@ -238,7 +240,7 @@ TEST_F(AggStageTest, TransformAstNodeTest) {
 TEST_F(AggStageTest, TransformAstNodeWithDefaultGetPropertiesSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kNone);
     ASSERT_EQ(props.getHostType(), MongoExtensionHostTypeRequirementEnum::kNone);
@@ -252,7 +254,7 @@ TEST_F(AggStageTest, NonePosAstNodeSucceeds) {
     auto nonePosProperties = BSON("position" << "none");
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(nonePosProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kNone);
 }
@@ -261,7 +263,7 @@ TEST_F(AggStageTest, FirstPosAstNodeSucceeds) {
     auto firstPosProperties = BSON("position" << "first");
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(firstPosProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kFirst);
 }
@@ -270,7 +272,7 @@ TEST_F(AggStageTest, LastPosAstNodeSucceeds) {
     auto lastPosProperties = BSON("position" << "last");
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(lastPosProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kLast);
 }
@@ -279,7 +281,7 @@ TEST_F(AggStageTest, BadPosAstNodeFails) {
     auto badPosProperties = BSON("position" << "bogus");
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(badPosProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::BadValue);
 }
 
@@ -287,7 +289,7 @@ TEST_F(AggStageTest, BadPosTypeAstNodeFails) {
     auto badPosTypeProperties = BSON("position" << BSONArray(BSON_ARRAY(1)));
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(badPosTypeProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::TypeMismatch);
 }
 
@@ -295,7 +297,7 @@ TEST_F(AggStageTest, UnknownPropertyAstNodeIsIgnored) {
     auto unknownProperties = BSON("unknownProperty" << "null");
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(unknownProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kNone);
 }
@@ -303,7 +305,7 @@ TEST_F(AggStageTest, UnknownPropertyAstNodeIsIgnored) {
 TEST_F(AggStageTest, SubPipelineRequirementPropertiesDefaultValues) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(BSONObj()));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_TRUE(props.getAllowedInUnionWith());
     ASSERT_TRUE(props.getAllowedInLookup());
@@ -315,7 +317,7 @@ TEST_F(AggStageTest, SubPipelineRequirementProperties) {
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             BSON("allowedInUnionWith" << false << "allowedInLookup" << false << "allowedInFacet"
                                       << false)));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_FALSE(props.getAllowedInUnionWith());
     ASSERT_FALSE(props.getAllowedInLookup());
@@ -325,7 +327,7 @@ TEST_F(AggStageTest, SubPipelineRequirementProperties) {
 TEST_F(AggStageTest, TransformAggStageAstNodeSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getRequiresInputDocSource(), true);
 }
@@ -333,7 +335,7 @@ TEST_F(AggStageTest, TransformAggStageAstNodeSucceeds) {
 TEST_F(AggStageTest, SearchLikeSourceAggStageAstNodeSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto props = handle->getProperties();
     ASSERT_EQ(props.getPosition(), MongoExtensionPositionRequirementEnum::kFirst);
     ASSERT_EQ(props.getHostType(), MongoExtensionHostTypeRequirementEnum::kTargetedShards);
@@ -358,7 +360,7 @@ TEST_F(AggStageTest, BadRequiresInputDocSourceTypeAggStageAstNodeFails) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             badRequiresInputDocSourceTypeProperties));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::TypeMismatch);
 }
 
@@ -370,7 +372,7 @@ TEST_F(AggStageTest, InvalidResourcePatternRequiredPrivilegesAggStageAstNodeFail
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             invalidResourcePatternRequiredPrivileges));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::BadValue);
 }
 
@@ -382,7 +384,7 @@ TEST_F(AggStageTest, InvalidActionTypeRequiredPrivilegesAggStageAstNodeFails) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             invalidActionTypeRequiredPrivileges));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::BadValue);
 }
 
@@ -394,7 +396,7 @@ TEST_F(AggStageTest, BadTypeRequiredPrivilegesAstNodeFails) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             badTypeRequiredPrivileges));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::TypeMismatch);
 }
 
@@ -405,7 +407,7 @@ TEST_F(AggStageTest, MissingResourcePatternRequiredPrivilegesAggStageAstNodeFail
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
             missingResourcePatternRequiredPrivileges));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, ErrorCodes::IDLFailedToParse);
 }
 
@@ -440,7 +442,7 @@ public:
 TEST_F(AggStageTest, SimpleSerializationSucceeds) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         SimpleSerializationLogicalStage::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto serialized = handle->serialize();
     ASSERT_BSONOBJ_EQ(BSON(SimpleSerializationLogicalStage::kStageName
@@ -448,10 +450,43 @@ TEST_F(AggStageTest, SimpleSerializationSucceeds) {
                       serialized);
 }
 
+// Every handle a handle vends must carry the same negotiated version. A child handle cannot
+// recover the version on its own, so one coming back at a different version means the negotiated
+// version stopped propagating at that call and the child would be read against the wrong vtable
+// layout.
+TEST_F(AggStageTest, VendedHandlesCarryTheNegotiatedCapability) {
+    const auto expected = kTestCapability.toString();
+
+    auto astNode = new extension::sdk::ExtensionAggStageAstNodeAdapter(
+        shared_test_stages::TransformAggStageAstNode::make());
+    auto astHandle = extension::AggStageAstNodeHandle{astNode, kTestCapability};
+    ASSERT_EQ(astHandle->getCapabilityVersion().toString(), expected);
+
+    // AstNode -> AstNode, and AstNode -> LogicalAggStage.
+    ASSERT_EQ(astHandle->clone()->getCapabilityVersion().toString(), expected);
+
+    auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
+        shared_test_stages::TransformLogicalAggStage::make());
+    auto logicalHandle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
+    ASSERT_EQ(logicalHandle->getCapabilityVersion().toString(), expected);
+
+    // LogicalAggStage -> LogicalAggStage, and LogicalAggStage -> ExecAggStage.
+    ASSERT_EQ(logicalHandle->clone()->getCapabilityVersion().toString(), expected);
+    ASSERT_EQ(logicalHandle->compile()->getCapabilityVersion().toString(), expected);
+
+    // Descriptor -> ParseNode.
+    auto descriptor = std::make_unique<extension::sdk::ExtensionAggStageDescriptorAdapter>(
+        shared_test_stages::TransformAggStageDescriptor::make());
+    auto descriptorHandle = extension::AggStageDescriptorHandle{descriptor.get(), kTestCapability};
+    auto parsed = descriptorHandle->parse(
+        BSON(shared_test_stages::TransformAggStageDescriptor::kStageName << BSON("foo" << true)));
+    ASSERT_EQ(parsed->getCapabilityVersion().toString(), expected);
+}
+
 TEST_F(AggStageTest, ExplainQueryPlanner) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         SimpleSerializationLogicalStage::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
     host_connector::QueryExecutionContextAdapter ctxAdapter(
         std::make_unique<shared_test_stages::MockQueryExecutionContext>(), kTestCapability);
 
@@ -483,7 +518,7 @@ TEST_F(AggStageTest, ExplainQueryPlanner) {
 TEST_F(AggStageTest, ExplainExecutionStats) {
     auto validExecAggStage = new extension::sdk::ExtensionExecAggStageAdapter(
         shared_test_stages::ValidExtensionExecAggStage::make());
-    auto handle = extension::ExecAggStageHandle{validExecAggStage};
+    auto handle = extension::ExecAggStageHandle{validExecAggStage, kTestCapability};
     host_connector::QueryExecutionContextAdapter ctxAdapter(
         std::make_unique<shared_test_stages::MockQueryExecutionContext>(), kTestCapability);
 
@@ -542,7 +577,7 @@ public:
 TEST_F(AggStageTest, SimpleComputeQueryShapeSucceeds) {
     auto parseNode =
         new extension::sdk::ExtensionAggStageParseNodeAdapter(SimpleQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts{};
     extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
@@ -592,7 +627,7 @@ public:
 TEST_F(AggStageTest, SerializingIdentifierQueryShapeSucceedsWithNoTransformation) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(IdentifierQueryShapeParseNode::make());
 
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts{};
     extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
@@ -605,7 +640,7 @@ TEST_F(AggStageTest, SerializingIdentifierQueryShapeSucceedsWithNoTransformation
 
 TEST_F(AggStageTest, SerializingIdentifierQueryShapeSucceedsWithTransformation) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(IdentifierQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts =
         query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions;
@@ -624,7 +659,7 @@ TEST_F(AggStageTest, SerializingIdentifierQueryShapeSucceedsWithTransformation) 
 TEST_F(AggStageTest, DesugarToEmptyDescriptorParseTest) {
     auto descriptor = std::make_unique<ExtensionAggStageDescriptorAdapter>(
         shared_test_stages::TransformAggStageDescriptor::make());
-    auto handle = extension::AggStageDescriptorHandle{descriptor.get()};
+    auto handle = extension::AggStageDescriptorHandle{descriptor.get(), kTestCapability};
 
     BSONObj stageBson =
         BSON(shared_test_stages::TransformAggStageDescriptor::kStageName << BSON("foo" << true));
@@ -639,7 +674,7 @@ TEST_F(AggStageTest, DesugarToEmptyDescriptorParseTest) {
 TEST_F(AggStageTest, SourceStageParseTest) {
     auto descriptor = std::make_unique<ExtensionAggStageDescriptorAdapter>(
         std::make_unique<shared_test_stages::FruitsAsDocumentsSourceStageDescriptor>());
-    auto handle = extension::AggStageDescriptorHandle{descriptor.get()};
+    auto handle = extension::AggStageDescriptorHandle{descriptor.get(), kTestCapability};
 
     BSONObj stageBson =
         BSON(shared_test_stages::FruitsAsDocumentsSourceStageDescriptor::kStageName << BSONObj());
@@ -690,7 +725,7 @@ public:
 
 TEST_F(AggStageTest, SerializingFieldPathQueryShapeSucceedsWithNoTransformation) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(FieldPathQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts{};
     extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
@@ -706,7 +741,7 @@ TEST_F(AggStageTest, SerializingFieldPathQueryShapeSucceedsWithNoTransformation)
 
 TEST_F(AggStageTest, SerializingFieldPathQueryShapeSucceedsWithTransformation) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(FieldPathQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts{};
     opts.transformIdentifiers = true;
@@ -797,7 +832,7 @@ inline const BSONRegEx LiteralQueryShapeParseNode::kRegexValue = BSONRegEx("^mon
 
 TEST_F(AggStageTest, SerializingLiteralQueryShapeSucceedsWithNoTransformation) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(LiteralQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts{};
     extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
@@ -821,7 +856,7 @@ TEST_F(AggStageTest, SerializingLiteralQueryShapeSucceedsWithNoTransformation) {
 
 TEST_F(AggStageTest, SerializingLiteralQueryShapeSucceedsWithDebugShape) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(LiteralQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts =
         query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions;
@@ -841,7 +876,7 @@ TEST_F(AggStageTest, SerializingLiteralQueryShapeSucceedsWithDebugShape) {
 
 TEST_F(AggStageTest, SerializingLiteralQueryShapeSucceedsWithRepresentativeValues) {
     auto parseNode = new ExtensionAggStageParseNodeAdapter(LiteralQueryShapeParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = extension::AggStageParseNodeHandle{parseNode, kTestCapability};
 
     query_shape::SerializationOptions opts =
         query_shape::SerializationOptions::kRepresentativeQueryShapeSerializeOptions;
@@ -911,7 +946,7 @@ private:
 TEST_F(AggStageTest, ValidExecAggStageVTableGetNextSucceeds) {
     auto validExecAggStage = new extension::sdk::ExtensionExecAggStageAdapter(
         shared_test_stages::ValidExtensionExecAggStage::make());
-    auto handle = extension::ExecAggStageHandle{validExecAggStage};
+    auto handle = extension::ExecAggStageHandle{validExecAggStage, kTestCapability};
 
     auto getNext = handle->getNext(_execCtx.get());
     ASSERT_EQUALS(extension::GetNextCode::kAdvanced, getNext.code);
@@ -1017,7 +1052,7 @@ TEST_F(AggStageTest, GetMetricsExtensionExecAggStageSucceeds) {
 
     auto getMetricsExecAggStage =
         new extension::sdk::ExtensionExecAggStageAdapter(GetMetricsExtensionExecAggStage::make());
-    auto handle = ExecAggStageHandle{getMetricsExecAggStage};
+    auto handle = ExecAggStageHandle{getMetricsExecAggStage, kTestCapability};
 
     // Create a test expression context that can be wrapped by QueryExecutionContextAdapter.
     auto expCtx = make_intrusive<ExpressionContextForTest>(
@@ -1052,7 +1087,7 @@ TEST_F(AggStageTest, GetMetricsExtensionExecAggStageSucceeds) {
 TEST_F(AggStageTest, TestValidExecAggStageFromCompiledLogicalAggStage) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         shared_test_stages::TestLogicalStageCompile::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto compiledExecAggStageHandle = handle->compile();
 
@@ -1090,7 +1125,7 @@ TEST_F(AggStageTest, TestValidExecAggStageFromCompiledSourceLogicalAggStage) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<shared_test_stages::FruitsAsDocumentsLogicalStage>(
             shared_test_stages::kFruitsAsDocumentsName, BSONObj()));
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto compiledExecAggStageHandle = handle->compile();
 
@@ -1144,7 +1179,7 @@ TEST_F(AggStageTest, ValidateExecAggStageLifecycleFunctions) {
         static_cast<ResourceTrackingExecAggStage*>(trackingExecAggStageImpl.get());
     auto trackingExecAggStage =
         new extension::sdk::ExtensionExecAggStageAdapter(std::move(trackingExecAggStageImpl));
-    auto handle = ExecAggStageHandle{trackingExecAggStage};
+    auto handle = ExecAggStageHandle{trackingExecAggStage, kTestCapability};
 
     // Open allocates resources.
     handle->open();
@@ -1176,8 +1211,8 @@ TEST_F(AggStageTest, TestDPLRaiiVecToAbiArrayRoundTrip) {
 
     // Convert vector of RAII handles to an ABI array.
     std::vector<extension::VariantDPLHandle> originalVector;
-    originalVector.emplace_back(extension::LogicalAggStageHandle{logicalStage});
-    originalVector.emplace_back(extension::AggStageParseNodeHandle{parseNode});
+    originalVector.emplace_back(extension::LogicalAggStageHandle{logicalStage, kTestCapability});
+    originalVector.emplace_back(extension::AggStageParseNodeHandle{parseNode, kTestCapability});
 
     std::vector<::MongoExtensionDPLArrayElement> abiArray{originalVector.size()};
     ::MongoExtensionDPLArray abiArr{originalVector.size(), abiArray.data()};
@@ -1226,8 +1261,8 @@ TEST_F(AggStageTest, TestDPLRaiiVecToAbiArrayWithFailPoint) {
     ASSERT_EQ(shared_test_stages::CountingParse::alive, 1);
 
     std::vector<extension::VariantDPLHandle> dplVec;
-    dplVec.emplace_back(extension::LogicalAggStageHandle{logicalStage});
-    dplVec.emplace_back(extension::AggStageParseNodeHandle{parseNode});
+    dplVec.emplace_back(extension::LogicalAggStageHandle{logicalStage, kTestCapability});
+    dplVec.emplace_back(extension::AggStageParseNodeHandle{parseNode, kTestCapability});
 
     std::vector<::MongoExtensionDPLArrayElement> abiArray{dplVec.size()};
     ::MongoExtensionDPLArray abiArr{dplVec.size(), abiArray.data()};
@@ -1263,13 +1298,13 @@ TEST_F(AggStageTest, TestDPLArrayContainerRoundTrip) {
     ASSERT_EQ(shared_test_stages::CountingParse::alive, 1);
 
     std::vector<extension::VariantDPLHandle> sdkElements;
-    sdkElements.emplace_back(extension::LogicalAggStageHandle{logicalStage});
-    sdkElements.emplace_back(extension::AggStageParseNodeHandle{parseNode});
+    sdkElements.emplace_back(extension::LogicalAggStageHandle{logicalStage, kTestCapability});
+    sdkElements.emplace_back(extension::AggStageParseNodeHandle{parseNode, kTestCapability});
 
     auto sdkAdapter = std::make_unique<sdk::ExtensionDPLArrayContainerAdapter>(
         sdk::DPLArrayContainer(std::move(sdkElements)));
 
-    DPLArrayContainerHandle arrayContainer(sdkAdapter.release());
+    DPLArrayContainerHandle arrayContainer(sdkAdapter.release(), kTestCapability);
     ASSERT_EQ(arrayContainer->size(), 2U);
 
     // Transfer the elements to a vector of RAII handles.
@@ -1367,8 +1402,10 @@ sdk::DistributedPlanLogic makeTestDistributedPlanLogic() {
     sdk::DistributedPlanLogic dpl;
 
     auto makeCountingLogicalStage = [] {
-        return extension::LogicalAggStageHandle{new sdk::ExtensionLogicalAggStageAdapter(
-            shared_test_stages::CountingLogicalStage::make())};
+        return extension::LogicalAggStageHandle{
+            new sdk::ExtensionLogicalAggStageAdapter(
+                shared_test_stages::CountingLogicalStage::make()),
+            SdkTest::kTestCapability};
     };
 
     {
@@ -1393,7 +1430,8 @@ TEST_F(AggStageTest, TestDPLWithCountingStages) {
     shared_test_stages::CountingLogicalStage::alive = 0;
 
     auto handle = DistributedPlanLogicHandle(
-        new sdk::ExtensionDistributedPlanLogicAdapter(makeTestDistributedPlanLogic()));
+        new sdk::ExtensionDistributedPlanLogicAdapter(makeTestDistributedPlanLogic()),
+        kTestCapability);
 
     // Three counting stages are created for the DPL object.
     ASSERT_EQ(shared_test_stages::CountingLogicalStage::alive, 3);
@@ -1433,7 +1471,8 @@ TEST_F(AggStageTest, TestDPLWithCountingStages) {
 
 TEST_F(AggStageTest, TestEmptyDistributedPlanLogic) {
     auto handle = DistributedPlanLogicHandle(
-        new sdk::ExtensionDistributedPlanLogicAdapter(sdk::DistributedPlanLogic{}));
+        new sdk::ExtensionDistributedPlanLogicAdapter(sdk::DistributedPlanLogic{}),
+        kTestCapability);
 
     // Verify that extractShardsPipeline() returns an empty vector when the C returns nullptr.
     {
@@ -1464,9 +1503,9 @@ public:
 
         {
             std::vector<extension::VariantDPLHandle> elements;
-            elements.emplace_back(
-                extension::LogicalAggStageHandle{new sdk::ExtensionLogicalAggStageAdapter(
-                    std::make_unique<MergeOnlyLogicalStage>())});
+            elements.emplace_back(extension::LogicalAggStageHandle{
+                new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<MergeOnlyLogicalStage>()),
+                SdkTest::kTestCapability});
             dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(elements));
         }
 
@@ -1476,7 +1515,8 @@ public:
 
 TEST_F(AggStageTest, TestMergeOnlyDistributedPlanLogic) {
     auto logicalStageHandle = LogicalAggStageHandle(
-        new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<MergeOnlyLogicalStage>()));
+        new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<MergeOnlyLogicalStage>()),
+        kTestCapability);
 
     auto dpl = logicalStageHandle->getDistributedPlanLogic();
     // Confirm that the dpl is valid; it must run on the merge pipeline.
@@ -1537,7 +1577,7 @@ TEST_F(HostParseNodeCloneTest, CloneExtensionAllocatedParseNodePreservesName) {
 
     auto extensionParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(CloneableExtensionParseNode::make(spec));
-    auto handle = AggStageParseNodeHandle{extensionParseNode};
+    auto handle = AggStageParseNodeHandle{extensionParseNode, kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -1554,7 +1594,7 @@ TEST_F(HostParseNodeCloneTest, CloneExtensionAllocatedParseNodeIsIndependent) {
 
     auto extensionParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(CloneableExtensionParseNode::make(spec));
-    auto handle = AggStageParseNodeHandle{extensionParseNode};
+    auto handle = AggStageParseNodeHandle{extensionParseNode, kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -1573,7 +1613,7 @@ TEST_F(HostParseNodeCloneTest, CloneExtensionAllocatedParseNodePreservesQuerySha
 
     auto extensionParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(CloneableExtensionParseNode::make(spec));
-    auto handle = AggStageParseNodeHandle{extensionParseNode};
+    auto handle = AggStageParseNodeHandle{extensionParseNode, kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -1598,8 +1638,9 @@ public:
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(1);
         // Expand to a simple NoOp extension parse node.
-        expanded.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            shared_test_stages::DesugarToEmptyParseNode::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                shared_test_stages::DesugarToEmptyParseNode::make())));
         return expanded;
     }
 
@@ -1629,7 +1670,7 @@ TEST_F(HostParseNodeCloneTest, ClonedParseNodeQueryShapeUnaffectedByExpandOnOthe
 
     auto extensionParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         ExpandableCloneableExtensionParseNode::make(spec));
-    auto handle = AggStageParseNodeHandle{extensionParseNode};
+    auto handle = AggStageParseNodeHandle{extensionParseNode, kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -1681,7 +1722,7 @@ TEST_F(HostAstNodeCloneTest, CloneExtensionAllocatedAstNodePreservesName) {
 
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(CloneableExtensionAstNode::make(properties));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     // Clone the AST node.
     auto clonedHandle = handle->clone();
@@ -1698,7 +1739,7 @@ TEST_F(HostAstNodeCloneTest, CloneExtensionAllocatedAstNodeIsIndependent) {
 
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(CloneableExtensionAstNode::make(properties));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     // Clone the AST node.
     auto clonedHandle = handle->clone();
@@ -1716,7 +1757,7 @@ TEST_F(HostAstNodeCloneTest, CloneExtensionAllocatedAstNodePreservesProperties) 
 
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(CloneableExtensionAstNode::make(properties));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     // Clone the AST node.
     auto clonedHandle = handle->clone();
@@ -1803,7 +1844,7 @@ TEST_F(AggStageTest, ExtensionAstNodeCanReturnDefaultViewPolicy) {
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(ConfigurableViewPolicyExtensionAstNode::make(
             MongoExtensionFirstStageViewApplicationPolicy::kDefaultPrepend));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
     auto policy = handle->getFirstStageViewApplicationPolicy();
     ASSERT_EQ(policy, MongoExtensionFirstStageViewApplicationPolicy::kDefaultPrepend);
 }
@@ -1812,7 +1853,7 @@ TEST_F(AggStageTest, ExtensionAstNodeCanReturnDoNothingViewPolicy) {
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(ConfigurableViewPolicyExtensionAstNode::make(
             MongoExtensionFirstStageViewApplicationPolicy::kDoNothing));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
     auto policy = handle->getFirstStageViewApplicationPolicy();
     ASSERT_EQ(policy, MongoExtensionFirstStageViewApplicationPolicy::kDoNothing);
 }
@@ -1847,7 +1888,7 @@ private:
 TEST_F(AggStageTest, SourceStageDefaultsToDefaultPrependViewPolicy) {
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         PropertiesOnlyExtensionAstNode::make(BSON("requiresInputDocSource" << false)));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
     ASSERT_EQ(handle->getFirstStageViewApplicationPolicy(),
               MongoExtensionFirstStageViewApplicationPolicy::kDefaultPrepend);
 }
@@ -1855,7 +1896,7 @@ TEST_F(AggStageTest, SourceStageDefaultsToDefaultPrependViewPolicy) {
 TEST_F(AggStageTest, TransformStageDefaultsToDefaultPrependViewPolicy) {
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         PropertiesOnlyExtensionAstNode::make(BSON("requiresInputDocSource" << true)));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
     ASSERT_EQ(handle->getFirstStageViewApplicationPolicy(),
               MongoExtensionFirstStageViewApplicationPolicy::kDefaultPrepend);
 }
@@ -1863,7 +1904,7 @@ TEST_F(AggStageTest, TransformStageDefaultsToDefaultPrependViewPolicy) {
 TEST_F(AggStageTest, StageWithEmptyPropertiesDefaultsToDefaultPrependViewPolicy) {
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(PropertiesOnlyExtensionAstNode::make(BSONObj()));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
     ASSERT_EQ(handle->getFirstStageViewApplicationPolicy(),
               MongoExtensionFirstStageViewApplicationPolicy::kDefaultPrepend);
 }
@@ -1880,7 +1921,7 @@ TEST_F(AggStageTest, StageWithEmptyPropertiesDefaultsToDefaultPrependViewPolicy)
 TEST_F(AggStageTest, SourceStageRejectsViewsByDefault) {
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         PropertiesOnlyExtensionAstNode::make(BSON("requiresInputDocSource" << false)));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     ASSERT_THROWS_CODE(handle->bindResolvedNamespace(makeResolvedNamespace("testDb", "testView")),
                        DBException,
@@ -1890,7 +1931,7 @@ TEST_F(AggStageTest, SourceStageRejectsViewsByDefault) {
 TEST_F(AggStageTest, TransformStageAcceptsViewsByDefault) {
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         PropertiesOnlyExtensionAstNode::make(BSON("requiresInputDocSource" << true)));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     ASSERT_DOES_NOT_THROW(
         handle->bindResolvedNamespace(makeResolvedNamespace("testDb", "testView")));
@@ -1899,7 +1940,7 @@ TEST_F(AggStageTest, TransformStageAcceptsViewsByDefault) {
 TEST_F(AggStageTest, StageWithEmptyPropertiesAcceptsViewsByDefault) {
     auto extensionAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(PropertiesOnlyExtensionAstNode::make(BSONObj()));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     ASSERT_DOES_NOT_THROW(
         handle->bindResolvedNamespace(makeResolvedNamespace("testDb", "testView")));
@@ -1910,7 +1951,7 @@ TEST_F(AggStageTest, ExtensionAstNodeCanBindResolvedNamespace) {
     auto* astNodeImplPtr =
         static_cast<ResolvedNamespaceBindingExtensionAstNode*>(astNodeImpl.get());
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNodeImpl));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     std::string dbName = "testDbName";
     std::string viewName = "testViewName";
@@ -1942,7 +1983,7 @@ TEST_F(AggStageTest, ExtensionAstNodeCanBindResolvedNamespaceIdentityView) {
     auto* astNodeImplPtr =
         static_cast<ResolvedNamespaceBindingExtensionAstNode*>(astNodeImpl.get());
     auto extensionAstNode = new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNodeImpl));
-    auto handle = AggStageAstNodeHandle{extensionAstNode};
+    auto handle = AggStageAstNodeHandle{extensionAstNode, kTestCapability};
 
     std::string dbName = "testDbName";
     std::string viewName = "testViewName";
@@ -1968,8 +2009,9 @@ public:
 
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            shared_test_stages::TransformAggStageAstNode::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                shared_test_stages::TransformAggStageAstNode::make())));
         return expanded;
     }
 
@@ -2027,7 +2069,7 @@ const BSONObj FilteredLogicalStage::kFilter = BSON("field" << "value");
 TEST_F(AggStageTest, GetFilterReturnsEmptyBSONObjByDefault) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         sdk::shared_test_stages::TransformLogicalAggStage::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     ASSERT_BSONOBJ_EQ(BSONObj(), handle->getFilter());
 }
@@ -2035,7 +2077,7 @@ TEST_F(AggStageTest, GetFilterReturnsEmptyBSONObjByDefault) {
 TEST_F(AggStageTest, GetFilterReturnsFilterWhenOverridden) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<FilteredLogicalStage>());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     ASSERT_BSONOBJ_EQ(FilteredLogicalStage::kFilter, handle->getFilter());
 }
@@ -2063,7 +2105,7 @@ TEST_F(AggStageTest, SkipStreamOverrideIsCalledWithCorrectStreamType) {
     auto* skipStreamPtr = skipStreamImpl.get();
     auto logicalStage =
         new extension::sdk::ExtensionLogicalAggStageAdapter(std::move(skipStreamImpl));
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     handle->skipStream(::MongoExtensionStreamType::kMongoExtensionStreamTypeMetaResult);
 
@@ -2075,7 +2117,7 @@ TEST_F(AggStageTest, SkipStreamOverrideIsCalledWithCorrectStreamType) {
 TEST_F(AggStageTest, SkipStreamDefaultNoOpDoesNotCrash) {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         sdk::shared_test_stages::TransformLogicalAggStage::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
     handle->skipStream(::MongoExtensionStreamType::kMongoExtensionStreamTypeDocResult);
 }
 

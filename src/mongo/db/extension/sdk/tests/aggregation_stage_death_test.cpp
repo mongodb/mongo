@@ -133,7 +133,7 @@ using AggStageErrorFixtureDeathTest = AggStageErrorFixture;
 DEATH_TEST_F(AggStageErrorFixtureDeathTest, EmptyDesugarExpansionFails, "11591602") {
     auto emptyDesugarParseNode =
         new ExtensionAggStageParseNodeAdapter(shared_test_stages::DesugarToEmptyParseNode::make());
-    auto handle = extension::AggStageParseNodeHandle{emptyDesugarParseNode};
+    auto handle = extension::AggStageParseNodeHandle{emptyDesugarParseNode, kTestCapability};
 
     [[maybe_unused]] auto expanded = handle->expand();
 }
@@ -141,7 +141,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, EmptyDesugarExpansionFails, "1159160
 DEATH_TEST_F(AggStageErrorFixtureDeathTest, DescriptorAndParseNodeNameMismatchFails, "11217602") {
     auto descriptor = std::make_unique<ExtensionAggStageDescriptorAdapter>(
         shared_test_stages::NameMismatchStageDescriptor::make());
-    auto handle = extension::AggStageDescriptorHandle{descriptor.get()};
+    auto handle = extension::AggStageDescriptorHandle{descriptor.get(), kTestCapability};
 
     BSONObj stageBson =
         BSON(shared_test_stages::NameMismatchStageDescriptor::kStageName << BSONObj());
@@ -225,7 +225,8 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, InvalidExtensionGetNextResultAdvance
         new extension::sdk::ExtensionExecAggStageAdapter(
             InvalidExtensionExecAggStageAdvancedState::make());
 
-    auto handle = extension::ExecAggStageHandle{invalidExtensionExecAggStageAdvancedState};
+    auto handle =
+        extension::ExecAggStageHandle{invalidExtensionExecAggStageAdvancedState, kTestCapability};
     [[maybe_unused]] auto getNext = handle->getNext(_execCtx.get());
 };
 
@@ -234,7 +235,8 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, InvalidExtensionGetNextResultPauseEx
         new extension::sdk::ExtensionExecAggStageAdapter(
             InvalidExtensionExecAggStagePauseExecutionState::make());
 
-    auto handle = extension::ExecAggStageHandle{invalidExtensionExecAggStagePauseExecutionState};
+    auto handle = extension::ExecAggStageHandle{invalidExtensionExecAggStagePauseExecutionState,
+                                                kTestCapability};
     [[maybe_unused]] auto getNext = handle->getNext(_execCtx.get());
 };
 
@@ -242,7 +244,8 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, InvalidExtensionGetNextResultEOF, "5
     auto invalidExtensionExecAggStageEofState = new extension::sdk::ExtensionExecAggStageAdapter(
         InvalidExtensionExecAggStageEofState::make());
 
-    auto handle = extension::ExecAggStageHandle{invalidExtensionExecAggStageEofState};
+    auto handle =
+        extension::ExecAggStageHandle{invalidExtensionExecAggStageEofState, kTestCapability};
     [[maybe_unused]] auto getNext = handle->getNext(_execCtx.get());
 };
 
@@ -258,7 +261,8 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, InvalidGetNextCode, "10956804") {
     auto invalidExtensionExecAggStageGetNextCode = new extension::sdk::ExtensionExecAggStageAdapter(
         InvalidExtensionExecAggStageGetNextCode::make());
 
-    auto handle = extension::ExecAggStageHandle{invalidExtensionExecAggStageGetNextCode};
+    auto handle =
+        extension::ExecAggStageHandle{invalidExtensionExecAggStageGetNextCode, kTestCapability};
     [[maybe_unused]] auto getNext = handle->getNext(_execCtx.get());
 };
 
@@ -311,7 +315,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
              "519") {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         TestLogicalStageCompileWithInvalidExtensionExecAggStageAdvancedState::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto compiledExecAggStageHandle = handle->compile();
 
@@ -323,7 +327,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
              "519") {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         TestLogicalStageCompileWithInvalidExtensionExecAggStagePauseExecutionState::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto compiledExecAggStageHandle = handle->compile();
 
@@ -335,7 +339,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
              "519") {
     auto logicalStage = new extension::sdk::ExtensionLogicalAggStageAdapter(
         TestLogicalStageCompileWithInvalidExtensionExecAggStageEofState::make());
-    auto handle = extension::LogicalAggStageHandle{logicalStage};
+    auto handle = extension::LogicalAggStageHandle{logicalStage, kTestCapability};
 
     auto compiledExecAggStageHandle = handle->compile();
 
@@ -363,15 +367,15 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
         new sdk::ExtensionAggStageParseNodeAdapter(shared_test_stages::CountingParse::make());
 
     std::vector<VariantDPLHandle> sdkElements;
-    sdkElements.emplace_back(extension::LogicalAggStageHandle{logicalStage});
-    sdkElements.emplace_back(extension::AggStageParseNodeHandle{parseNode});
+    sdkElements.emplace_back(extension::LogicalAggStageHandle{logicalStage, kTestCapability});
+    sdkElements.emplace_back(extension::AggStageParseNodeHandle{parseNode, kTestCapability});
 
     const auto size = sdkElements.size();
 
     auto sdkAdapter = std::make_unique<sdk::ExtensionDPLArrayContainerAdapter>(
         sdk::DPLArrayContainer(std::move(sdkElements)));
 
-    DPLArrayContainerHandle arrayContainerHandle(sdkAdapter.release());
+    DPLArrayContainerHandle arrayContainerHandle(sdkAdapter.release(), kTestCapability);
 
     // Pre-allocate array with incorrect size.
     std::vector<::MongoExtensionDPLArrayElement> sdkAbiArray{size + 1};
@@ -380,7 +384,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
     class TestDPLArrayContainerAPI : public DPLArrayContainerAPI {
     public:
         TestDPLArrayContainerAPI(::MongoExtensionDPLArrayContainer* container)
-            : DPLArrayContainerAPI(container) {}
+            : DPLArrayContainerAPI(container, SdkTest::kTestCapability) {}
 
         void transferInternal(::MongoExtensionDPLArray& arr) {
             _transferInternal(arr);
@@ -465,7 +469,7 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest,
 
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(expCtx, std::move(astHandle));
@@ -510,7 +514,8 @@ DEATH_TEST_F(AggStageErrorFixtureDeathTest, NoSourceStageForTransformStage, "109
     host_connector::QueryExecutionContextAdapter ctxAdapter(
         std::make_unique<host::QueryExecutionContext>(expCtx.get()), kTestCapability);
     // Call getNext() without setting a source.
-    [[maybe_unused]] auto result = transformStage->getNext(&ctxAdapter, nullptr);
+    [[maybe_unused]] auto result =
+        transformStage->getNext(QueryExecutionContextHandle{&ctxAdapter, kTestCapability}, nullptr);
 }
 
 }  // namespace

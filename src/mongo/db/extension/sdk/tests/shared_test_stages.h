@@ -138,8 +138,9 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<TransformAggStageAstNode>()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<TransformAggStageAstNode>())));
         return expanded;
     }
 
@@ -180,8 +181,9 @@ public:
         ++expandCalls;
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<TransformAggStageParseNode>()));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                std::make_unique<TransformAggStageParseNode>())));
         return out;
     }
 
@@ -225,8 +227,9 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(new host::HostAggStageParseNodeAdapter(
-            TransformHostParseNode::make(kMatchSpec), sdk::negotiatedCapabilityVersion()));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new host::HostAggStageParseNodeAdapter(TransformHostParseNode::make(kMatchSpec),
+                                                   sdk::negotiatedCapabilityVersion())));
         return out;
     }
 
@@ -299,12 +302,15 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<TransformAggStageAstNode>()));
-        out.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<TransformAggStageParseNode>()));
-        out.emplace_back(new host::HostAggStageParseNodeAdapter(
-            TransformHostParseNode::make(kMatchSpec), sdk::negotiatedCapabilityVersion()));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<TransformAggStageAstNode>())));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                std::make_unique<TransformAggStageParseNode>())));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new host::HostAggStageParseNodeAdapter(TransformHostParseNode::make(kMatchSpec),
+                                                   sdk::negotiatedCapabilityVersion())));
         out.emplace_back(
             extension::sdk::HostServicesAPI::getInstance()->createIdLookup(kIdLookupSpec));
         return out;
@@ -362,10 +368,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafAName)));
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafBName)));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafAName))));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafBName))));
         return out;
     }
     BSONObj getQueryShape(const QueryShapeOptsHandle&) const override {
@@ -393,10 +399,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafCName)));
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafDName)));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafCName))));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<LeafAstNode>(kLeafDName))));
         return out;
     }
     BSONObj getQueryShape(const QueryShapeOptsHandle&) const override {
@@ -424,10 +430,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
-        out.emplace_back(
-            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<MidAParseNode>()));
-        out.emplace_back(
-            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<MidBParseNode>()));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<MidAParseNode>())));
+        out.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<MidBParseNode>())));
         return out;
     }
     BSONObj getQueryShape(const QueryShapeOptsHandle&) const override {
@@ -687,7 +693,8 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make())));
         return expanded;
     }
 
@@ -738,8 +745,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make()));
-        expanded.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make())));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make())));
         return expanded;
     }
 
@@ -770,8 +779,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make()));
-        expanded.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make())));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make())));
         return expanded;
     }
 
@@ -802,8 +813,10 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make()));
-        expanded.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(CountingAst::make())));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(CountingParse::make())));
         return expanded;
     }
 
@@ -935,16 +948,18 @@ public:
             // Create a merging pipeline with all three types of VariantDPLHandle.
             std::vector<VariantDPLHandle> elements;
             // Host-defined parse node.
-            elements.emplace_back(new host::HostAggStageParseNodeAdapter(
-                TransformHostParseNode::make(BSON("$match" << BSON("a" << 1))),
-                sdk::negotiatedCapabilityVersion()));
+            elements.emplace_back(sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(
+                new host::HostAggStageParseNodeAdapter(
+                    TransformHostParseNode::make(BSON("$match" << BSON("a" << 1))),
+                    sdk::negotiatedCapabilityVersion())));
             // Extension-defined parse node.
-            elements.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-                std::make_unique<TransformAggStageParseNode>()));
+            elements.emplace_back(sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(
+                new sdk::ExtensionAggStageParseNodeAdapter(
+                    std::make_unique<TransformAggStageParseNode>())));
             // Logical stage handle.
-            elements.emplace_back(
-                extension::LogicalAggStageHandle{new sdk::ExtensionLogicalAggStageAdapter(
-                    std::make_unique<MergeOnlyDPLLogicalStage>())});
+            elements.emplace_back(sdk::makeNegotiatedHandle<extension::LogicalAggStageHandle>(
+                new sdk::ExtensionLogicalAggStageAdapter(
+                    std::make_unique<MergeOnlyDPLLogicalStage>())));
             dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(elements));
         }
 

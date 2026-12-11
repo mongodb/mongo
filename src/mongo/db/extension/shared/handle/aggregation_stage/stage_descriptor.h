@@ -22,6 +22,8 @@ struct c_api_to_cpp_api<::MongoExtensionAggStageDescriptor> {
     using CppApi_t = AggStageDescriptorAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionAggStageDescriptor);
+
 /**
  * AggStageDescriptorHandle is a wrapper around a MongoExtensionAggStageDescriptor vtable API.
  */

@@ -58,7 +58,7 @@ OwnedOperationMetricsHandle ExecAggStageAPI::createMetrics() const {
             metrics != nullptr);
 
     // Take ownership of the created metrics and return the result.
-    return OwnedOperationMetricsHandle(metrics);
+    return OwnedOperationMetricsHandle(metrics, getCapabilityVersion());
 }
 
 void ExecAggStageAPI::open() {
@@ -92,7 +92,7 @@ BSONObj ExecAggStageAPI::explain(MongoExtensionQueryExecutionContext& execCtx,
 
     // Take ownership of the returned buffer so that it gets cleaned up, then retrieve an owned
     // BSONObj to return to the host.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 

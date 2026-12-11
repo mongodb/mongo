@@ -308,8 +308,8 @@ Value DocumentSourceExtensionOptimizable::serialize(
     const query_shape::SerializationOptions& opts) const {
     if (opts.isSerializingForExplain()) {
         auto wrappedCtx = std::make_unique<QueryExecutionContext>(getExpCtx().get());
-        host_connector::QueryExecutionContextAdapter ctxAdapter(
-            std::move(wrappedCtx), _logicalStage->getCapabilityVersion());
+        host_connector::QueryExecutionContextAdapter ctxAdapter(std::move(wrappedCtx),
+                                                                getExtensionCapabilityVersion());
         return Value(_logicalStage->explain(ctxAdapter, *opts.verbosity));
     }
 
@@ -638,7 +638,7 @@ void DocumentSourceExtensionOptimizable::applyPipelineSuffixDependencies(
 void DocumentSourceExtensionOptimizable::applyPipelineSuffixDependencies(
     const DepsTracker& deps, const std::set<std::string>& builtinVarRefs) {
     const host_connector::PipelineDependenciesAdapter adapter(
-        deps, _logicalStage->getCapabilityVersion(), builtinVarRefs);
+        deps, getExtensionCapabilityVersion(), builtinVarRefs);
     applyPipelineSuffixDependencies(adapter);
 }
 

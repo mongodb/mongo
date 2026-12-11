@@ -210,8 +210,9 @@ public:
     std::vector<mongo::extension::VariantNodeHandle> expand() const override {
         std::vector<mongo::extension::VariantNodeHandle> expanded;
         expanded.reserve(1);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<ExtensionSearchMetaAstNode>("$_extensionSearchMeta", _arguments)));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<ExtensionSearchMetaAstNode>(
+                "$_extensionSearchMeta", _arguments))));
         return expanded;
     }
 };

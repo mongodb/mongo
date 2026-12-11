@@ -44,7 +44,7 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptOk) {
     host_connector::QueryExecutionContextAdapter adapter(std::move(wrappedCtx), kTestCapability);
     sdk::QueryExecutionContextHandle handle(&adapter, kTestCapability);
 
-    ASSERT_EQ(handle->checkForInterrupt(), ExtensionGenericStatus());
+    ASSERT_EQ(handle->checkForInterrupt(), ExtensionGenericStatus(kTestCapability));
 }
 
 TEST_F(QueryExecutionContextTestFixture, CheckForInterruptDefaultKillCode) {
@@ -57,7 +57,8 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptDefaultKillCode) {
     auto status = handle->checkForInterrupt();
 
     ASSERT_EQ(handle->checkForInterrupt(),
-              ExtensionGenericStatus(ErrorCodes::Interrupted, "operation was interrupted"));
+              ExtensionGenericStatus(
+                  ErrorCodes::Interrupted, "operation was interrupted", kTestCapability));
 }
 
 TEST_F(QueryExecutionContextTestFixture, CheckForInterruptCustomKillCode) {
@@ -70,7 +71,7 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptCustomKillCode) {
     sdk::QueryExecutionContextHandle handle(&adapter, kTestCapability);
 
     ASSERT_EQ(handle->checkForInterrupt(),
-              ExtensionGenericStatus(customKillCode, "operation was interrupted"));
+              ExtensionGenericStatus(customKillCode, "operation was interrupted", kTestCapability));
 }
 
 TEST_F(QueryExecutionContextTestFixture, CheckForInterruptAlwaysPopulatesOkStatus) {
@@ -80,11 +81,11 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptAlwaysPopulatesOkStatu
 
     // check_for_interrupt must overwrite a pre-populated status with OK when the operation has not
     // been interrupted.
-    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale");
+    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale", kTestCapability);
 
     auto* hostStatus = adapter.vtable->check_for_interrupt(&adapter, &opStatus);
     ASSERT(hostStatus);
-    ASSERT_EQ(opStatus, ExtensionGenericStatus());
+    ASSERT_EQ(opStatus, ExtensionGenericStatus(kTestCapability));
     hostStatus->vtable->destroy(hostStatus);
 }
 
@@ -96,12 +97,13 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptAlwaysPopulatesKilledS
     host_connector::QueryExecutionContextAdapter adapter(std::move(wrappedCtx), kTestCapability);
 
     // check_for_interrupt must overwrite a pre-populated status with the kill code.
-    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale");
+    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale", kTestCapability);
 
     auto* hostStatus = adapter.vtable->check_for_interrupt(&adapter, &opStatus);
     ASSERT(hostStatus);
     ASSERT_EQ(opStatus,
-              ExtensionGenericStatus(ErrorCodes::Interrupted, "operation was interrupted"));
+              ExtensionGenericStatus(
+                  ErrorCodes::Interrupted, "operation was interrupted", kTestCapability));
     hostStatus->vtable->destroy(hostStatus);
 }
 

@@ -13,6 +13,7 @@
 #include "mongo/db/extension/sdk/command.h"
 #include "mongo/db/extension/sdk/command_execution_context_handle.h"
 #include "mongo/db/extension/sdk/host_services.h"
+#include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_commands.h"
 #include "mongo/db/extension/shared/handle/command/command_descriptor.h"
 #include "mongo/db/namespace_string.h"
@@ -124,7 +125,7 @@ private:
 
 class ExtensionCommandTest : public ServiceContextTest {
 public:
-    static constexpr CapabilityVersion kCapabilityVersion = CapabilityVersion::latestCapability();
+    static constexpr CapabilityVersion kCapabilityVersion = sdk::SdkTest::kTestCapability;
 
     void setUp() override {
         ServiceContextTest::setUp();
@@ -180,7 +181,7 @@ public:
                 std::make_unique<ExecCtxCommandDescriptor>(std::move(name),
                                                            std::move(properties))));
         ExtensionCommand::registerCommand(
-            CommandDescriptorHandle(descriptor.get(), CapabilityVersion::latestCapability()));
+            CommandDescriptorHandle(descriptor.get(), kCapabilityVersion));
     }
 
     ExtensionCommand* findCommand(std::string_view name) {

@@ -55,7 +55,7 @@ TEST(HostParseNodeTest, GetSpec) {
     // Get BSON spec through handle.
     auto noOpParseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make(spec),
                                                                 sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{noOpParseNode};
+    auto handle = AggStageParseNodeHandle{noOpParseNode, sdk::SdkTest::kTestCapability};
     ASSERT_TRUE(static_cast<host::HostAggStageParseNodeAdapter*>(handle.get())
                     ->getBsonSpec()
                     .binaryEqual(spec));
@@ -64,7 +64,7 @@ TEST(HostParseNodeTest, GetSpec) {
 TEST(HostParseNodeTest, IsHostAllocated) {
     auto noOpParseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make({}),
                                                                 sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{noOpParseNode};
+    auto handle = AggStageParseNodeHandle{noOpParseNode, sdk::SdkTest::kTestCapability};
 
     ASSERT_TRUE(host::HostAggStageParseNodeAdapter::isHostAllocated(*handle.get()));
 }
@@ -72,7 +72,7 @@ TEST(HostParseNodeTest, IsHostAllocated) {
 TEST(HostParseNodeTest, IsNotHostAllocated) {
     auto noOpExtensionParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(NoOpExtensionParseNode::make());
-    auto handle = AggStageParseNodeHandle{noOpExtensionParseNode};
+    auto handle = AggStageParseNodeHandle{noOpExtensionParseNode, sdk::SdkTest::kTestCapability};
 
     ASSERT_FALSE(host::HostAggStageParseNodeAdapter::isHostAllocated(*handle.get()));
 }
@@ -98,7 +98,7 @@ DEATH_TEST(HostParseNodeVTableDeathTest, InvalidParseNodeVTableFailsExpand, "517
 DEATH_TEST(HostParseNodeTestDeathTest, HostExpandUnimplemented, "10977801") {
     auto noOpParseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make({}),
                                                                 sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{noOpParseNode};
+    auto handle = AggStageParseNodeHandle{noOpParseNode, sdk::SdkTest::kTestCapability};
 
     ::MongoExtensionExpandedArrayContainer* container = nullptr;
     handle.get()->vtable->expand(noOpParseNode, &container);
@@ -109,7 +109,7 @@ TEST(HostParseNodeCloneTest, CloneHostAllocatedParseNodePreservesSpec) {
 
     auto parseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make(spec),
                                                             sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, sdk::SdkTest::kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -127,7 +127,7 @@ TEST(HostParseNodeCloneTest, CloneHostAllocatedParseNodeIsIndependent) {
 
     auto parseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make(spec),
                                                             sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, sdk::SdkTest::kTestCapability};
 
     // Clone the parse node.
     auto clonedHandle = handle->clone();
@@ -147,7 +147,7 @@ TEST(HostParseNodeCloneTest, ClonedParseNodeSurvivesOriginalDestruction) {
     {
         auto parseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make(spec),
                                                                 sdk::SdkTest::kTestCapability);
-        auto handle = AggStageParseNodeHandle{parseNode};
+        auto handle = AggStageParseNodeHandle{parseNode, sdk::SdkTest::kTestCapability};
 
         // Clone before original goes out of scope.
         clonedHandle = handle->clone();
@@ -166,7 +166,7 @@ TEST(HostParseNodeCloneTest, MultipleCloneAreIndependent) {
 
     auto parseNode = new host::HostAggStageParseNodeAdapter(NoOpHostParseNode::make(spec),
                                                             sdk::SdkTest::kTestCapability);
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, sdk::SdkTest::kTestCapability};
 
     // Create multiple clones.
     auto clone1 = handle->clone();

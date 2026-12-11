@@ -72,14 +72,16 @@ public:
         // This stage must run on the merging node and shards (optimization).
         {
             std::vector<mongo::extension::VariantDPLHandle> pipeline;
-            pipeline.emplace_back(mongo::extension::LogicalAggStageHandle{
-                new mongo::extension::sdk::ExtensionLogicalAggStageAdapter(clone())});
+            pipeline.emplace_back(
+                sdk::makeNegotiatedHandle<mongo::extension::LogicalAggStageHandle>(
+                    new mongo::extension::sdk::ExtensionLogicalAggStageAdapter(clone())));
             dpl.shardsPipeline = sdk::DPLArrayContainer(std::move(pipeline));
         }
         {
             std::vector<mongo::extension::VariantDPLHandle> pipeline;
-            pipeline.emplace_back(mongo::extension::LogicalAggStageHandle{
-                new mongo::extension::sdk::ExtensionLogicalAggStageAdapter(clone())});
+            pipeline.emplace_back(
+                sdk::makeNegotiatedHandle<mongo::extension::LogicalAggStageHandle>(
+                    new mongo::extension::sdk::ExtensionLogicalAggStageAdapter(clone())));
             dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(pipeline));
         }
         return dpl;

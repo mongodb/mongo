@@ -23,6 +23,9 @@ template <>
 struct c_api_to_cpp_api<::MongoExtensionHostPortal> {
     using CppApi_t = sdk::HostPortalAPI;
 };
+
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionHostPortal);
+
 namespace sdk {
 using HostPortalHandle = UnownedHandle<const ::MongoExtensionHostPortal>;
 

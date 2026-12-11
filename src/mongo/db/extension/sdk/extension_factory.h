@@ -91,8 +91,7 @@ private:
  */
 class ExtensionAdapter final : public ::MongoExtension {
 public:
-    static constexpr CapabilityBounds kCapabilityBounds = CapabilityBounds(
-        CapabilityVersion::legacyCapability(), CapabilityVersion::latestCapability());
+    static constexpr CapabilityBounds kCapabilityBounds = CapabilityBounds::activeBaseline();
 
     ExtensionAdapter(std::unique_ptr<sdk::Extension> extensionPointer,
                      ::MongoExtensionAPIVersion version)
@@ -233,7 +232,8 @@ private:
                         mongo::str::stream()                                                       \
                             << "Extension rejected host-negotiated API version " << version.major  \
                             << "." << version.minor                                                \
-                            << ": outside the extension's supported capability bounds");           \
+                            << ": outside the extension's supported capability bounds",            \
+                        capabilityVersion);                                                        \
                 }                                                                                  \
             }                                                                                      \
         }                                                                                          \

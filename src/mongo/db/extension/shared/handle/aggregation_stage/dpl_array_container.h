@@ -17,14 +17,15 @@ struct c_api_to_cpp_api<::MongoExtensionDPLArrayContainer> {
     using CppApi_t = DPLArrayContainerAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionDPLArrayContainer);
+
 /**
  * DPLArrayContainerHandle is a wrapper around a MongoExtensionDPLArrayContainer.
  */
 class DPLArrayContainerAPI : public VTableAPI<::MongoExtensionDPLArrayContainer> {
 public:
-    DPLArrayContainerAPI(
-        ::MongoExtensionDPLArrayContainer* container,
-        const CapabilityVersion& capability = CapabilityVersion::legacyCapability())
+    DPLArrayContainerAPI(::MongoExtensionDPLArrayContainer* container,
+                         const CapabilityVersion& capability)
         : VTableAPI<::MongoExtensionDPLArrayContainer>(container, capability) {}
 
     size_t size() const {

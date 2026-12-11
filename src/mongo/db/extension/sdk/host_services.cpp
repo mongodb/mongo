@@ -10,6 +10,9 @@ namespace mongo::extension::sdk {
 
 // The static handle is initially set to nullptr. It will be set "for real" at the
 //  very start of extension initialization, before any extension should attempt to access it.
+// This runs during static initialization, before get_mongodb_extension() and therefore before any
+// version has been negotiated. A null handle carries the zero capability, and nothing reads it
+// before setHostServices() replaces it with the negotiated version.
 // TODO: This static pointer should be able to initialize inline, since extensions should build
 // statically.
 UnownedHandle<const ::MongoExtensionHostServices> HostServicesAPI::_sHostServices{nullptr};

@@ -65,6 +65,8 @@ struct c_api_to_cpp_api<DestroyableCAPI> {
     using CppApi_t = DestroyableAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(DestroyableCAPI);
+
 class DestroyableAPI : public VTableAPI<DestroyableCAPI> {
 public:
     explicit DestroyableAPI(DestroyableCAPI* ptr, const CapabilityVersion& capability)
@@ -79,9 +81,54 @@ using UnownedDestroyableHandle = UnownedHandle<DestroyableCAPI>;
 using UnownedConstDestroyableHandle = UnownedHandle<const DestroyableCAPI>;
 
 namespace {
+
+constexpr CapabilityVersion kTestCapability = CapabilityVersion::legacyCapability();
+
+// A handle cannot be built without naming the version it was negotiated at. Without this, a
+// construction site that forgets to propagate the negotiated version compiles and silently claims
+// some other version at runtime.
+static_assert(!std::is_constructible_v<OwnedDestroyableHandle, DestroyableCAPI*>);
+static_assert(!std::is_constructible_v<UnownedDestroyableHandle, DestroyableCAPI*>);
+static_assert(!std::is_constructible_v<UnownedConstDestroyableHandle, const DestroyableCAPI*>);
+static_assert(!std::is_constructible_v<DestroyableAPI, DestroyableCAPI*>);
+static_assert(std::is_constructible_v<OwnedDestroyableHandle, DestroyableCAPI*, CapabilityVersion>);
+
+// A null handle has no version to carry, so nullptr alone is enough, but a non-null raw pointer
+// must still be paired with a version.
+static_assert(std::is_constructible_v<OwnedDestroyableHandle, std::nullptr_t>);
+static_assert(std::is_constructible_v<UnownedDestroyableHandle, std::nullptr_t>);
+static_assert(std::is_constructible_v<UnownedConstDestroyableHandle, std::nullptr_t>);
+static_assert(std::is_convertible_v<std::nullptr_t, OwnedDestroyableHandle>);
+
+// A capability bound trait must be a std::integral_constant<uint32_t, ...>. The declared traits
+// satisfy it, and traits of the wrong shape do not.
+struct WrongValueTypeTrait : std::integral_constant<int, 1> {};
+struct NoValueTrait {};
+struct NotAnIntegralConstantTrait {
+    static constexpr uint32_t value = 1;
+};
+static_assert(PackedCapabilityTrait<c_api_to_min_supported_capability<DestroyableCAPI>>);
+static_assert(PackedCapabilityTrait<c_api_to_max_supported_capability<DestroyableCAPI>>);
+static_assert(!PackedCapabilityTrait<WrongValueTypeTrait>);
+static_assert(!PackedCapabilityTrait<NoValueTrait>);
+static_assert(!PackedCapabilityTrait<NotAnIntegralConstantTrait>);
+
+// The declared range is readable as a value, and matches the open-ended baseline range.
+static_assert(
+    capabilityBoundsFor<DestroyableCAPI>().isSupported(CapabilityVersion::legacyCapability()));
+static_assert(
+    capabilityBoundsFor<DestroyableCAPI>().isSupported(CapabilityVersion::latestCapability()));
+static_assert(
+    !capabilityBoundsFor<DestroyableCAPI>().isSupported(CapabilityVersion::zeroCapability()));
+static_assert(
+    CapabilityBounds::activeBaseline().isSupported(CapabilityVersion::legacyCapability()));
+static_assert(
+    CapabilityBounds::activeBaseline().isSupported(CapabilityVersion::latestCapability()));
+static_assert(!CapabilityBounds::activeBaseline().isSupported(CapabilityVersion::zeroCapability()));
+
 TEST(HandleTest, ownedHandleMoveAndDestroy) {
     DestroyableImpl::resetDestroyCount();
-    OwnedDestroyableHandle handle(new DestroyableImpl());
+    OwnedDestroyableHandle handle(new DestroyableImpl(), kTestCapability);
     ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
     handle->assertValid();
     {
@@ -107,7 +154,7 @@ TEST(HandleTest, ownedHandleMoveAndDestroy) {
         auto destroyableImpl = std::make_unique<DestroyableImpl>();
         const auto* destroyableImplPtr = destroyableImpl.get();
         ASSERT_TRUE(destroyableImplPtr != nullptr);
-        targetHandle = OwnedDestroyableHandle(destroyableImpl.release());
+        targetHandle = OwnedDestroyableHandle(destroyableImpl.release(), kTestCapability);
         ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 1);
         ASSERT_TRUE(targetHandle.isValid());
         // targetHandle goes out of scope, should call destroy and increment the count.
@@ -117,9 +164,9 @@ TEST(HandleTest, ownedHandleMoveAndDestroy) {
 
 TEST(HandleTest, ownedHandleMoveAndDestroyConst) {
     DestroyableImpl::resetDestroyCount();
-    OwnedDestroyableHandle ownedHandle(new DestroyableImpl());
+    OwnedDestroyableHandle ownedHandle(new DestroyableImpl(), kTestCapability);
 
-    UnownedConstDestroyableHandle handle(ownedHandle.get());
+    UnownedConstDestroyableHandle handle(ownedHandle.get(), kTestCapability);
     ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
     handle->assertValid();
     {
@@ -142,6 +189,45 @@ TEST(HandleTest, ownedHandleMoveAndDestroyConst) {
     ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
 }
 
+TEST(HandleTest, nullptrConstructorBuildsInvalidHandleWithZeroCapability) {
+    DestroyableImpl::resetDestroyCount();
+    {
+        OwnedDestroyableHandle owned(nullptr);
+        ASSERT_FALSE(owned.isValid());
+        ASSERT_TRUE(owned.get() == nullptr);
+        ASSERT_EQUALS(owned->getCapabilityVersion(), CapabilityVersion::zeroCapability());
+
+        UnownedDestroyableHandle unowned{nullptr};
+        ASSERT_FALSE(unowned.isValid());
+        ASSERT_EQUALS(unowned->getCapabilityVersion(), CapabilityVersion::zeroCapability());
+
+        UnownedConstDestroyableHandle unownedConst = nullptr;
+        ASSERT_FALSE(unownedConst.isValid());
+        ASSERT_EQUALS(unownedConst->getCapabilityVersion(), CapabilityVersion::zeroCapability());
+    }
+    // Destroying null handles must not invoke the extension's destroy.
+    ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
+}
+
+TEST(HandleTest, nullptrImplicitlyConvertsToHandleParameter) {
+    auto isValid = [](const OwnedDestroyableHandle& h) {
+        return h.isValid();
+    };
+    ASSERT_FALSE(isValid(nullptr));
+}
+
+TEST(HandleTest, nullHandleCanBeAssignedValidHandleAndAdoptsItsCapability) {
+    DestroyableImpl::resetDestroyCount();
+    {
+        OwnedDestroyableHandle handle(nullptr);
+        handle = OwnedDestroyableHandle(new DestroyableImpl(), kTestCapability);
+        ASSERT_TRUE(handle.isValid());
+        ASSERT_EQUALS(handle->getCapabilityVersion(), kTestCapability);
+        handle->assertValid();
+    }
+    ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 1);
+}
+
 DEATH_TEST(HandleTestDeathTest, ownedHandleAssertValid, "10596403") {
     OwnedDestroyableHandle handle(nullptr);
     handle->assertValid();
@@ -152,7 +238,7 @@ TEST(HandleTest, unownedHandleMoveAndDestroy) {
     {
         auto destroyableImplPtr = std::make_unique<DestroyableImpl>();
 
-        UnownedDestroyableHandle handle(destroyableImplPtr.get());
+        UnownedDestroyableHandle handle(destroyableImplPtr.get(), kTestCapability);
         ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
         handle->assertValid();
         {
@@ -187,7 +273,7 @@ TEST(HandleTest, unownedHandleMoveAndDestroy) {
             ASSERT_FALSE(handle.isValid());  // NOLINT(bugprone-use-after-move)
         }
         ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
-        handle = UnownedDestroyableHandle(destroyableImplPtr.get());
+        handle = UnownedDestroyableHandle(destroyableImplPtr.get(), kTestCapability);
         ASSERT_TRUE(handle.isValid());
 
         {
@@ -204,7 +290,7 @@ TEST(HandleTest, unownedHandleMoveAndDestroy) {
             ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
         }
         ASSERT_EQUALS(DestroyableImpl::getDestroyCount(), 0);
-        handle = UnownedDestroyableHandle(destroyableImplPtr.get());
+        handle = UnownedDestroyableHandle(destroyableImplPtr.get(), kTestCapability);
         ASSERT_TRUE(handle.isValid());
         {
             // Create invalid handle, which we will move our valid handle into.
@@ -226,18 +312,18 @@ TEST(HandleTest, unownedHandleMoveAndDestroy) {
 
 DEATH_TEST(HandleTestDeathTest, ownedHandleConstructorRejectsNullVtable, "517") {
     DestroyableCAPI obj{nullptr};
-    OwnedDestroyableHandle handle(&obj);
+    OwnedDestroyableHandle handle(&obj, kTestCapability);
 }
 
 DEATH_TEST(HandleTestDeathTest, unownedHandleConstructorRejectsNullVtable, "517") {
     DestroyableCAPI obj{nullptr};
-    UnownedDestroyableHandle handle(&obj);
+    UnownedDestroyableHandle handle(&obj, kTestCapability);
 }
 
 DEATH_TEST(HandleTestDeathTest, ownedHandleConstructorRejectsNullDestroyPointer, "517") {
     DestroyableVTable invalidVtable{.destroy = nullptr};
     DestroyableCAPI obj{&invalidVtable};
-    OwnedDestroyableHandle handle(&obj);
+    OwnedDestroyableHandle handle(&obj, kTestCapability);
 }
 
 DEATH_TEST(HandleTestDeathTest, handleConstructorRejectsCapabilityBelowMinSupported, "531") {

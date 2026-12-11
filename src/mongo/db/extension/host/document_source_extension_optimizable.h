@@ -686,7 +686,9 @@ protected:
           _properties(properties),
           _logicalStage(std::move(logicalStage)),
           _ownedRewriteRules(_buildOwnedRewriteRules(
-              _stageName, UnownedLogicalAggStageHandle(_logicalStage.get()))) {}
+              _stageName,
+              UnownedLogicalAggStageHandle(_logicalStage.get(), getExtensionCapabilityVersion()))) {
+    }
 
 private:
     // Do not support copy or move.

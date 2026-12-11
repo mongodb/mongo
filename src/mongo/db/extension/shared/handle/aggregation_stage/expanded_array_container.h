@@ -17,6 +17,8 @@ struct c_api_to_cpp_api<::MongoExtensionExpandedArrayContainer> {
     using CppApi_t = ExpandedArrayContainerAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionExpandedArrayContainer);
+
 /**
  * ExpandedArrayContainerAPI is a wrapper around a MongoExtensionExpandedArrayContainer.
  */

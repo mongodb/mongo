@@ -6,7 +6,7 @@
 namespace mongo::extension::sdk {
 
 ExtensionGenericStatus CommandExecutionContextAPI::checkForInterrupt() const {
-    ExtensionGenericStatus opStatus;
+    ExtensionGenericStatus opStatus{getCapabilityVersion()};
     invokeCAndConvertStatusToException(
         [&]() { return _vtable().check_for_interrupt(get(), &opStatus); });
     return opStatus;

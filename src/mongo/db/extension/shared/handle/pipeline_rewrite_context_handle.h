@@ -39,11 +39,12 @@ struct c_api_to_cpp_api<::MongoExtensionPipelineRewriteContext> {
     using CppApi_t = PipelineRewriteContextAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionPipelineRewriteContext);
+
 class PipelineRewriteContextAPI : public VTableAPI<::MongoExtensionPipelineRewriteContext> {
 public:
-    PipelineRewriteContextAPI(
-        ::MongoExtensionPipelineRewriteContext* ptr,
-        const CapabilityVersion& capability = CapabilityVersion::legacyCapability())
+    PipelineRewriteContextAPI(::MongoExtensionPipelineRewriteContext* ptr,
+                              const CapabilityVersion& capability)
         : VTableAPI<::MongoExtensionPipelineRewriteContext>(ptr, capability) {}
 
     /**
@@ -56,7 +57,7 @@ public:
         invokeCAndConvertStatusToException(
             [&]() { return _vtable().get_nth_next_stage(get(), index, &logicalAggStage); },
             getCapabilityVersion());
-        return UnownedLogicalAggStageHandle(logicalAggStage);
+        return UnownedLogicalAggStageHandle(logicalAggStage, getCapabilityVersion());
     }
 
     /**

@@ -45,13 +45,13 @@ TEST_F(HostLogicalAggStageAdapterTest, GetNameFromServerStage) {
 TEST_F(HostLogicalAggStageAdapterTest, GetNameFromExtensionStage) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, sdk::SdkTest::kTestCapability);
 
     auto extensionDs =
         host::DocumentSourceExtensionOptimizable::create(_expCtx, std::move(astHandle));
     host_connector::HostLogicalAggStageAdapter adapter(
         host::LogicalAggStage::make(extensionDs.get()), kTestCapability);
-    LogicalAggStageAPI api(&adapter);
+    LogicalAggStageAPI api(&adapter, kTestCapability);
 
     ASSERT_EQ(api.getName(), sdk::shared_test_stages::kTransformName);
 }
@@ -61,7 +61,7 @@ TEST_F(HostLogicalAggStageAdapterTest, GetFilterReturnsEmptyForStageThatHasNoFil
 
     host_connector::HostLogicalAggStageAdapter adapter(host::LogicalAggStage::make(sortDs.get()),
                                                        kTestCapability);
-    LogicalAggStageAPI api(&adapter);
+    LogicalAggStageAPI api(&adapter, kTestCapability);
 
     ASSERT_BSONOBJ_EQ(api.getFilter(), BSONObj());
 }
@@ -72,7 +72,7 @@ TEST_F(HostLogicalAggStageAdapterTest, GetFilterReturnsBSONObjForStageThatHasFil
 
     host_connector::HostLogicalAggStageAdapter adapter(host::LogicalAggStage::make(matchDs.get()),
                                                        kTestCapability);
-    LogicalAggStageAPI api(&adapter);
+    LogicalAggStageAPI api(&adapter, kTestCapability);
 
     ASSERT_BSONOBJ_EQ(api.getFilter(), filterBson);
 }

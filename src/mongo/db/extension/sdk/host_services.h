@@ -22,10 +22,14 @@ struct c_api_to_cpp_api<::MongoExtensionIdleThreadBlock> {
     using CppApi_t = sdk::IdleThreadBlockAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionIdleThreadBlock);
+
 template <>
 struct c_api_to_cpp_api<::MongoExtensionHostServices> {
     using CppApi_t = sdk::HostServicesAPI;
 };
+
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionHostServices);
 
 namespace sdk {
 

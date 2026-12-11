@@ -64,7 +64,7 @@ TEST_F(ExecAggStageTest, GetNextResult) {
     // Test getNext() via ExecAggStageHandle.
     auto hostExecAggStage =
         new host_connector::HostExecAggStageAdapter(std::move(execAggStage), kTestCapability);
-    auto handle = ExecAggStageHandle{hostExecAggStage};
+    auto handle = ExecAggStageHandle{hostExecAggStage, sdk::SdkTest::kTestCapability};
 
     auto hostGetNextResult = handle->getNext(_execCtx.get());
     ASSERT_EQ(extension::GetNextCode::kPauseExecution, hostGetNextResult.code);
@@ -90,7 +90,7 @@ TEST_F(ExecAggStageTest, GetNextResult) {
 
     auto duplicateHostExecAggStage =
         new host_connector::HostExecAggStageAdapter(std::move(duplicateExecAgg), kTestCapability);
-    handle = ExecAggStageHandle{duplicateHostExecAggStage};
+    handle = ExecAggStageHandle{duplicateHostExecAggStage, sdk::SdkTest::kTestCapability};
 
     ASSERT_EQ(extension::GetNextCode::kEOF, hostGetNextResult.code);
     ASSERT_EQ(boost::none, hostGetNextResult.resultDocument);
@@ -112,7 +112,7 @@ TEST_F(ExecAggStageTest, GetNextResultEdgeCaseEof) {
     // Test getNext() via ExecAggStageHandle.
     auto hostExecAggStage =
         new host_connector::HostExecAggStageAdapter(std::move(execAggStage), kTestCapability);
-    auto handle = ExecAggStageHandle{hostExecAggStage};
+    auto handle = ExecAggStageHandle{hostExecAggStage, sdk::SdkTest::kTestCapability};
 
     auto hostGetNextResult = handle->getNext(_execCtx.get());
     ASSERT_EQ(extension::GetNextCode::kEOF, hostGetNextResult.code);
@@ -144,7 +144,7 @@ DEATH_TEST_F(ExecAggStageTestDeathTest, InvalidReturnStatusCode, "11019500") {
 
     auto hostExecAggStage =
         new host_connector::HostExecAggStageAdapter(std::move(execAggStage), kTestCapability);
-    auto handle = ExecAggStageHandle{hostExecAggStage};
+    auto handle = ExecAggStageHandle{hostExecAggStage, sdk::SdkTest::kTestCapability};
 
     // This getNext() call should hit the tassert because the C API doesn't have a
     // kAdvancedControlDocument value for GetNextCode.
@@ -157,7 +157,7 @@ TEST_F(ExecAggStageTest, IsHostAllocated) {
     exec::agg::StagePtr matchExecAggStage = exec::agg::buildStage(matchDocSourceStage);
     auto hostExecAggStage = new host_connector::HostExecAggStageAdapter(
         host::ExecAggStage::make(matchExecAggStage.get()), kTestCapability);
-    auto handle = ExecAggStageHandle{hostExecAggStage};
+    auto handle = ExecAggStageHandle{hostExecAggStage, sdk::SdkTest::kTestCapability};
 
     ASSERT_TRUE(host_connector::HostExecAggStageAdapter::isHostAllocated(*handle.get()));
 }
@@ -165,7 +165,7 @@ TEST_F(ExecAggStageTest, IsHostAllocated) {
 TEST_F(ExecAggStageTest, IsNotHostAllocated) {
     auto transformExecAggStage = new sdk::ExtensionExecAggStageAdapter(
         sdk::shared_test_stages::TransformExecAggStage::make());
-    auto handle = ExecAggStageHandle{transformExecAggStage};
+    auto handle = ExecAggStageHandle{transformExecAggStage, sdk::SdkTest::kTestCapability};
 
     ASSERT_FALSE(host_connector::HostExecAggStageAdapter::isHostAllocated(*handle.get()));
 }
@@ -173,7 +173,7 @@ TEST_F(ExecAggStageTest, IsNotHostAllocated) {
 TEST_F(ExecAggStageTest, GetNameFromExtensionStage) {
     auto transformExecAggStage = new sdk::ExtensionExecAggStageAdapter(
         sdk::shared_test_stages::TransformExecAggStage::make());
-    auto handle = ExecAggStageHandle{transformExecAggStage};
+    auto handle = ExecAggStageHandle{transformExecAggStage, sdk::SdkTest::kTestCapability};
 
     ASSERT_EQ(handle->getName(), sdk::shared_test_stages::kTransformName);
 }
@@ -190,7 +190,7 @@ TEST_F(ExecAggStageTest, GetNameFromHostStage) {
 
     auto hostExecAggStage =
         new host_connector::HostExecAggStageAdapter(std::move(execAggStage), kTestCapability);
-    auto handle = ExecAggStageHandle{hostExecAggStage};
+    auto handle = ExecAggStageHandle{hostExecAggStage, sdk::SdkTest::kTestCapability};
 
     ASSERT_EQ(handle->getName(), "$match");
 }

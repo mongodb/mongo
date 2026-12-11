@@ -23,6 +23,8 @@ struct c_api_to_cpp_api<::MongoExtensionPipelineDependencies> {
     using CppApi_t = PipelineDependenciesAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionPipelineDependencies);
+
 using PipelineDependenciesHandle = UnownedHandle<const ::MongoExtensionPipelineDependencies>;
 
 class PipelineDependenciesAPI : public VTableAPI<::MongoExtensionPipelineDependencies> {
@@ -78,7 +80,7 @@ public:
         if (!buf) {
             return boost::none;
         }
-        ExtensionByteBufHandle ownedBuf{buf};
+        ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
         return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
     }
 

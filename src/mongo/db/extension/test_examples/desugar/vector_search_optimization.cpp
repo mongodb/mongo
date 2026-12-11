@@ -55,8 +55,8 @@ public:
             return boost::none;
         }
         std::vector<extension::VariantDPLHandle> shards;
-        shards.emplace_back(
-            extension::LogicalAggStageHandle{new sdk::ExtensionLogicalAggStageAdapter(clone())});
+        shards.emplace_back(sdk::makeNegotiatedHandle<extension::LogicalAggStageHandle>(
+            new sdk::ExtensionLogicalAggStageAdapter(clone())));
         return sdk::DistributedPlanLogic(sdk::DPLArrayContainer(std::move(shards)),
                                          sdk::DPLArrayContainer({}),
                                          getSortPattern());
@@ -205,8 +205,9 @@ public:
         std::vector<mongo::extension::VariantNodeHandle> result;
         result.reserve(getExpandedSize());
         auto& host = sdk::HostServicesAPI::getInstance();
-        result.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<TestVectorSearchAstNode>("$testVectorSearch", _arguments)));
+        result.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<TestVectorSearchAstNode>("$testVectorSearch", _arguments))));
         // If desugar is false, then this extension should only desugar into $testVectorSearch
         // and the optimization that removes a $sort stage that sorts by 'vectorSearchScore'
         // directly after the $vectorSearch stage should work.

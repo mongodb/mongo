@@ -3,9 +3,11 @@
 #include "mongo/db/extension/shared/extension_status.h"
 
 #include "mongo/base/init.h"
+#include "mongo/db/extension/shared/tests/negotiable_versions.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -66,10 +68,6 @@ MONGO_INITIALIZER(InitializeTestObservabilityContext)(InitializerContext*) {
     mongo::extension::setGlobalObservabilityContext(std::make_unique<TestObservabilityContext>());
 };
 
-// The only negotiable version today is (1, 0), so it vends the sole ExtensionStatusOK instance.
-using StatusOK10 = ExtensionStatusOK<static_cast<uint32_t>(CapabilityVersion::legacyCapability())>;
-constexpr CapabilityVersion kTestCapability = CapabilityVersion::legacyCapability();
-
 // One instance per negotiable (major, minor): each major contributes (max minor + 1) instances,
 // since minors are 0-indexed and inclusive. Exercises the multi-major arithmetic before a
 // second major exists.
@@ -86,57 +84,86 @@ static_assert(negotiableVersionRowOffsets(std::array{CapabilityVersion(1, 5),
                                                      CapabilityVersion(2, 0)}) ==
               std::array<size_t, 2>{0, 6});
 
-TEST(ExtensionStatusTest, extensionStatusOKTest) {
+// Tests for ExtensionStatusOK run at the latest version for vtable constraint tests, and at every
+// negotiable version otherwise.
+constexpr CapabilityVersion kTestCapability = CapabilityVersion::latestCapability();
+using StatusOKLatest = ExtensionStatusOK<static_cast<uint32_t>(kTestCapability)>;
+
+template <typename Version>
+class ExtensionStatusOKTypedTest : public unittest::Test {};
+TYPED_TEST_SUITE(ExtensionStatusOKTypedTest, NegotiableVersions);
+
+TYPED_TEST(ExtensionStatusOKTypedTest, vendsItsOwnInstance) {
+    constexpr uint32_t kPacked = TypeParam::value;
+    using StatusOKType = ExtensionStatusOK<kPacked>;
+    const auto capability = CapabilityVersion::fromPackedValue(kPacked);
+
+    // getCapability() cannot tell instances apart: it returns a compile-time constant and reads no
+    // object state, so it answers for whatever object the pointer is cast to. Compare identity.
+    auto* const vended = getExtensionStatusOK(capability);
+    ASSERT_TRUE(vended == StatusOKType::getInstancePtrForTest()) << capability.toString();
+    ASSERT_TRUE(vended == getExtensionStatusOK(capability)) << capability.toString();
+}
+
+TYPED_TEST(ExtensionStatusOKTypedTest, destroyDoesNotDestroyTheSingleton) {
+    constexpr uint32_t kPacked = TypeParam::value;
+    using StatusOKType = ExtensionStatusOK<kPacked>;
+    const auto capability = CapabilityVersion::fromPackedValue(kPacked);
+
     // StatusHandle going out of scope should call destroy, but not destroy our singleton.
-    auto* const statusOKSingleton =
-        static_cast<StatusOK10*>(getExtensionStatusOK(CapabilityVersion::legacyCapability()));
+    auto* const statusOKSingleton = static_cast<StatusOKType*>(getExtensionStatusOK(capability));
     {
-        StatusHandle statusHandle(statusOKSingleton);
+        StatusHandle statusHandle(statusOKSingleton, capability);
         ASSERT_EQUALS(statusHandle->getCode(), 0);
         ASSERT_EQUALS(statusHandle->getReason().size(), 0);
     }
 
-    ASSERT_TRUE(statusOKSingleton == getExtensionStatusOK(CapabilityVersion::legacyCapability()));
+    ASSERT_TRUE(statusOKSingleton == getExtensionStatusOK(capability));
 
     ASSERT_EQUALS(statusOKSingleton->getCode(), 0);
     ASSERT_EQUALS(statusOKSingleton->getReason().size(), 0);
-    ASSERT_EQUALS(statusOKSingleton->getCapability(), CapabilityVersion::legacyCapability());
-    ASSERT_EQUALS(StatusOK10::getInstanceCount(), 1);
+    ASSERT_EQUALS(StatusOKType::getInstanceCount(), 1);
 }
 
-TEST(ExtensionStatusTest, extensionStatusOKCloneTest) {
+TYPED_TEST(ExtensionStatusOKTypedTest, cloneIsTheSameInstance) {
+    constexpr uint32_t kPacked = TypeParam::value;
+    using StatusOKType = ExtensionStatusOK<kPacked>;
+    const auto capability = CapabilityVersion::fromPackedValue(kPacked);
+
     // StatusHandle going out of scope should call destroy, but not destroy our singleton.
-    auto* const statusOKSingleton =
-        static_cast<StatusOK10*>(getExtensionStatusOK(CapabilityVersion::legacyCapability()));
+    auto* const statusOKSingleton = static_cast<StatusOKType*>(getExtensionStatusOK(capability));
     {
-        StatusHandle statusHandle(statusOKSingleton);
+        StatusHandle statusHandle(statusOKSingleton, capability);
         ASSERT_EQUALS(statusHandle->getCode(), 0);
         ASSERT_EQUALS(statusHandle->getReason().size(), 0);
 
         auto clonedHandle = statusHandle->clone();
         ASSERT_EQUALS(statusHandle->getCode(), 0);
         ASSERT_EQUALS(statusHandle->getReason().size(), 0);
-        ASSERT_EQUALS(StatusOK10::getInstanceCount(), 1);
+        ASSERT_EQUALS(StatusOKType::getInstanceCount(), 1);
     }
 
-    ASSERT_TRUE(statusOKSingleton == getExtensionStatusOK(CapabilityVersion::legacyCapability()));
+    ASSERT_TRUE(statusOKSingleton == getExtensionStatusOK(capability));
 
     ASSERT_EQUALS(statusOKSingleton->getCode(), 0);
     ASSERT_EQUALS(statusOKSingleton->getReason().size(), 0);
-    ASSERT_EQUALS(StatusOK10::getInstanceCount(), 1);
+    ASSERT_EQUALS(StatusOKType::getInstanceCount(), 1);
 }
 
 TEST(ExtensionStatusTest, extensionGenericStatusCloneTest) {
-    StatusHandle statusHandle(new ExtensionGenericStatus(1, std::string("reason")));
+    StatusHandle statusHandle(new ExtensionGenericStatus(1, std::string("reason"), kTestCapability),
+                              kTestCapability);
     auto clonedHandle = statusHandle->clone();
     ASSERT_EQUALS(statusHandle->getCode(), clonedHandle->getCode());
     ASSERT_EQUALS(statusHandle->getReason(), clonedHandle->getReason());
 }
 
 TEST(ExtensionStatusTest, ExtensionStatusExceptionCloneTest) {
-    StatusHandle status(wrapCXXAndConvertExceptionToStatus(
-        [&]() { uasserted(11511001, "Failed with uassert in $noOpExtension parse."); },
-        kTestCapability));
+    StatusHandle status(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() { uasserted(11511001, "Failed with uassert in $noOpExtension parse."); },
+            kTestCapability),
+        kTestCapability);
 
     auto clonedHandle = status->clone();
     ASSERT_EQUALS(status->getCode(), clonedHandle->getCode());
@@ -205,9 +232,11 @@ TEST(ExtensionStatusTest, extensionStatusWrapCXXAndConvertExceptionToStatus_stdE
     const auto* obsCtx = mongo::extension::getGlobalObservabilityContext();
     const auto* cast = dynamic_cast<const TestObservabilityContext*>(obsCtx);
     ASSERT(cast != nullptr);
-    StatusHandle status(wrapCXXAndConvertExceptionToStatus(
-        [&]() { throw std::runtime_error("Runtime exception in $noOpExtension parse."); },
-        kTestCapability));
+    StatusHandle status(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() { throw std::runtime_error("Runtime exception in $noOpExtension parse."); },
+            kTestCapability),
+        kTestCapability);
     ASSERT_TRUE(status->getCode() == MONGO_EXTENSION_STATUS_RUNTIME_ERROR);
     assertExpectedMetricsOnError(0, 1);
 }
@@ -237,9 +266,11 @@ TEST(
 // the correct code when a call is made at the C API boundary.
 TEST(ExtensionStatusTest, extensionStatusWrapCXXAndConvertExceptionToStatus_AssertionException) {
     TestObservabilityContext::resetCounters();
-    StatusHandle status(wrapCXXAndConvertExceptionToStatus(
-        [&]() { uasserted(10596408, "Failed with uassert in $noOpExtension parse."); },
-        kTestCapability));
+    StatusHandle status(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() { uasserted(10596408, "Failed with uassert in $noOpExtension parse."); },
+            kTestCapability),
+        kTestCapability);
     ASSERT_TRUE(status->getCode() == 10596408);
     assertExpectedMetricsOnError(0, 1);
 }
@@ -281,11 +312,13 @@ TEST(
     TestObservabilityContext::resetCounters();
 
     StatusHandle propagatedStatus(wrapCXXAndConvertExceptionToStatus(
-        [&]() {
-            invokeCAndConvertStatusToException([&]() { return extensionStatusPtr.release(); },
-                                               kTestCapability);
-        },
-        kTestCapability));
+                                      [&]() {
+                                          invokeCAndConvertStatusToException(
+                                              [&]() { return extensionStatusPtr.release(); },
+                                              kTestCapability);
+                                      },
+                                      kTestCapability),
+                                  kTestCapability);
 
     // Verify that the MongoExtensionStatus* we propagated through
     // wrapCXXAndConvertExceptionToStatus(invokeCAndConvertStatusToException(..)) is the same one we
@@ -305,8 +338,8 @@ TEST(ExtensionStatusTest,
      extensionStatusInvokeCAndConvertStatusToException_wrapCXXAndConvertExceptionToStatus_Success) {
     TestObservabilityContext::resetCounters();
 
-    StatusHandle status(
-        wrapCXXAndConvertExceptionToStatus([&]() { return true; }, kTestCapability));
+    StatusHandle status(wrapCXXAndConvertExceptionToStatus([&]() { return true; }, kTestCapability),
+                        kTestCapability);
     ASSERT_TRUE(status->getCode() == MONGO_EXTENSION_STATUS_OK);
     assertExpectedMetricsOnSuccess(0, 1);
 }
@@ -341,85 +374,91 @@ TEST(
     TestObservabilityContext::resetCounters();
     // wrapCXX catches the rethrown exception, which is not an ExtensionDBException, so it
     // bumps the count again
-    StatusHandle propagatedStatus(wrapCXXAndConvertExceptionToStatus(
-        [&]() {
-            invokeCAndConvertStatusToException(
-                [&]() {
-                    // wrapCXX catches the rethrown exception, which is not an ExtensionDBException,
-                    // so it bumps the count again
-                    return wrapCXXAndConvertExceptionToStatus(
-                        [&]() {
-                            invokeCAndConvertStatusToException(
-                                [&]() {
-                                    // wrapCXX increases failure count to 1. allocates
-                                    // ExtensionStatusException
-                                    return wrapCXXAndConvertExceptionToStatus(
-                                        []() { uasserted(11569604, "Dummy error."); },
-                                        kTestCapability);
-                                },
-                                kTestCapability);
-                        },
-                        kTestCapability);
-                },
-                kTestCapability);
-        },
-        kTestCapability));
+    StatusHandle propagatedStatus(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() {
+                invokeCAndConvertStatusToException(
+                    [&]() {
+                        // wrapCXX catches the rethrown exception, which is not an
+                        // ExtensionDBException, so it bumps the count again
+                        return wrapCXXAndConvertExceptionToStatus(
+                            [&]() {
+                                invokeCAndConvertStatusToException(
+                                    [&]() {
+                                        // wrapCXX increases failure count to 1. allocates
+                                        // ExtensionStatusException
+                                        return wrapCXXAndConvertExceptionToStatus(
+                                            []() { uasserted(11569604, "Dummy error."); },
+                                            kTestCapability);
+                                    },
+                                    kTestCapability);
+                            },
+                            kTestCapability);
+                    },
+                    kTestCapability);
+            },
+            kTestCapability),
+        kTestCapability);
 
     assertExpectedMetricsOnError(2, 3);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, InvalidExtensionStatusVTableFailsGetCode, "517") {
-    auto vtable = StatusOK10::getVTable();
+    auto vtable = StatusOKLatest::getVTable();
     vtable.get_code = nullptr;
-    StatusAPI::assertVTableConstraints(vtable, CapabilityVersion::legacyCapability());
+    StatusAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, InvalidExtensionStatusVTableFailsGetReason, "517") {
-    auto vtable = StatusOK10::getVTable();
+    auto vtable = StatusOKLatest::getVTable();
     vtable.get_reason = nullptr;
-    StatusAPI::assertVTableConstraints(vtable, CapabilityVersion::legacyCapability());
+    StatusAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, InvalidExtensionStatusVTableFailsSetCode, "517") {
-    auto vtable = StatusOK10::getVTable();
+    auto vtable = StatusOKLatest::getVTable();
     vtable.set_code = nullptr;
-    StatusAPI::assertVTableConstraints(vtable, CapabilityVersion::legacyCapability());
+    StatusAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, InvalidExtensionStatusVTableFailsSetReason, "517") {
-    auto vtable = StatusOK10::getVTable();
+    auto vtable = StatusOKLatest::getVTable();
     vtable.set_reason = nullptr;
-    StatusAPI::assertVTableConstraints(vtable, CapabilityVersion::legacyCapability());
+    StatusAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, InvalidExtensionStatusVTableFailsClone, "517") {
-    auto vtable = StatusOK10::getVTable();
+    auto vtable = StatusOKLatest::getVTable();
     vtable.clone = nullptr;
-    StatusAPI::assertVTableConstraints(vtable, CapabilityVersion::legacyCapability());
+    StatusAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, ExtensionStatusOKSetReasonFails, "11186303") {
-    StatusHandle status(getExtensionStatusOK(kTestCapability));
+    StatusHandle status(getExtensionStatusOK(kTestCapability), kTestCapability);
     status->setReason("");
 }
 
 TEST(ExtensionStatusTest, ExtensionStatusOKSetCodeNoOp) {
-    StatusHandle status(getExtensionStatusOK(kTestCapability));
+    StatusHandle status(getExtensionStatusOK(kTestCapability), kTestCapability);
     status->setCode(100);
     ASSERT_EQ(status->getCode(), 0);
 }
 
 DEATH_TEST(ExtensionStatusTestDeathTest, ExtensionStatusExceptionSetReasonFails, "11186304") {
-    StatusHandle status(wrapCXXAndConvertExceptionToStatus(
-        [&]() { uasserted(11186311, "Failed with uassert in $noOpExtension parse."); },
-        kTestCapability));
+    StatusHandle status(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() { uasserted(11186311, "Failed with uassert in $noOpExtension parse."); },
+            kTestCapability),
+        kTestCapability);
     status->setReason("");
 }
 
 TEST(ExtensionStatusTest, ExtensionStatusExceptionSetCodeNoOp) {
-    StatusHandle status(wrapCXXAndConvertExceptionToStatus(
-        [&]() { uasserted(11186312, "Failed with uassert in $noOpExtension parse."); },
-        kTestCapability));
+    StatusHandle status(
+        wrapCXXAndConvertExceptionToStatus(
+            [&]() { uasserted(11186312, "Failed with uassert in $noOpExtension parse."); },
+            kTestCapability),
+        kTestCapability);
     ASSERT_EQ(status->getCode(), 11186312);
     status->setCode(0);
     ASSERT_EQ(status->getCode(), 11186312);

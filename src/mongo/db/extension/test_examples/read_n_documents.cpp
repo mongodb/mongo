@@ -182,8 +182,8 @@ public:
 
         {
             std::vector<extension::VariantDPLHandle> pipeline;
-            pipeline.emplace_back(extension::LogicalAggStageHandle{
-                new sdk::ExtensionLogicalAggStageAdapter(clone())});
+            pipeline.emplace_back(sdk::makeNegotiatedHandle<extension::LogicalAggStageHandle>(
+                new sdk::ExtensionLogicalAggStageAdapter(clone())));
             dpl.shardsPipeline = sdk::DPLArrayContainer(std::move(pipeline));
         }
 
@@ -321,8 +321,9 @@ public:
     std::vector<extension::VariantNodeHandle> expand() const override {
         std::vector<extension::VariantNodeHandle> expanded;
         expanded.reserve(getExpandedSize());
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<ProduceIdsAstNode>("$produceIds", _arguments)));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<ProduceIdsAstNode>("$produceIds", _arguments))));
         expanded.emplace_back(
             extension::sdk::HostServicesAPI::getInstance()->createIdLookup(kIdLookupSpec));
         return expanded;

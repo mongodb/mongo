@@ -127,8 +127,8 @@ public:
     std::vector<mongo::extension::VariantNodeHandle> expand() const override {
         std::vector<mongo::extension::VariantNodeHandle> expanded;
         expanded.reserve(getExpandedSize());
-        expanded.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<MetricsAstNode>()));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<MetricsAstNode>())));
         return expanded;
     }
 
@@ -181,8 +181,8 @@ public:
         out.emplace_back(hostServices->createHostAggStageParseNode(_matchSpec));
         out.emplace_back(hostServices->createHostAggStageParseNode(_sortSpec));
         out.emplace_back(hostServices->createHostAggStageParseNode(_limitSpec));
-        out.emplace_back(
-            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<MetricsAstNode>()));
+        out.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<MetricsAstNode>())));
 
         return out;
     }

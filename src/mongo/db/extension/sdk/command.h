@@ -6,6 +6,7 @@
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/command_execution_context_handle.h"
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/shared/byte_buf.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
 #include "mongo/db/extension/shared/extension_status.h"
@@ -115,10 +116,11 @@ private:
             const auto& impl =
                 static_cast<const ExtensionCommandDescriptorAdapter*>(descriptor)->getImpl();
             // The negotiated capability is at least 1.1 here, since commands only exist from 1.1.
-            *responseBson = new ByteBuf(
-                impl.run(bsonObjFromByteView(requestBson),
-                         *ctx,
-                         CommandExecutionContextHandle(execCtx, CapabilityVersion(1, 1))));
+            // CommandExecutionContext's declared bounds enforce that when the handle is built.
+            *responseBson =
+                new ByteBuf(impl.run(bsonObjFromByteView(requestBson),
+                                     *ctx,
+                                     makeNegotiatedHandle<CommandExecutionContextHandle>(execCtx)));
         });
     }
 

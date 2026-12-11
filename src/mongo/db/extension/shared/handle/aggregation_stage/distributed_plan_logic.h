@@ -18,6 +18,8 @@ struct c_api_to_cpp_api<::MongoExtensionDistributedPlanLogic> {
     using CppApi_t = DistributedPlanLogicAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionDistributedPlanLogic);
+
 /**
  * DistributedPlanLogicHandle is a wrapper around a MongoExtensionDistributedPlanLogic vtable API.
  */

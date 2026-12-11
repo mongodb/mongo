@@ -20,9 +20,8 @@ struct c_api_to_cpp_api<::MongoExtensionCommandExecutionContext> {
 };
 
 // Command execution contexts were introduced with commands in API v1.1.
-template <>
-struct c_api_to_min_supported_capability<::MongoExtensionCommandExecutionContext>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(CapabilityVersion(1, 1))> {};
+MONGO_EXTENSION_DECLARE_ACTIVE_CAPABILITY_BOUNDS(::MongoExtensionCommandExecutionContext,
+                                                 CapabilityVersion(1, 1));
 
 namespace sdk {
 /**

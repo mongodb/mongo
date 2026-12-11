@@ -23,6 +23,7 @@
 
 namespace mongo::extension {
 namespace {
+constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
 
 using namespace host_connector;
 using namespace rule_based_rewrites::pipeline;
@@ -35,11 +36,14 @@ TEST(PipelineRewriteContextAdapterTest, GetNthNextStageReturnsFirstNextStage) {
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    auto stage = PipelineRewriteContextAPI(&adapter).getNthNextStage(1);
+    auto stage = PipelineRewriteContextAPI(&adapter, kTestCapability).getNthNextStage(1);
     ASSERT_NOT_EQUALS(nullptr, stage.get());
     ASSERT_EQUALS(DocumentSourceSkip::kStageName, stage->getName());
+    // The stage handle the context vends must carry the context's negotiated version: nothing
+    // downstream of here can recover it, so a mismatch means propagation stopped at this call.
+    ASSERT_EQUALS(stage->getCapabilityVersion().toString(), kTestCapability.toString());
 }
 
 TEST(PipelineRewriteContextAdapterTest, GetNthNextStageReturnsSecondNextStage) {
@@ -51,9 +55,9 @@ TEST(PipelineRewriteContextAdapterTest, GetNthNextStageReturnsSecondNextStage) {
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     auto stage = api.getNthNextStage(2);
     ASSERT_NOT_EQUALS(nullptr, stage.get());
     ASSERT_EQUALS(DocumentSourceLimit::kStageName, stage->getName());
@@ -70,9 +74,9 @@ TEST(PipelineRewriteContextAdapterTest, GetNthNextStageResultUpdatedOnSubsequent
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_EQUALS(DocumentSourceSkip::kStageName, api.getNthNextStage(1)->getName());
     ASSERT_EQUALS(DocumentSourceLimit::kStageName, api.getNthNextStage(2)->getName());
 }
@@ -86,9 +90,9 @@ TEST(PipelineRewriteContextAdapterTest, EraseNthNextStageRemovesFirstNextStage) 
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_TRUE(api.eraseNthNext(1));
 
     // $skip (index 1) is gone; the only remaining next stage is the second $limit.
@@ -105,9 +109,9 @@ TEST(PipelineRewriteContextAdapterTest, EraseNthNextStageRemovesNonAdjacentStage
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_TRUE(api.eraseNthNext(2));
 
     // The second $limit (index 2) is gone; $skip (index 1) remains.
@@ -124,9 +128,9 @@ TEST(PipelineRewriteContextAdapterTest, HasAtLeastNNextStagesTrueWhenEnoughStage
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_TRUE(api.hasAtLeastNNextStages(1));
     ASSERT_TRUE(api.hasAtLeastNNextStages(2));
 }
@@ -139,9 +143,9 @@ TEST(PipelineRewriteContextAdapterTest, HasAtLeastNNextStagesFalseWhenNotEnoughS
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_TRUE(api.hasAtLeastNNextStages(1));
     ASSERT_FALSE(api.hasAtLeastNNextStages(2));
     ASSERT_FALSE(api.hasAtLeastNNextStages(3));
@@ -154,9 +158,9 @@ TEST(PipelineRewriteContextAdapterTest, HasAtLeastNNextStagesFalseAtLastStage) {
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    PipelineRewriteContextAPI api(&adapter);
+    PipelineRewriteContextAPI api(&adapter, kTestCapability);
     ASSERT_FALSE(api.hasAtLeastNNextStages(1));
 }
 
@@ -203,8 +207,9 @@ TEST(PipelineRewriteContextAdapterTest, VariableRefsEmptyForUnknownVariable) {
     // Verify the adapter agrees.
     DepsTracker deps;
     auto adapter = host_connector::PipelineDependenciesAdapter(
-        std::move(deps), sdk::SdkTest::kTestCapability, std::move(variableRefs));
-    ASSERT_FALSE(PipelineDependenciesHandle(&adapter)->needsVariable("SOME_UNKNOWN_VARIABLE"));
+        std::move(deps), kTestCapability, std::move(variableRefs));
+    ASSERT_FALSE(PipelineDependenciesHandle(&adapter, kTestCapability)
+                     ->needsVariable("SOME_UNKNOWN_VARIABLE"));
 }
 
 TEST(PipelineRewriteContextAdapterTest, VariableRefsDoNotContainUnreferencedVariable) {
@@ -220,8 +225,9 @@ TEST(PipelineRewriteContextAdapterTest, VariableRefsDoNotContainUnreferencedVari
 
     DepsTracker deps;
     auto adapter = host_connector::PipelineDependenciesAdapter(
-        std::move(deps), sdk::SdkTest::kTestCapability, std::move(variableRefs));
-    ASSERT_FALSE(PipelineDependenciesHandle(&adapter)->needsVariable("SEARCH_META"));
+        std::move(deps), kTestCapability, std::move(variableRefs));
+    ASSERT_FALSE(
+        PipelineDependenciesHandle(&adapter, kTestCapability)->needsVariable("SEARCH_META"));
 }
 
 TEST(PipelineRewriteContextAdapterTest, VariableRefsContainSearchMetaWhenReferenced) {
@@ -237,40 +243,39 @@ TEST(PipelineRewriteContextAdapterTest, VariableRefsContainSearchMetaWhenReferen
 
     DepsTracker deps;
     auto adapter = host_connector::PipelineDependenciesAdapter(
-        std::move(deps), sdk::SdkTest::kTestCapability, std::move(variableRefs));
-    ASSERT_TRUE(PipelineDependenciesHandle(&adapter)->needsVariable("SEARCH_META"));
+        std::move(deps), kTestCapability, std::move(variableRefs));
+    ASSERT_TRUE(
+        PipelineDependenciesHandle(&adapter, kTestCapability)->needsVariable("SEARCH_META"));
 }
 
 TEST(PipelineDependenciesAdapterTest, NeedsWholeDocumentReturnsTrue) {
     DepsTracker deps;
     deps.needWholeDocument = true;
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    ASSERT_TRUE(PipelineDependenciesHandle(&adapter)->needsWholeDocument());
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    ASSERT_TRUE(PipelineDependenciesHandle(&adapter, kTestCapability)->needsWholeDocument());
 }
 
 TEST(PipelineDependenciesAdapterTest, NeedsWholeDocumentReturnsFalse) {
     DepsTracker deps;
     deps.needWholeDocument = false;
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    ASSERT_FALSE(PipelineDependenciesHandle(&adapter)->needsWholeDocument());
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    ASSERT_FALSE(PipelineDependenciesHandle(&adapter, kTestCapability)->needsWholeDocument());
 }
 
 TEST(PipelineDependenciesAdapterTest, NeedsMetadataReturnsTrueForSetMetadataType) {
     DepsTracker deps;
     deps.setNeedsMetadata(DocumentMetadataFields::kSearchScore);
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    ASSERT_TRUE(PipelineDependenciesHandle(&adapter)->needsMetadata("searchScore"));
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    ASSERT_TRUE(
+        PipelineDependenciesHandle(&adapter, kTestCapability)->needsMetadata("searchScore"));
 }
 
 TEST(PipelineDependenciesAdapterTest, NeedsMetadataReturnsFalseForUnsetMetadataType) {
     DepsTracker deps;
     // Do not set kSearchScore.
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    ASSERT_FALSE(PipelineDependenciesHandle(&adapter)->needsMetadata("searchScore"));
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    ASSERT_FALSE(
+        PipelineDependenciesHandle(&adapter, kTestCapability)->needsMetadata("searchScore"));
 }
 
 TEST(PipelineDependenciesAdapterTest, GetNeededFieldsReturnsNullWhenNeedsWholeDocument) {
@@ -278,18 +283,16 @@ TEST(PipelineDependenciesAdapterTest, GetNeededFieldsReturnsNullWhenNeedsWholeDo
     deps.needWholeDocument = true;
     deps.fields.insert("a");
     deps.fields.insert("b");
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    auto result = PipelineDependenciesHandle(&adapter)->getNeededFields();
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    auto result = PipelineDependenciesHandle(&adapter, kTestCapability)->getNeededFields();
     ASSERT_FALSE(result.has_value());
 }
 
 TEST(PipelineDependenciesAdapterTest, GetNeededFieldsReturnsEmptyArrayWhenNoFieldsNeeded) {
     DepsTracker deps;
     deps.needWholeDocument = false;
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    auto result = PipelineDependenciesHandle(&adapter)->getNeededFields();
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    auto result = PipelineDependenciesHandle(&adapter, kTestCapability)->getNeededFields();
     ASSERT_TRUE(result.has_value());
     ASSERT_BSONOBJ_EQ(*result, BSONArray());
 }
@@ -300,9 +303,8 @@ TEST(PipelineDependenciesAdapterTest, GetNeededFieldsReturnsFieldPaths) {
     deps.fields.insert("x");
     deps.fields.insert("a");
     deps.fields.insert("a.b");
-    auto adapter =
-        host_connector::PipelineDependenciesAdapter(std::move(deps), sdk::SdkTest::kTestCapability);
-    auto result = PipelineDependenciesHandle(&adapter)->getNeededFields();
+    auto adapter = host_connector::PipelineDependenciesAdapter(std::move(deps), kTestCapability);
+    auto result = PipelineDependenciesHandle(&adapter, kTestCapability)->getNeededFields();
     ASSERT_TRUE(result.has_value());
     ASSERT_BSONOBJ_EQ(*result, BSON_ARRAY("a" << "a.b" << "x"));
 }
@@ -316,9 +318,9 @@ TEST(PipelineRewriteContextAdapterTest, GetPipelineSuffixBoundsEmptySuffix) {
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    auto bounds = PipelineRewriteContextAPI(&adapter).getPipelineSuffixBounds();
+    auto bounds = PipelineRewriteContextAPI(&adapter, kTestCapability).getPipelineSuffixBounds();
     ASSERT_EQUALS(kDocsNeededConstraintUnknown, bounds.minBounds.type);
     ASSERT_EQUALS(kDocsNeededConstraintUnknown, bounds.maxBounds.type);
 }
@@ -332,9 +334,9 @@ TEST(PipelineRewriteContextAdapterTest, GetPipelineSuffixBoundsWithLimit) {
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    auto bounds = PipelineRewriteContextAPI(&adapter).getPipelineSuffixBounds();
+    auto bounds = PipelineRewriteContextAPI(&adapter, kTestCapability).getPipelineSuffixBounds();
     ASSERT_EQUALS(kDocsNeededConstraintDiscrete, bounds.minBounds.type);
     ASSERT_EQUALS(5u, bounds.minBounds.value);
     ASSERT_EQUALS(kDocsNeededConstraintDiscrete, bounds.maxBounds.type);
@@ -350,9 +352,9 @@ TEST(PipelineRewriteContextAdapterTest, GetPipelineSuffixBoundsWithBlockingStage
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    auto bounds = PipelineRewriteContextAPI(&adapter).getPipelineSuffixBounds();
+    auto bounds = PipelineRewriteContextAPI(&adapter, kTestCapability).getPipelineSuffixBounds();
     ASSERT_EQUALS(kDocsNeededConstraintNeedAll, bounds.minBounds.type);
     ASSERT_EQUALS(kDocsNeededConstraintNeedAll, bounds.maxBounds.type);
 }
@@ -368,9 +370,9 @@ TEST(PipelineRewriteContextAdapterTest, GetPipelineSuffixBoundsWithMixedBounds) 
 
     PipelineRewriteContext rbrCtx(*expCtx, container);
     PipelineRewriteContextAdapter adapter(host::PipelineRewriteContext::make(&rbrCtx),
-                                          sdk::SdkTest::kTestCapability);
+                                          kTestCapability);
 
-    auto bounds = PipelineRewriteContextAPI(&adapter).getPipelineSuffixBounds();
+    auto bounds = PipelineRewriteContextAPI(&adapter, kTestCapability).getPipelineSuffixBounds();
     ASSERT_EQUALS(kDocsNeededConstraintDiscrete, bounds.minBounds.type);
     ASSERT_EQUALS(12u, bounds.minBounds.value);
     ASSERT_EQUALS(kDocsNeededConstraintUnknown, bounds.maxBounds.type);

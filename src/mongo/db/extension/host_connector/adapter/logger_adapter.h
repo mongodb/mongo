@@ -75,6 +75,13 @@ public:
         return VTABLE;
     }
 
+    // Test-only: the instance this instantiation owns, bypassing negotiation. Lets a test check
+    // that getNegotiatedVersionInstance maps each version to its own instantiation. Production
+    // code obtains instances through getLogger().
+    static ::MongoExtensionLogger* getInstancePtrForTest() {
+        return getInstancePtr();
+    }
+
 private:
     template <template <uint32_t> class InstanceT, typename CApiT>
     friend CApiT* mongo::extension::getNegotiatedVersionInstance(const CapabilityVersion&);

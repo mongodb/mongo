@@ -12,6 +12,6 @@ AggStageParseNodeHandle AggStageDescriptorAPI::parse(BSONObj stageBson) const {
     invokeCAndConvertStatusToException(
         [&]() { return _vtable().parse(get(), objAsByteView(stageBson), &parseNodePtr); },
         getCapabilityVersion());
-    return AggStageParseNodeHandle(parseNodePtr);
+    return AggStageParseNodeHandle(parseNodePtr, getCapabilityVersion());
 }
 }  // namespace mongo::extension

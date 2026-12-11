@@ -42,14 +42,14 @@ public:
     std::vector<mongo::extension::VariantNodeHandle> expand() const override {
         std::vector<mongo::extension::VariantNodeHandle> expanded;
         expanded.reserve(getExpandedSize());
-        expanded.emplace_back(
-            mongo::extension::AggStageAstNodeHandle{new sdk::ExtensionAggStageAstNodeAdapter(
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
                 std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>(
-                    kDesugarsToInternalName, mongo::BSONObj()))});
-        expanded.emplace_back(
-            mongo::extension::AggStageAstNodeHandle{new sdk::ExtensionAggStageAstNodeAdapter(
+                    kDesugarsToInternalName, mongo::BSONObj()))));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
                 std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>(
-                    kInternalStageName, mongo::BSONObj()))});
+                    kInternalStageName, mongo::BSONObj()))));
         return expanded;
     }
 

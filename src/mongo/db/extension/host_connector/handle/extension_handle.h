@@ -18,6 +18,8 @@ struct c_api_to_cpp_api<::MongoExtension> {
     using CppApi_t = host_connector::ExtensionAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtension);
+
 namespace host_connector {
 
 /**

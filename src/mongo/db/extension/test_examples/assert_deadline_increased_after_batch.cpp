@@ -111,8 +111,9 @@ public:
         sdk::DistributedPlanLogic dpl;
         {
             std::vector<mongo::extension::VariantDPLHandle> pipeline;
-            pipeline.emplace_back(mongo::extension::LogicalAggStageHandle{
-                new sdk::ExtensionLogicalAggStageAdapter(clone())});
+            pipeline.emplace_back(
+                sdk::makeNegotiatedHandle<mongo::extension::LogicalAggStageHandle>(
+                    new sdk::ExtensionLogicalAggStageAdapter(clone())));
             dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(pipeline));
         }
         return dpl;

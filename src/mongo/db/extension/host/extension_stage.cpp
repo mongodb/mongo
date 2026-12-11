@@ -62,9 +62,7 @@ REGISTER_AGG_STAGE_MAPPING(extensionStage,
 ExtensionStage::ExtensionStage(std::string_view name,
                                const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
                                extension::ExecAggStageHandle execAggStageHandle)
-    : Stage(name, pExpCtx),
-      _execAggStageHandle(std::move(execAggStageHandle)),
-      _sourceAggStageHandle(nullptr) {
+    : Stage(name, pExpCtx), _execAggStageHandle(std::move(execAggStageHandle)) {
     tassert(10957211, "_execAggStageHandle is invalid", _execAggStageHandle.isValid());
 }
 
@@ -97,9 +95,10 @@ void ExtensionStage::setSource(Stage* source) {
     }
 
     if (pSource) {
-        _sourceAggStageHandle =
-            extension::ExecAggStageHandle{new extension::host_connector::HostExecAggStageAdapter(
-                ExecAggStage::make(pSource), _execAggStageHandle->getCapabilityVersion())};
+        _sourceAggStageHandle = extension::ExecAggStageHandle{
+            new extension::host_connector::HostExecAggStageAdapter(
+                ExecAggStage::make(pSource), _execAggStageHandle->getCapabilityVersion()),
+            _execAggStageHandle->getCapabilityVersion()};
         // Check if the allocation failed. This might be superfluous, as any allocation failure
         // would have likely oomed/bad_alloc.
         tassert(10957205, "_sourceAggStageHandle is invalid", _sourceAggStageHandle.isValid());

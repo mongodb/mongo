@@ -10,7 +10,7 @@
 namespace mongo::extension::sdk {
 
 ExtensionGenericStatus QueryExecutionContextAPI::checkForInterrupt() const {
-    ExtensionGenericStatus queryStatus;
+    ExtensionGenericStatus queryStatus{getCapabilityVersion()};
     invokeCAndConvertStatusToException(
         [&]() { return _vtable().check_for_interrupt(get(), &queryStatus); });
     return queryStatus;
@@ -23,7 +23,7 @@ UnownedOperationMetricsHandle QueryExecutionContextAPI::getMetrics(
     invokeCAndConvertStatusToException(
         [&]() { return _vtable().get_metrics(get(), execStage, &metrics); });
 
-    return UnownedOperationMetricsHandle(metrics);
+    return UnownedOperationMetricsHandle(metrics, getCapabilityVersion());
 }
 
 int64_t QueryExecutionContextAPI::getDeadlineTimestampMs() const {
@@ -47,7 +47,7 @@ BSONObj QueryExecutionContextAPI::getHostMetrics(
 
     // Take ownership of the returned buffer so that it gets cleaned up, then retrieve an owned
     // BSONObj to return to the caller.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 void QueryExecutionContextAPI::setBatchSize(uint64_t batchSize) const {

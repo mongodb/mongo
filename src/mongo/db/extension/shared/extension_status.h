@@ -69,6 +69,13 @@ public:
         return VTABLE;
     }
 
+    // Test-only: the instance this instantiation owns, bypassing negotiation. Lets a test check
+    // that getNegotiatedVersionInstance maps each version to its own instantiation. Production
+    // code obtains instances through getExtensionStatusOK().
+    static ::MongoExtensionStatus* getInstancePtrForTest() {
+        return getInstancePtr();
+    }
+
 private:
     template <template <uint32_t> class InstanceT, typename CApiT>
     friend CApiT* getNegotiatedVersionInstance(const CapabilityVersion&);
@@ -138,16 +145,19 @@ inline ::MongoExtensionStatus* getExtensionStatusOK(const CapabilityVersion& cap
     return getNegotiatedVersionInstance<ExtensionStatusOK, ::MongoExtensionStatus>(capability);
 }
 
+// Declared ahead of the status adapters so they can take their range from it.
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionStatus);
+
 /**
  * ExtensionGenericStatus is an implementation of ::MongoExtensionStatus that can be set across the
  * API boundary.
  */
 class ExtensionGenericStatus final : public ::MongoExtensionStatus {
 public:
-    static constexpr CapabilityBounds kCapabilityBounds = CapabilityBounds(
-        CapabilityVersion::legacyCapability(), CapabilityVersion::latestCapability());
+    static constexpr CapabilityBounds kCapabilityBounds =
+        capabilityBoundsFor<::MongoExtensionStatus>();
 
-    ExtensionGenericStatus(CapabilityVersion capability = CapabilityVersion::legacyCapability())
+    ExtensionGenericStatus(CapabilityVersion capability)
         : ::MongoExtensionStatus{&VTABLE},
           _code(MONGO_EXTENSION_STATUS_OK),
           _reason(""),
@@ -157,9 +167,7 @@ public:
                 isSupported(_capability));
     }
 
-    ExtensionGenericStatus(int32_t code,
-                           std::string reason,
-                           CapabilityVersion capability = CapabilityVersion::legacyCapability())
+    ExtensionGenericStatus(int32_t code, std::string reason, CapabilityVersion capability)
         : ::MongoExtensionStatus{&VTABLE}, _code(code), _reason(reason), _capability(capability) {
         tassert(13692206,
                 "ExtensionGenericStatus constructed with an out-of-bounds capability version",
@@ -233,8 +241,8 @@ private:
  */
 class ExtensionStatusException final : public ::MongoExtensionStatus {
 public:
-    static constexpr CapabilityBounds kCapabilityBounds = CapabilityBounds(
-        CapabilityVersion::legacyCapability(), CapabilityVersion::latestCapability());
+    static constexpr CapabilityBounds kCapabilityBounds =
+        capabilityBoundsFor<::MongoExtensionStatus>();
 
     ExtensionStatusException(CapabilityVersion capability,
                              std::exception_ptr&& e,

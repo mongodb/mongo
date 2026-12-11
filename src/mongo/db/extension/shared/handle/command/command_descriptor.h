@@ -21,9 +21,8 @@ struct c_api_to_cpp_api<::MongoExtensionCommandDescriptor> {
 };
 
 // Commands were introduced in API v1.1.
-template <>
-struct c_api_to_min_supported_capability<::MongoExtensionCommandDescriptor>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(CapabilityVersion(1, 1))> {};
+MONGO_EXTENSION_DECLARE_ACTIVE_CAPABILITY_BOUNDS(::MongoExtensionCommandDescriptor,
+                                                 CapabilityVersion(1, 1));
 
 /**
  * CommandDescriptorAPI is a wrapper around a MongoExtensionCommandDescriptor vtable API.

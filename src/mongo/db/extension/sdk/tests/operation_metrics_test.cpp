@@ -1,6 +1,7 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/sdk/operation_metrics_adapter.h"
 #include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/shared/handle/operation_metrics_handle.h"
@@ -36,8 +37,8 @@ TEST_F(OperationMetricsTest, canUpdateAndSerialize) {
     auto adapter = new sdk::OperationMetricsAdapter(std::make_unique<TestExtensionMetrics>());
 
     // Create handles.
-    OwnedOperationMetricsHandle hostHandle(adapter);
-    UnownedOperationMetricsHandle extHandle(adapter);
+    auto hostHandle = sdk::makeNegotiatedHandle<OwnedOperationMetricsHandle>(adapter);
+    auto extHandle = sdk::makeNegotiatedHandle<UnownedOperationMetricsHandle>(adapter);
 
     // Update the metrics (mimics getNext() call).
     int incr = 2;

@@ -16,6 +16,8 @@ struct c_api_to_cpp_api<::MongoExtensionOperationMetrics> {
     using CppApi_t = OperationMetricsAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionOperationMetrics);
+
 using OwnedOperationMetricsHandle = OwnedHandle<::MongoExtensionOperationMetrics>;
 using UnownedOperationMetricsHandle = UnownedHandle<::MongoExtensionOperationMetrics>;
 
@@ -37,7 +39,7 @@ public:
 
         // Take ownership of the returned buffer so that it gets cleaned up, then copy the memory
         // into a BSON object to be returned.
-        ExtensionByteBufHandle ownedBuf{buf};
+        ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
         return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
     }
 

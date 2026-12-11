@@ -91,9 +91,24 @@ public:
     constexpr CapabilityBounds(CapabilityVersion minVersion, CapabilityVersion maxVersion)
         : _min(minVersion), _max(maxVersion) {}
 
+    static constexpr CapabilityBounds activeBaseline() {
+        return CapabilityBounds(CapabilityVersion::legacyCapability(),
+                                CapabilityVersion::latestCapability());
+    }
+
+    constexpr CapabilityVersion min() const {
+        return _min;
+    }
+
+    constexpr CapabilityVersion max() const {
+        return _max;
+    }
+
     constexpr bool isSupported(const CapabilityVersion& version) const {
         return version >= _min && version <= _max;
     }
+
+    constexpr bool operator==(const CapabilityBounds&) const = default;
 
 private:
     CapabilityVersion _min;

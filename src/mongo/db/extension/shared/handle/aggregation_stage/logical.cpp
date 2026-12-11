@@ -29,7 +29,7 @@ BSONObj LogicalAggStageAPI::serialize() const {
 
     // Take ownership of the returned buffer so that it gets cleaned up, then retrieve an owned
     // BSONObj to return to the caller.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 
@@ -49,7 +49,7 @@ BSONObj LogicalAggStageAPI::explain(MongoExtensionQueryExecutionContext& execCtx
 
     // Take ownership of the returned buffer so that it gets cleaned up, then retrieve an owned
     // BSONObj to return to the host.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 
@@ -58,7 +58,7 @@ ExecAggStageHandle LogicalAggStageAPI::compile() const {
     invokeCAndConvertStatusToException([&]() { return _vtable().compile(get(), &execAggStage); },
                                        getCapabilityVersion());
 
-    return ExecAggStageHandle(execAggStage);
+    return ExecAggStageHandle(execAggStage, getCapabilityVersion());
 }
 
 DistributedPlanLogicHandle LogicalAggStageAPI::getDistributedPlanLogic() const {
@@ -67,7 +67,7 @@ DistributedPlanLogicHandle LogicalAggStageAPI::getDistributedPlanLogic() const {
         [&]() { return _vtable().get_distributed_plan_logic(get(), &dpl); },
         getCapabilityVersion());
 
-    return DistributedPlanLogicHandle(dpl);
+    return DistributedPlanLogicHandle(dpl, getCapabilityVersion());
 }
 
 LogicalAggStageHandle LogicalAggStageAPI::clone() const {
@@ -75,7 +75,7 @@ LogicalAggStageHandle LogicalAggStageAPI::clone() const {
     invokeCAndConvertStatusToException([&]() { return _vtable().clone(get(), &logicalAggStage); },
                                        getCapabilityVersion());
 
-    return LogicalAggStageHandle(logicalAggStage);
+    return LogicalAggStageHandle(logicalAggStage, getCapabilityVersion());
 }
 
 void LogicalAggStageAPI::setExtractedLimitVal_deprecated(
@@ -163,7 +163,7 @@ BSONObj LogicalAggStageAPI::getSortPattern() const {
         return BSONObj();
     }
 
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 

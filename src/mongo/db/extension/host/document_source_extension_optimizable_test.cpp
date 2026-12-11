@@ -46,7 +46,10 @@
 namespace mongo::extension {
 using namespace std::literals::string_view_literals;
 
-auto nss = NamespaceString::createNamespaceString_forTest("document_source_extension_test"sv);
+namespace {
+const auto nss = NamespaceString::createNamespaceString_forTest("document_source_extension_test"sv);
+constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
+}  // namespace
 
 /**
  * A parse node that expands into one CustomProperties AST node per BSON in `propertiesList`,
@@ -69,8 +72,10 @@ public:
         std::vector<VariantNodeHandle> out;
         out.reserve(_propertiesList.size());
         for (const auto& properties : _propertiesList) {
-            out.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-                std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(properties)));
+            out.emplace_back(AggStageAstNodeHandle{
+                new sdk::ExtensionAggStageAstNodeAdapter(
+                    std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(properties)),
+                kTestCapability});
         }
         return out;
     }
@@ -97,8 +102,7 @@ public:
     void setUp() override {
         AggregationContextFixture::setUp();
         extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(sdk::SdkTest::kTestCapability),
-            sdk::SdkTest::kTestCapability);
+            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
     }
 
     /**
@@ -124,7 +128,7 @@ public:
         LiteParsedDocumentSource::LiteParsedOverridesPolicy liteParsedOverridesPolicy = {}) {
         auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
             std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(properties));
-        auto handle = AggStageAstNodeHandle{astNode};
+        auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
         return host::DocumentSourceExtensionOptimizable::LiteParsedExpanded(
             std::move(stageName), std::move(handle), _nss, nullptr, liteParsedOverridesPolicy);
     }
@@ -143,7 +147,7 @@ public:
         auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
             std::make_unique<MultiCustomPropertiesParseNode>(std::move(propertiesList),
                                                              std::move(stageName)));
-        AggStageParseNodeHandle handle{parseNode};
+        AggStageParseNodeHandle handle{parseNode, kTestCapability};
         BSONObj stageBson = createDummySpecFromStageName(std::string(handle->getName()));
         return host::DocumentSourceExtensionOptimizable::LiteParsedExpandable(
             stageBson.firstElement(), std::move(handle), _nss, LiteParserOptions{});
@@ -173,7 +177,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ParseTransformSuccess) {
     // Register the extension stage and try to reparse.
 
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
     portal.getImpl().registerStageDescriptor(&_transformStaticDescriptor);
 
@@ -201,7 +205,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ParseTransformSuccess) {
 
 TEST_F(DocumentSourceExtensionOptimizableTest, RegisterInternalStageRestrictsClientType) {
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
     portal.getImpl().registerStageDescriptor(&_internalTransformStaticDescriptor);
 
@@ -222,7 +226,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, RegisterInternalStageRestrictsCli
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToExtAst) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtAstParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kExpandToExtAstName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
         stageBson.firstElement(), std::move(rootHandle), _nss, LiteParserOptions{});
@@ -240,7 +244,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToExtAst) {
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToExtParse) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtParseParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kExpandToExtParseName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -259,7 +263,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToExtParse) {
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToHostParse) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToHostParseParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -283,7 +287,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToHostParse) {
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToMixed) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToMixedParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kExpandToMixedName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
         stageBson.firstElement(), std::move(rootHandle), _nss, LiteParserOptions{});
@@ -320,7 +324,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandedPipelineIsComputedOnce) {
 
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtParseParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kExpandToExtParseName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -356,9 +360,11 @@ public:
         std::vector<VariantNodeHandle> out;
         out.reserve(kExpansionSize);
         // $querySettings stage expects a document as argument
-        out.emplace_back(new host::HostAggStageParseNodeAdapter(
-            sdk::shared_test_stages::TransformHostParseNode::make(kBadQuerySettingsSpec),
-            sdk::SdkTest::kTestCapability));
+        out.emplace_back(AggStageParseNodeHandle{
+            new host::HostAggStageParseNodeAdapter(
+                sdk::shared_test_stages::TransformHostParseNode::make(kBadQuerySettingsSpec),
+                kTestCapability),
+            kTestCapability});
         return out;
     }
 
@@ -375,7 +381,7 @@ public:
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToHostAst) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToHostAstParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
 
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kExpandToHostAstName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -394,7 +400,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToHostAst) {
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandPropagatesHostLiteParseFailure) {
     auto* rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<ExpandToHostParseBadSpecParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
 
     BSONObj stageBson = createDummySpecFromStageName(kExpandToHostBadSpecName);
     ASSERT_THROWS_CODE(
@@ -409,7 +415,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandPropagatesHostLiteParseFail
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandRecursesMultipleLevels) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::TopParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kTopName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
         stageBson.firstElement(), std::move(rootHandle), _nss, LiteParserOptions{});
@@ -482,11 +488,14 @@ public:
         std::vector<VariantNodeHandle> out;
         out.reserve(1);
         if (_remaining > 0) {
-            out.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-                std::make_unique<DepthChainParseNode>(_remaining - 1)));
-        } else {
             out.emplace_back(
-                new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<DepthLeafAstNode>()));
+                AggStageParseNodeHandle{new sdk::ExtensionAggStageParseNodeAdapter(
+                                            std::make_unique<DepthChainParseNode>(_remaining - 1)),
+                                        kTestCapability});
+        } else {
+            out.emplace_back(AggStageAstNodeHandle{
+                new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<DepthLeafAstNode>()),
+                kTestCapability});
         }
         return out;
     }
@@ -515,8 +524,9 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(1);
-        out.emplace_back(
-            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<AdjacentCycleParseNode>()));
+        out.emplace_back(AggStageParseNodeHandle{
+            new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<AdjacentCycleParseNode>()),
+            kTestCapability});
         return out;
     }
 
@@ -571,16 +581,18 @@ public:
 std::vector<VariantNodeHandle> NodeAParseNode::expand() const {
     std::vector<VariantNodeHandle> out;
     out.reserve(1);
-    out.emplace_back(
-        new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<NodeBParseNode>()));
+    out.emplace_back(AggStageParseNodeHandle{
+        new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<NodeBParseNode>()),
+        kTestCapability});
     return out;
 }
 
 std::vector<VariantNodeHandle> NodeBParseNode::expand() const {
     std::vector<VariantNodeHandle> out;
     out.reserve(1);
-    out.emplace_back(
-        new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<NodeAParseNode>()));
+    out.emplace_back(AggStageParseNodeHandle{
+        new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<NodeAParseNode>()),
+        kTestCapability});
     return out;
 }
 
@@ -597,10 +609,14 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> out;
         out.reserve(2);
-        out.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::TransformAggStageParseNode>()));
-        out.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::TransformAggStageParseNode>()));
+        out.emplace_back(AggStageParseNodeHandle{
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::TransformAggStageParseNode>()),
+            kTestCapability});
+        out.emplace_back(AggStageParseNodeHandle{
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::TransformAggStageParseNode>()),
+            kTestCapability});
         return out;
     }
 
@@ -619,7 +635,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToMaxDepthSucceeds) {
     auto depth = host::DocumentSourceExtensionOptimizable::LiteParsedExpandable::kMaxExpansionDepth;
     auto* rootParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<DepthChainParseNode>(depth));
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
 
     BSONObj stageBson = createDummySpecFromStageName(makeRecursiveDepthName(depth));
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -640,7 +656,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest, ExpandExceedsMaxDe
         host::DocumentSourceExtensionOptimizable::LiteParsedExpandable::kMaxExpansionDepth + 1;
     auto* rootParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<DepthChainParseNode>(depth));
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
 
     BSONObj stageBson = createDummySpecFromStageName(makeRecursiveDepthName(depth));
     [[maybe_unused]] host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -653,7 +669,7 @@ DEATH_TEST_REGEX_F(DocumentSourceExtensionOptimizableTestDeathTest,
                    "stage.*\\$adjacentCycle.*\\$adjacentCycle -> \\$adjacentCycle") {
     auto* rootParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<AdjacentCycleParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(kAdjCycleName);
 
     [[maybe_unused]] host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -666,7 +682,7 @@ DEATH_TEST_REGEX_F(DocumentSourceExtensionOptimizableTestDeathTest,
                    "stage.*\\$nodeB.*\\$nodeB -> \\$nodeA -> \\$nodeB") {
     auto* rootParseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(std::make_unique<NodeAParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(kNodeAName);
 
     [[maybe_unused]] host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -676,7 +692,7 @@ DEATH_TEST_REGEX_F(DocumentSourceExtensionOptimizableTestDeathTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandSameStageOnDifferentBranchesSucceeds) {
     auto* rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<TopSameNameChildrenParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(kTopSameNameChildren);
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -716,10 +732,14 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::SearchLikeSourceAggStageAstNode>()));
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::SearchLikeSourceAggStageAstNode>()),
+            kTestCapability});
         return expanded;
     }
 
@@ -750,10 +770,14 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::SearchLikeSourceAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()));
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::SearchLikeSourceAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()),
+            kTestCapability});
         return expanded;
     }
 
@@ -783,9 +807,11 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new host::HostAggStageParseNodeAdapter(
-            sdk::shared_test_stages::TransformHostParseNode::make(kSearchSpec),
-            sdk::SdkTest::kTestCapability));
+        expanded.emplace_back(AggStageParseNodeHandle{
+            new host::HostAggStageParseNodeAdapter(
+                sdk::shared_test_stages::TransformHostParseNode::make(kSearchSpec),
+                kTestCapability),
+            kTestCapability});
         return expanded;
     }
 
@@ -926,20 +952,32 @@ public:
     std::vector<VariantNodeHandle> expand() const override {
         std::vector<VariantNodeHandle> expanded;
         expanded.reserve(kExpansionSize);
-        expanded.emplace_back(new host::HostAggStageParseNodeAdapter(
-            sdk::shared_test_stages::TransformHostParseNode::make(kSearchSpec),
-            sdk::SdkTest::kTestCapability));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<SingleActionRequiredPrivilegesAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<MultipleActionsRequiredPrivilegesAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<MultipleRequiredPrivilegesAggStageAstNode>()));
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
-                BSON("position" << "none"))));
+        expanded.emplace_back(AggStageParseNodeHandle{
+            new host::HostAggStageParseNodeAdapter(
+                sdk::shared_test_stages::TransformHostParseNode::make(kSearchSpec),
+                kTestCapability),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<SingleActionRequiredPrivilegesAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<MultipleActionsRequiredPrivilegesAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<MultipleRequiredPrivilegesAggStageAstNode>()),
+            kTestCapability});
+        expanded.emplace_back(AggStageAstNodeHandle{
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(
+                    BSON("position" << "none"))),
+            kTestCapability});
         return expanded;
     }
 
@@ -1086,7 +1124,7 @@ public:
 TEST_F(DocumentSourceExtensionOptimizableTest, TransformAstNodeWithDefaultGetPropertiesSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(sdk::shared_test_stages::kTransformName), std::move(handle), _nss);
@@ -1100,7 +1138,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        TransformParseNodeInheritsDefaultGetPropertiesFromAstNode) {
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         sdk::shared_test_stages::TransformAggStageParseNode::make());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kTransformName);
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -1114,7 +1152,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, TransformAggStageAstNodeSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(sdk::shared_test_stages::kTransformName), std::move(handle), _nss);
@@ -1124,7 +1162,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, TransformAggStageAstNodeSucceeds)
 TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeSourceAggStageAstNode) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(sdk::shared_test_stages::kSearchLikeSourceStageName), std::move(handle), _nss);
@@ -1325,7 +1363,7 @@ TEST_F(LiteParsedOverridesPolicyRegistryTest,
                                                                   publicName));
              return std::make_unique<
                  host::DocumentSourceExtensionOptimizable::LiteParsedExpandable>(
-                 spec, AggStageParseNodeHandle{parseNode}, nss, options);
+                 spec, AggStageParseNodeHandle{parseNode, kTestCapability}, nss, options);
          },
          .fromExtension = true,
          .allowedWithApiStrict = AllowedWithApiStrict::kNeverInVersion1,
@@ -1437,7 +1475,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest,
        TransformAggStageParseNodeInheritsInitialSourceFromFirstAstNode) {
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(TransformAggStageParseNode::make());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kTransformName);
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -1449,7 +1487,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        SearchLikeSourceAggStageParseNodeInheritsInitialSourceFromFirstAstNode) {
     auto parseNode =
         new sdk::ExtensionAggStageParseNodeAdapter(SearchLikeSourceAggStageParseNode::make());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kSearchLikeSourceStageName);
 
@@ -1461,7 +1499,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, ExpandToMatchParseNodeInheritsPropertiesFromMatch) {
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToHostParseParseNode>());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -1477,7 +1515,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        ExpandToSearchParseNodeInheritsPropertiesFromSearch) {
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<ExpandToSearchAggStageParseNode>());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(kExpandToSearchName);
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable lp(
@@ -1501,7 +1539,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, EmptyRequiredPrivilegesAstNodeSucceeds) {
     auto astNode =
         new sdk::ExtensionAggStageAstNodeAdapter(EmptyRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(EmptyRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -1515,7 +1553,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        SingleRequiredPrivilegesAstNodeProducesFindPrivilege) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         SingleActionRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(SingleActionRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -1538,7 +1576,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        MultipleActionsRequiredPrivilegesAstNodeProducesUnionOfActions) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         MultipleActionsRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(MultipleActionsRequiredPrivilegesAggStageAstNode::kName),
@@ -1564,7 +1602,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        MultipleRequiredPrivilegesAstNodeProducesUnionOfPrivileges) {
     auto astNode =
         new sdk::ExtensionAggStageAstNodeAdapter(MultipleRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(MultipleRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -1588,7 +1626,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        DatabaseRequiredPrivilegesAstNodeProducesDatabasePrivilege) {
     auto astNode =
         new sdk::ExtensionAggStageAstNodeAdapter(DatabaseRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded lp(
         std::string(DatabaseRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -1618,7 +1656,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     //   6) NonePosAggStageAstNode -> no privileges
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         MultipleChildrenRequiredPrivilegesAggStageParseNode::make());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(MultipleChildrenRequiredPrivilegesAggStageParseNode::kName);
 
@@ -1648,7 +1686,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
              "519") {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         EmptyActionsArrayRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     // The empty-actions rule is enforced by the IDL validator on the privilege's actions field,
     // which trips while the node's properties are parsed.
@@ -1670,7 +1708,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -1733,11 +1771,11 @@ TEST_F(
 
     auto firstAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto firstAstHandle = AggStageAstNodeHandle(firstAstNode);
+    auto firstAstHandle = AggStageAstNodeHandle(firstAstNode, kTestCapability);
 
     auto secondAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto secondAstHandle = AggStageAstNodeHandle(secondAstNode);
+    auto secondAstHandle = AggStageAstNodeHandle(secondAstNode, kTestCapability);
 
     auto firstOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(firstAstHandle));
@@ -1808,7 +1846,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        ShouldPropagateValidGetNextResultsForTransformExtensionStageWithSourceExtensionStage) {
     auto sourceAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::FruitsAsDocumentsAstNode::make());
-    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode);
+    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode, kTestCapability);
 
     auto sourceOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(sourceAstHandle));
@@ -1817,7 +1855,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 
     auto transformAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto transformAstHandle = AggStageAstNodeHandle(transformAstNode);
+    auto transformAstHandle = AggStageAstNodeHandle(transformAstNode, kTestCapability);
 
     auto transformOptimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(transformAstHandle));
@@ -1862,7 +1900,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ShouldEofWhenSourceStageEofsEarly
 
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -1920,7 +1958,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 
     auto firstAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto firstAstHandle = AggStageAstNodeHandle(firstAstNode);
+    auto firstAstHandle = AggStageAstNodeHandle(firstAstNode, kTestCapability);
 
     auto firstOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(firstAstHandle));
@@ -1978,7 +2016,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, ShouldPropagateSourceMetadata) {
     auto sourceAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::FruitsAsDocumentsAstNode::make());
-    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode);
+    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode, kTestCapability);
 
     auto sourceOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(sourceAstHandle));
@@ -2012,7 +2050,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ShouldPropagateSourceMetadata) {
 TEST_F(DocumentSourceExtensionOptimizableTest, TransformReceivesSourceMetadata) {
     auto sourceAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::FruitsAsDocumentsAstNode::make());
-    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode);
+    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode, kTestCapability);
 
     auto sourceOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(sourceAstHandle));
@@ -2020,7 +2058,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, TransformReceivesSourceMetadata) 
 
     auto transformAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::AddFruitsToDocumentsAstNode::make());
-    auto transformAstHandle = AggStageAstNodeHandle(transformAstNode);
+    auto transformAstHandle = AggStageAstNodeHandle(transformAstNode, kTestCapability);
 
     auto transformOptimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(transformAstHandle));
@@ -2057,7 +2095,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, TransformReceivesSourceMetadata) 
 TEST_F(DocumentSourceExtensionOptimizableTest, ShouldPropagateSortKeyMetadata) {
     auto sourceAstNode =
         new sdk::ExtensionAggStageAstNodeAdapter(ValidateSortKeyMetadataAstStage::make());
-    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode);
+    auto sourceAstHandle = AggStageAstNodeHandle(sourceAstNode, kTestCapability);
 
     auto sourceOptimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(sourceAstHandle));
@@ -2090,7 +2128,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        LiteParsedExpandableClonePreservesStageNameAndNamespace) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtAstParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kExpandToExtAstName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable original(
         stageBson.firstElement(), std::move(rootHandle), _nss, LiteParserOptions{});
@@ -2106,7 +2144,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandableClonePreservesExpandedPipeline) {
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToMixedParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(sdk::shared_test_stages::kExpandToMixedName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable original(
         stageBson.firstElement(), std::move(rootHandle), _nss, LiteParserOptions{});
@@ -2134,7 +2172,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandableClonePreserve
     // Use a parse node that expands to a stage with specific properties.
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<ExpandToSearchAggStageParseNode>());
-    auto handle = AggStageParseNodeHandle{parseNode};
+    auto handle = AggStageParseNodeHandle{parseNode, kTestCapability};
     BSONObj stageBson = createDummySpecFromStageName(kExpandToSearchName);
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable original(
@@ -2168,7 +2206,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandableCloneIsIndepe
 
     auto rootParseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtParseParseNode>());
-    AggStageParseNodeHandle rootHandle{rootParseNode};
+    AggStageParseNodeHandle rootHandle{rootParseNode, kTestCapability};
     BSONObj stageBson =
         createDummySpecFromStageName(sdk::shared_test_stages::kExpandToExtParseName);
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable original(
@@ -2193,7 +2231,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        LiteParsedExpandedClonePreservesStageNameAndNamespace) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
         std::string(sdk::shared_test_stages::kTransformName), std::move(handle), _nss);
@@ -2210,7 +2248,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedClonePreservesI
     {
         auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
             sdk::shared_test_stages::TransformAggStageAstNode::make());
-        auto handle = AggStageAstNodeHandle{astNode};
+        auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
         host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
             std::string(sdk::shared_test_stages::kTransformName), std::move(handle), _nss);
@@ -2225,7 +2263,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedClonePreservesI
     {
         auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
             sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-        auto handle = AggStageAstNodeHandle{astNode};
+        auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
         host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
             std::string(sdk::shared_test_stages::kSearchLikeSourceStageName),
@@ -2242,7 +2280,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedClonePreservesI
 TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedClonePreservesRequiredPrivileges) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         SingleActionRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
         std::string(SingleActionRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -2273,7 +2311,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedClonePreservesR
 TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCloneWithMultiplePrivileges) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         MultipleActionsRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
         std::string(MultipleActionsRequiredPrivilegesAggStageAstNode::kName),
@@ -2300,7 +2338,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCloneWithMultip
 TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCloneWithNoPrivileges) {
     auto astNode =
         new sdk::ExtensionAggStageAstNodeAdapter(EmptyRequiredPrivilegesAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
         std::string(EmptyRequiredPrivilegesAggStageAstNode::kName), std::move(handle), _nss);
@@ -2320,7 +2358,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        LiteParsedExpandedCloneProducesIndependentStageParams) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded original(
         std::string(sdk::shared_test_stages::kTransformName), std::move(handle), _nss);
@@ -2344,7 +2382,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, TransformConstructionSucceeds) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     DepsTracker deps(QueryMetadataBitSet{});
     auto optimizable =
@@ -2363,7 +2401,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, StageCanSerializeForQueryExecutio
     auto astNode =
         new sdk::ExtensionAggStageAstNodeAdapter(std::make_unique<TransformAggStageAstNode>(
             TransformAggStageDescriptor::kStageName, arguments));
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2381,7 +2419,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     // Create a parse node that expands to multiple nodes.
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::MidAParseNode>());
-    AggStageParseNodeHandle parseNodeHandle{parseNode};
+    AggStageParseNodeHandle parseNodeHandle{parseNode, kTestCapability};
 
     [[maybe_unused]] auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(parseNodeHandle));
@@ -2393,7 +2431,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     // Create a parse node that expands to a host parse node.
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToHostParseParseNode>());
-    auto parseNodeHandle = AggStageParseNodeHandle(parseNode);
+    auto parseNodeHandle = AggStageParseNodeHandle(parseNode, kTestCapability);
 
     [[maybe_unused]] auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(parseNodeHandle));
@@ -2405,7 +2443,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     // Create a parse node that expands to an extension parse node handle.
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtParseParseNode>());
-    auto parseNodeHandle = AggStageParseNodeHandle(parseNode);
+    auto parseNodeHandle = AggStageParseNodeHandle(parseNode, kTestCapability);
 
     [[maybe_unused]] auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(parseNodeHandle));
@@ -2415,7 +2453,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, StageWithDefaultStaticProperties)
     // These should also be the default static properties for Transform stages.
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2451,7 +2489,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, StageWithDefaultStaticProperties)
 TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithSourceStageStaticProperties) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2475,7 +2513,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithSourceStageSta
 TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithMetadataFields) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2493,7 +2531,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        SearchLikeStageWithMetadataFieldsWithPreserveUpstreamMetadata) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceWithPreserveUpstreamMetadataAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2510,7 +2548,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithNoSourceMetadata) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2523,7 +2561,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithNoSourceMetada
 TEST_F(DocumentSourceExtensionOptimizableTest, SearchLikeStageWithNoSuitableSourceMetadata) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2537,7 +2575,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        SearchLikeStageWithMetadataFieldsWithInvalidRequiredMetadataField) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceWithInvalidRequiredMetadataFieldAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2552,7 +2590,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        SearchLikeStageWithMetadataFieldsWithInvalidProvidedMetadataField) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceWithInvalidProvidedMetadataFieldAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2568,7 +2606,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, StageWithNonDefaultSubPipelineSta
                                         << "allowedInLookup" << false << "allowedInFacet" << false);
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(properties));
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2590,7 +2628,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, DistributedPlanLogicReturnsNoneWh
     // in boost::none being returned.
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::TransformAggStageAstNode::make());
-    auto astHandle = AggStageAstNodeHandle(astNode);
+    auto astHandle = AggStageAstNodeHandle(astNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(astHandle));
@@ -2609,9 +2647,10 @@ public:
         {
             // Create a merging pipeline with a logical stage that is different from this one.
             std::vector<VariantDPLHandle> elements;
-            elements.emplace_back(
-                extension::LogicalAggStageHandle{new sdk::ExtensionLogicalAggStageAdapter(
-                    sdk::shared_test_stages::MergeOnlyDPLLogicalStage::make())});
+            elements.emplace_back(extension::LogicalAggStageHandle{
+                new sdk::ExtensionLogicalAggStageAdapter(
+                    sdk::shared_test_stages::MergeOnlyDPLLogicalStage::make()),
+                kTestCapability});
             dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(elements));
         }
 
@@ -2643,7 +2682,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
              "519") {
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<InvalidDPLLogicalStageWithMismatch>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
 
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
@@ -2656,13 +2695,13 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
              "519") {
     // Register "$transformStage" as an extension stage.
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
     portal.getImpl().registerStageDescriptor(&_transformStaticDescriptor);
 
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<InvalidDPLLogicalStageWithHostAllocatedExtension>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
 
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
@@ -2675,7 +2714,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, DistributedPlanLogicWithMergeOnly
     // VariantDPLHandle.
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         sdk::shared_test_stages::MergeOnlyDPLLogicalStage::make());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
 
     // Initialize properties with a non-default value.
     auto properties =
@@ -2726,7 +2765,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     // Create a parse node that expands to a single extension AST node.
     auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<sdk::shared_test_stages::ExpandToExtAstParseNode>());
-    auto parseNodeHandle = AggStageParseNodeHandle(parseNode);
+    auto parseNodeHandle = AggStageParseNodeHandle(parseNode, kTestCapability);
 
     auto optimizable =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(parseNodeHandle));
@@ -2758,19 +2797,25 @@ public:
 
         // Expands to 3 stages:
         // 1) Extension AST node -> DocumentSourceExtensionOptimizable.
-        out.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            sdk::shared_test_stages::TransformAggStageAstNode::make()));
+        out.emplace_back(
+            AggStageAstNodeHandle{new sdk::ExtensionAggStageAstNodeAdapter(
+                                      sdk::shared_test_stages::TransformAggStageAstNode::make()),
+                                  kTestCapability});
 
         // 2) Host $match -> DocumentSourceMatch.
-        out.emplace_back(new host::HostAggStageParseNodeAdapter(
-            sdk::shared_test_stages::TransformHostParseNode::make(
-                BSON("$match" << BSON("merged" << true))),
-            sdk::SdkTest::kTestCapability));
+        out.emplace_back(
+            AggStageParseNodeHandle{new host::HostAggStageParseNodeAdapter(
+                                        sdk::shared_test_stages::TransformHostParseNode::make(
+                                            BSON("$match" << BSON("merged" << true))),
+                                        kTestCapability),
+                                    kTestCapability});
 
         // 3) Host $limit -> DocumentSourceLimit.
-        out.emplace_back(new host::HostAggStageParseNodeAdapter(
-            sdk::shared_test_stages::TransformHostParseNode::make(BSON("$limit" << 10)),
-            sdk::SdkTest::kTestCapability));
+        out.emplace_back(AggStageParseNodeHandle{
+            new host::HostAggStageParseNodeAdapter(
+                sdk::shared_test_stages::TransformHostParseNode::make(BSON("$limit" << 10)),
+                kTestCapability),
+            kTestCapability});
 
         return out;
     }
@@ -2800,8 +2845,10 @@ public:
 
         // Merging pipeline: a single parse node that expands to 3 DocumentSources.
         std::vector<VariantDPLHandle> mergingElements;
-        mergingElements.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<MultiExpandMergingParseNode>()));
+        mergingElements.emplace_back(
+            AggStageParseNodeHandle{new sdk::ExtensionAggStageParseNodeAdapter(
+                                        std::make_unique<MultiExpandMergingParseNode>()),
+                                    kTestCapability});
         dpl.mergingPipeline = sdk::DPLArrayContainer(std::move(mergingElements));
 
         return dpl;
@@ -2819,7 +2866,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     // DocumentSources.
     auto logicalStage =
         new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<MultiExpandDPLLogicalStage>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
 
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
@@ -2910,7 +2957,7 @@ void testViewPolicyHelper(const NamespaceString& nss,
     auto astNodeImpl = ConfigurableViewPolicyTestAstNode::make(extensionPolicy);
     auto* astNodeImplPtr = static_cast<ConfigurableViewPolicyTestAstNode*>(astNodeImpl.get());
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNodeImpl));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>();
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded liteParsed(
@@ -2962,8 +3009,8 @@ public:
 
 void runViewPipelineValidatorCallback(const std::vector<BSONObj>& viewPipeline) {
     auto astNodeImpl = std::make_unique<ViewPipelineValidatorTestAstNode>();
-    auto handle =
-        AggStageAstNodeHandle{new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNodeImpl))};
+    auto handle = AggStageAstNodeHandle{
+        new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNodeImpl)), kTestCapability};
     auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>();
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded liteParsed(
@@ -3004,7 +3051,7 @@ makeSourceStageLiteParsedExpanded(MongoExtensionFirstStageViewApplicationPolicy 
                                   const NamespaceString& nss) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         ConfigurableViewPolicyTestAstNode::make(viewPolicy, /*requiresInputDocSource=*/false));
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>();
     return std::make_unique<host::DocumentSourceExtensionOptimizable::LiteParsedExpanded>(
         ConfigurableViewPolicyTestAstNode::kStageName, std::move(handle), nss, ifrContext);
@@ -3038,7 +3085,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     // on the SDK default, which rejects views.
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         sdk::shared_test_stages::SearchLikeSourceAggStageAstNode::make());
-    auto handle = AggStageAstNodeHandle{astNode};
+    auto handle = AggStageAstNodeHandle{astNode, kTestCapability};
     auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>();
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded liteParsed(
         std::string(sdk::shared_test_stages::kSearchLikeSourceStageName),
@@ -3088,7 +3135,8 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ViewPipelineValidatorRejectsDisal
 
 TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsReturnsUnknown) {
     auto astNode = std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>();
-    AggStageAstNodeHandle handle{new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNode))};
+    AggStageAstNodeHandle handle{new sdk::ExtensionAggStageAstNodeAdapter(std::move(astNode)),
+                                 kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3105,7 +3153,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsBlo
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "blocking")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3121,7 +3169,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "blocking")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3137,7 +3185,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsNoE
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "noEffect")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3155,7 +3203,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsNoE
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "noEffect")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3171,7 +3219,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "possibleDecrease")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3189,7 +3237,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "possibleDecrease")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3205,7 +3253,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "possibleIncrease")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3223,7 +3271,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "possibleIncrease")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3239,7 +3287,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "unknown")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3255,7 +3303,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsExp
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "unknown")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3272,7 +3320,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsLim
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "limit" << "value" << 10)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3290,7 +3338,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "limit" << "value" << 10)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3309,7 +3357,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "limit" << "value" << 5)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3329,7 +3377,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsSki
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "skip" << "value" << 5)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3349,7 +3397,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsSki
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "skip" << "value" << 5)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3366,7 +3414,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
        ExtensionStageDocsNeededBoundsNullCallbackDefaultsToUnknown) {
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(BSONObj(), BSONObj()));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3383,14 +3431,14 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ExtensionStageDocsNeededBoundsCon
     auto skipAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "skip" << "value" << 3)));
-    AggStageAstNodeHandle skipHandle{skipAstNode};
+    AggStageAstNodeHandle skipHandle{skipAstNode, kTestCapability};
     auto skipExtensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(skipHandle));
 
     auto limitAstNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "limit" << "value" << 7)));
-    AggStageAstNodeHandle limitHandle{limitAstNode};
+    AggStageAstNodeHandle limitHandle{limitAstNode, kTestCapability};
     auto limitExtensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(limitHandle));
 
@@ -3412,7 +3460,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(BSONObj(),
                                                                        BSON("effect" << "limit")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3426,7 +3474,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(BSONObj(),
                                                                        BSON("effect" << "skip")));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3441,7 +3489,7 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<sdk::shared_test_stages::CustomBoundsAstNode>(
             BSONObj(), BSON("effect" << "unknown" << "value" << 5)));
-    AggStageAstNodeHandle handle{astNode};
+    AggStageAstNodeHandle handle{astNode, kTestCapability};
     auto extensionStage =
         host::DocumentSourceExtensionOptimizable::create(getExpCtx(), std::move(handle));
 
@@ -3487,7 +3535,7 @@ TEST_F(StageRulesTest, UnregisteredStageHasNoRules) {
 
 TEST_F(StageRulesTest, HostPortalRegisterStageRulesConvertsRules) {
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
 
     MongoExtensionPipelineRewriteRule cRules[2] = {
@@ -3531,9 +3579,9 @@ using TestStageDescriptor =
 
 TEST_F(StageRulesTest, RegisterStageRulesUassertsOnEmptyRules) {
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    sdk::HostPortalHandle portalHandle{&portal};
+    sdk::HostPortalHandle portalHandle{&portal, kTestCapability};
 
     TestExtension ext;
     ASSERT_THROWS_CODE(ext.callRegisterStageRules<TestStageDescriptor>(portalHandle, {}),
@@ -3543,9 +3591,9 @@ TEST_F(StageRulesTest, RegisterStageRulesUassertsOnEmptyRules) {
 
 TEST_F(StageRulesTest, RegisterStageRulesUassertsOnDuplicateRuleName) {
     std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(sdk::SdkTest::kTestCapability);
+        std::make_unique<host::HostPortal>(kTestCapability);
     host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    sdk::HostPortalHandle portalHandle{&portal};
+    sdk::HostPortalHandle portalHandle{&portal, kTestCapability};
 
     TestExtension ext;
     ASSERT_THROWS_CODE(ext.callRegisterStageRules<TestStageDescriptor>(
@@ -3607,7 +3655,8 @@ auto makeExplainContextOptimizable(const boost::intrusive_ptr<ExpressionContext>
     auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
         std::make_unique<ExplainWithExecutionContextAstNode>(kExplainWithExecutionContextStageName,
                                                              BSONObj()));
-    return host::DocumentSourceExtensionOptimizable::create(expCtx, AggStageAstNodeHandle(astNode));
+    return host::DocumentSourceExtensionOptimizable::create(
+        expCtx, AggStageAstNodeHandle(astNode, kTestCapability));
 }
 
 // With maxTimeMS set, the deadline reported by explain() should be approximately now + maxTimeMS.
@@ -3682,7 +3731,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, GetQuery_SourceStageNoFilter) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsOptimizations", true};
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<sdk::shared_test_stages::TransformLogicalAggStage>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     auto properties =
         MongoExtensionStaticProperties::parse(BSON("requiresInputDocSource" << false));
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
@@ -3696,7 +3745,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, GetQuery_SourceStageWithFilter) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsOptimizations", true};
     auto logicalStage =
         new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<LogicalStageWithFilter>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     auto properties =
         MongoExtensionStaticProperties::parse(BSON("requiresInputDocSource" << false));
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
@@ -3710,7 +3759,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, GetFilter_TransformStageWithFilte
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsOptimizations", true};
     auto logicalStage =
         new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<LogicalStageWithFilter>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     // Default properties: requiresInputDocSource = true (transform stage).
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
@@ -3751,7 +3800,7 @@ public:
 TEST_F(DocumentSourceExtensionOptimizableTest, GetSortPattern_ExtensionSortPatternPropagated) {
     auto logicalStage =
         new sdk::ExtensionLogicalAggStageAdapter(std::make_unique<LogicalStageWithSortPattern>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
 
@@ -3762,7 +3811,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest, GetSortPattern_ExtensionSortPatte
 TEST_F(DocumentSourceExtensionOptimizableTest, GetSortPattern_EmptyWhenNotOverridden) {
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<sdk::shared_test_stages::TransformLogicalAggStage>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
 
@@ -3775,7 +3824,7 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     // sortKey metadata. This stage does not, so distributedPlanLogic() should throw.
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<LogicalStageWithMergeSortPatternDPL>());
-    auto logicalStageHandle = LogicalAggStageHandle(logicalStage);
+    auto logicalStageHandle = LogicalAggStageHandle(logicalStage, kTestCapability);
     auto optimizable = host::DocumentSourceExtensionOptimizable::create(
         getExpCtx(), std::move(logicalStageHandle), MongoExtensionStaticProperties{});
 
@@ -3800,8 +3849,8 @@ protected:
             auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
                 std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>(stageName,
                                                                                     BSONObj()));
-            return host::DocumentSourceExtensionOptimizable::create(expCtx,
-                                                                    AggStageAstNodeHandle{astNode});
+            return host::DocumentSourceExtensionOptimizable::create(
+                expCtx, AggStageAstNodeHandle{astNode, kTestCapability});
         };
 
         if (expectKickback) {
@@ -3824,10 +3873,10 @@ TEST_F(DocumentSourceExtensionOptimizableInLookupKickbackTest, FiresForExtension
         std::make_unique<sdk::shared_test_stages::TransformAggStageAstNode>(
             search_helpers::kExtensionVectorSearchStageName, BSONObj()));
 
-    ASSERT_THROWS_CODE(
-        host::DocumentSourceExtensionOptimizable::create(expCtx, AggStageAstNodeHandle{astNode}),
-        DBException,
-        ErrorCodes::IFRFlagRetry);
+    ASSERT_THROWS_CODE(host::DocumentSourceExtensionOptimizable::create(
+                           expCtx, AggStageAstNodeHandle{astNode, kTestCapability}),
+                       DBException,
+                       ErrorCodes::IFRFlagRetry);
     ASSERT_EQ(vector_search_metrics::inLookupKickbackRetryCount.get(), initialCount + 1);
 }
 

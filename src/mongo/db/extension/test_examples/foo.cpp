@@ -68,8 +68,9 @@ public:
     std::vector<mongo::extension::VariantNodeHandle> expand() const override {
         std::vector<mongo::extension::VariantNodeHandle> out;
         out.reserve(1);
-        out.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<FooAstNode>("$testFoo", BSONObj())));
+        out.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<FooAstNode>("$testFoo", BSONObj()))));
         return out;
     }
 

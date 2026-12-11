@@ -30,7 +30,7 @@ T QueryShapeOptsAPI::serializeUsingOptsHelper(
 
     // Take ownership of the returned buffer so that it gets cleaned up, then copy the memory
     // into a string to be returned.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return transformViewToReturn(ownedBuf->getByteView());
 }
 

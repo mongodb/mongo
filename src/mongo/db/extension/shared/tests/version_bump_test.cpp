@@ -396,12 +396,9 @@ template <>
 struct c_api_to_cpp_api<MongoExtensionWidget> {
     using CppApi_t = WidgetAPI;
 };
-template <>
-struct c_api_to_min_supported_capability<MongoExtensionWidget>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(CapabilityVersion(1, 0))> {};
-template <>
-struct c_api_to_max_supported_capability<MongoExtensionWidget>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(kSimulatedLatestCapability)> {};
+MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(MongoExtensionWidget,
+                                          CapabilityVersion(1, 0),
+                                          kSimulatedLatestCapability);
 
 class WidgetAPI : public VTableAPI<MongoExtensionWidget> {
 public:
@@ -477,12 +474,9 @@ template <>
 struct c_api_to_cpp_api<MongoExtensionSuperWidget> {
     using CppApi_t = SuperWidgetAPI;
 };
-template <>
-struct c_api_to_min_supported_capability<MongoExtensionSuperWidget>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(CapabilityVersion(1, 1))> {};
-template <>
-struct c_api_to_max_supported_capability<MongoExtensionSuperWidget>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(kSimulatedLatestCapability)> {};
+MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(MongoExtensionSuperWidget,
+                                          CapabilityVersion(1, 1),
+                                          kSimulatedLatestCapability);
 
 class SuperWidgetAPI : public VTableAPI<MongoExtensionSuperWidget> {
 public:
@@ -510,12 +504,9 @@ template <>
 struct c_api_to_cpp_api<MongoExtensionWidgetRegistry> {
     using CppApi_t = WidgetRegistryAPI;
 };
-template <>
-struct c_api_to_min_supported_capability<MongoExtensionWidgetRegistry>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(CapabilityVersion(1, 2))> {};
-template <>
-struct c_api_to_max_supported_capability<MongoExtensionWidgetRegistry>
-    : std::integral_constant<uint32_t, static_cast<uint32_t>(kSimulatedLatestCapability)> {};
+MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(MongoExtensionWidgetRegistry,
+                                          CapabilityVersion(1, 2),
+                                          kSimulatedLatestCapability);
 
 class WidgetRegistryAPI : public VTableAPI<MongoExtensionWidgetRegistry> {
 public:
@@ -541,6 +532,18 @@ public:
 };
 
 using WidgetRegistryHandle = UnownedHandle<MongoExtensionWidgetRegistry>;
+
+static_assert(WidgetAPI::kMinSupportedCapability == kCap10);
+static_assert(WidgetAPI::kMaxSupportedCapability == kSimulatedLatestCapability);
+static_assert(SuperWidgetAPI::kMinSupportedCapability == kCap11);
+static_assert(SuperWidgetAPI::kMaxSupportedCapability == kSimulatedLatestCapability);
+static_assert(WidgetRegistryAPI::kMinSupportedCapability == kCap12);
+static_assert(WidgetRegistryAPI::kMaxSupportedCapability == kSimulatedLatestCapability);
+
+static_assert(!SuperWidgetAPI::isSupported(kCap10));
+static_assert(SuperWidgetAPI::isSupported(kCap11));
+static_assert(!WidgetRegistryAPI::isSupported(kCap11));
+static_assert(WidgetRegistryAPI::isSupported(kCap12));
 
 namespace {
 

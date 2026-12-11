@@ -4,6 +4,7 @@
 #include "mongo/db/extension/sdk/extension_factory.h"
 
 #include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
+#include "mongo/db/extension/host_connector/handle/extension_handle.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
 #include "mongo/unittest/unittest.h"
 /**
@@ -77,6 +78,13 @@ TEST_F(GetExtensionVersionRejectionTest, UnencodableMinorVersionReturnsError) {
     assertRejection(::MongoExtensionAPIVersion{MONGODB_EXTENSION_API_MAJOR_VERSION,
                                                CapabilityVersion::kCapabilityMask + 1});
 }
+
+// ExtensionAdapter cannot use capabilityBoundsFor<::MongoExtension>() because the declaration lives
+// host side, so it states its bounds directly. Pin the two to agree, so that changing one without
+// the other fails the build.
+static_assert(ExtensionAdapter::kCapabilityBounds == capabilityBoundsFor<::MongoExtension>(),
+              "ExtensionAdapter::kCapabilityBounds disagrees with the bounds declared for "
+              "::MongoExtension");
 
 }  // namespace
 }  // namespace mongo::extension::sdk

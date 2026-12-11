@@ -19,6 +19,8 @@ struct c_api_to_cpp_api<::MongoExtensionLogger> {
     using CppApi_t = sdk::LoggerAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionLogger);
+
 namespace sdk {
 
 /**

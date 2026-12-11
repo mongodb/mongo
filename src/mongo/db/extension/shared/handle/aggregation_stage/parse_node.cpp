@@ -28,7 +28,7 @@ BSONObj AggStageParseNodeAPI::getQueryShape(const ::MongoExtensionHostQueryShape
 
     // Take ownership of the returned buffer so that it gets cleaned up, then retrieve an owned
     // BSONObj to return to the host.
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 
@@ -42,7 +42,7 @@ struct ArrayElemAsRaii<::MongoExtensionExpandedArrayElement> {
     using ArrayElem_t = ::MongoExtensionExpandedArrayElement;
     using RaiiElem_t = RaiiVectorElemType<ArrayElem_t>::type;
     static RaiiElem_t consume(ArrayElem_t& elt, const CapabilityVersion& capability) {
-        VariantNodeHandle handle = AggStageParseNodeHandle{nullptr, capability};
+        VariantNodeHandle handle = AggStageParseNodeHandle{nullptr};
         if (MONGO_unlikely(failExtensionExpand.shouldFail())) {
             uasserted(11113805, "Injected failure in expand() during handle transfer");
         }
@@ -101,7 +101,7 @@ BSONObj AggStageParseNodeAPI::toBsonForLog() const {
             "Extension implementation of `to_bson_for_log` encountered nullptr",
             buf != nullptr);
 
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     return bsonObjFromByteView(ownedBuf->getByteView()).getOwned();
 }
 
@@ -115,7 +115,7 @@ struct ArrayElemAsRaii<::MongoExtensionDPLArrayElement> {
     using ArrayElem_t = ::MongoExtensionDPLArrayElement;
     using RaiiElem_t = RaiiVectorElemType<ArrayElem_t>::type;
     static RaiiElem_t consume(ArrayElem_t& elt, const CapabilityVersion& capability) {
-        VariantDPLHandle handle = AggStageParseNodeHandle{nullptr, capability};
+        VariantDPLHandle handle = AggStageParseNodeHandle{nullptr};
         if (MONGO_unlikely(failExtensionDPL.shouldFail())) {
             uasserted(11365502, "Injected failure in DPL during handle transfer");
         }

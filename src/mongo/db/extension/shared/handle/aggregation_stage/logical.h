@@ -25,13 +25,14 @@ struct c_api_to_cpp_api<::MongoExtensionLogicalAggStage> {
     using CppApi_t = LogicalAggStageAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionLogicalAggStage);
+
 /**
  * LogicalAggStageHandle is a wrapper around a MongoExtensionLogicalAggStage vtable API.
  */
 class LogicalAggStageAPI : public VTableAPI<::MongoExtensionLogicalAggStage> {
 public:
-    LogicalAggStageAPI(::MongoExtensionLogicalAggStage* ptr,
-                       const CapabilityVersion& capability = CapabilityVersion::legacyCapability())
+    LogicalAggStageAPI(::MongoExtensionLogicalAggStage* ptr, const CapabilityVersion& capability)
         : VTableAPI<::MongoExtensionLogicalAggStage>(ptr, capability) {}
 
     std::string_view getName() const;

@@ -5,6 +5,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
 #include "mongo/db/extension/sdk/test_extension_util.h"
 #include "mongo/util/modules.h"
@@ -99,8 +100,9 @@ public:
     std::vector<mongo::extension::VariantNodeHandle> expand() const override {
         std::vector<mongo::extension::VariantNodeHandle> expanded;
         expanded.reserve(getExpandedSize());
-        expanded.emplace_back(AggStageAstNodeHandle{new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<AstNodeType>(getName(), _arguments))});
+        expanded.emplace_back(
+            makeNegotiatedHandle<AggStageAstNodeHandle>(new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<AstNodeType>(getName(), _arguments))));
         return expanded;
     }
     mongo::BSONObj getQueryShape(const QueryShapeOptsHandle& ctx) const override {

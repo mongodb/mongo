@@ -21,6 +21,8 @@ struct c_api_to_cpp_api<::MongoExtensionByteBuf> {
     using CppApi_t = ExtensionByteBufAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionByteBuf);
+
 /**
  * ExtensionByteBufVTable is a wrapper around a MongoExtensionByteBuf.
  */

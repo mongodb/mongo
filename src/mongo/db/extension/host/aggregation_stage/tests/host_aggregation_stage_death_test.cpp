@@ -32,6 +32,7 @@
 
 namespace mongo::extension {
 namespace {
+constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
 using namespace std::literals::string_view_literals;
 
 // Helper to build a HostLogicalAggStageAdapter backed by a DocumentSourceMock.
@@ -43,34 +44,32 @@ makeAdapterWithMock() {
     auto mock = DocumentSourceMock::createForTest({}, expCtx);
     auto logicalStage = host::LogicalAggStage::make(mock.get());
     auto adapter = std::make_unique<host_connector::HostLogicalAggStageAdapter>(
-        std::move(logicalStage), sdk::SdkTest::kTestCapability);
+        std::move(logicalStage), kTestCapability);
     return {std::move(mock), std::move(adapter)};
 }
 
 DEATH_TEST(HostLogicalAggStageAdapterDeathTest, NullUnderlyingStageAsserts, "12303709") {
-    [[maybe_unused]] host_connector::HostLogicalAggStageAdapter adapter(
-        nullptr, sdk::SdkTest::kTestCapability);
+    [[maybe_unused]] host_connector::HostLogicalAggStageAdapter adapter(nullptr, kTestCapability);
 }
 
 DEATH_TEST(HostLogicalAggStageAdapterDeathTest, SerializeOnHostAllocatedStageTasserts, "12303700") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.serialize();
 }
 
 DEATH_TEST(HostLogicalAggStageAdapterDeathTest, ExplainOnHostAllocatedStageTasserts, "12303701") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     host_connector::QueryExecutionContextAdapter ctxAdapter(
-        std::make_unique<sdk::shared_test_stages::MockQueryExecutionContext>(),
-        sdk::SdkTest::kTestCapability);
+        std::make_unique<sdk::shared_test_stages::MockQueryExecutionContext>(), kTestCapability);
     [[maybe_unused]] auto result =
         api.explain(ctxAdapter, ExplainOptions::Verbosity::kQueryPlanner);
 }
 
 DEATH_TEST(HostLogicalAggStageAdapterDeathTest, CompileOnHostAllocatedStageTasserts, "12303702") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.compile();
 }
 
@@ -78,13 +77,13 @@ DEATH_TEST(HostLogicalAggStageAdapterDeathTest,
            GetDistributedPlanLogicOnHostAllocatedStageTasserts,
            "12303703") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.getDistributedPlanLogic();
 }
 
 DEATH_TEST(HostLogicalAggStageAdapterDeathTest, CloneOnHostAllocatedStageTasserts, "12303704") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.clone();
 }
 
@@ -92,7 +91,7 @@ DEATH_TEST(HostLogicalAggStageAdapterDeathTest,
            SetVectorSearchLimitForOptimizationOnHostAllocatedStageTasserts,
            "12303706") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     api.setExtractedLimitVal_deprecated(5LL);
 }
 
@@ -100,7 +99,7 @@ DEATH_TEST(HostLogicalAggStageAdapterDeathTest,
            EvaluateRulePreconditionOnHostAllocatedStageTasserts,
            "12303707") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.evaluatePipelineRewriteRulePrecondition("rule"sv, nullptr);
 }
 
@@ -108,7 +107,7 @@ DEATH_TEST(HostLogicalAggStageAdapterDeathTest,
            EvaluateRuleTransformOnHostAllocatedStageTasserts,
            "12303708") {
     auto [mock, adapter] = makeAdapterWithMock();
-    LogicalAggStageAPI api(adapter.get());
+    LogicalAggStageAPI api(adapter.get(), kTestCapability);
     [[maybe_unused]] auto result = api.evaluatePipelineRewriteRuleTransform("rule"sv, nullptr);
 }
 
@@ -129,7 +128,7 @@ DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullGetNthNextStageTasserts, "122
         },
     };
     MongoExtensionPipelineRewriteContext ctx{&kVTable};
-    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx);
+    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx, kTestCapability);
 }
 
 DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullEraseNthNextStageTasserts, "12200601") {
@@ -149,7 +148,7 @@ DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullEraseNthNextStageTasserts, "1
         },
     };
     MongoExtensionPipelineRewriteContext ctx{&kVTable};
-    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx);
+    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx, kTestCapability);
 }
 
 DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullHasAtLeastNNextStagesTasserts, "12200607") {
@@ -169,7 +168,7 @@ DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullHasAtLeastNNextStagesTasserts
         },
     };
     MongoExtensionPipelineRewriteContext ctx{&kVTable};
-    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx);
+    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx, kTestCapability);
 }
 
 DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullGetPipelineSuffixBoundsTasserts, "12200501") {
@@ -188,14 +187,14 @@ DEATH_TEST(PipelineRewriteContextAPIDeathTest, NullGetPipelineSuffixBoundsTasser
         .get_pipeline_suffix_bounds = nullptr,
     };
     MongoExtensionPipelineRewriteContext ctx{&kVTable};
-    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx);
+    [[maybe_unused]] PipelineRewriteContextAPI api(&ctx, kTestCapability);
 }
 
 // ---- PipelineRewriteContextAdapter death tests ----
 
 DEATH_TEST(PipelineRewriteContextAdapterDeathTest, NullCtxAtConstructionTasserts, "12200604") {
-    [[maybe_unused]] host_connector::PipelineRewriteContextAdapter adapter(
-        nullptr, sdk::SdkTest::kTestCapability);
+    [[maybe_unused]] host_connector::PipelineRewriteContextAdapter adapter(nullptr,
+                                                                           kTestCapability);
 }
 
 DEATH_TEST(PipelineRewriteContextAdapterDeathTest, GetNthNextStageOutOfBoundsTasserts, "12200602") {
@@ -206,9 +205,10 @@ DEATH_TEST(PipelineRewriteContextAdapterDeathTest, GetNthNextStageOutOfBoundsTas
     // Context is positioned at the only stage — no next stages exist.
     rule_based_rewrites::pipeline::PipelineRewriteContext rbrCtx(*expCtx, container);
     host_connector::PipelineRewriteContextAdapter adapter(
-        host::PipelineRewriteContext::make(&rbrCtx), sdk::SdkTest::kTestCapability);
+        host::PipelineRewriteContext::make(&rbrCtx), kTestCapability);
 
-    [[maybe_unused]] auto stage = PipelineRewriteContextAPI(&adapter).getNthNextStage(1);
+    [[maybe_unused]] auto stage =
+        PipelineRewriteContextAPI(&adapter, kTestCapability).getNthNextStage(1);
 }
 
 DEATH_TEST(PipelineRewriteContextAdapterDeathTest,
@@ -221,9 +221,9 @@ DEATH_TEST(PipelineRewriteContextAdapterDeathTest,
     // Context is positioned at the only stage — no next stages exist.
     rule_based_rewrites::pipeline::PipelineRewriteContext rbrCtx(*expCtx, container);
     host_connector::PipelineRewriteContextAdapter adapter(
-        host::PipelineRewriteContext::make(&rbrCtx), sdk::SdkTest::kTestCapability);
+        host::PipelineRewriteContext::make(&rbrCtx), kTestCapability);
 
-    PipelineRewriteContextAPI(&adapter).eraseNthNext(1);
+    PipelineRewriteContextAPI(&adapter, kTestCapability).eraseNthNext(1);
 }
 
 // ---- Host exec agg stage adapter/handle death tests ----
@@ -240,11 +240,15 @@ DEATH_TEST_F(HostExecAggStageAdapterDeathTest,
 DEATH_TEST_F(HostExecAggStageAdapterDeathTest, SetSourceOnSourceStageFails, "10957210") {
     // Setting the source of a source stage should fail irrespective of the type of the stage being
     // set as the source.
-    auto sourceHandle = ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
-        sdk::shared_test_stages::AddFruitsToDocumentsExecStage::make())};
+    auto sourceHandle =
+        ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
+                               sdk::shared_test_stages::AddFruitsToDocumentsExecStage::make()),
+                           kTestCapability};
     // ValidExtensionExecAggStage is a source stage.
-    auto handle = ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
-        sdk::shared_test_stages::ValidExtensionExecAggStage::make())};
+    auto handle =
+        ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
+                               sdk::shared_test_stages::ValidExtensionExecAggStage::make()),
+                           kTestCapability};
 
     // Calling setSource on a source stage should fail.
     handle->setSource(sourceHandle);
@@ -257,8 +261,10 @@ DEATH_TEST_F(HostExecAggStageAdapterDeathTest, GetSourceOnSourceStageFails, "109
 }
 
 DEATH_TEST_F(HostExecAggStageAdapterDeathTest, GetNameOnMovedHandleFails, "10596403") {
-    auto sourceHandle = ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
-        sdk::shared_test_stages::AddFruitsToDocumentsExecStage::make())};
+    auto sourceHandle =
+        ExecAggStageHandle{new sdk::ExtensionExecAggStageAdapter(
+                               sdk::shared_test_stages::AddFruitsToDocumentsExecStage::make()),
+                           kTestCapability};
 
     auto sourceHandle2 = std::move(sourceHandle);
 
@@ -280,19 +286,19 @@ std::unique_ptr<host::AggStageAstNode> makeIdLookupAstNode() {
 DEATH_TEST(HostAstNodeVTableDeathTest, InvalidAstNodeVTableFailsGetName, "517") {
     auto vtable = host::HostAggStageAstNodeAdapter::getVTable();
     vtable.get_name = nullptr;
-    AggStageAstNodeAPI::assertVTableConstraints(vtable, sdk::SdkTest::kTestCapability);
+    AggStageAstNodeAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(HostAstNodeVTableDeathTest, InvalidAstNodeVTableFailsGetProperties, "517") {
     auto vtable = host::HostAggStageAstNodeAdapter::getVTable();
     vtable.get_properties = nullptr;
-    AggStageAstNodeAPI::assertVTableConstraints(vtable, sdk::SdkTest::kTestCapability);
+    AggStageAstNodeAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(HostAstNodeVTableDeathTest, InvalidAstNodeVTableFailsPromote, "517") {
     auto vtable = host::HostAggStageAstNodeAdapter::getVTable();
     vtable.promote = nullptr;
-    AggStageAstNodeAPI::assertVTableConstraints(vtable, sdk::SdkTest::kTestCapability);
+    AggStageAstNodeAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(HostAstNodeVTableDeathTest,
@@ -300,28 +306,26 @@ DEATH_TEST(HostAstNodeVTableDeathTest,
            "517") {
     auto vtable = host::HostAggStageAstNodeAdapter::getVTable();
     vtable.get_first_stage_view_application_policy = nullptr;
-    AggStageAstNodeAPI::assertVTableConstraints(vtable, sdk::SdkTest::kTestCapability);
+    AggStageAstNodeAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(HostAstNodeVTableDeathTest, InvalidAstNodeVTableFailsBindResolvedNamespace, "517") {
     auto vtable = host::HostAggStageAstNodeAdapter::getVTable();
     vtable.bind_resolved_namespace = nullptr;
-    AggStageAstNodeAPI::assertVTableConstraints(vtable, sdk::SdkTest::kTestCapability);
+    AggStageAstNodeAPI::assertVTableConstraints(vtable, kTestCapability);
 }
 
 DEATH_TEST(HostAstNodeTestDeathTest, HostGetPropertiesUnimplemented, "11347801") {
-    auto noOpAstNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{noOpAstNode};
+    auto noOpAstNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{noOpAstNode, kTestCapability};
 
     ::MongoExtensionByteBuf** buf = nullptr;
     handle.get()->vtable->get_properties(noOpAstNode, buf);
 }
 
 DEATH_TEST(HostAstNodeTestDeathTest, HostPromoteUnimplemented, "11133600") {
-    auto noOpAstNode =
-        new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), sdk::SdkTest::kTestCapability);
-    auto handle = AggStageAstNodeHandle{noOpAstNode};
+    auto noOpAstNode = new host::HostAggStageAstNodeAdapter(makeIdLookupAstNode(), kTestCapability);
+    auto handle = AggStageAstNodeHandle{noOpAstNode, kTestCapability};
 
     ::MongoExtensionLogicalAggStage** bind = nullptr;
     handle.get()->vtable->promote(noOpAstNode, nullptr, bind);

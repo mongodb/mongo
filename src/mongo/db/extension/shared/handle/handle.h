@@ -5,7 +5,11 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <type_traits>
 
 namespace mongo::extension {
 
@@ -18,15 +22,89 @@ struct c_api_to_cpp_api {
 template <typename T, bool>
 class Handle;
 
+/**
+ * The capability range supported for a C API type. Both traits are declared but intentionally left
+ * undefined: every type wrapped by a VTableAPI must declare its own bounds, so that a type whose
+ * range is never considered is a compile error rather than a silent assumption. Declare them with
+ * one of the MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS macros below.
+ *
+ * Every specialization must derive from std::integral_constant<uint32_t, packedVersion>.
+ * The MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS macros should be used to declare bounds, since
+ * they guarantee this constraint.
+ */
 template <typename T>
-struct c_api_to_min_supported_capability
-    : std::integral_constant<uint32_t,
-                             static_cast<uint32_t>(CapabilityVersion::legacyCapability())> {};
+struct c_api_to_min_supported_capability;
 
 template <typename T>
-struct c_api_to_max_supported_capability
-    : std::integral_constant<uint32_t,
-                             static_cast<uint32_t>(CapabilityVersion::latestCapability())> {};
+struct c_api_to_max_supported_capability;
+
+/**
+ * A capability bound trait is shaped as std::integral_constant<uint32_t, packedVersion>.
+ */
+template <typename Trait>
+concept PackedCapabilityTrait = requires { Trait::value; } &&
+    std::derived_from<Trait, std::integral_constant<uint32_t, Trait::value>>;
+
+/**
+ * Declares the capability range [minCap, maxCap] supported for 'CType'. Must appear in the same
+ * header as the type's c_api_to_cpp_api specialization, and at namespace scope in
+ * mongo::extension, so that every translation unit which can instantiate VTableAPI<CType> sees the
+ * same bounds.
+ *
+ * 'minCap' is the version in which the type was introduced. 'maxCap' is the last version that
+ * supports it, which for every type still in use is CapabilityVersion::latestCapability().
+ */
+#define MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(CType, minCap, maxCap)                        \
+    static_assert(CapabilityVersion(minCap) >= CapabilityVersion::legacyCapability(),           \
+                  "capability bounds for " #CType " start before the first supported version"); \
+    static_assert(CapabilityVersion(maxCap) >= CapabilityVersion(minCap),                       \
+                  "capability bounds for " #CType " end before they start");                    \
+                                                                                                \
+    template <>                                                                                 \
+    struct c_api_to_min_supported_capability<CType>                                             \
+        : std::integral_constant<uint32_t, static_cast<uint32_t>(minCap)> {};                   \
+                                                                                                \
+    template <>                                                                                 \
+    struct c_api_to_max_supported_capability<CType>                                             \
+        : std::integral_constant<uint32_t, static_cast<uint32_t>(maxCap)> {}
+
+/**
+ * Declares an active type: one supported from 'minCap' through whatever the newest capability is.
+ * Prefer this to MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS, which provides an explicit 'maxCap'
+ * which might be more appropriate for a type that's been retired.
+ */
+#define MONGO_EXTENSION_DECLARE_ACTIVE_CAPABILITY_BOUNDS(CType, minCap) \
+    MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(CType, minCap, CapabilityVersion::latestCapability())
+
+/**
+ * Declares an active type that has existed since the first released API version. Use this instead
+ * of spelling out CapabilityVersion::legacyCapability() at a declaration, so that any remaining
+ * direct use of legacyCapability() is a deliberate one.
+ *
+ * Choosing a declaration macro:
+ *   - MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(CType): in every released version.
+ *   - MONGO_EXTENSION_DECLARE_ACTIVE_CAPABILITY_BOUNDS(CType, minCap): added in 'minCap'.
+ *   - MONGO_EXTENSION_DECLARE_CAPABILITY_BOUNDS(CType, minCap, maxCap): retired after 'maxCap'.
+ */
+#define MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(CType) \
+    MONGO_EXTENSION_DECLARE_ACTIVE_CAPABILITY_BOUNDS(CType, CapabilityVersion::legacyCapability())
+
+/**
+ * The range declared for 'CType' by one of the MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS macros,
+ * as a value. Lets an adapter of 'CType' take its supported range from the declaration instead of
+ * restating it.
+ *
+ * This only helps code that can see the declaration, which lives next to the type's handle. An
+ * adapter on the other side of the host/extension split from that handle cannot use it without
+ * including the other side's header; such an adapter states its range directly instead, for
+ * example with CapabilityBounds::activeBaseline().
+ */
+template <typename CType>
+constexpr CapabilityBounds capabilityBoundsFor() {
+    return CapabilityBounds(
+        CapabilityVersion::fromPackedValue(c_api_to_min_supported_capability<CType>::value),
+        CapabilityVersion::fromPackedValue(c_api_to_max_supported_capability<CType>::value));
+}
 
 /**
  * VTableAPI is a wrapper around a pointer that implements a C API via a vtable pointer.
@@ -50,11 +128,8 @@ struct c_api_to_max_supported_capability
  * methods to call. The CapabilityVersion must be propagated by all objects interacting with the
  * extension, since all api boundary objects must be aware of the agreed upon version at runtime.
  *
- * Implementations of the API type are required to define the two additional type traits:
- *     1) c_api_to_min_supported_capability: The minimum capabilityVersion that this VTableAPI->API
- *        mapping supports.
- *     2) c_api_to_max_supported_capability: The maximum capabilityVersion that this
- *        VTableAPI->API mapping supports.
+ * Implementations of the API type must also declare the capability range the VTableAPI->API
+ * mapping supports, via one of the MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS macros.
  *
  * These values are used for a consistency check at runtime to ensure the negotiated version is
  * valid with the requested VTableAPI type.
@@ -64,18 +139,23 @@ class VTableAPI {
 public:
     using VTablePtr_t = decltype(std::declval<T>().vtable);
     using VTable_t = typename std::remove_pointer<VTablePtr_t>::type;
-    static constexpr CapabilityVersion kMinSupportedCapability =
-        CapabilityVersion::fromPackedValue(c_api_to_min_supported_capability<T>::value);
-    static constexpr CapabilityVersion kMaxSupportedCapability =
-        CapabilityVersion::fromPackedValue(c_api_to_max_supported_capability<T>::value);
-    // TODO SERVER-136919: Remove/adapt static assertions once all VTable impls have implemented
-    // the type traits.
-    static_assert(kMinSupportedCapability >= CapabilityVersion::legacyCapability());
-    static_assert(kMaxSupportedCapability >= kMinSupportedCapability);
+    static_assert(PackedCapabilityTrait<c_api_to_min_supported_capability<T>>,
+                  "Declare capability bounds for this C API type with "
+                  "MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS");
+    static_assert(PackedCapabilityTrait<c_api_to_max_supported_capability<T>>,
+                  "Declare capability bounds for this C API type with "
+                  "MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS");
+    static constexpr CapabilityBounds kCapabilityBounds = capabilityBoundsFor<T>();
+    static constexpr CapabilityVersion kMinSupportedCapability = kCapabilityBounds.min();
+    static constexpr CapabilityVersion kMaxSupportedCapability = kCapabilityBounds.max();
+    // No type predates the first released API version, and no type may declare an upper bound
+    // below the version that introduced it.
+    static_assert(kMinSupportedCapability >= CapabilityVersion::legacyCapability(),
+                  "Capability bounds for this C API type start before the first supported version");
+    static_assert(kMaxSupportedCapability >= kMinSupportedCapability,
+                  "Capability bounds for this C API type end before they start");
 
-    // TODO SERVER-136919: Remove default value for capabilityVersion. For the time being, use a
-    // default parameter to limit the size of this initial change to the VTableAPI/Handle framework.
-    VTableAPI(T* ptr, CapabilityVersion capabilityVersion = CapabilityVersion::latestCapability())
+    VTableAPI(T* ptr, CapabilityVersion capabilityVersion)
         : _ptr(ptr), _capability(capabilityVersion) {
         _assertValidVTable();
     }
@@ -125,10 +205,14 @@ public:
     }
 
     static constexpr bool isSupported(const CapabilityVersion& capabilityVersion) {
-        return capabilityVersion >= kMinSupportedCapability &&
-            capabilityVersion <= kMaxSupportedCapability;
+        return kCapabilityBounds.isSupported(capabilityVersion);
     }
 
+    // Returns the CapabilityVersion negotiated for the underlying object. If the handle is null
+    // (including moved-from or released), this returns zeroCapability(), which carries no meaning
+    // and must not be propagated. zeroCapability() is below every type's minimum supported
+    // capability (see the static_assert above), so pairing it with a non-null pointer is rejected
+    // by _assertValidVTable().
     const CapabilityVersion& getCapabilityVersion() const {
         return _capability;
     }
@@ -221,14 +305,19 @@ public:
 
     // Ensure any instantiation of Handle has a properly defined mapping.
     static_assert(!std::is_same_v<T, CppApi_t>);
-    // TODO SERVER-136919: Remove default value for capabilityVersion. For the time being, use a
-    // default parameter to limit the size of this initial change to the VTableAPI/Handle framework.
-    Handle(T* ptr, const CapabilityVersion& capability = CapabilityVersion::legacyCapability())
+
+    Handle(T* ptr, const CapabilityVersion& capability)
         : _ptr(ptr), _api(const_cast<std::remove_const_t<T>*>(ptr), capability) {
         if constexpr (IsOwned) {
             _assertValidDestroy();
         }
     }
+
+    /**
+     * Constructs a null handle. A null handle has no underlying object and therefore carries no
+     * meaningful capability version, so we use the zero capability.
+     */
+    Handle(std::nullptr_t) : Handle(nullptr, CapabilityVersion::zeroCapability()) {}
 
     ~Handle() {}
 

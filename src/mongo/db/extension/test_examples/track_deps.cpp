@@ -130,8 +130,8 @@ public:
         extension::sdk::DistributedPlanLogic dpl;
         {
             std::vector<extension::VariantDPLHandle> pipeline;
-            pipeline.emplace_back(extension::LogicalAggStageHandle{
-                new sdk::ExtensionLogicalAggStageAdapter(clone())});
+            pipeline.emplace_back(sdk::makeNegotiatedHandle<extension::LogicalAggStageHandle>(
+                new sdk::ExtensionLogicalAggStageAdapter(clone())));
             dpl.shardsPipeline = sdk::DPLArrayContainer(std::move(pipeline));
         }
         return dpl;

@@ -217,12 +217,14 @@ public:
         expanded.reserve(2);
 
         // First stage: $addViewName (as ExtensionAggStageParseNodeAdapter)
-        expanded.emplace_back(new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<AddViewNameParseNode>("$addViewName", BSONObj())));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageParseNodeHandle>(
+            new sdk::ExtensionAggStageParseNodeAdapter(
+                std::make_unique<AddViewNameParseNode>("$addViewName", BSONObj()))));
 
         // Second stage: DoNothingViewPolicy stage that returns kDoNothing
-        expanded.emplace_back(new sdk::ExtensionAggStageAstNodeAdapter(
-            std::make_unique<DoNothingViewPolicyAstNode>("$doNothingViewPolicy", _arguments)));
+        expanded.emplace_back(sdk::makeNegotiatedHandle<mongo::extension::AggStageAstNodeHandle>(
+            new sdk::ExtensionAggStageAstNodeAdapter(
+                std::make_unique<DoNothingViewPolicyAstNode>("$doNothingViewPolicy", _arguments))));
 
         return expanded;
     }

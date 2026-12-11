@@ -136,11 +136,15 @@ public:
         LiteParsedDocumentSource::unregisterParser_forTest(stageName);
     }
 
+    // The version this fixture pretends the extension negotiated. Handles must be told their
+    // version explicitly, so name it once here.
+    static constexpr mongo::extension::CapabilityVersion kTestCapability =
+        mongo::extension::CapabilityVersion::latestCapability();
+
     void setUp() override {
         AggregationContextFixture::setUp();
-        const auto capability = mongo::extension::CapabilityVersion::legacyCapability();
         extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(capability), capability);
+            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
     }
 
     BSONObj makeLookupWithSubpipeline(const std::vector<BSONObj>& subpipelineStages) {
@@ -216,7 +220,8 @@ TEST_F(LiteParsedDesugarerTest, NoopOnNonExpandableStages) {
 }
 
 TEST_F(LiteParsedDesugarerTest, ExpandsExpandableToHostParseStage) {
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -298,7 +303,8 @@ TEST_F(LiteParsedDesugarerTest, ExpandsExpandableToHostParseStage) {
 }
 
 TEST_F(LiteParsedDesugarerTest, ExpandsExpandToExtAst) {
-    registerParser(extension::AggStageDescriptorHandle(&_expandToExtAstDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToExtAstDescriptor, kTestCapability));
     const auto extStageName = std::string(extension::sdk::shared_test_stages::kExpandToExtAstName);
 
     {
@@ -358,7 +364,8 @@ TEST_F(LiteParsedDesugarerTest, ExpandsExpandToExtAst) {
 }
 
 TEST_F(LiteParsedDesugarerTest, ExpandsSingleExpandToExtParseOnly) {
-    registerParser(extension::AggStageDescriptorHandle(&_expandToExtParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToExtParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToExtParseName);
 
@@ -383,7 +390,7 @@ TEST_F(LiteParsedDesugarerTest, ExpandsSingleExpandToExtParseOnly) {
 
 TEST_F(LiteParsedDesugarerTest, ExpandsRecursiveTopToLeaves) {
     // Create [$top]. Top -> [MidA, MidB] -> [LeafA, LeafB, LeafC, LeafD].
-    registerParser(extension::AggStageDescriptorHandle(&_topDescriptor));
+    registerParser(extension::AggStageDescriptorHandle(&_topDescriptor, kTestCapability));
     const auto extStageName = std::string(extension::sdk::shared_test_stages::kTopName);
 
     // Create [$expandToExtParse].
@@ -418,7 +425,7 @@ TEST_F(LiteParsedDesugarerTest, ExpandsRecursiveTopToLeaves) {
 }
 
 TEST_F(LiteParsedDesugarerTest, ExpandsMixedToMultipleStagesSplicingIntoPipeline) {
-    registerParser(extension::AggStageDescriptorHandle(&_expandToMixedDescriptor));
+    registerParser(extension::AggStageDescriptorHandle(&_expandToMixedDescriptor, kTestCapability));
     const auto extStageName = std::string(extension::sdk::shared_test_stages::kExpandToMixedName);
 
     // Create [$project, $expandToMixed, $project]. expandToMixed -> [extNoOp, extNoOp,
@@ -457,9 +464,9 @@ TEST_F(LiteParsedDesugarerTest, ExpandsMixedToMultipleStagesSplicingIntoPipeline
 }
 
 TEST_F(LiteParsedDesugarerTest, ExpandsMultipleExpandablesSequentially) {
-    registerParser(extension::AggStageDescriptorHandle(&_midADescriptor));
+    registerParser(extension::AggStageDescriptorHandle(&_midADescriptor, kTestCapability));
     const auto midAStageName = std::string(extension::sdk::shared_test_stages::kMidAName);
-    registerParser(extension::AggStageDescriptorHandle(&_midBDescriptor));
+    registerParser(extension::AggStageDescriptorHandle(&_midBDescriptor, kTestCapability));
     const auto midBStageName = std::string(extension::sdk::shared_test_stages::kMidBName);
 
     // Create [$midB, $midA] -> [LeafC, LeafD, LeafA, LeafB].
@@ -498,7 +505,8 @@ TEST_F(LiteParsedDesugarerTest, ExpandsMultipleExpandablesSequentially) {
 
 TEST_F(LiteParsedDesugarerTest, DesugarsSubpipelineWithExpandableStage) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", true};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -522,7 +530,8 @@ TEST_F(LiteParsedDesugarerTest, DesugarsSubpipelineWithExpandableStage) {
 
 TEST_F(LiteParsedDesugarerTest, DesugarsLookupSubpipelineWithExpandableStageWhenHybridFlagOff) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", false};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -542,7 +551,8 @@ TEST_F(LiteParsedDesugarerTest, DesugarsLookupSubpipelineWithExpandableStageWhen
 TEST_F(LiteParsedDesugarerTest,
        DesugarsGraphLookupSubpipelineWithExpandableStageWhenHybridFlagOff) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", false};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -567,7 +577,8 @@ TEST_F(LiteParsedDesugarerTest,
 }
 
 TEST_F(LiteParsedDesugarerTest, SkipsSubpipelineDesugaringWhenIfrContextIsNull) {
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -607,7 +618,8 @@ TEST_F(LiteParsedDesugarerTest, NoopOnLookupSubpipelineWithNonExpandableStages) 
 
 TEST_F(LiteParsedDesugarerTest, DesugarsSubpipelineAndTopLevelExpandableStage) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", true};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -633,7 +645,8 @@ TEST_F(LiteParsedDesugarerTest, DesugarsSubpipelineAndTopLevelExpandableStage) {
 
 TEST_F(LiteParsedDesugarerTest, DesugarsAllSubpipelinesInFacetStage) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", true};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -660,7 +673,8 @@ TEST_F(LiteParsedDesugarerTest, DesugarsAllSubpipelinesInFacetStage) {
 
 TEST_F(LiteParsedDesugarerTest, DesugarsNestedSubpipelines) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", true};
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 
@@ -700,7 +714,8 @@ TEST_F(LiteParsedDesugarerTest, DesugarsNestedSubpipelines) {
 TEST_F(LiteParsedDesugarerTest, DesugaringOrderInnermostFirst) {
     unittest::ServerParameterGuard featureFlag{"featureFlagExtensionsInsideHybridSearch", true};
     registerParser(std::string(kLiftSubpipelineStageName), LiftSubpipelineLiteParsed::parse);
-    registerParser(extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor));
+    registerParser(
+        extension::AggStageDescriptorHandle(&_expandToHostParseDescriptor, kTestCapability));
     const auto extStageName =
         std::string(extension::sdk::shared_test_stages::kExpandToHostParseName);
 

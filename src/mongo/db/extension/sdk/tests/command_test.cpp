@@ -9,8 +9,10 @@
 #include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/sdk/host_portal.h"
 #include "mongo/db/extension/sdk/host_services.h"
+#include "mongo/db/extension/sdk/negotiated_capability.h"
 #include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_commands.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
@@ -44,17 +46,17 @@ struct TestCommandExecutionContext final : public ::MongoExtensionCommandExecuti
         ::MongoExtensionStatus* opStatus) noexcept {
         const auto* self = static_cast<const TestCommandExecutionContext*>(ctx);
         if (self->interruptCode != MONGO_EXTENSION_STATUS_OK) {
-            auto statusAPI = StatusAPI(opStatus, CapabilityVersion::latestCapability());
+            auto statusAPI = StatusAPI(opStatus, negotiatedCapabilityVersion());
             statusAPI.setCode(self->interruptCode);
             statusAPI.setReason("interrupted");
         }
-        return getExtensionStatusOK(CapabilityVersion::latestCapability());
+        return getExtensionStatusOK(negotiatedCapabilityVersion());
     }
 
     static ::MongoExtensionStatus* _extGetDeadlineTimestampMs(
         const ::MongoExtensionCommandExecutionContext* ctx, int64_t* deadlineTimestampMs) noexcept {
         *deadlineTimestampMs = static_cast<const TestCommandExecutionContext*>(ctx)->deadlineMs;
-        return getExtensionStatusOK(CapabilityVersion::latestCapability());
+        return getExtensionStatusOK(negotiatedCapabilityVersion());
     }
 
     static constexpr ::MongoExtensionCommandExecutionContextVTable VTABLE = {
@@ -131,7 +133,7 @@ struct CountingCommandDescriptor : public ::MongoExtensionCommandDescriptor {
     static ::MongoExtensionStatus* _extGetProperties(
         const ::MongoExtensionCommandDescriptor*, ::MongoExtensionByteBuf** properties) noexcept {
         *properties = new CountingByteBuf(BSON("clusterRole" << "shard"));
-        return getExtensionStatusOK(CapabilityVersion::latestCapability());
+        return getExtensionStatusOK(negotiatedCapabilityVersion());
     }
 
     static ::MongoExtensionStatus* _extRun(const ::MongoExtensionCommandDescriptor*,
@@ -140,7 +142,7 @@ struct CountingCommandDescriptor : public ::MongoExtensionCommandDescriptor {
                                            const ::MongoExtensionCommandExecutionContext*,
                                            ::MongoExtensionByteBuf** responseBson) noexcept {
         *responseBson = new CountingByteBuf(BSON("ok" << 1));
-        return getExtensionStatusOK(CapabilityVersion::latestCapability());
+        return getExtensionStatusOK(negotiatedCapabilityVersion());
     }
 
     static constexpr ::MongoExtensionCommandDescriptorVTable VTABLE = {
@@ -158,6 +160,16 @@ public:
     }
 };
 
+// Commands support begins at v1.1, so pin both ends of their declared bounds at compile time.
+static_assert(VTableAPI<::MongoExtensionCommandDescriptor>::kMinSupportedCapability ==
+              CapabilityVersion(1, 1));
+static_assert(VTableAPI<::MongoExtensionCommandDescriptor>::kMaxSupportedCapability ==
+              CapabilityVersion::latestCapability());
+static_assert(VTableAPI<::MongoExtensionCommandExecutionContext>::kMinSupportedCapability ==
+              CapabilityVersion(1, 1));
+static_assert(VTableAPI<::MongoExtensionCommandExecutionContext>::kMaxSupportedCapability ==
+              CapabilityVersion::latestCapability());
+
 TEST_F(CommandDescriptorTest, HandleRequiresCapability11) {
     ASSERT_FALSE(VTableAPI<::MongoExtensionCommandDescriptor>::isSupported(
         CapabilityVersion::legacyCapability()));
@@ -173,7 +185,7 @@ TEST_F(CommandDescriptorTest, ExecutionContextHandleRequiresCapability11) {
 
 TEST_F(CommandDescriptorTest, ExecutionContextHandleRoundTrips) {
     TestCommandExecutionContext execCtx(/*interruptCode=*/11601, /*deadlineMs=*/12345);
-    CommandExecutionContextHandle handle{&execCtx, CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandExecutionContextHandle>(&execCtx);
 
     ASSERT_EQ(handle->getDeadlineTimestampMs(), 12345);
 
@@ -184,7 +196,7 @@ TEST_F(CommandDescriptorTest, ExecutionContextHandleRoundTrips) {
 
 TEST_F(CommandDescriptorTest, ExecutionContextHandleReportsOkWhenNotInterrupted) {
     TestCommandExecutionContext execCtx;
-    CommandExecutionContextHandle handle{&execCtx, CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandExecutionContextHandle>(&execCtx);
 
     ASSERT_EQ(handle->getDeadlineTimestampMs(), std::numeric_limits<int64_t>::max());
     ASSERT_EQ(handle->checkForInterrupt().getCode(), MONGO_EXTENSION_STATUS_OK);
@@ -192,14 +204,14 @@ TEST_F(CommandDescriptorTest, ExecutionContextHandleReportsOkWhenNotInterrupted)
 
 TEST_F(CommandDescriptorTest, GetNameRoundTrips) {
     auto adapter = makeAdapter<EchoCommandDescriptor>();
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
 
     ASSERT_EQ(handle->getName(), EchoCommandDescriptor::kCommandName);
 }
 
 TEST_F(CommandDescriptorTest, GetPropertiesRoundTrips) {
     auto adapter = makeAdapter<EchoCommandDescriptor>();
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
 
     auto properties = handle->getProperties();
     ASSERT_BSONOBJ_EQ(properties, EchoCommandDescriptor().getProperties());
@@ -208,7 +220,7 @@ TEST_F(CommandDescriptorTest, GetPropertiesRoundTrips) {
 
 TEST_F(CommandDescriptorTest, RunRoundTripsRequestAndContext) {
     auto adapter = makeAdapter<EchoCommandDescriptor>();
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
 
     const auto request = BSON("testEcho" << "coll" << "payload" << BSON("a" << 1));
     const ::MongoExtensionNamespaceString nss{.databaseName = stringViewAsByteView("testDb"),
@@ -231,7 +243,7 @@ TEST_F(CommandDescriptorTest, RunRoundTripsRequestAndContext) {
 
 TEST_F(CommandDescriptorTest, RunPassesResolvedContextToExtension) {
     auto adapter = makeAdapter<EchoCommandDescriptor>();
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
 
     const auto stage = BSON("$match" << BSON("a" << 1));
     const ::MongoExtensionByteView viewPipeline[] = {objAsByteView(stage)};
@@ -269,7 +281,7 @@ TEST_F(CommandDescriptorTest, RunPassesResolvedContextToExtension) {
 
 TEST_F(CommandDescriptorTest, RunAppendsToExistingResult) {
     auto adapter = makeAdapter<EchoCommandDescriptor>();
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
 
     const auto request = BSON("testEcho" << 1);
     const ::MongoExtensionNamespaceContext ctx{
@@ -297,12 +309,13 @@ TEST_F(CommandDescriptorTest, GetPropertiesExceptionIsReturnedAsStatus) {
 
     // Calling through the vtable directly shows the exception crosses the boundary as a status.
     ::MongoExtensionByteBuf* buf{nullptr};
-    StatusHandle status(adapter->vtable->get_properties(adapter.get(), &buf));
+    auto status =
+        makeNegotiatedHandle<StatusHandle>(adapter->vtable->get_properties(adapter.get(), &buf));
     ASSERT_EQ(status->getCode(), 13729902);
     ASSERT_EQ(buf, nullptr);
 
     // The handle converts the status back into an exception.
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
     ASSERT_THROWS_CODE(handle->getProperties(), DBException, 13729902);
 }
 
@@ -314,12 +327,12 @@ TEST_F(CommandDescriptorTest, RunExceptionIsReturnedAsStatus) {
                             .collectionName = stringViewAsByteView("coll")}};
 
     ::MongoExtensionByteBuf* buf{nullptr};
-    StatusHandle status(
+    auto status = makeNegotiatedHandle<StatusHandle>(
         adapter->vtable->run(adapter.get(), objAsByteView(request), &ctx, &kNoopExecCtx, &buf));
     ASSERT_EQ(status->getCode(), 13729903);
     ASSERT_EQ(buf, nullptr);
 
-    CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(adapter.get());
     BSONObjBuilder result;
     result.append("existing", true);
     ASSERT_THROWS_CODE(handle->run(request, ctx, kNoopExecCtx, result), DBException, 13729903);
@@ -330,7 +343,7 @@ TEST_F(CommandDescriptorTest, RunExceptionIsReturnedAsStatus) {
 
 TEST_F(CommandDescriptorTest, HandleTakesOwnershipOfReturnedBuffers) {
     CountingCommandDescriptor descriptor;
-    CommandDescriptorHandle handle{&descriptor, CapabilityVersion::latestCapability()};
+    auto handle = makeNegotiatedHandle<CommandDescriptorHandle>(&descriptor);
     CountingByteBuf::destroyed = 0;
 
     auto properties = handle->getProperties();
@@ -377,11 +390,11 @@ TEST_F(CommandDescriptorTest, RegisterCommandRejectsDuplicateInSameExtension) {
     vtable.register_command_descriptor =
         [](const ::MongoExtensionHostPortal*,
            const ::MongoExtensionCommandDescriptor*) -> ::MongoExtensionStatus* {
-        return getExtensionStatusOK(CapabilityVersion::latestCapability());
+        return getExtensionStatusOK(negotiatedCapabilityVersion());
     };
     ::MongoExtensionHostPortal portal{&vtable, {}, 0};
 
-    HostPortalHandle handle(&portal, CapabilityVersion::latestCapability());
+    auto handle = makeNegotiatedHandle<HostPortalHandle>(&portal);
     DuplicateCommandExtension extension;
     ASSERT_THROWS_CODE(extension.initialize(handle), DBException, 13730002);
 }

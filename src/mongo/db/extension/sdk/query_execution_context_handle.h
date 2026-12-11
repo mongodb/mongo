@@ -21,6 +21,8 @@ struct c_api_to_cpp_api<::MongoExtensionQueryExecutionContext> {
     using CppApi_t = sdk::QueryExecutionContextAPI;
 };
 
+MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionQueryExecutionContext);
+
 namespace sdk {
 
 /**

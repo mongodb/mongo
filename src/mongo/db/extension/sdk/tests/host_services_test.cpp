@@ -6,6 +6,7 @@
 #include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
 #include "mongo/db/extension/host_connector/adapter/query_shape_opts_adapter.h"
 #include "mongo/db/extension/sdk/aggregation_stage.h"
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/shared/byte_buf.h"
 #include "mongo/db/extension/shared/extension_status.h"
@@ -175,7 +176,8 @@ TEST_F(HostServicesTest, userAsserted) {
     BSONObj errInfo = BSON("message" << errmsg << "errorCode" << errorCode);
     ::MongoExtensionByteView errInfoByteView = objAsByteView(errInfo);
 
-    StatusHandle status(sdk::HostServicesAPI::getInstance()->userAsserted(errInfoByteView));
+    auto status = sdk::makeNegotiatedHandle<StatusHandle>(
+        sdk::HostServicesAPI::getInstance()->userAsserted(errInfoByteView));
 
     ASSERT_EQ(status->getCode(), errorCode);
     // Reason is not populated on the status for re-throwable exceptions.
@@ -216,11 +218,12 @@ TEST_F(HostServicesTest, NestedFilterParseNodeBasicPredicate) {
     auto filterSpec = BSON("filter" << BSON("status" << "A"));
     auto parseNode = new extension::sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<NestedFilterParseNode>(filterSpec));
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(parseNode);
 
     query_shape::SerializationOptions opts =
         query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions;
-    extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
+    extension::host_connector::QueryShapeOptsAdapter adapter{
+        &opts, getExpCtx(), sdk::negotiatedCapabilityVersion()};
     auto queryShape = handle->getQueryShape(adapter);
     ASSERT_BSONOBJ_EQ(
         queryShape,
@@ -236,11 +239,12 @@ TEST_F(HostServicesTest, NestedFilterParseNodeComplexPredicate) {
                                                               << BSON("level" << "advanced"))))));
     auto parseNode = new extension::sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<NestedFilterParseNode>(filterSpec));
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(parseNode);
 
     query_shape::SerializationOptions opts =
         query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions;
-    extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
+    extension::host_connector::QueryShapeOptsAdapter adapter{
+        &opts, getExpCtx(), sdk::negotiatedCapabilityVersion()};
     auto queryShape = handle->getQueryShape(adapter);
     ASSERT_BSONOBJ_EQ(
         queryShape,
@@ -258,10 +262,11 @@ TEST_F(HostServicesTest, NestedFilterParseNodeRejectsInvalidPredicate1) {
     auto filterSpec = BSON("filter" << BSON("$invalidOperator" << 5));
     auto parseNode = new extension::sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<NestedFilterParseNode>(filterSpec));
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(parseNode);
 
     query_shape::SerializationOptions opts{};
-    extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
+    extension::host_connector::QueryShapeOptsAdapter adapter{
+        &opts, getExpCtx(), sdk::negotiatedCapabilityVersion()};
 
     ASSERT_THROWS_CODE(handle->getQueryShape(adapter), DBException, ErrorCodes::BadValue);
 }
@@ -272,10 +277,11 @@ TEST_F(HostServicesTest, NestedFilterParseNodeRejectsInvalidPredicate2) {
         "filter" << BSON("$and" << BSON_ARRAY(BSON("status" << "A") << BSON("$or" << BSONObj()))));
     auto parseNode = new extension::sdk::ExtensionAggStageParseNodeAdapter(
         std::make_unique<NestedFilterParseNode>(filterSpec));
-    auto handle = extension::AggStageParseNodeHandle{parseNode};
+    auto handle = sdk::makeNegotiatedHandle<extension::AggStageParseNodeHandle>(parseNode);
 
     query_shape::SerializationOptions opts{};
-    extension::host_connector::QueryShapeOptsAdapter adapter{&opts, getExpCtx(), kTestCapability};
+    extension::host_connector::QueryShapeOptsAdapter adapter{
+        &opts, getExpCtx(), sdk::negotiatedCapabilityVersion()};
 
     ASSERT_THROWS_CODE(handle->getQueryShape(adapter), DBException, ErrorCodes::BadValue);
 }
@@ -355,7 +361,7 @@ static ::MongoExtensionStatus* sdkTestDPLCallback(void* userData,
     s->called = true;
     *sortPatternOut = new mongo::extension::ByteBuf(BSON("score" << -1));
     *mergeOut = nullptr;
-    return mongo::extension::getExtensionStatusOK(sdk::SdkTest::kTestCapability);
+    return mongo::extension::getExtensionStatusOK(sdk::negotiatedCapabilityVersion());
 }
 
 static void sdkTestDPLCallbackDestroy(void* userData) {

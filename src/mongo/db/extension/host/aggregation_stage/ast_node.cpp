@@ -65,8 +65,8 @@ DPLCallbackOwner::getOrInvoke(ExpressionContext* expCtx) const {
     invokeCAndConvertStatusToException(
         [&] {
             auto* status = state.invoker(expCtx, &rawSort, &rawMerge);
-            sortHandle = ExtensionByteBufHandle(rawSort);
-            mergeHandle = ExtensionByteBufHandle(rawMerge);
+            sortHandle = ExtensionByteBufHandle(rawSort, _capability);
+            mergeHandle = ExtensionByteBufHandle(rawMerge, _capability);
             return status;
         },
         _capability);

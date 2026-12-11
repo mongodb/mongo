@@ -21,7 +21,7 @@ UnownedOperationMetricsHandle OperationMetricsRegistry::getOrCreateMetrics(
         it = newIt;
     }
 
-    return UnownedOperationMetricsHandle(it->second.get());
+    return UnownedOperationMetricsHandle(it->second.get(), it->second->getCapabilityVersion());
 }
 
 };  // namespace mongo::extension::host

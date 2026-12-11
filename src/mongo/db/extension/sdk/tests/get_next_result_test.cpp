@@ -22,6 +22,7 @@
 namespace mongo::extension::sdk {
 
 namespace {
+constexpr CapabilityVersion kTestCapability = SdkTest::kTestCapability;
 
 /**
  * A ::MongoExtensionByteBuf that counts its own destruction, so tests can assert the leak contract
@@ -150,8 +151,8 @@ const ::MongoExtensionByteBufVTable NoGetViewByteBuf::kVTable = {
                          makeViewContainer(metadata));
 }
 
-// Inheriting from sdk::SdkTest ensures we havea valid negotiatedCapabilityVersion(), so these tests
-// are self-sufficient.
+// Inheriting from sdk::SdkTest ensures we have a valid negotiatedCapabilityVersion(), so these
+// tests are self-sufficient.
 using ExtensionBSONObjTest = sdk::SdkTest;
 
 TEST_F(ExtensionBSONObjTest, makeAsByteBufSucceeds) {
@@ -178,7 +179,7 @@ TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteBufRoundtrip) {
     // Transfer contents to byte container.
     extensionBSONObj.toByteContainer(byteContainer);
     // Use a guarded byte container to prevent memory leaks.
-    GuardedByteContainer guardedByteContainer(byteContainer, CapabilityVersion::latestCapability());
+    GuardedByteContainer guardedByteContainer(byteContainer, negotiatedCapabilityVersion());
 
     // Ensure contents are empty!
     extensionBSONObj = ExtensionBSONObj{};
@@ -190,7 +191,7 @@ TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteBufRoundtrip) {
     ::MongoExtensionByteContainer newContainer{.type = ::MongoExtensionByteContainerType::kByteBuf};
     newContainer.bytes.buf = byteBufHandle.release();
     extensionBSONObj = ExtensionBSONObj::makeFromByteContainer(
-        GuardedByteContainer(newContainer, CapabilityVersion::latestCapability()));
+        GuardedByteContainer(newContainer, negotiatedCapabilityVersion()));
     ASSERT_BSONOBJ_EQ(BSON("meow" << "santiago"), extensionBSONObj.getUnownedBSONObj());
 }
 
@@ -203,7 +204,7 @@ TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteViewRoundtrip) {
     extensionBSONObj.toByteContainer(byteContainer);
     ASSERT_EQ(::MongoExtensionByteContainerType::kByteView, byteContainer.type);
     // Use a guarded byte container to prevent memory leaks.
-    GuardedByteContainer guardedByteContainer(byteContainer, CapabilityVersion::latestCapability());
+    GuardedByteContainer guardedByteContainer(byteContainer, negotiatedCapabilityVersion());
 
     // Ensure contents are empty!
     extensionBSONObj = ExtensionBSONObj{};
@@ -215,7 +216,7 @@ TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteViewRoundtrip) {
                                                    ::MongoExtensionByteContainerType::kByteView};
     newContainer.bytes.view = guardedByteContainer.getByteView();
     extensionBSONObj = ExtensionBSONObj::makeFromByteContainer(
-        GuardedByteContainer(newContainer, CapabilityVersion::latestCapability()));
+        GuardedByteContainer(newContainer, negotiatedCapabilityVersion()));
     ASSERT_BSONOBJ_EQ(BSON("meow" << "santiago"), extensionBSONObj.getUnownedBSONObj());
 }
 
@@ -223,7 +224,7 @@ TEST(GuardedByteContainerTest, destroysUnreleasedByteBuf) {
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer guard(container, kTestCapability);
         ASSERT_TRUE(guard.isByteBuf());
         ASSERT_EQ(0, destroyCount);
     }
@@ -235,7 +236,7 @@ TEST(GuardedByteContainerTest, releasedByteBufOutlivesGuardAndIsDestroyedOnce) {
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
         ExtensionByteBufHandle handle = [&] {
-            GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+            GuardedByteContainer guard(container, kTestCapability);
             return guard.releaseByteBuf();
         }();
         // The guard is gone, but ownership moved to the handle, so nothing has been freed yet.
@@ -250,7 +251,7 @@ TEST(GuardedByteContainerTest, releaseByteBufThrowingStillReclaimsBufExactlyOnce
     int destroyCount = 0;
     auto container = NoGetViewByteBuf::makeContainer(destroyCount);
     {
-        GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer guard(container, kTestCapability);
         // Wrapping the buf fails: the extension's vtable has no get_view, so the Handle's
         // VTableAPI member tasserts. The buf is still reclaimed, but by a subtle route -- Handle
         // initializes its owning unique_ptr member before the VTableAPI that throws, so unwinding
@@ -267,7 +268,7 @@ TEST(GuardedByteContainerTest, releaseByteBufOnViewContainerTasserts) {
     auto doc = BSON("meow" << "santiago");
     auto container = makeViewContainer(doc);
 
-    GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+    GuardedByteContainer guard(container, kTestCapability);
     ASSERT_TASSERT_CODE(guard.releaseByteBuf(), 11357809);
 }
 
@@ -280,7 +281,7 @@ TEST(GuardedByteContainerTest, releaseByteBufOnNullBufByteBufTasserts) {
     ::MongoExtensionByteContainer container{.type = ::MongoExtensionByteContainerType::kByteBuf};
     container.bytes.buf = nullptr;
 
-    GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+    GuardedByteContainer guard(container, kTestCapability);
     ASSERT_TRUE(guard.isByteBuf());
     ASSERT_TRUE(guard.isEmpty());
 
@@ -291,7 +292,7 @@ TEST(GuardedByteContainerTest, adoptingByteBufClearsSourceContainer) {
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer guard(container, kTestCapability);
         // Ownership moved into the guard, so the source must not be left holding the buf pointer
         // for a second reclaim path to find.
         ASSERT_EQ(::MongoExtensionByteContainerType::kByteView, container.type);
@@ -308,7 +309,7 @@ TEST(GuardedByteContainerTest, viewSourceContainerIsLeftUntouched) {
     auto doc = BSON("meow" << "santiago");
     auto container = makeViewContainer(doc);
 
-    GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+    GuardedByteContainer guard(container, kTestCapability);
     ASSERT_EQ(::MongoExtensionByteContainerType::kByteView, container.type);
     ASSERT_EQ(objAsByteView(doc).data, container.bytes.view.data);
     ASSERT_EQ(objAsByteView(doc).len, container.bytes.view.len);
@@ -318,7 +319,7 @@ TEST(GuardedByteContainerTest, mutatingSourceAfterConstructionDoesNotAffectGuard
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer guard(container, kTestCapability);
 
         // Whatever the caller subsequently does to its container, the guard holds its own copy and
         // still owns (and frees) exactly the buf it adopted.
@@ -339,7 +340,7 @@ TEST(GuardedByteContainerTest, viewContainerIsNotDestroyed) {
     auto doc = BSON("meow" << "santiago");
     auto container = makeViewContainer(doc);
     {
-        GuardedByteContainer guard(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer guard(container, kTestCapability);
         ASSERT_TRUE(guard.isView());
         ASSERT_FALSE(guard.isByteBuf());
     }
@@ -350,7 +351,7 @@ TEST(GuardedByteContainerTest, moveTransfersOwnershipAndDestroysExactlyOnce) {
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer source(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer source(container, kTestCapability);
         {
             GuardedByteContainer destination(std::move(source));
             ASSERT_TRUE(destination.isByteBuf());
@@ -370,11 +371,10 @@ TEST(GuardedByteContainerTest, moveCarriesCapabilityAndGuardedContainerReference
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer source(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer source(container, kTestCapability);
         GuardedByteContainer destination(std::move(source));
         // Both the capability and the reference to the guarded container survive the move.
-        ASSERT_EQ(CapabilityVersion::latestCapability().toString(),
-                  destination.getCapabilityVersion().toString());
+        ASSERT_EQ(kTestCapability.toString(), destination.getCapabilityVersion().toString());
         ASSERT_EQ(::MongoExtensionByteContainerType::kByteBuf, destination.type());
     }
     ASSERT_EQ(1, destroyCount);
@@ -384,7 +384,7 @@ TEST(GuardedByteContainerTest, movedFromContainerIsEmptyAndRejectsReleaseByteBuf
     int destroyCount = 0;
     auto container = CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount);
     {
-        GuardedByteContainer source(container, CapabilityVersion::latestCapability());
+        GuardedByteContainer source(container, kTestCapability);
         GuardedByteContainer destination(std::move(source));
 
         // NOLINTBEGIN(bugprone-use-after-move)
@@ -409,7 +409,7 @@ TEST(GuardedByteContainerTest, releasedHandleCarriesConstructionCapability) {
     // Deliberately not the latest capability: the guard must wrap the transferred buf at the
     // version negotiated with the extension that produced it, not at a hardcoded default.
     const auto capability = CapabilityVersion::legacyCapability();
-    ASSERT_NE(CapabilityVersion::latestCapability().toString(), capability.toString());
+    ASSERT_NE(kTestCapability.toString(), capability.toString());
     {
         GuardedByteContainer guard(container, capability);
         ASSERT_EQ(capability.toString(), guard.getCapabilityVersion().toString());
@@ -428,7 +428,7 @@ TEST(GuardedGetNextResultTest, destroysBothUnreleasedByteBufs) {
         CountingByteBuf::makeContainer(BSON("meow" << "santiago"), documentDestroyCount),
         CountingByteBuf::makeContainer(BSON("purr" << 1), metadataDestroyCount));
     {
-        GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+        GuardedGetNextResult guard(apiResult, kTestCapability);
         ASSERT_EQ(::MongoExtensionGetNextResultCode::kEOF, guard.code());
         ASSERT_EQ(0, documentDestroyCount);
         ASSERT_EQ(0, metadataDestroyCount);
@@ -447,7 +447,7 @@ TEST(GuardedGetNextResultTest, releasingDocumentLeavesMetadataGuarded) {
         CountingByteBuf::makeContainer(BSON("purr" << 1), metadataDestroyCount));
     {
         GuardedByteContainer document = [&] {
-            GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+            GuardedGetNextResult guard(apiResult, kTestCapability);
             return guard.releaseDocument();
         }();
         // The GuardedGetNextResult reclaimed the metadata it still owned, but not the document it
@@ -467,7 +467,7 @@ TEST(GuardedGetNextResultTest, constructionClearsTransferredBufsFromCallerResult
         CountingByteBuf::makeContainer(BSON("meow" << "santiago"), documentDestroyCount),
         CountingByteBuf::makeContainer(BSON("purr" << 1), metadataDestroyCount));
     {
-        GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+        GuardedGetNextResult guard(apiResult, kTestCapability);
         // The caller's result no longer owns either buf; the guards do.
         ASSERT_TRUE(GuardedByteContainer::isEmptyByteContainer(apiResult.resultDocument));
         ASSERT_TRUE(GuardedByteContainer::isEmptyByteContainer(apiResult.resultMetadata));
@@ -483,7 +483,7 @@ TEST(GuardedGetNextResultTest, exposesCodeAndContainerOccupancy) {
     auto metadata = BSON("purr" << 1);
     auto apiResult = makeAdvancedViewResult(doc, metadata);
 
-    GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+    GuardedGetNextResult guard(apiResult, kTestCapability);
     ASSERT_EQ(::MongoExtensionGetNextResultCode::kAdvanced, guard.code());
     ASSERT_TRUE(guard.hasDocument());
     ASSERT_TRUE(guard.hasMetadata());
@@ -492,7 +492,7 @@ TEST(GuardedGetNextResultTest, exposesCodeAndContainerOccupancy) {
 TEST(GuardedGetNextResultTest, emptyContainersReportNoDocumentOrMetadata) {
     auto apiResult = makeApiResult(::MongoExtensionGetNextResultCode::kEOF);
 
-    GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+    GuardedGetNextResult guard(apiResult, kTestCapability);
     ASSERT_FALSE(guard.hasDocument());
     ASSERT_FALSE(guard.hasMetadata());
 }
@@ -502,7 +502,7 @@ TEST(GuardedGetNextResultTest, metadataRemainsReadableAfterDocumentRelease) {
     auto metadata = BSON("purr" << 1);
     auto apiResult = makeAdvancedViewResult(doc, metadata);
 
-    GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+    GuardedGetNextResult guard(apiResult, kTestCapability);
     auto guardedDocument = guard.releaseDocument();
     ASSERT_TRUE(guardedDocument.isView());
     ASSERT_BSONOBJ_EQ(doc, bsonObjFromByteView(guardedDocument.getByteView()));
@@ -518,7 +518,7 @@ TEST(GuardedGetNextResultTest, doubleReleaseYieldsEmptyContainerAndDoesNotDouble
         makeApiResult(::MongoExtensionGetNextResultCode::kAdvanced,
                       CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount));
     {
-        GuardedGetNextResult guard(apiResult, CapabilityVersion::latestCapability());
+        GuardedGetNextResult guard(apiResult, kTestCapability);
         auto first = guard.releaseDocument();
         ASSERT_TRUE(first.isByteBuf());
 
@@ -550,10 +550,9 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedEmptyDocumentThrows) {
     auto apiResult = makeApiResult(::MongoExtensionGetNextResultCode::kAdvanced,
                                    makeDanglingEmptyViewContainer());
 
-    ASSERT_THROWS_CODE(
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability()),
-        DBException,
-        ErrorCodes::ExtensionSerializationError);
+    ASSERT_THROWS_CODE(ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability),
+                       DBException,
+                       ErrorCodes::ExtensionSerializationError);
 }
 
 TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedDanglingEmptyMetadataSkipsMetadata) {
@@ -562,8 +561,7 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedDanglingEmptyMetadataS
                                    makeViewContainer(doc),
                                    makeDanglingEmptyViewContainer());
 
-    auto result =
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability());
+    auto result = ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability);
     ASSERT_EQ(GetNextCode::kAdvanced, result.code);
     ASSERT_TRUE(result.resultDocument.has_value());
     ASSERT_FALSE(result.resultMetadata.has_value());  // dangling-empty metadata skipped
@@ -575,10 +573,9 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedNullDataWithBogusLengt
     auto apiResult =
         makeApiResult(::MongoExtensionGetNextResultCode::kAdvanced, makeNullDataViewContainer(5));
 
-    ASSERT_THROWS_CODE(
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability()),
-        DBException,
-        ErrorCodes::ExtensionSerializationError);
+    ASSERT_THROWS_CODE(ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability),
+                       DBException,
+                       ErrorCodes::ExtensionSerializationError);
 }
 
 TEST(ExtensionGetNextResultTest, makeFromApiResultPauseReclaimsTransferredDocumentBuf) {
@@ -587,8 +584,7 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultPauseReclaimsTransferredDocume
         makeApiResult(::MongoExtensionGetNextResultCode::kPauseExecution,
                       CountingByteBuf::makeContainer(BSON("meow" << "santiago"), destroyCount));
 
-    auto result =
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability());
+    auto result = ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability);
     ASSERT_EQ(GetNextCode::kPauseExecution, result.code);
     ASSERT_FALSE(result.resultDocument.has_value());
     ASSERT_FALSE(result.resultMetadata.has_value());
@@ -603,8 +599,7 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultEOFReclaimsTransferredMetadata
                                    createEmptyByteContainer(),
                                    CountingByteBuf::makeContainer(BSON("purr" << 1), destroyCount));
 
-    auto result =
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability());
+    auto result = ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability);
     ASSERT_EQ(GetNextCode::kEOF, result.code);
     ASSERT_FALSE(result.resultDocument.has_value());
     ASSERT_FALSE(result.resultMetadata.has_value());
@@ -622,9 +617,8 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedFailingDocumentBufRecl
     // Both containers are non-empty, so makeAdvancedFromApiResult() gets past its emptiness checks
     // and starts moving ownership before the document conversion fails. Whichever of the two
     // conversions the compiler evaluates first, neither buf may leak or be freed twice.
-    ASSERT_TASSERT_CODE(
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability()),
-        ErrorCodes::InvalidExtensionVTable);
+    ASSERT_TASSERT_CODE(ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability),
+                        ErrorCodes::InvalidExtensionVTable);
     ASSERT_EQ(1, documentDestroyCount);
     ASSERT_EQ(1, metadataDestroyCount);
 }
@@ -639,9 +633,8 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedFailingMetadataBufRecl
 
     // The mirror image: the document converts cleanly and its ExtensionBSONObj must be unwound
     // when the metadata conversion fails.
-    ASSERT_TASSERT_CODE(
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability()),
-        ErrorCodes::InvalidExtensionVTable);
+    ASSERT_TASSERT_CODE(ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability),
+                        ErrorCodes::InvalidExtensionVTable);
     ASSERT_EQ(1, documentDestroyCount);
     ASSERT_EQ(1, metadataDestroyCount);
 }
@@ -652,10 +645,9 @@ TEST(ExtensionGetNextResultTest, makeFromApiResultAdvancedEmptyDocumentReclaimsM
                                    makeDanglingEmptyViewContainer(),
                                    CountingByteBuf::makeContainer(BSON("purr" << 1), destroyCount));
 
-    ASSERT_THROWS_CODE(
-        ExtensionGetNextResult::makeFromApiResult(apiResult, CapabilityVersion::latestCapability()),
-        DBException,
-        ErrorCodes::ExtensionSerializationError);
+    ASSERT_THROWS_CODE(ExtensionGetNextResult::makeFromApiResult(apiResult, kTestCapability),
+                       DBException,
+                       ErrorCodes::ExtensionSerializationError);
     // A misbehaving extension must not leak the metadata buf when the document is rejected.
     ASSERT_EQ(1, destroyCount);
 }

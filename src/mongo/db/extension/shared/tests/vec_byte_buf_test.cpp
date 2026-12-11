@@ -10,9 +10,13 @@
 namespace mongo::extension {
 namespace {
 
+// Byte buffers are unchanged across every negotiable version, so these tests run at the newest one
+// the binary supports.
+constexpr CapabilityVersion kTestCapability = CapabilityVersion::latestCapability();
+
 TEST(ByteBufTest, EmptyCtorHasEmptyView) {
     auto buf = new ByteBuf();
-    ExtensionByteBufHandle handle{buf};
+    ExtensionByteBufHandle handle{buf, kTestCapability};
     auto sv = handle->getStringView();
     ASSERT_EQ(sv.size(), 0U);
 }
@@ -22,7 +26,7 @@ TEST(ByteBufTest, AssignFromRawBytesCopiesAndIsStable) {
     auto buf = new ByteBuf();
     buf->assign(bytes, sizeof(bytes));
 
-    ExtensionByteBufHandle handle{buf};
+    ExtensionByteBufHandle handle{buf, kTestCapability};
     auto sv = handle->getStringView();
     ASSERT_EQ(sv.size(), sizeof(bytes));
     ASSERT_EQ(std::memcmp(sv.data(), bytes, sizeof(bytes)), 0);
@@ -33,7 +37,7 @@ TEST(ByteBufTest, AssignToZeroClearsBuffer) {
     auto buf = new ByteBuf(bytes, sizeof(bytes));
     buf->assign(nullptr, 0);
 
-    ExtensionByteBufHandle handle{buf};
+    ExtensionByteBufHandle handle{buf, kTestCapability};
     ASSERT_TRUE(handle->getStringView().empty());
 }
 
@@ -46,7 +50,7 @@ TEST(ByteBufTest, ConstructFromBSONCopiesBytesIndependentLifetime) {
         auto original = bob.obj();
 
         // Initialize the byte buffer from the BSONObj while 'original' is alive.
-        ExtensionByteBufHandle tmp{new ByteBuf(original)};
+        ExtensionByteBufHandle tmp{new ByteBuf(original), kTestCapability};
         handle = std::move(tmp);
     }
 
@@ -59,7 +63,7 @@ TEST(ByteBufTest, ConstructFromBSONCopiesBytesIndependentLifetime) {
 TEST(ByteBufTest, RoundTripBSONWorks) {
     const auto doc = BSON("a" << 1 << "b" << BSON("c" << true));
     auto buf = new ByteBuf(doc);
-    ExtensionByteBufHandle handle{buf};
+    ExtensionByteBufHandle handle{buf, kTestCapability};
 
     auto from = bsonObjFromByteView(handle->getByteView());
     ASSERT_EQ(from.toString(), doc.toString());

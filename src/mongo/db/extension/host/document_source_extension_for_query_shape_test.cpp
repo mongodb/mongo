@@ -9,6 +9,7 @@
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/test_extension_factory.h"
+#include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_stages.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/document_source_match.h"
@@ -25,11 +26,12 @@ public:
     explicit DocumentSourceExtensionForQueryShapeTest(NamespaceString nsString)
         : AggregationContextFixture(std::move(nsString)) {};
 
+    static constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
+
     void setUp() override {
         AggregationContextFixture::setUp();
-        const auto testCapability = mongo::extension::CapabilityVersion::legacyCapability();
         extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(testCapability), testCapability);
+            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
     }
 
 protected:
@@ -47,7 +49,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, SerializeWithDefaultOptsRoundTr
                          << BSON("foo" << true));
 
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), rawStage, AggStageDescriptorHandle(&_transformStageDescriptor));
+        getExpCtx(),
+        rawStage,
+        AggStageDescriptorHandle(&_transformStageDescriptor, kTestCapability));
 
     auto serialized = expandable->serialize(query_shape::SerializationOptions{});
     ASSERT_BSONOBJ_EQ(serialized.getDocument().toBson(), rawStage);
@@ -60,7 +64,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, SerializeForQueryStatsSucceeds)
                          << BSON("foo" << true));
 
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), rawStage, AggStageDescriptorHandle(&_transformStageDescriptor));
+        getExpCtx(),
+        rawStage,
+        AggStageDescriptorHandle(&_transformStageDescriptor, kTestCapability));
 
     auto serialized =
         expandable->serialize(query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions);
@@ -74,7 +80,7 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest,
     auto rawStage = BSON(sdk::shared_test_stages::TransformAggStageDescriptor::kStageName
                          << BSON("foo" << true));
 
-    auto descriptor = AggStageDescriptorHandle(&_transformStageDescriptor);
+    auto descriptor = AggStageDescriptorHandle(&_transformStageDescriptor, kTestCapability);
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
         getExpCtx(), descriptor->parse(rawStage), rawStage);
 
@@ -141,7 +147,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, RejectsEmptyExtensionQueryShape
     sdk::ExtensionAggStageDescriptorAdapter descriptor{
         std::make_unique<StubShapeDescriptor>(StubShapeKind::kEmpty)};
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), BSON("$stubShape" << BSONObj()), AggStageDescriptorHandle(&descriptor));
+        getExpCtx(),
+        BSON("$stubShape" << BSONObj()),
+        AggStageDescriptorHandle(&descriptor, kTestCapability));
     ASSERT_THROWS_CODE(
         expandable->serialize(query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions),
         AssertionException,
@@ -152,7 +160,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, RejectsMultiFieldExtensionQuery
     sdk::ExtensionAggStageDescriptorAdapter descriptor{
         std::make_unique<StubShapeDescriptor>(StubShapeKind::kMultiField)};
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), BSON("$stubShape" << BSONObj()), AggStageDescriptorHandle(&descriptor));
+        getExpCtx(),
+        BSON("$stubShape" << BSONObj()),
+        AggStageDescriptorHandle(&descriptor, kTestCapability));
     ASSERT_THROWS_CODE(
         expandable->serialize(query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions),
         AssertionException,
@@ -163,7 +173,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, RejectsWrongStageNameExtensionQ
     sdk::ExtensionAggStageDescriptorAdapter descriptor{
         std::make_unique<StubShapeDescriptor>(StubShapeKind::kWrongName)};
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), BSON("$stubShape" << BSONObj()), AggStageDescriptorHandle(&descriptor));
+        getExpCtx(),
+        BSON("$stubShape" << BSONObj()),
+        AggStageDescriptorHandle(&descriptor, kTestCapability));
     ASSERT_THROWS_CODE(
         expandable->serialize(query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions),
         AssertionException,
@@ -174,7 +186,9 @@ TEST_F(DocumentSourceExtensionForQueryShapeTest, AcceptsSingleFieldExtensionQuer
     sdk::ExtensionAggStageDescriptorAdapter descriptor{
         std::make_unique<StubShapeDescriptor>(StubShapeKind::kSingleField)};
     auto expandable = host::DocumentSourceExtensionForQueryShape::create(
-        getExpCtx(), BSON("$stubShape" << BSONObj()), AggStageDescriptorHandle(&descriptor));
+        getExpCtx(),
+        BSON("$stubShape" << BSONObj()),
+        AggStageDescriptorHandle(&descriptor, kTestCapability));
     auto serialized =
         expandable->serialize(query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions);
     ASSERT_EQ(serialized.getDocument().toBson().nFields(), 1);

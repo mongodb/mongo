@@ -17,7 +17,7 @@ MongoExtensionStaticProperties AggStageAstNodeAPI::getProperties() const {
         "Extension implementation of `getProperties` encountered nullptr inside the output buffer.",
         buf != nullptr);
 
-    ExtensionByteBufHandle ownedBuf{buf};
+    ExtensionByteBufHandle ownedBuf{buf, getCapabilityVersion()};
     const auto propertiesObj = bsonObjFromByteView(ownedBuf->getByteView());
     return MongoExtensionStaticProperties::parse(propertiesObj);
 }
@@ -31,7 +31,7 @@ LogicalAggStageHandle AggStageAstNodeAPI::promote(
         [&]() { return _vtable().promote(get(), &catalogContext, &logicalStagePtr); },
         getCapabilityVersion());
 
-    return LogicalAggStageHandle(logicalStagePtr);
+    return LogicalAggStageHandle(logicalStagePtr, getCapabilityVersion());
 }
 
 AggStageAstNodeHandle AggStageAstNodeAPI::clone() const {
@@ -42,7 +42,7 @@ AggStageAstNodeHandle AggStageAstNodeAPI::clone() const {
     invokeCAndConvertStatusToException([&]() { return _vtable().clone(get(), &astNodePtr); },
                                        getCapabilityVersion());
 
-    return AggStageAstNodeHandle(astNodePtr);
+    return AggStageAstNodeHandle(astNodePtr, getCapabilityVersion());
 }
 
 MongoExtensionFirstStageViewApplicationPolicy

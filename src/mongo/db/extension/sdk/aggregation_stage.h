@@ -9,6 +9,7 @@
 #include "mongo/db/extension/sdk/expanded_array_container.h"
 #include "mongo/db/extension/sdk/extension_status.h"
 #include "mongo/db/extension/sdk/get_next_result.h"
+#include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/sdk/negotiated_capability.h"
 #include "mongo/db/extension/sdk/operation_metrics_adapter.h"
 #include "mongo/db/extension/sdk/query_execution_context_handle.h"
@@ -213,7 +214,7 @@ private:
             const auto& impl =
                 static_cast<const ExtensionLogicalAggStageAdapter*>(extLogicalStage)->getImpl();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
+            auto execCtx = makeNegotiatedHandle<QueryExecutionContextHandle>(execCtxPtr);
             // Allocate a buffer on the heap. Ownership is transferred to the caller.
             *output = new ByteBuf(impl.explain(execCtx, verbosity));
         });
@@ -267,7 +268,7 @@ private:
         return wrapCXXAndConvertExceptionToStatus([&]() {
             *result = false;
             auto& adapter = *static_cast<const ExtensionLogicalAggStageAdapter*>(extLogicalStage);
-            ConstPipelineRewriteContextHandle rewriteContext{ctx};
+            auto rewriteContext = makeNegotiatedHandle<ConstPipelineRewriteContextHandle>(ctx);
             *result = adapter.getImpl().evaluatePipelineRewriteRulePrecondition(
                 byteViewAsStringView(ruleName), rewriteContext);
         });
@@ -281,7 +282,7 @@ private:
         return wrapCXXAndConvertExceptionToStatus([&]() {
             *result = false;
             auto& adapter = *static_cast<ExtensionLogicalAggStageAdapter*>(extLogicalStage);
-            PipelineRewriteContextHandle rewriteContext{ctx};
+            auto rewriteContext = makeNegotiatedHandle<PipelineRewriteContextHandle>(ctx);
             *result = adapter.getImpl().evaluatePipelineRewriteRuleTransform(
                 byteViewAsStringView(ruleName), rewriteContext);
         });
@@ -310,7 +311,7 @@ private:
         const ::MongoExtensionPipelineDependencies* deps) noexcept {
         return wrapCXXAndConvertExceptionToStatus([&]() {
             auto& adapter = *static_cast<ExtensionLogicalAggStageAdapter*>(extLogicalStage);
-            PipelineDependenciesHandle depsHandle{deps};
+            auto depsHandle = makeNegotiatedHandle<PipelineDependenciesHandle>(deps);
             adapter.getImpl().applyPipelineSuffixDependencies(depsHandle);
         });
     }
@@ -657,7 +658,8 @@ private:
                 static_cast<const ExtensionAggStageParseNodeAdapter*>(parseNode)->getImpl();
 
             // Allocate a buffer on the heap. Ownership is transferred to the caller.
-            *queryShape = new ByteBuf(impl.getQueryShape(ctx));
+            *queryShape =
+                new ByteBuf(impl.getQueryShape(makeNegotiatedHandle<QueryShapeOptsHandle>(ctx)));
         });
     };
 
@@ -1012,7 +1014,7 @@ private:
             apiResult->resultDocument = createEmptyByteContainer();
             apiResult->resultMetadata = createEmptyByteContainer();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
+            auto execCtx = makeNegotiatedHandle<QueryExecutionContextHandle>(execCtxPtr);
 
             auto& impl = static_cast<ExtensionExecAggStageAdapter*>(execAggStage)->getImpl();
             auto extensionResult = impl.getNext(execCtx, execAggStage);
@@ -1050,7 +1052,7 @@ private:
             // will be triggered.
             static_cast<ExtensionExecAggStageAdapter*>(execAggStage)
                 ->getImpl()
-                .setSource(UnownedExecAggStageHandle(input));
+                .setSource(makeNegotiatedHandle<UnownedExecAggStageHandle>(input));
         });
     }
 
@@ -1080,7 +1082,7 @@ private:
             const auto& impl =
                 static_cast<const ExtensionExecAggStageAdapter*>(execAggStage)->getImpl();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
+            auto execCtx = makeNegotiatedHandle<QueryExecutionContextHandle>(execCtxPtr);
             // Allocate a buffer on the heap. Ownership is transferred to the caller.
             *output = new ByteBuf(impl.explain(execCtx, verbosity));
         });
