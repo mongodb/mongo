@@ -19,6 +19,7 @@
 #include "mongo/db/query/explain_policy.h"
 #include "mongo/db/query/get_executor.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/query/plan_cache/plan_cache_debug_info.h"
 #include "mongo/db/query/plan_executor_factory.h"
 #include "mongo/db/query/plan_explainer_sbe.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
@@ -667,6 +668,25 @@ TEST_F(PlanExplainerTest, GetPlanEntriesV3SBESingleSolution) {
         sawCollscan = sawCollscan || node["stage"].String() == "COLLSCAN";
     });
     ASSERT(sawCollscan) << entries[0].planStatsTree;
+}
+
+TEST(PlanExplainerSbeTest, GetPlanEntriesV3WithoutQuerySolution) {
+    PlanExplainerClassicRuntimePlannerForSBE explainer{
+        /*root=*/nullptr,
+        /*data=*/nullptr,
+        /*solution=*/nullptr,
+        /*isMultiPlan=*/false,
+        /*isCachedPlan=*/false,
+        /*cachedPlanHash=*/boost::none,
+        std::make_shared<const plan_cache_debug_info::DebugInfoSBE>(),
+        /*classicRuntimePlannerStage=*/nullptr,
+        /*remoteExplains=*/nullptr};
+
+    ASSERT_TRUE(explainer
+                    .getPlanEntries(explainPolicyFor(ExplainOptions::Verbosity::kPlannerStats),
+                                    PlanStatsFormat::kV3,
+                                    PlanSelectionStrategy::kSinglePlan)
+                    .empty());
 }
 
 TEST_F(PlanExplainerTest, GetPlanEntriesV3SBEMultiPlanner) {

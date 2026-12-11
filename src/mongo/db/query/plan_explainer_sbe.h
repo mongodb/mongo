@@ -180,7 +180,8 @@ private:
      * Serializes the winner into a V3 plan entry when there was no multi-planning trial, so the
      * entry carries no trial statistics.
      */
-    ExplainPlanEntry makeWinnerQsnPlanEntry(const ExplainPolicy& policy) const;
+    ExplainPlanEntry makeWinnerQsnPlanEntry(const QuerySolution& solution,
+                                            const ExplainPolicy& policy) const;
 
     /**
      * Attaches the SBE-only, winner-only content (the compiled SBE tree) to the first entry of

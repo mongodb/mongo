@@ -1109,13 +1109,13 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
 }
 
 ExplainPlanEntry PlanExplainerClassicRuntimePlannerForSBE::makeWinnerQsnPlanEntry(
-    const ExplainPolicy& policy) const {
+    const QuerySolution& solution, const ExplainPolicy& policy) const {
     ExplainPlanEntry entry;
     entry.solutionHash = getWinningSolutionHash();
     entry.isCached = matchesCachedPlan();
     BSONObjBuilder bob;
     // Append the stats of the portion of the QSN which was ranked.
-    statsToBsonV3(rankedRootOf(*_solution), policy, _estimates, &bob, &bob);
+    statsToBsonV3(rankedRootOf(solution), policy, _estimates, &bob, &bob);
     entry.planStatsTree = bob.obj();
     return entry;
 }
@@ -1167,7 +1167,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::getPlanE
             return {};
         }
         std::vector<ExplainPlanEntry> entries;
-        entries.push_back(makeWinnerQsnPlanEntry(policy));
+        entries.push_back(makeWinnerQsnPlanEntry(*_solution, policy));
         attachWinnerSbeInfo(policy, entries);
         return entries;
     }
