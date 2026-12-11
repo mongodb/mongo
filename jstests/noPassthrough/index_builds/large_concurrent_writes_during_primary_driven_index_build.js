@@ -57,8 +57,8 @@ IndexBuildTest.resumeIndexBuilds(primary);
 awaitIndex();
 
 // Inspect the oplog.rs for applyOps generated from the concurrent write during index build. Filter
-// out the index build's periodic writes to the `internal-indexBuild-<UUID>` container, which are
-// unrelated to the concurrent write.
+// out writes to internal containers unrelated to the concurrent write: index build state and
+// replicated fast-count metadata.
 const oplog = primary.getDB("local").getCollection("oplog.rs");
 const nss = coll.getFullName();
 const containerNss = "admin.$container";
@@ -67,7 +67,13 @@ const applyOps = oplog
         op: "c",
         "o.applyOps": {
             $elemMatch: {
-                $or: [{ns: nss}, {ns: containerNss, container: {$not: /^internal-indexBuild-/}}],
+                $or: [
+                    {ns: nss},
+                    {
+                        ns: containerNss,
+                        container: {$not: /^internal-(indexBuild-|fastCountMetadataStore)/},
+                    },
+                ],
             },
         },
     })
