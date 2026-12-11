@@ -150,9 +150,9 @@
     "rows" :      1},
 
 {">>>pipeline": [{"$match":{"field32_dict_idx":{"$ne":{"d":5}},"field42_mixed":{"$lt":true},"field7_str_idx":{"$lte":"MUU"},"field31_list_idx":[],"field18_bool_idx":{"$gte":false},"$or":[{"field38_Timestamp":{"$lte":{"$timestamp":{"t":1767139200,"i":0}}},"field1_datetime_idx":{"$gte":"2024-01-16T00:00:00.000Z"}},{"field7_str_idx":{"$exists":false},"field0_bool_idx":{"$ne":true}},{"field34_str_idx":{"$regex":{"$regex":"YC","$options":""}},"field36_bool":{"$lte":false},"field47_Timestamp":{"$gt":{"$timestamp":{"t":1761369669,"i":0}}}},{"field8_int_idx":{"$lte":864},"field2_Timestamp_idx":{"$ne":{"$timestamp":{"t":1757704366,"i":0}}}}]}},{"$sort":{"field24_mixed_idx":-1}},{"$project":{"field36_bool":1}}],
-    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"SORT","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field7_str_idx_1_field20_Timestamp_idx_-1_field6_mixed_idx_-1","indexBounds":{"field7_str_idx":["[\"\", \"MUU\"]"],"field20_Timestamp_idx":["[MaxKey, MinKey]"],"field6_mixed_idx":["[MaxKey, MinKey]"]}}}}},
-    "keys" :  24794,
-    "docs" :  24425,
+    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"SORT","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field31_list_idx_-1_field7_str_idx_-1","indexBounds":{"field31_list_idx":["[[], []]","[undefined, undefined]"],"field7_str_idx":["[\"MUU\", \"\"]"]}}}}},
+    "keys" :     57,
+    "docs" :     56,
     "sorts":    205,
     "plans":     11,
     "rows" :     43},
@@ -3974,9 +3974,9 @@
     "rows" :      9},
 
 {">>>pipeline": [{"$match":{"$or":[{"$and":[{"field31_list_idx":{"$gte":46},"field19_datetime_idx":{"$ne":"2024-01-22T00:00:00.000Z"}},{"field0_bool_idx":{"$type":"bool"},"field6_mixed_idx":{"$regex":{"$regex":"^j","$options":""}},"field1_datetime_idx":{"$lte":"2024-02-23T00:00:00.000Z"}},{"field23_dict_idx":{"$gte":{"c":1,"b":3}},"field24_mixed_idx":{"$regex":{"$regex":"h","$options":""}},"field22_list_idx":13}]},{"field22_list_idx":{"$ne":68},"field6_mixed_idx":"h"},{"field47_Timestamp":{"$eq":{"$timestamp":{"t":1746533890,"i":0}}},"field42_mixed":{"$lt":true},"field28_datetime_idx":{"$lt":"2024-01-20T00:00:00.000Z"}}],"field7_str_idx":{"$gt":"bO"},"field19_datetime_idx":{"$lt":"2024-01-28T00:00:00.000Z"}}}],
-    "winningPlan": {"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field7_str_idx_1_field20_Timestamp_idx_-1_field6_mixed_idx_-1","indexBounds":{"field7_str_idx":["(\"bO\", {})"],"field20_Timestamp_idx":["[MaxKey, MinKey]"],"field6_mixed_idx":["[MaxKey, MinKey]"]}}},
-    "keys" :  47592,
-    "docs" :  46864,
+    "winningPlan": {"stage":"FETCH","filter":true,"inputStage":{"stage":"OR","inputStages":[{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field6_mixed_idx_1","indexBounds":{"field6_mixed_idx":["[\"j\", \"k\")","[/^j/, /^j/]"]}}},{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field7_str_idx_1_field20_Timestamp_idx_-1_field6_mixed_idx_-1","indexBounds":{"field7_str_idx":["(\"bO\", {})"],"field20_Timestamp_idx":["[MaxKey, MinKey]"],"field6_mixed_idx":["[\"h\", \"h\"]"]}}},{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field28_datetime_idx_1_field23_dict_idx_1","indexBounds":{"field28_datetime_idx":["[new Date(-9223372036854775808), new Date(1705708800000))"],"field23_dict_idx":["[MinKey, MaxKey]"]}}}]}},
+    "keys" :  51644,
+    "docs" :   4800,
     "sorts":      0,
     "plans":     11,
     "rows" :     38},
@@ -4694,9 +4694,9 @@
     "rows" :      6},
 
 {">>>pipeline": [{"$match":{"field23_dict_idx":{"$exists":true},"field6_mixed_idx":{"$eq":"b"},"field27_bool_idx":{"$lte":false},"field31_list_idx":{"$gt":27},"field7_str_idx":{"$lt":"mSdl"},"$or":[{"field13_list_idx":{"$lte":8},"field6_mixed_idx":{"$nin":[true]}},{"field21_Decimal128_idx":{"$gte":{"$numberDecimal":"7.3"}},"field29_Timestamp_idx":{"$exists":true},"field40_list":{"$size":5}},{"field23_dict_idx":{"$lt":{"b":1}},"field32_dict_idx":{"$eq":{"b":1,"c":3}}}]}},{"$project":{"field20_Timestamp_idx":1,"field42_mixed":1}}],
-    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field6_mixed_idx_1","indexBounds":{"field6_mixed_idx":["[\"b\", \"b\"]"]}}}},
-    "keys" :   8076,
-    "docs" :   8076,
+    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field31_list_idx_-1_field7_str_idx_-1","indexBounds":{"field31_list_idx":["[inf, 27.0)"],"field7_str_idx":["(\"mSdl\", \"\"]"]}}}},
+    "keys" :    182,
+    "docs" :    153,
     "sorts":      0,
     "plans":      8,
     "rows" :     15},
@@ -8262,7 +8262,7 @@
     "rows" :  96224}
 
 ],
-">>>totals": {"pipelines": 1032, "plans": 7958, "keys": 28039306, "docs": 27166252, "sorts": 8159581, "rows": 10011323, "errors":      0},
+">>>totals": {"pipelines": 1032, "plans": 7958, "keys": 28010727, "docs": 27091896, "sorts": 8159581, "rows": 10011323, "errors":      0},
 ">>>parameters": {"featureFlagCostBasedRanker":{"value":true,"fcv_gated":false,"currentlyEnabled":true},"internalQueryPlanRanker":"costBased","internalQueryCBRCEMode":"samplingCE","samplingMarginOfError":5,"samplingConfidenceInterval":"95","internalQuerySamplingCEMethod":"chunk","internalQuerySamplingBySequentialScan":false,"internalQuerySamplingByStrides":true}}
 
 

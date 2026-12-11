@@ -450,7 +450,8 @@ StatusWith<Sample> OnTheFlySampleLoader::tryLoad(const SampleSpec& spec) {
     return Sample::makeOnTheFly(std::move(docs),
                                 _technique,
                                 _technique == SamplingTechniqueEnum::kChunk ? spec.numChunks
-                                                                            : boost::none);
+                                                                            : boost::none,
+                                spec.topLevelSampleFieldNames);
 }
 
 }  // namespace mongo::ce

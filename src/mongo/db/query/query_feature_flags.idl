@@ -408,6 +408,15 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: release
 
+    featureFlagSamplingCEPartialIndexes:
+        description:
+            "Feature flag to enable sampling CE estimation of partial index scans. When disabled,
+            partial index scans are not estimable and their plans fall back to multi-planner ranking."
+        cpp_varname: gFeatureFlagSamplingCEPartialIndexes
+        default: true
+        fcv_gated: false
+        incremental_rollout_phase: release
+
     featureFlagSbeEqLookupUnwindHashJoin:
         description: "Enables executing $lookup-$unwind in SBE using the hash join strategy."
         cpp_varname: gFeatureFlagSbeEqLookupUnwindHashJoin

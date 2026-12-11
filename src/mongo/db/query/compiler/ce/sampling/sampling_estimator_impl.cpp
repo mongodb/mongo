@@ -250,7 +250,6 @@ void SamplingEstimatorImpl::generateSample(ce::ProjectionParams projectionParams
     SampleManager sampleManager(_yieldPolicy, _customerQueryExpCtx, _psameQueue);
 
     _sample = sampleManager.load(_opCtx, _collections, _spec);
-    _uniqueDocCount = boost::none;
     hangAfterCBRSamplingGenerateSample.executeIf(
         [&](const BSONObj&) { hangAfterCBRSamplingGenerateSample.pauseWhileSet(_opCtx); },
         [&](const BSONObj& data) {
@@ -437,6 +436,38 @@ auto SamplingEstimatorImpl::withKeystringSampler(const IndexEntry& indexEntry,
     }
 }
 
+const std::vector<BSONObj>& Sample::getSampleForIndex(const IndexEntry* indexEntry) const {
+    if (!indexEntry || !indexEntry->filterExpr) {
+        return _docs;
+    }
+    if (_cache && _cache->index == indexEntry->identifier) {
+        return _cache->docs;
+    }
+
+    const auto* filter = indexEntry->filterExpr;
+    if (!_topLevelFieldNames.empty()) {
+        checkSampleContainsMatchExpressionFields(_topLevelFieldNames, filter);
+    }
+    // Keep only the most recent filtered sample. Build locally so an exception cannot leave
+    // a partially populated cache entry, and release the old entry before allocating the new one.
+    _cache = boost::none;
+    CacheEntry filtered{indexEntry->identifier, {}};
+    for (const auto& doc : _docs) {
+        if (exec::matcher::matchesBSON(filter, doc)) {
+            filtered.docs.push_back(doc);
+        }
+    }
+    _cache = std::move(filtered);
+    return _cache->docs;
+}
+
+size_t Sample::uniqueDocCount() const {
+    if (!_uniqueDocCount) {
+        _uniqueDocCount = countUniqueDocuments(_docs);
+    }
+    return *_uniqueDocCount;
+}
+
 CardinalityEstimate SamplingEstimatorImpl::estimateKeysScanned(const IndexBounds& bounds,
                                                                const IndexEntry& indexEntry) const {
     tassert(10981502,
@@ -456,13 +487,14 @@ CardinalityEstimate SamplingEstimatorImpl::estimateKeysScanned(const IndexBounds
 
     size_t count = 0;
 
+    const auto& eligibleDocs = _sample->getSampleForIndex(&indexEntry);
     if (requiresKeystringEstimation(&indexEntry)) {
         withKeystringSampler(indexEntry, [&](IndexKeystringSampler& sampler) {
             sampler.forNumberKeysMatch(
-                bounds, _sample->docs(), [&](size_t matchCnt) { count += matchCnt; });
+                bounds, eligibleDocs, [&](size_t matchCnt) { count += matchCnt; });
         });
     } else {
-        forNumberKeysMatch(bounds, _sample->docs(), [&](size_t matchCnt) { count += matchCnt; });
+        forNumberKeysMatch(bounds, eligibleDocs, [&](size_t matchCnt) { count += matchCnt; });
     }
 
     auto estimate = makeScaledEstimate(
@@ -549,12 +581,13 @@ CardinalityEstimate SamplingEstimatorImpl::estimateRIDs(const IndexBounds& bound
         return true;
     };
 
+    const auto& eligibleDocs = _sample->getSampleForIndex(&indexEntry);
     if (requiresKeystringEstimation(&indexEntry)) {
         withKeystringSampler(indexEntry, [&](IndexKeystringSampler& sampler) {
-            sampler.forDocumentsMatchingBounds(bounds, _sample->docs(), estimateDocument);
+            sampler.forDocumentsMatchingBounds(bounds, eligibleDocs, estimateDocument);
         });
     } else {
-        forDocumentsMatchingBounds(bounds, _sample->docs(), estimateDocument);
+        forDocumentsMatchingBounds(bounds, eligibleDocs, estimateDocument);
     }
     CardinalityEstimate estimate = makeScaledEstimate(
         count, errorCount, _sample->size(), getCollCard(), _sample->isPersisted());
@@ -967,14 +1000,16 @@ CardinalityEstimate SamplingEstimatorImpl::estimateNDVSingleKey(
     const IndexEntry* indexEntry) const {
     const bool useKeystrings = requiresKeystringEstimation(indexEntry);
 
-    // Persisted NDV statistics describe field values under binary equality semantics; they
-    // cannot serve collated / non-btree indexes, as these transform the indexed fields.
-    // TODO(SERVER-139093): Serve collated/non-btree-index NDV from persisted statistics.
-    // Bounded NDV stays sample-only by design: a whole-domain sketch cannot answer how many
-    // distinct values fall within a range.
+    // Persisted NDV statistics describe the collection unfiltered under binary equality semantics;
+    // they cannot serve collated / non-btree / partial indexes.
+    // TODO(SERVER-139093): Serve NDV for collated, non-btree and partial indexes from persisted
+    // statistics.
+    // Bounded NDV stays sample-only by design: a whole-domain sketch cannot answer how
+    // many distinct values fall within a range.
     if (!bounds &&
         (!indexEntry ||
-         (indexEntry->collator == nullptr && indexEntry->type == IndexType::INDEX_BTREE))) {
+         (!indexEntry->filterExpr && indexEntry->collator == nullptr &&
+          indexEntry->type == IndexType::INDEX_BTREE))) {
         if (auto persisted = tryEstimateNDVFromPersistentStats(fields)) {
             return *persisted;
         }
@@ -991,47 +1026,43 @@ CardinalityEstimate SamplingEstimatorImpl::estimateNDVSingleKey(
         }
     }
 
-    // Obtain the NDV for the sample. Compare against the number of unique documents. If they are
-    // equal, skip Newton-Raphson iteration since it is likely to diverge. The best guess is that
-    // each element in the collection is unique. We compare sampleNDV against uniqueDocCount instead
-    // of sampleSize because we sample with replacement. This can produce duplicate documents, which
-    // may result in us oscillating in and out of NR for defacto unique fields. The unique doc count
-    // is lazily computed and cached.
-    size_t sampleNDV = 0;
-    if (useKeystrings) {
-        sampleNDV = withKeystringSampler(*indexEntry, [&](IndexKeystringSampler& sampler) {
-            return sampler.countNDV(fields, _sample->docs(), bounds).sampleUniqueKeys;
-        });
-    } else {
-        sampleNDV = countNDV(fields, _sample->docs(), bounds);
-    }
-    if (!_uniqueDocCount) {
-        _uniqueDocCount = countUniqueDocuments(_sample->docs());
-    }
-    if (sampleNDV == *_uniqueDocCount) {
+    const auto sourceSampleDocCount = _sample->size();
+
+    const auto& eligibleDocs = _sample->getSampleForIndex(indexEntry);
+    const auto counts = [&] {
+        if (useKeystrings) {
+            return withKeystringSampler(*indexEntry, [&](IndexKeystringSampler& sampler) {
+                return sampler.countNDV(fields, eligibleDocs, bounds);
+            });
+        }
+        return countNDV(fields, eligibleDocs, bounds);
+    }();
+    const auto sampleNDV = counts.sampleUniqueKeys;
+    const auto matchingCard = (sourceSampleDocCount > 0)
+        ? _collectionCard * (static_cast<double>(counts.uniqueMatchingKeys) / sourceSampleDocCount)
+        : _collectionCard;
+    // Check if all the matching keys in the sample are unique.
+    // If so, assume all matching keys in the collection will be unique and emit the estimated
+    // number of matching keys as the NDV. Note that in this case NR has no finite solution.
+    // Repeated sampling can hide uniqueness. Reaching the full source's unique-document count is
+    // also sufficient: every distinct source document contributed a distinct matching key,
+    // regardless of the index's partial filter or bounds.
+    if (sampleNDV == counts.uniqueMatchingKeys || sampleNDV == _sample->uniqueDocCount()) {
         LOGV2_DEBUG(11228302,
                     5,
-                    "SamplingCE NDV is equal to the unique document count, outputting collection "
-                    "size",
+                    "SamplingCE NDV satisfies the uniqueness fast path, outputting estimated "
+                    "number of matching keys",
                     "fields"_attr = fields,
                     "sampleNDV"_attr = sampleNDV,
-                    "uniqueDocCount"_attr = *_uniqueDocCount,
-                    "sampleSize"_attr = _sample->size(),
-                    "collectionCard"_attr = _collectionCard);
-        return {_collectionCard.cardinality(), EstimationSource::Sampling};
+                    "uniqueMatchingKeys"_attr = counts.uniqueMatchingKeys,
+                    "uniqueDocCount"_attr = _sample->uniqueDocCount(),
+                    "matchingCard"_attr = matchingCard);
+        return {matchingCard.cardinality(), EstimationSource::Sampling};
     }
 
-    tassert(12237901,
-            "Non-bounded NDV count should never be zero",
-            bounds.has_value() || sampleNDV != 0);
-    if (bounds.has_value() && sampleNDV == 0) {
-        return cost_based_ranker::zeroCE;
-    }
-
-    // Note that we use sample size instead of '_uniqueDocCount' here because the method of
-    // moments estimator that we use assumes that we perform sampling with replacement.
-    // TODO SERVER-135994: NDV with bounds on sample is not scaled
-    CardinalityEstimate estimate = newtonRaphsonNDV(sampleNDV, _sample->size());
+    // Using the total number of matching keys is fine even if there are duplicate docs in the
+    // sample because the method of moments estimator assumes sampling with replacement.
+    CardinalityEstimate estimate = newtonRaphsonNDV(sampleNDV, counts.uniqueMatchingKeys);
     LOGV2_DEBUG(11158506,
                 5,
                 "SamplingCE ndv (# unique values) for field",
@@ -1039,15 +1070,15 @@ CardinalityEstimate SamplingEstimatorImpl::estimateNDVSingleKey(
                 "sampleNDV"_attr = sampleNDV,
                 "estimate"_attr = estimate);
 
-    if (cost_based_ranker::exactGt(estimate, _collectionCard)) {
+    if (cost_based_ranker::exactGt(estimate, matchingCard)) {
         LOGV2_DEBUG(11158507,
                     5,
-                    "SamplingCE ndv exceeds collection size, rounding down",
+                    "SamplingCE ndv exceeds estimated number of matching keys, rounding down",
                     "fields"_attr = fields,
                     "sampleNDV"_attr = sampleNDV,
                     "estimate"_attr = estimate,
-                    "collectionCard"_attr = _collectionCard);
-        estimate = {_collectionCard.cardinality(), EstimationSource::Sampling};
+                    "matchingCard"_attr = matchingCard);
+        estimate = {matchingCard.cardinality(), EstimationSource::Sampling};
     }
     return estimate;
 }
@@ -1072,42 +1103,47 @@ CardinalityEstimate SamplingEstimatorImpl::estimateNDVMultiKey(
         }
     }
 
-    // Obtain the NDV for the sample. If this is equal to the sample size, don't bother with NR
-    // iteration, since it is likely to diverge. The best guess is that each element in the
-    // collection is unique.
-    const auto [totalSampleKeys,
-                /*uniqueMatchingKeys=*/totalMatchingKeys,
-                /*sampleUniqueKeys=*/totalUniqueKeys] = [&]() {
+    const auto sourceSampleDocCount = _sample->size();
+
+    const auto& eligibleDocs = _sample->getSampleForIndex(&indexEntry);
+    const auto counts = [&]() {
         if (useKeystrings) {
             return withKeystringSampler(indexEntry, [&](IndexKeystringSampler& sampler) {
-                return sampler.countNDV(fields, _sample->docs(), bounds);
+                return sampler.countNDV(fields, eligibleDocs, bounds);
             });
         }
-        return countNDVMultiKey(fields, _sample->docs(), bounds);
+        return countNDVMultiKey(fields, eligibleDocs, bounds);
     }();
+    const auto totalMatchingKeys = counts.uniqueMatchingKeys;
+    const auto totalUniqueKeys = counts.sampleUniqueKeys;
 
     if (bounds.has_value() && !totalMatchingKeys) {
         return cost_based_ranker::zeroCE;
     }
 
-    // NDV over an empty sample is undefined (there is no sensible default), and dividing by
-    // '_sample.size()' of 0 below would yield NaN. This is a precondition violation: callers must
-    // not request NDV when the sample is empty. (estimateNDV() enforces the analogous invariant)
+    // The bounds shortcut above handles zero matching keys. Otherwise, require a nonempty source
+    // sample to avoid dividing by zero below.
     tassert(
         12552502, "Multikey NDV estimation requires a non-empty sample", !_sample->docs().empty());
-    const auto avgKeysPerDoc = (double(totalSampleKeys) / _sample->size());
-    const auto estimatedIndexKeys = _collectionCard * avgKeysPerDoc;
+    const auto avgMatchingKeysPerSourceDoc =
+        static_cast<double>(totalMatchingKeys) / sourceSampleDocCount;
+    const auto estimatedMatchingKeys = _collectionCard * avgMatchingKeysPerSourceDoc;
+
+    // When every matching key occurrence is unique, assume all matching keys in the
+    // collection are unique and return the estimated number of matching keys
+    // instead of running NR. Note that it has no finite solution in this case.
     if (totalUniqueKeys == totalMatchingKeys) {
         LOGV2_DEBUG(10061105,
                     5,
-                    "SamplingCE NDV is equal to the sample size, outputting estimated index size",
+                    "SamplingCE NDV satisfies the uniqueness fast path, outputting estimated "
+                    "number of matching keys",
                     "fields"_attr = fields,
-                    "sampleNDV"_attr = totalUniqueKeys,
-                    "estimatedIndexKeys"_attr = estimatedIndexKeys);
-        return estimatedIndexKeys;
+                    "totalUniqueKeys"_attr = totalUniqueKeys,
+                    "estimatedMatchingKeys"_attr = estimatedMatchingKeys);
+        return estimatedMatchingKeys;
     }
 
-    CardinalityEstimate estimate = newtonRaphsonNDV(totalUniqueKeys, totalSampleKeys);
+    CardinalityEstimate estimate = newtonRaphsonNDV(totalUniqueKeys, totalMatchingKeys);
     LOGV2_DEBUG(10061106,
                 5,
                 "SamplingCE ndv (# unique values) for field",
@@ -1115,15 +1151,15 @@ CardinalityEstimate SamplingEstimatorImpl::estimateNDVMultiKey(
                 "sampleNDV"_attr = totalUniqueKeys,
                 "estimate"_attr = estimate);
 
-    if (cost_based_ranker::exactGt(estimate, estimatedIndexKeys)) {
+    if (cost_based_ranker::exactGt(estimate, estimatedMatchingKeys)) {
         LOGV2_DEBUG(10061107,
                     5,
-                    "SamplingCE ndv exceeds estimated index size, rounding down",
+                    "SamplingCE ndv exceeds estimated number of matching keys, rounding down",
                     "fields"_attr = fields,
                     "sampleNDV"_attr = totalUniqueKeys,
                     "estimate"_attr = estimate,
-                    "estimatedIndexKeys"_attr = estimatedIndexKeys);
-        estimate = estimatedIndexKeys;
+                    "estimatedMatchingKeys"_attr = estimatedMatchingKeys);
+        estimate = estimatedMatchingKeys;
     }
     return estimate;
 }

@@ -129,17 +129,17 @@ struct SingleTablePlanResult {
 // single winning solution together with its cost and estimates.
 namespace {
 
-// Returns true if the QSN tree contains an index scan over an index whose keys cannot be
-// reproduced by projecting fields from the sample documents (hashed, wildcard, collated). The
-// join cost model's IO assumptions (Mackert-Lohman, key-group clustering) hold for b-tree keys
-// only, so a plan containing such a scan makes the join's cost estimates unreliable.
-bool containsKeystringEstimatedIndexScan(const QuerySolutionNode& qsn) {
-    if (qsn.getType() == STAGE_IXSCAN &&
-        ce::requiresKeystringEstimation(&static_cast<const IndexScanNode&>(qsn).index)) {
-        return true;
+// The join cost model assumes full-collection b-tree indexes with projection-compatible keys.
+// Partial membership or hashed/wildcard/collated key generation violates those assumptions.
+bool containsUnsupportedIndexScan(const QuerySolutionNode& qsn) {
+    if (qsn.getType() == STAGE_IXSCAN) {
+        const auto& index = static_cast<const IndexScanNode&>(qsn).index;
+        if (index.filterExpr || ce::requiresKeystringEstimation(&index)) {
+            return true;
+        }
     }
     return std::any_of(qsn.children.begin(), qsn.children.end(), [](const auto& child) {
-        return containsKeystringEstimatedIndexScan(*child);
+        return containsUnsupportedIndexScan(*child);
     });
 }
 
@@ -200,12 +200,11 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
     auto& winningSolution = cbrResult.solutions.front();
     const auto* rootQsn = winningSolution->root();
 
-    if (containsKeystringEstimatedIndexScan(*rootQsn)) {
-        // CBR can cost plans using hashed/wildcard/collated indexes (keystring estimation), but
-        // the join cost model assumes b-tree key semantics. Bail out of join optimization rather
-        // than hand the join a plan its cost model cannot model faithfully.
-        return Status(ErrorCodes::NoQueryExecutionPlans,
-                      "winning single-table plan uses a hashed, wildcard or collated index");
+    if (containsUnsupportedIndexScan(*rootQsn)) {
+        // CBR can cost these indexes, but the join cost model cannot model them faithfully.
+        return Status(
+            ErrorCodes::NoQueryExecutionPlans,
+            "winning single-table plan uses a hashed, wildcard, collated or partial index");
     }
 
     // CBR also accepts a plan it cannot estimate, leaving it to the multi-planner. As the sole

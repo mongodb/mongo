@@ -18,7 +18,9 @@ import {
     assertFetchFilter,
     assertNoFetchFilter,
     assertStagesForExplainOfCommand,
+    getAllPlans,
     getWinningPlanFromExplain,
+    isIndexOnly,
     isIxscan,
 } from "jstests/libs/query/analyze_plan.js";
 
@@ -109,14 +111,18 @@ cmdObj = {
 };
 assertNoFetchFilter({coll: coll, cmdObj: cmdObj});
 
-// Partial index with compound key.
-assert.commandWorked(coll.createIndex({a: 1, b: 1}, {"partialFilterExpression": {flag: true}}));
-cmdObj = {
-    find: coll.getName(),
-    filter: {a: {$gte: 50}, b: {$in: [55, 57, 59, 62]}, flag: true},
-    projection: {_id: 0, a: 1, b: 1},
-};
-assertNoFetchFilter({coll: coll, cmdObj: cmdObj});
+{
+    // Partial index with compound key.
+    assert.commandWorked(coll.createIndex({a: 1, b: 1}, {"partialFilterExpression": {flag: true}}));
+    cmdObj = {
+        find: coll.getName(),
+        filter: {a: {$gte: 50}, b: {$in: [55, 57, 59, 62]}, flag: true},
+        projection: {_id: 0, a: 1, b: 1},
+    };
+    const explain = assert.commandWorked(coll.runCommand({explain: cmdObj}));
+    // The winning plan differs between rankers, but there must be one that is index-only (no fetch).
+    assert(getAllPlans(explain).some((plan) => isIndexOnly(db, plan)));
+}
 
 // Filter expression with conjunction on multiple fields.
 assert.commandWorked(

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <concepts>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -309,17 +310,16 @@ KeyCountResult countNDVInner(const std::vector<FieldPathAndEqSemantics>& fields,
             .sampleUniqueKeys = distinctValues.size()};
 }
 
-size_t countNDV(const std::vector<FieldPathAndEqSemantics>& fields,
-                const std::vector<BSONObj>& docs,
-                boost::optional<std::span<const OrderedIntervalList>> bounds) {
+KeyCountResult countNDV(const std::vector<FieldPathAndEqSemantics>& fields,
+                        const std::vector<BSONObj>& docs,
+                        boost::optional<std::span<const OrderedIntervalList>> bounds) {
     if (bounds) {
         tassert(10061114,
                 "Should have the same number of bounds as fields",
                 fields.size() == bounds->size());
-        return countNDVInner(fields, docs, NonArrayProjector(fields), filter::forBounds(*bounds))
-            .sampleUniqueKeys;
+        return countNDVInner(fields, docs, NonArrayProjector(fields), filter::forBounds(*bounds));
     } else {
-        return countNDVInner(fields, docs, NonArrayProjector(fields), filter::any).sampleUniqueKeys;
+        return countNDVInner(fields, docs, NonArrayProjector(fields), filter::any);
     }
 }
 
