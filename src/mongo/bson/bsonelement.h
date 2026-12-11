@@ -93,7 +93,17 @@ class LegacyStrictGenerator;
 class BSONElement {
 public:
     /**
-     * Helper tag to create a BSONElement with a known field name length.
+     * Tag to select a constructor overload for buffers that the caller guarantees contain
+     * a structurally valid BSONElement. In particular:
+     *
+     * 1. the field name is a null-terminated C-string within the buffer, and 'fieldNameSize'
+     * is its true size, including the NUL terminator (or 0 iff the element is EOO); and
+     * 2. the element's total size is consistent with the buffer's bounds.
+     *
+     * Violating this contract may result in undefined behavior, particularly out-of-bounds reads.
+     *
+     * IMPORTANT: do not use this unless (1) the calling code provides the needed
+     * guarantees, AND (2) you have a good reason (e.g., performance).
      */
     struct TrustedInitTag {
         explicit constexpr TrustedInitTag() = default;

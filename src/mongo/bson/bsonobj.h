@@ -128,7 +128,20 @@ inline void assertElementWithinBuffer(std::span<const char> buffer,
 class BSONObj {
 public:
     /**
-     * Construct a BSONObj when it is guaranteed that the data is structurally valid BSON.
+     * Tag used to select a constructor overload for buffers the caller guarantees contain
+     * structurally valid BSON. In particular:
+     *
+     * 1. the size prefixes of the object and of every element, including nested objects and
+     * arrays, must be consistent with the buffer's bounds;
+     * 2. every object and array must end with an EOO byte; and
+     * 3. every C-string must be null-terminated.
+     *
+     * Violating this contract may result in undefined behavior, particularly out-of-bounds reads.
+     *
+     * IMPORTANT: do not use this unless (1) the calling code provides the needed
+     * guarantees, AND (2) you have a good reason (e.g., performance).
+     *
+     * Pass `skipCheck` rather than constructing this type directly.
      */
     struct TrustedTag {
         explicit constexpr TrustedTag() = default;
