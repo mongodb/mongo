@@ -72,6 +72,12 @@ public:
 
 protected:
 private:
+    void doSaveState() override {
+        if (_stageImpl) {
+            _stageImpl->saveState();
+        }
+    }
+
     void doForceSpill() override {
         if (_stageImpl) {
             _stageImpl->forceSpill();
@@ -86,6 +92,7 @@ private:
         virtual void open(bool reOpen) = 0;
         virtual PlanState getNext() = 0;
         virtual void close() = 0;
+        virtual void saveState() = 0;
         virtual void forceSpill() = 0;
     };
 

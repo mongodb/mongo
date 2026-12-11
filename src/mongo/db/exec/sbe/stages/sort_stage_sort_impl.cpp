@@ -9,10 +9,13 @@
 #include "mongo/db/sorter/sorter.h"
 #include "mongo/db/sorter/sorter_template_defs.h"  // IWYU pragma: keep
 #include "mongo/util/assert_util.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 
 #include <memory>
 #include <vector>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo::sbe {
 
@@ -92,8 +95,22 @@ public:
             }
 
             // Do not allocate the values here, instead let the sorter decide, since the sorter may
-            // decide not to store the values in the case of sort-limit.
+            // decide not to store the values in the case of sort-limit. Keep the incoming row
+            // available to saveState() until the sorter invokes the value producer, at which point
+            // it has accepted and owned the key.
+            _activeKey = &keys;
+            ScopeGuard activeKeyGuard([this] {
+                _activeKey = nullptr;
+                _pendingValues.reset();
+            });
             _sorter->emplace(std::move(keys), [&]() {
+                _activeKey = nullptr;
+                if (_pendingValues) {
+                    auto vals = std::move(*_pendingValues);
+                    _pendingValues.reset();
+                    return vals;
+                }
+
                 ValueRow vals{_inValueAccessors.size()};
                 size_t idx = 0;
                 for (auto accessor : _inValueAccessors) {
@@ -142,6 +159,24 @@ public:
         }
     }
 
+    void saveState() override {
+        // Top-k and limit-one sorters can compare an incoming key before taking ownership of it or
+        // producing its values. Own the pending row before the child is saved and invalidates its
+        // slot storage. If the sorter rejects the candidate, the scope guard discards the snapshot.
+        if (_activeKey) {
+            _activeKey->makeOwned();
+            if (!_pendingValues) {
+                ValueRow vals{_inValueAccessors.size()};
+                size_t idx = 0;
+                for (auto accessor : _inValueAccessors) {
+                    vals.reset(idx++, accessor->getViewOfValue());
+                }
+                vals.makeOwned();
+                _pendingValues.emplace(std::move(vals));
+            }
+        }
+    }
+
     void close() override {
         auto optTimer(_stage.getOptTimer(_stage._opCtx));
 
@@ -154,6 +189,11 @@ public:
     }
 
     void forceSpill() override {
+        // releaseMemory can invoke this while the executor is saved. Do not attempt to yield the
+        // active plan from inside the spill loop.
+        _forceSpillInProgress = true;
+        ScopeGuard forceSpillGuard([this] { _forceSpillInProgress = false; });
+
         if (_outputIt) {
             if (_outputIt->spillable()) {
                 auto& spillingStats = _stage._specificStats.spillingStats;
@@ -253,21 +293,30 @@ private:
         _outputIt.reset();
     }
 
-    class SbeStageSortInterruptChecker final : public SortInterruptChecker {
+    class SbeStageSortInterruptAndYieldChecker final : public SortInterruptChecker {
     public:
-        explicit SbeStageSortInterruptChecker(SortStage& stage) : _stage(stage) {}
+        explicit SbeStageSortInterruptAndYieldChecker(SortImpl& impl) : _impl(impl) {}
 
     private:
         void checkForInterrupt() final {
-            invariant(_stage._opCtx);
-            _stage._opCtx->checkForInterrupt();
+            auto* opCtx = _impl._stage._opCtx;
+            invariant(opCtx);
+
+            // Preserve the direct cancellation check added for comparators and spill loops.
+            opCtx->checkForInterrupt();
+            if (_impl._forceSpillInProgress || !_impl._stage._yieldPolicy ||
+                !_impl._stage._yieldPolicy->canAutoYield()) {
+                return;
+            }
+
+            _impl._stage.checkForInterruptAndYield(opCtx);
         }
 
-        SortStage& _stage;
+        SortImpl& _impl;
     };
 
     SortStage& _stage;
-    SbeStageSortInterruptChecker _interruptChecker{_stage};
+    SbeStageSortInterruptAndYieldChecker _interruptChecker{*this};
     std::vector<value::SlotAccessor*> _inKeyAccessors;
     std::vector<value::SlotAccessor*> _inValueAccessors;
     value::SlotMap<std::unique_ptr<value::SlotAccessor>> _outAccessors;
@@ -278,6 +327,9 @@ private:
     std::unique_ptr<Sorter<KeyRow, ValueRow>> _sorter;
     std::unique_ptr<vm::CodeFragment> _limitCode;
     std::shared_ptr<vm::ByteCode> _bytecode;
+    KeyRow* _activeKey = nullptr;
+    boost::optional<ValueRow> _pendingValues;
+    bool _forceSpillInProgress = false;
 };
 
 std::unique_ptr<SortStage::SortIface> SortStage::_makeStageImpl() {
