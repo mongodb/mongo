@@ -722,7 +722,7 @@ public:
         MONGO_UNREACHABLE;
     };
 
-    virtual SharedBufferFragmentBuilder& memPool() {
+    SharedBufferFragmentBuilder& memPool() {
         invariant(_memPool);
         return _memPool.get();
     }
