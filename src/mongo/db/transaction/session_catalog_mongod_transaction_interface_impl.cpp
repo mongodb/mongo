@@ -58,6 +58,16 @@ void MongoDSessionCatalogTransactionInterfaceImpl::invalidateTransactionOnCheckI
     }
 }
 
+void MongoDSessionCatalogTransactionInterfaceImpl::onSessionYield(OperationContext* opCtx) {
+    if (auto txnParticipant = TransactionParticipant::get(opCtx)) {
+        txnParticipant.registerSessionYield(opCtx);
+    }
+}
+
+void MongoDSessionCatalogTransactionInterfaceImpl::onSessionUnyield(OperationContext* opCtx) {
+    TransactionParticipant::releaseSessionYield(opCtx);
+}
+
 void MongoDSessionCatalogTransactionInterfaceImpl::
     refreshTransactionFromStorageIfNeededNoOplogEntryFetch(OperationContext* opCtx) {
     auto txnParticipant = TransactionParticipant::get(opCtx);
@@ -201,14 +211,11 @@ MongoDSessionCatalogTransactionInterfaceImpl::makeSessionWorkerFnForEagerReap(
         if (provenance == SessionCatalog::Provenance::kParticipant ||
             txnParticipant.getActiveTxnNumberAndRetryCounter().getTxnNumber() ==
                 kUninitializedTxnNumber) {
+            // A participant that has yielded its session is still referenced by the operation that
+            // yielded it, even though it may have no open transaction, so it must not be reaped.
             if (isInternalSessionForRetryableWrite(transactionSessionId) &&
                 *transactionSessionId.getTxnNumber() < clientTxnNumberStarted &&
-                txnRouter.canBeReaped()) {
-                // Participants should only trigger eager reaping after aborting superseded child
-                // transactions, which should guarantee they can be reaped.
-                tassert(9260700,
-                        "Attempted to eager reap a participant that was not reapable",
-                        txnParticipant.canBeReaped());
+                txnRouter.canBeReaped() && txnParticipant.canBeReaped()) {
                 osession.markForReap(ObservableSession::ReapMode::kExclusive);
             }
         }

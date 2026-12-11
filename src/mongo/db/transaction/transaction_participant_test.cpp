@@ -7873,6 +7873,157 @@ TEST_F(ShardTxnParticipantTest, EagerlyReapRetryableSessionsUponNewClientTransac
     ASSERT_FALSE(doesExistInCatalog(retryableChildLsid, sessionCatalog));
 }
 
+TEST_F(ShardTxnParticipantTest, EagerReapSkipsRetryableChildSessionYieldedByParticipant) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    ASSERT_EQ(sessionCatalog->size(), 0);
+
+    auto parentLsid = makeLogicalSessionIdForTest();
+    TxnNumber parentTxnNumber = 0;
+    auto retryableChildLsid =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+
+    unittest::Barrier yielded(2);
+    unittest::Barrier canResume(2);
+    auto yieldingThreadFuture = std::async(std::launch::async, [&] {
+        runFunctionFromDifferentOpCtx([&](OperationContext* opCtx) {
+            opCtx->setLogicalSessionId(retryableChildLsid);
+            opCtx->setTxnNumber(0);
+            opCtx->setInMultiDocumentTransaction();
+
+            auto mongoDSessionCatalog = MongoDSessionCatalog::get(opCtx);
+            auto ocs = mongoDSessionCatalog->checkOutSession(opCtx);
+
+            auto txnParticipant = TransactionParticipant::get(opCtx);
+
+            ocs->checkIn(opCtx, OperationContextSession::CheckInReason::kYield);
+            yielded.countDownAndWait();
+            canResume.countDownAndWait();
+            ocs->checkOut(opCtx);
+
+            // The parent has since moved on to a higher txnNumber, so this must fail cleanly with
+            // TransactionTooOld rather than dereference a reaped Session.
+            ASSERT_THROWS_CODE(
+                txnParticipant.beginOrContinue(opCtx,
+                                               {0},
+                                               /*autocommit=*/false,
+                                               TransactionParticipant::TransactionActions::kStart),
+                AssertionException,
+                ErrorCodes::TransactionTooOld);
+        });
+    });
+    yielded.countDownAndWait();
+
+    ASSERT_EQ(sessionCatalog->size(), 1);
+    ASSERT(doesExistInCatalog(parentLsid, sessionCatalog));
+    ASSERT(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+
+    // Start a higher txnNumber retryable write on the parent while the child is yielded.
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+
+    // Record whether the yielded child survived the eager reap, then let the yielded operation
+    // resume and re-check out its session before asserting, so a failure here does not leave the
+    // thread stuck on the barrier. Under ASAN, resuming after a reap also surfaces the
+    // use-after-free directly.
+    const bool parentStillExists = doesExistInCatalog(parentLsid, sessionCatalog);
+    const bool childStillExists = doesExistInCatalog(retryableChildLsid, sessionCatalog);
+    canResume.countDownAndWait();
+    yieldingThreadFuture.get();
+
+    // The yielded child must survive the eager reap since an operation still references it.
+    ASSERT(parentStillExists);
+    ASSERT(childStillExists);
+
+    // Once the operation has unyielded its session, the child is no longer referenced and can be
+    // eagerly reaped.
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+
+    ASSERT_EQ(sessionCatalog->size(), 1);
+    ASSERT(doesExistInCatalog(parentLsid, sessionCatalog));
+    ASSERT_FALSE(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+}
+
+TEST_F(ShardTxnParticipantTest, AbandonedSessionYieldDoesNotBlockEagerReaping) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    ASSERT_EQ(sessionCatalog->size(), 0);
+
+    auto parentLsid = makeLogicalSessionIdForTest();
+    TxnNumber parentTxnNumber = 0;
+    auto retryableChildLsid =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+
+    // Yield the child session and never check it back out, as happens when the operation is
+    // interrupted while waiting to re-check out its session.
+    runFunctionFromDifferentOpCtx([&](OperationContext* opCtx) {
+        opCtx->setLogicalSessionId(retryableChildLsid);
+        opCtx->setTxnNumber(0);
+        opCtx->setInMultiDocumentTransaction();
+
+        auto mongoDSessionCatalog = MongoDSessionCatalog::get(opCtx);
+        auto ocs = mongoDSessionCatalog->checkOutSession(opCtx);
+        ocs->checkIn(opCtx, OperationContextSession::CheckInReason::kYield);
+    });
+
+    // The yield is released when the operation is destroyed, so the child is reapable.
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+
+    ASSERT_EQ(sessionCatalog->size(), 1);
+    ASSERT(doesExistInCatalog(parentLsid, sessionCatalog));
+    ASSERT_FALSE(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+}
+
+TEST_F(ShardTxnParticipantTest, EagerReapWaitsForAllOperationsYieldingTheSameSession) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    ASSERT_EQ(sessionCatalog->size(), 0);
+
+    auto parentLsid = makeLogicalSessionIdForTest();
+    TxnNumber parentTxnNumber = 0;
+    auto retryableChildLsid =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+
+    // A yielded session is checked in, so a second operation can check it out and yield it too.
+    auto yieldSessionAndWait = [&](unittest::Barrier* yielded, unittest::Barrier* canFinish) {
+        return std::async(std::launch::async, [&, yielded, canFinish] {
+            runFunctionFromDifferentOpCtx([&](OperationContext* opCtx) {
+                opCtx->setLogicalSessionId(retryableChildLsid);
+                opCtx->setTxnNumber(0);
+                opCtx->setInMultiDocumentTransaction();
+
+                auto mongoDSessionCatalog = MongoDSessionCatalog::get(opCtx);
+                auto ocs = mongoDSessionCatalog->checkOutSession(opCtx);
+                ocs->checkIn(opCtx, OperationContextSession::CheckInReason::kYield);
+                yielded->countDownAndWait();
+                canFinish->countDownAndWait();
+            });
+        });
+    };
+
+    unittest::Barrier yielded1(2), canFinish1(2), yielded2(2), canFinish2(2);
+    auto future1 = yieldSessionAndWait(&yielded1, &canFinish1);
+    yielded1.countDownAndWait();
+    auto future2 = yieldSessionAndWait(&yielded2, &canFinish2);
+    yielded2.countDownAndWait();
+
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+    ASSERT(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+
+    // The session is still yielded by the second operation.
+    canFinish1.countDownAndWait();
+    future1.get();
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+    ASSERT(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+
+    canFinish2.countDownAndWait();
+    future2.get();
+    parentTxnNumber++;
+    runRetryableWrite(parentLsid, parentTxnNumber);
+    ASSERT_FALSE(doesExistInCatalog(retryableChildLsid, sessionCatalog));
+}
+
 TEST_F(TxnParticipantTest, LastOpSetWhenUnstashingForAbort) {
     // Test that unstashing for an abort sets lastOp.
     auto sessionCheckout = checkOutSession();
