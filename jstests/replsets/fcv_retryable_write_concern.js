@@ -16,6 +16,12 @@ replTest.initiate();
 let priConn = replTest.getPrimary();
 let secConn = replTest.getSecondary();
 
+// Start at latestFCV so the first retry sequence exercises a downgrade.
+assert.commandWorked(
+    priConn.adminCommand({setFeatureCompatibilityVersion: latestFCV, confirm: true}),
+);
+checkFCV(priConn.getDB("admin"), latestFCV);
+
 // Stopping replication on secondaries can take up to 5 seconds normally. Set a small oplog
 // getMore timeout so the test runs faster.
 assert.commandWorked(

@@ -9,16 +9,25 @@
  */
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {isDisagg} from "jstests/libs/oplog_truncation_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 function runTest(downgradeFCV) {
-    const rst = new ReplSetTest({name: jsTestName(), nodes: 2});
+    // Explicitly make both members electable so DSC has a handoff target.
+    const rst = new ReplSetTest({name: jsTestName(), nodes: [{}, {rsConfig: {priority: 1}}]});
     rst.startSet();
     rst.initiate(null, null, {initiateWithDefaultElectionTimeout: true});
 
-    let primary = rst.getPrimary();
+    const originalPrimary = rst.getPrimary();
+    const disagg = isDisagg(originalPrimary);
 
-    const failpoint = configureFailPoint(primary, "hangBeforeUpdatingFcvDoc");
+    // Start at latestFCV so the command under test performs a downgrade.
+    assert.commandWorked(
+        originalPrimary.adminCommand({setFeatureCompatibilityVersion: latestFCV, confirm: true}),
+    );
+    checkFCV(originalPrimary.getDB("admin"), latestFCV);
+
+    const failpoint = configureFailPoint(originalPrimary, "hangBeforeUpdatingFcvDoc");
 
     jsTestLog(
         "Issue a setFeatureCompatibilityVersion command that will wait on the " +
@@ -30,35 +39,57 @@ function runTest(downgradeFCV) {
         db.adminCommand({setFeatureCompatibilityVersion: "${downgradeFCV}", confirm: true}),
         ErrorCodes.InterruptedDueToReplStateChange); `;
 
-    const awaitShell = startParallelShell(parallelFn, primary.port);
+    const awaitShell = startParallelShell(parallelFn, originalPrimary.port);
 
-    failpoint.wait();
+    let newPrimary;
+    try {
+        failpoint.wait();
 
-    jsTestLog("Stepping down the primary");
-    assert.commandWorked(primary.adminCommand({replSetStepDown: 10 * 60, force: 1}));
-    rst.awaitSecondaryNodes(null, [primary]);
-    rst.awaitNodesAgreeOnPrimary();
+        jsTestLog("Stepping down the primary");
+        if (disagg) {
+            // Wait for a heartbeat with the standby's replication progress before the handoff.
+            rst.awaitReplication();
+            const heartbeat = configureFailPoint(
+                originalPrimary,
+                "primaryReceivedHeartbeatWithAppliedOpTime",
+            );
+            try {
+                heartbeat.wait();
+            } finally {
+                heartbeat.off();
+            }
+            assert.commandWorked(
+                originalPrimary.adminCommand({
+                    replSetStepDown: 10 * 60,
+                    secondaryCatchUpPeriodSecs: 60,
+                }),
+            );
+            // The old primary sent replSetStepUp after the standby installed its checkpoint.
+            checkLog.containsJson(originalPrimary, 13325415);
+        } else {
+            assert.commandWorked(
+                originalPrimary.adminCommand({replSetStepDown: 10 * 60, force: 1}),
+            );
+        }
+        rst.awaitSecondaryNodes(null, [originalPrimary]);
+        rst.awaitNodesAgreeOnPrimary();
+        newPrimary = rst.getPrimary();
 
-    primary = rst.getPrimary();
-    const secondary = rst.getSecondaries()[0];
-
-    jsTestLog("Issue a setFeatureCompatibilityVersion command on the new primary");
-    assert.commandWorked(
-        primary.adminCommand({setFeatureCompatibilityVersion: downgradeFCV, confirm: true}),
-    );
-    rst.awaitReplication();
-
-    jsTestLog(
-        "Unset the failpoint on the former primary so it finishes running " +
-            "setFeatureCompatibilityVersion",
-    );
-    failpoint.off();
+        jsTestLog("Issue a setFeatureCompatibilityVersion command on the new primary");
+        assert.commandWorked(
+            newPrimary.adminCommand({setFeatureCompatibilityVersion: downgradeFCV, confirm: true}),
+        );
+        rst.awaitReplication();
+    } finally {
+        jsTestLog("Release the interrupted setFeatureCompatibilityVersion on the former primary");
+        failpoint.off();
+    }
     awaitShell();
 
     jsTestLog("Verify that both nodes are running with downgraded featureCompatibilityVersion");
     rst.awaitReplication();
-    checkFCV(primary.getDB("admin"), downgradeFCV);
-    checkFCV(secondary.getDB("admin"), downgradeFCV);
+    checkFCV(newPrimary.getDB("admin"), downgradeFCV);
+    checkFCV(originalPrimary.getDB("admin"), downgradeFCV);
 
     rst.stopSet();
 }

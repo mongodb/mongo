@@ -4,13 +4,86 @@
  * This tests behavior on both latest and last-lts FCVs.
  * @tags: [multiversion_incompatible]
  */
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {isDisagg} from "jstests/libs/oplog_truncation_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {assertWriteConcernError} from "jstests/libs/write_concern_util.js";
 import {reconfig} from "jstests/replsets/rslib.js";
 
-// Start a two node replica set and set its FCV to the given version, then take down one
-// node so majority write concern can no longer be satisfied and verify that a noop setFCV
-// request times out waiting for majority write concern.
+function checkSteadyFCV(primary, targetVersion) {
+    const adminDB = primary.getDB("admin");
+    checkFCV(adminDB, targetVersion);
+    // With symmetric FCV the effective version can equal the target before the transition ends.
+    const fcvDoc = adminDB.system.version.findOne({_id: "featureCompatibilityVersion"});
+    assert.eq(undefined, fcvDoc.phase, "Expected no FCV transition phase", {fcvDoc});
+}
+
+function testDisaggFCVNoop(primary, targetVersion) {
+    assert.commandWorked(
+        primary.adminCommand({
+            setFeatureCompatibilityVersion: targetVersion,
+            confirm: true,
+            writeConcern: {w: "majority"},
+        }),
+    );
+    checkSteadyFCV(primary, targetVersion);
+
+    const testDB = primary.getDB("test");
+    const command = {
+        setFeatureCompatibilityVersion: targetVersion,
+        confirm: true,
+        writeConcern: {w: 1, wtimeout: 1000},
+    };
+    const pauseCommitPoint = configureFailPoint(
+        primary,
+        "hangBeforeUpdatingCommittedOpTimeFromLogServer",
+    );
+    try {
+        // The local write gives the log service a commit point to report even if the set is idle.
+        const write = assert.commandWorked(
+            testDB.runCommand({insert: "foo", documents: [{_id: 1}], writeConcern: {w: 1}}),
+        );
+        pauseCommitPoint.wait({maxTimeMS: 30 * 1000});
+        const status = assert.commandWorked(primary.adminCommand({replSetGetStatus: 1}));
+        const committed = status.optimes.lastCommittedOpTime.ts;
+        assert.gt(
+            timestampCmp(write.operationTime, committed),
+            0,
+            "Expected an uncommitted write",
+            {operationTime: write.operationTime, committed},
+        );
+
+        // A fresh connection has no last write of its own. The no-op setFCV must still wait
+        // for the write above to become majority committed.
+        const freshConnection = new Mongo(primary.host);
+        let res;
+        try {
+            res = freshConnection.adminCommand(command);
+        } finally {
+            freshConnection.close();
+        }
+        assert.commandWorkedIgnoringWriteConcernErrors(res);
+        assert.eq(
+            ErrorCodes.WriteConcernTimeout,
+            res.writeConcernError?.code,
+            "Expected same-target setFCV to time out waiting for write concern",
+            {res},
+        );
+    } finally {
+        pauseCommitPoint.off();
+    }
+
+    assert.commandWorked(
+        primary.adminCommand({
+            ...command,
+            writeConcern: {w: "majority", wtimeout: 30 * 1000},
+        }),
+    );
+    checkSteadyFCV(primary, targetVersion);
+}
+
+// With the FCV already at the target, stall majority acknowledgement and verify that a no-op
+// setFCV request times out waiting for it.
 function testFCVNoop(targetVersion) {
     jsTestLog("Testing setFeatureCompatibilityVersion with targetVersion: " + targetVersion);
 
@@ -22,6 +95,15 @@ function testFCVNoop(targetVersion) {
 
     const primary = replTest.getPrimary();
     assert.eq(primary, replTest.nodes[0]);
+    if (isDisagg(primary)) {
+        try {
+            testDisaggFCVNoop(primary, targetVersion);
+        } finally {
+            replTest.stopSet();
+        }
+        return;
+    }
+
     // The default WC is majority and this test can't satisfy majority writes.
     assert.commandWorked(
         primary.adminCommand({
