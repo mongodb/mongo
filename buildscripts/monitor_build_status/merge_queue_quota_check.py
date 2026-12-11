@@ -42,7 +42,7 @@ LOGGER = structlog.get_logger(__name__)
 TICKET = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 # Merge-queue subjects end with the pull request, e.g. "... (#66955)".
 PULL_REQUEST = re.compile(r"\(#(\d+)\)")
-EXEMPT_PROJECTS = frozenset({"BF", "AF", "SECBUG"})
+EXEMPT_PROJECTS = frozenset({"BF", "AF", "SECBUG", "CVE"})
 # Only the link types that mean "this fixes that". Related is a bookmark, and
 # Problem/Incident marks the change that caused the failure.
 FIX_LINKS = frozenset({("Fix", "outwardIssue"), ("Depends", "inwardIssue")})

@@ -22,6 +22,7 @@ CASES = [
     ("SERVER-1", "Query", True, True, frozenset(), under_test.Verdict.PASS),  # exempt
     ("SERVER-1", "Query", True, False, frozenset({"BF"}), under_test.Verdict.PASS),  # fixes a BF
     ("SERVER-1", "Query", True, False, frozenset({"SECBUG"}), under_test.Verdict.PASS),
+    ("SERVER-1", "Query", True, False, frozenset({"CVE"}), under_test.Verdict.PASS),
     ("SERVER-1", "Query", True, False, frozenset({"SERVER"}), under_test.Verdict.BLOCK),
     ("SERVER-1", "Query", True, False, frozenset(), under_test.Verdict.BLOCK),
     # ordering: an exemption must not rescue an unresolvable ticket
