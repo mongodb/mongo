@@ -1439,5 +1439,12 @@ error_codes:
   # Thrown internally to signal that a parallel plan cannot be lowered to an executable SBE plan
   - {code: 541, name: UnsupportedParallelPlan}
 
+  # A document arrived after the watermark had already closed the window it belongs to
+  - {
+      code: 542,
+      name: StreamProcessorLateDocument,
+      categories: [StreamProcessorUserError],
+    }
+
   # ^^^^
   # Add new codes, sequentially numbered, above.
