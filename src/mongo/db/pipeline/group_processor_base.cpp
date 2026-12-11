@@ -7,6 +7,7 @@
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/exec/document_value/value_comparator.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/expression.h"
 #include "mongo/db/pipeline/expression_context.h"
 
@@ -122,7 +123,14 @@ void GroupProcessorBase::reset() {
     // Before we clear the memory tracker, update GroupStats so explain has $group-level statistics.
     _stats.peakTrackedMemBytes = _memoryTracker.peakTrackedMemoryBytes();
 
-    _groups = _expCtx->getValueComparator().makeUnorderedValueMap<Accumulators>();
+    if (auto* opCtx = _expCtx->getOperationContext()) {
+        // Destruction cannot usefully check interrupts, so exclude it from delinquency.
+        runWithoutInterruptionOrDelinquency(opCtx, [&] {
+            _groups = _expCtx->getValueComparator().makeUnorderedValueMap<Accumulators>();
+        });
+    } else {
+        _groups = _expCtx->getValueComparator().makeUnorderedValueMap<Accumulators>();
+    }
 
     _memoryTracker.resetCurrent();
 }

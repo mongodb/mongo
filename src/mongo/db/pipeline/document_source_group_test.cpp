@@ -1310,7 +1310,7 @@ public:
     }
 };
 
-TEST_F(DocumentSourceGroupDelinquencyTest, GroupResetDoesNotCheckForInterrupt) {
+TEST_F(DocumentSourceGroupDelinquencyTest, GroupResetExcludesMapDestructionFromDelinquency) {
     auto expCtx = getExpCtx();
     auto opCtx = expCtx->getOperationContext();
     unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
@@ -1336,12 +1336,16 @@ TEST_F(DocumentSourceGroupDelinquencyTest, GroupResetDoesNotCheckForInterrupt) {
     opCtx->trackOverdueInterruptChecks(ticks->getTicks());
     const auto* stats = opCtx->overdueInterruptCheckStats();
     ticks->advance(Milliseconds{20});
+    const auto before = ticks->getTicks();
     const auto checksBefore = opCtx->numInterruptChecks();
     ticks->setAdvanceOnRead(Milliseconds{5});
     processor.reset();
     ticks->setAdvanceOnRead(Milliseconds{0});
     ASSERT_EQ(opCtx->numInterruptChecks(), checksBefore);
-    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
+    ASSERT_EQ(processor.getMemoryTracker().inUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    ASSERT_GT(stats->interruptCheckWindowStartTime, before);
     std::ignore = opCtx->checkForInterruptNoAssert();
     ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
     ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
