@@ -6,6 +6,7 @@
 #include "mongo/db/query/util/named_enum.h"
 #include "mongo/util/modules.h"
 
+#include <iterator>
 #include <string_view>
 
 #include <boost/optional/optional.hpp>
@@ -31,8 +32,29 @@ namespace mongo {
 QUERY_UTIL_NAMED_ENUM_DEFINE(PlanSelectionStrategy, PLAN_SELECTION_STRATEGY_TABLE)
 #undef PLAN_SELECTION_STRATEGY_TABLE
 
+/**
+ * Number of distinct strategies. Indexing an array by
+ * 'static_cast<size_t>(strategy)' is valid over [0, kNumPlanSelectionStrategies).
+ */
+inline constexpr size_t kNumPlanSelectionStrategies{
+    std::size(PlanSelectionStrategyEnumString::arr_)};
+
 inline std::string_view getPlanSelectionStrategyName(PlanSelectionStrategy strategy) {
     return toStringData(strategy);
+}
+
+/**
+ * Parses a strategy name produced by 'getPlanSelectionStrategyName', returning none for a name
+ * that does not name a strategy (e.g. "none", or a name added by a newer server).
+ */
+inline boost::optional<PlanSelectionStrategy> parsePlanSelectionStrategy(std::string_view name) {
+    for (size_t i = 0; i < kNumPlanSelectionStrategies; ++i) {
+        const auto strategy = static_cast<PlanSelectionStrategy>(i);
+        if (getPlanSelectionStrategyName(strategy) == name) {
+            return strategy;
+        }
+    }
+    return boost::none;
 }
 
 // An absent strategy is how diagnostics report an operation that selected no plan at all.

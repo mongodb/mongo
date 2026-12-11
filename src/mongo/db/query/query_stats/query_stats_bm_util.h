@@ -35,9 +35,9 @@
 
 namespace mongo::query_stats_bm {
 
-// No-evict store cap for benchmarks: 'kLargeStoreSize' entries at ~2KB each fit well within this,
-// so nothing is evicted mid-run and the store-size benchmark can rely on the known store size. 1GB
-// is also the production cap, so the largest point models big clusters (~300K distinct shapes).
+// No-evict store cap for benchmarks: 'kLargeStoreSize' entries at the budgeted size fit well
+// within this, so nothing is evicted mid-run and the store-size benchmark can rely on the known
+// store size. 1GB is also the production cap, so the largest point models big clusters.
 inline constexpr size_t kStoreCacheSize = 1 * 1024 * 1024 * 1024;
 
 // Store cache size small enough that a benchmark's population overflows it, forcing eviction on
@@ -48,7 +48,7 @@ inline constexpr size_t kEvictingStoreCacheSize = 1 << 20;
 
 // Population sizes (distinct query shapes) for benchmarks that vary how full the store is.
 inline constexpr size_t kSmallStoreSize = 1'000;
-inline constexpr size_t kLargeStoreSize = 300'000;
+inline constexpr size_t kLargeStoreSize = 250'000;
 
 // Fixed partition count, so results are comparable across hosts. Production uses
 // max(ceil(cacheSize / 16MB), numLogicalCores), which is also 64 for a 1GB store on hosts with at

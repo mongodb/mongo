@@ -62,6 +62,51 @@ function validatePlanningTimeMicros(metrics) {
 }
 
 /**
+ * Verifies that the plan selection strategy that chose the winning plan is reported with its
+ * planning and execution time. 'expectedCounts' maps a strategy name to how many executions of the
+ * shape it is expected to have selected a plan for; any other strategy must not be reported.
+ */
+function validatePlanSelectionStrategy(metrics, expectedCounts) {
+    const queryPlannerSection = getQueryPlannerMetrics(metrics);
+    assert(
+        queryPlannerSection.hasOwnProperty("planSelectionStrategy"),
+        "Expected planSelectionStrategy in queryPlanner section",
+        {queryPlannerSection},
+    );
+
+    const strategies = queryPlannerSection.planSelectionStrategy;
+    assert.docEq(
+        Object.keys(strategies).sort(),
+        Object.keys(expectedCounts).sort(),
+        "Unexpected set of plan selection strategies",
+        {strategies},
+    );
+
+    for (const [name, expectedCount] of Object.entries(expectedCounts)) {
+        const strategy = strategies[name];
+        assert.eq(
+            Number(strategy.count),
+            expectedCount,
+            `Unexpected execution count for strategy '${name}'`,
+            {strategy},
+        );
+        // Both aggregated metrics are always present; use them so they cannot silently go missing.
+        assert.gte(
+            Number(strategy.totalExecMicros.sum),
+            0,
+            `Expected non-negative totalExecMicros for strategy '${name}'`,
+            {strategy},
+        );
+        assert.gte(
+            Number(strategy.planningTimeMicros.sum),
+            0,
+            `Expected non-negative planningTimeMicros for strategy '${name}'`,
+            {strategy},
+        );
+    }
+}
+
+/**
  * Runs the test suite against a specific topology.
  */
 function runCBRMetricsTests(topologyName, setupFn, teardownFn) {
@@ -154,6 +199,10 @@ function runCBRMetricsTests(topologyName, setupFn, teardownFn) {
 
             validatePlanningTimeMicros(stats[0].metrics);
 
+            // The plan cache is only consulted after the shape has been planned twice: the first
+            // run creates an inactive cache entry, the second activates it, the third uses it.
+            validatePlanSelectionStrategy(stats[0].metrics, {multiPlanning: 2, cachedPlan: 1});
+
             // The costBasedRanker section should be present with 0 nDocsSampled and all-zero
             // cardinalityEstimationMethods.
             assert(
@@ -235,6 +284,10 @@ function runCBRMetricsTests(topologyName, setupFn, teardownFn) {
                     waitTimeMillis,
                     `planningTime (${planningTimeMillis}ms) should be >= failpoint delay (${waitTimeMillis}ms)`,
                 );
+
+                // The winning plan was selected by the multi-planner, so the query's planning and
+                // execution time are attributed to that strategy.
+                validatePlanSelectionStrategy(stats[0].metrics, {multiPlanning: 1});
 
                 // The costBasedRanker section should be present with 0 nDocsSampled and all-zero
                 // cardinalityEstimationMethods when only multiplanning was used.
@@ -442,6 +495,9 @@ function runCBRMetricsTests(topologyName, setupFn, teardownFn) {
                         HyperLogLog: NumberLong(0),
                         McvNdv: NumberLong(0),
                     });
+
+                    // CBR, not the multi-planner, chose between the candidates for this shape.
+                    validatePlanSelectionStrategy(stats[0].metrics, {costBased: 1});
                 }
             } finally {
                 // Reset knobs to defaults on all nodes.

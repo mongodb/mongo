@@ -408,6 +408,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
     additiveMetrics.planningTime = Microseconds(100);
     additiveMetrics.nDocsSampled = 10;
     additiveMetrics.planShapeCounts.increment(plan_shape_counters::PlanShapeCounter::kCollscan, 1);
+    additiveMetrics.planSelectionStrategy = PlanSelectionStrategy::kMultiPlanner;
 
     CursorMetrics cursorMetrics(/*keysExamined=*/3,
                                 /*docsExamined=*/4,
@@ -452,6 +453,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
     planShapeCounts.increment(plan_shape_counters::QsnNodeCounter::kCollscanWithFilter, 2);
     planShapeCounts.increment(plan_shape_counters::AccessPathCounter::kCollscan, 2);
     cursorMetrics.setPlanShapeCounts(planShapeCounts);
+    cursorMetrics.setPlanSelectionStrategy(std::string{"cachedPlan"});
 
     // Assert that every field in cursor metrics is initialized.
     BSONObj serializedCursorMetrics = cursorMetrics.toBSON();
@@ -516,6 +518,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
     ASSERT_EQ(
         additiveMetrics.planShapeCounts.getCount(plan_shape_counters::AccessPathCounter::kCollscan),
         2);
+    ASSERT_EQ(additiveMetrics.planSelectionStrategy, PlanSelectionStrategy::kCachedPlan);
 }
 
 TEST(CurOpTest, AdditiveMetricsShouldAggregateNegativeCpuNanos) {
@@ -871,19 +874,21 @@ TEST(CurOpTest, PlanSelectionStrategyAppendedToProfilerOutput) {
     // "no plan was selected" from "field missing / old server".
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "none");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "singlePlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kMultiPlanner;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kMultiPlanner;
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "multiPlanning");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCostBasedRanker;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kCostBasedRanker;
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "costBased");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "cachedPlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kExpress;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kExpress;
     ASSERT_EQ(appendAndGetPlanRanker().value_or(""), "express");
 }
 
@@ -969,19 +974,21 @@ TEST(CurOpTest, PlanSelectionStrategyInSlowQueryLogReport) {
     // report() should always emit planRanker for every strategy.
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "none");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "singlePlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kMultiPlanner;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kMultiPlanner;
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "multiPlanning");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCostBasedRanker;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kCostBasedRanker;
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "costBased");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "cachedPlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kExpress;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kExpress;
     ASSERT_EQ(getPlanRankerAttr().value_or(""), "express");
 }
 
@@ -1014,19 +1021,21 @@ TEST(CurOpTest, PlanSelectionStrategyInProfileFilterAppendStaged) {
     // appendStaged() is used for profile filter evaluation; planRanker must be accessible there.
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "none");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kSinglePlan;
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "singlePlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kMultiPlanner;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kMultiPlanner;
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "multiPlanning");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCostBasedRanker;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy =
+        PlanSelectionStrategy::kCostBasedRanker;
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "costBased");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kCachedPlan;
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "cachedPlan");
 
-    curop->debug().planSelectionStrategy = PlanSelectionStrategy::kExpress;
+    curop->debug().getAdditiveMetrics().planSelectionStrategy = PlanSelectionStrategy::kExpress;
     ASSERT_EQ(stagedAndGetPlanRanker().value_or(""), "express");
 }
 

@@ -5,6 +5,7 @@
 
 #include "mongo/base/clonable_ptr.h"
 #include "mongo/base/error_codes.h"
+#include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
 #include "mongo/db/query/query_stats/aggregated_metric.h"
@@ -16,8 +17,10 @@
 #include "mongo/util/modules.h"
 #include "mongo/util/time_support.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 #include <boost/optional/optional.hpp>
 
@@ -136,6 +139,43 @@ struct CostBasedRankerEntry {
     QErrorHistograms qErrorHistograms;
 };
 
+/**
+ * Planning and execution time attributed to the strategy that selected the winning plan. One
+ * instance is kept per PlanSelectionStrategy, so planning strategies can be compared within a
+ * query shape instead of only in aggregate.
+ */
+struct PlanSelectionStrategyEntry {
+    /**
+     * Records one execution that this strategy selected a plan for, with its planning and total
+     * execution time in microseconds.
+     */
+    void aggregate(int64_t planningMicros, uint64_t execMicros);
+
+    /**
+     * Appends this strategy's stats as the sub-object 'fieldName' of 'builder'. Only called for
+     * strategies that were actually observed.
+     */
+    void appendTo(BSONObjBuilder& builder, std::string_view fieldName) const;
+
+    /**
+     * Number of recorded executions of this query shape whose winning plan was selected by this
+     * strategy. Counted in the same unit as 'execCount': one per query-stats write, which for a
+     * change stream is one per getMore rather than one per query, even though the plan was
+     * selected only once.
+     */
+    uint64_t count = 0;
+
+    /**
+     * Aggregates the planning time in microseconds of those executions.
+     */
+    AggregatedMetric<int64_t> planningTimeMicros;
+
+    /**
+     * Aggregates the total execution time in microseconds of those executions.
+     */
+    AggregatedMetric<uint64_t> totalExecMicros;
+};
+
 struct QueryPlannerEntry {
     void toBSON(BSONObjBuilder& queryStatsBuilder,
                 bool buildAsSubsection,
@@ -172,6 +212,16 @@ struct QueryPlannerEntry {
      * collected if includeCBRMetrics is true.
      */
     CostBasedRankerEntry costBasedRankerStats;
+
+    /**
+     * The plan selection strategy that decided the winning plan of each execution of this query
+     * shape, with the planning and execution time of those executions.
+     *
+     * Stored as a fixed-size array indexed by 'static_cast<size_t>(strategy)' rather than a map:
+     * it owns no heap memory, so 'sizeof(QueryStatsEntry)' fully accounts for it in the store's
+     * budget. An entry with a zero count was never observed and is not serialized.
+     */
+    std::array<PlanSelectionStrategyEntry, kNumPlanSelectionStrategies> planSelectionStrategies;
 
     /**
      * Aggregates the winning plan shapes observed across all executions of this query shape.

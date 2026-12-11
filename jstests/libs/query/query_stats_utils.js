@@ -506,6 +506,9 @@ export function getQueryPlannerMetrics(metrics) {
     if (metrics.hasOwnProperty("costBasedRanker")) {
         result.costBasedRanker = metrics.costBasedRanker;
     }
+    if (metrics.hasOwnProperty("planSelectionStrategy")) {
+        result.planSelectionStrategy = metrics.planSelectionStrategy;
+    }
     return result;
 }
 
