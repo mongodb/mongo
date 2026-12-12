@@ -47,20 +47,6 @@ public:
     virtual void invalidateTransactionOnCheckInIfNeeded(OperationContext* opCtx) = 0;
 
     /**
-     * Records that the operation on 'opCtx' is yielding its session, so that the session cannot be
-     * reaped while it is checked in. Must be called before the session is checked in with
-     * 'CheckInReason::kYield'. The yield is released by 'onSessionUnyield' or, if the operation
-     * never checks its session back out, when the operation is destroyed.
-     */
-    virtual void onSessionYield(OperationContext* opCtx) = 0;
-
-    /**
-     * Releases the yield registered by 'onSessionYield'. Must be called after the session has been
-     * checked back out.
-     */
-    virtual void onSessionUnyield(OperationContext* opCtx) = 0;
-
-    /**
      * Gets a description of the current transaction state.
      */
     virtual std::string transactionStateDescriptor(OperationContext* opCtx) = 0;

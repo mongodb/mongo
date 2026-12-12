@@ -51,10 +51,6 @@ public:
 
     void invalidateTransactionOnCheckInIfNeeded(OperationContext* opCtx) override;
 
-    void onSessionYield(OperationContext* opCtx) override;
-
-    void onSessionUnyield(OperationContext* opCtx) override;
-
     ScanSessionsCallbackFn makeParentSessionWorkerFnForReap(
         TxnNumber* parentSessionActiveTxnNumber) override;
 

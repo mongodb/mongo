@@ -474,11 +474,6 @@ void abortInProgressTransactions(OperationContext* opCtx,
 void _checkInUnscopedSession(OperationContext* opCtx,
                              MongoDSessionCatalogTransactionInterface* ti,
                              OperationContextSession::CheckInReason reason) {
-    if (reason == OperationContextSession::CheckInReason::kYield) {
-        // Must happen before the session is checked in so that a concurrent eager reap cannot free
-        // it while the yielding operation still holds a reference to the transaction participant.
-        ti->onSessionYield(opCtx);
-    }
     ti->invalidateTransactionOnCheckInIfNeeded(opCtx);
     OperationContextSession::checkIn(opCtx, reason);
 }
@@ -486,7 +481,6 @@ void _checkInUnscopedSession(OperationContext* opCtx,
 void _checkOutUnscopedSession(OperationContext* opCtx,
                               MongoDSessionCatalogTransactionInterface* ti) {
     OperationContextSession::checkOut(opCtx);
-    ti->onSessionUnyield(opCtx);
     ti->refreshTransactionFromStorageIfNeeded(opCtx);
 }
 
