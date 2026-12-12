@@ -6,6 +6,7 @@
  */
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {
+    assertForDbCheckErrorsForAllNodes,
     checkHealthLog,
     checkSecondaryIndexChecksInDbCheckFeatureFlagEnabled,
     clearHealthLog,
@@ -95,6 +96,21 @@ function runTest(validateMode) {
     checkHealthLog(secondaryHealthLog, logQueries.secondaryBatchTimeoutReachedQuery, 1);
     checkHealthLog(secondaryHealthLog, logQueries.allErrorsOrWarningsQuery, 1);
     checkHealthLog(secondaryHealthLog, logQueries.infoBatchQuery, 0);
+
+    // Tolerate timeout by background dbCheck (not data consistency issue).
+    assert.throws(() =>
+        assertForDbCheckErrorsForAllNodes(
+            rst,
+            true /*assertForErrors*/,
+            false /*assertForWarnings*/,
+        ),
+    );
+    assertForDbCheckErrorsForAllNodes(
+        rst,
+        true /*assertForErrors*/,
+        false /*assertForWarnings*/,
+        true /*tolerateSecondaryBatchTimeout*/,
+    );
     rst.stopSet();
 }
 

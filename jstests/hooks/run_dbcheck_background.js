@@ -127,6 +127,7 @@ const exceptionFilteredBackgroundDbCheck = function (newMongoWithRetry, hosts) {
             rst,
             true /*assertForErrors*/,
             false /*assertForWarnings*/,
+            true /*tolerateSecondaryBatchTimeout*/,
         );
 
         return {ok: 1};

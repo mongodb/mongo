@@ -640,11 +640,15 @@ export const runDbCheckForDatabase = (
 // Assert no errors/warnings (i.e., found inconsistencies). Tolerate
 // SnapshotTooOld errors, as they can occur if the primary is slow enough processing a
 // batch that the secondary is unable to obtain the timestamp the primary used.
+//
+// If 'tolerateSecondaryBatchTimeout' is set then tolerate DbCheckSecondaryBatchTimeout
+// errors which do not indicate data inconsistency.
 export const assertForDbCheckErrors = (
     node,
     assertForErrors = true,
     assertForWarnings = false,
     errorsFound = [],
+    tolerateSecondaryBatchTimeout = false,
 ) => {
     let severityValues = [];
     if (assertForErrors == true) {
@@ -656,11 +660,14 @@ export const assertForDbCheckErrors = (
     }
 
     const healthlog = node.getDB("local").system.healthlog;
-    // Regex matching strings that start without "SnapshotTooOld", "ObjectIsBusy", or
-    // "ConflictingOperationInProgress".
+    // Match error strings that don't start with a tolerated error code name.
     // ConflictingOperationInProgress can occur when acquiring timeseries
     // buckets collections during concurrent DDL operations.
-    const regexString = /^((?!^(SnapshotTooOld|ObjectIsBusy|ConflictingOperationInProgress)).)*$/;
+    const toleratedCodes = ["SnapshotTooOld", "ObjectIsBusy", "ConflictingOperationInProgress"];
+    if (tolerateSecondaryBatchTimeout) {
+        toleratedCodes.push("DbCheckSecondaryBatchTimeout");
+    }
+    const regexString = new RegExp(`^((?!^(${toleratedCodes.join("|")})).)*$`);
 
     // healthlog is a capped collection, truncation during scan might cause cursor
     // invalidation. Truncated data is most likely from previous tests in the fixture, so we
@@ -684,6 +691,17 @@ export const assertForDbCheckErrors = (
                     jsTestLog("Full HealthLog: " + tojson(healthlog.find().toArray()));
                     assert(false, errMsg);
                 }
+                if (tolerateSecondaryBatchTimeout) {
+                    const timeouts = healthlog
+                        .find({"severity": "error", "data.error": /^DbCheckSecondaryBatchTimeout/})
+                        .toArray();
+                    if (timeouts.length > 0) {
+                        jsTest.log.info("Ignoring dbCheck secondary batch timeouts", {
+                            host: node.host,
+                            timeouts,
+                        });
+                    }
+                }
                 return true;
             } catch (e) {
                 if (e.code !== ErrorCodes.CappedPositionLost) {
@@ -705,9 +723,16 @@ export const assertForDbCheckErrorsForAllNodes = (
     rst,
     assertForErrors = true,
     assertForWarnings = false,
+    tolerateSecondaryBatchTimeout = false,
 ) => {
     forEachNonArbiterNode(rst, (node) =>
-        assertForDbCheckErrors(node, assertForErrors, assertForWarnings),
+        assertForDbCheckErrors(
+            node,
+            assertForErrors,
+            assertForWarnings,
+            [] /*errorsFound*/,
+            tolerateSecondaryBatchTimeout,
+        ),
     );
 };
 
