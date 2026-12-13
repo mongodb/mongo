@@ -76,6 +76,7 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
     vi.cell_num = 0;
     vi.recno = 0;
     vi.flags = verify_flags;
+    uint64_t time_start = __wt_clock(session);
 
     /* Check the page type. */
     switch (dsk->type) {
@@ -175,22 +176,30 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
               session, "%s page at %s has no data", __wt_page_type_string(dsk->type), tag);
         break;
     }
+    WT_DECL_RET;
     switch (dsk->type) {
     case WT_PAGE_COL_INT:
-        return (__verify_dsk_col_int(&vi));
+        ret = __verify_dsk_col_int(&vi);
+        break;
     case WT_PAGE_COL_VAR:
-        return (__verify_dsk_col_var(&vi));
+        ret = __verify_dsk_col_var(&vi);
+        break;
     case WT_PAGE_ROW_INT:
-        return (__verify_dsk_row_int(&vi));
+        ret = __verify_dsk_row_int(&vi);
+        break;
     case WT_PAGE_ROW_LEAF:
-        return (__verify_dsk_row_leaf(&vi));
+        ret = __verify_dsk_row_leaf(&vi);
+        break;
     case WT_PAGE_BLOCK_MANAGER:
     case WT_PAGE_OVFL:
-        return (__verify_dsk_chunk(&vi));
+        ret = __verify_dsk_chunk(&vi);
+        break;
     default:
-        return (__wt_illegal_value(session, dsk->type));
+        ret = __wt_illegal_value(session, dsk->type);
     }
-    /* NOTREACHED */
+    uint64_t time_stop = __wt_clock(session);
+    WT_STAT_CONN_INCRV(session, verify_dsk_image_time, WT_CLOCKDIFF_US(time_stop, time_start));
+    return (ret);
 }
 
 /*

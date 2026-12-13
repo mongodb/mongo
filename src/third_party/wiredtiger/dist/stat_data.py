@@ -172,6 +172,10 @@ class TxnStat(Stat):
     prefix = 'transaction'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
         Stat.__init__(self, name, TxnStat.prefix, desc, flags, otel_type)
+class VerifyStat(Stat):
+    prefix = 'verify'
+    def __init__(self, name, desc, flags='', otel_type='otel_none'):
+        Stat.__init__(self, name, VerifyStat.prefix, desc, flags, otel_type)
 class YieldStat(Stat):
     prefix = 'thread-yield'
     def __init__(self, name, desc, flags='', otel_type='otel_none'):
@@ -1065,6 +1069,12 @@ conn_stats = [
     TxnStat('txn_timestamp_oldest_active_read', 'transaction read timestamp of the oldest active reader', 'no_clear,no_scale'),
     TxnStat('txn_truncate_dirty_cache_rollback', 'truncate operations rolled back because they pinned too much dirty cache'),
     TxnStat('txn_walk_sessions', 'transaction walk of concurrent sessions'),
+
+    ##########################################
+    # Verify statistics
+    ##########################################
+    VerifyStat('verify_dsk_image_time', 'verify disk image time (usecs)'),
+    VerifyStat('verify_hs_time', 'history store verify time (usecs)'),
 
     ##########################################
     # Yield statistics

@@ -134,7 +134,7 @@ __wti_txn_get_pinned_timestamp(WT_SESSION_IMPL *session, wt_timestamp_t *tsp, ui
 static void
 __txn_get_durable_timestamp(WT_TXN_SHARED *txn_shared, wt_timestamp_t *durable_timestampp)
 {
-    WT_ACQUIRE_READ_WITH_BARRIER(*durable_timestampp, txn_shared->pinned_durable_timestamp);
+    *durable_timestampp = __wt_atomic_load_uint64_acquire(&txn_shared->pinned_durable_timestamp);
 }
 
 /*
@@ -1054,7 +1054,7 @@ __txn_publish_durable_timestamp(WT_SESSION_IMPL *session)
     } else
         return;
 
-    txn_shared->pinned_durable_timestamp = ts;
+    __wt_atomic_store_uint64_release(&txn_shared->pinned_durable_timestamp, ts);
     F_SET(txn, WT_TXN_SHARED_TS_DURABLE);
 }
 
@@ -1600,9 +1600,8 @@ __wti_txn_clear_durable_timestamp(WT_SESSION_IMPL *session)
     if (!F_ISSET(txn, WT_TXN_SHARED_TS_DURABLE))
         return;
 
-    WT_RELEASE_BARRIER();
     F_CLR(txn, WT_TXN_SHARED_TS_DURABLE);
-    txn_shared->pinned_durable_timestamp = WT_TS_NONE;
+    __wt_atomic_store_uint64_release(&txn_shared->pinned_durable_timestamp, WT_TS_NONE);
 }
 
 /*

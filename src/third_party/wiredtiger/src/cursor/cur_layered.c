@@ -781,6 +781,10 @@ __clayered_leave(WTI_CURSOR_LAYERED *clayered)
         clayered->txn_mod_count = session->txn->mod_count;
         __cursor_leave(session);
         F_CLR(clayered, WTI_CLAYERED_ACTIVE);
+
+        /* Release the snapshot once the last active cursor leaves, as __cursor_reset does. */
+        if (session->ncursors == 0)
+            __wt_txn_read_last(session);
     }
 }
 
@@ -1192,6 +1196,17 @@ __clayered_constituent_needs_reset(const WT_CURSOR *c)
 }
 
 /*
+ * __clayered_parked_on_stable --
+ *     Return true if the cursor holds a key position on the stable cursor.
+ */
+static bool
+__clayered_parked_on_stable(WTI_CURSOR_LAYERED *clayered)
+{
+    return (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
+      clayered->current_cursor == clayered->stable_cursor);
+}
+
+/*
  * __clayered_can_advance_stable --
  *     Return true if the stable cursor can be advanced to a newer checkpoint at this time.
  */
@@ -1217,11 +1232,18 @@ __clayered_can_advance_stable(
      * on the stable cursor: an adopted checkpoint's oldest timestamp never passes an active read
      * timestamp (the stable open refuses such a bind), so a version of any key visible to the read
      * survives in the newer checkpoint or its history store and a parked position transfers.
+     *
+     * That only holds for the read timestamp the cursor was positioned under. A cursor parked on
+     * stable across transactions can be stepping under a later read timestamp that sees the key
+     * removed by the newer checkpoint, so refuse to advance until the cursor is repositioned.
      */
     txn_shared = WT_SESSION_TXN_SHARED(session);
-    if (txn_shared != NULL && txn_shared->read_timestamp != WT_TS_NONE)
+    if (txn_shared != NULL && txn_shared->read_timestamp != WT_TS_NONE) {
+        if (__clayered_parked_on_stable(clayered) &&
+          clayered->read_timestamp != txn_shared->read_timestamp)
+            return (false);
         return (true);
-    else {
+    } else {
         /* if this is an iteration, we won't reopen the cursor, we're done. */
         if (iteration)
             return (false);
@@ -1230,8 +1252,7 @@ __clayered_can_advance_stable(
          * Don't advance while parked on the stable cursor: without a read timestamp, a newer
          * snapshot may not see the parked key in the newer checkpoint, losing the position.
          */
-        if (F_ISSET(&clayered->iface, WT_CURSTD_KEY_INT) &&
-          clayered->current_cursor == clayered->stable_cursor)
+        if (__clayered_parked_on_stable(clayered))
             return (false);
 
         /*
@@ -2198,12 +2219,7 @@ __clayered_advance_positioned(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool forw
         return (__clayered_restore_walk(op, forward));
     }
 
-    /*
-     * Reposition the alternate when its cached position cannot be trusted.
-     *
-     * FIXME-WT-17960: Changing the snapshot or read timestamp during a prepare-conflict stall can
-     * still return a stale stable value when reversing.
-     */
+    /* Reposition the alternate when its cached position cannot be trusted. */
     if (!F_ISSET(clayered, iter_flag))
         WT_RET_NOTFOUND_OK(__clayered_position_alternate(op, c_current, c_alternate, forward));
 
