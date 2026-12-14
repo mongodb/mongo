@@ -830,11 +830,15 @@ class TestRunner(Subcommand):
             else:
                 self._resmoke_logger.error("ERROR: %s", msg)
 
+            def describe_exe(proc: psutil.Process) -> str:
+                try:
+                    return proc.exe()
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess) as exc:
+                    return f"<unavailable: {type(exc).__name__}>"
+
             for proc in rogue_procs:
                 if config.AUTO_KILL == "on":
-                    proc_msg = (
-                        f"    Target acquired: pid: {str(proc.pid).ljust(5)} name: {proc.exe()}"
-                    )
+                    proc_msg = f"    Target acquired: pid: {str(proc.pid).ljust(5)} name: {describe_exe(proc)}"
                     try:
                         proc.kill()
                     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess) as exc:
@@ -845,7 +849,7 @@ class TestRunner(Subcommand):
 
                 else:
                     self._resmoke_logger.error(
-                        "    pid: %s name: %s", str(proc.pid).ljust(5), proc.exe()
+                        "    pid: %s name: %s", str(proc.pid).ljust(5), describe_exe(proc)
                     )
 
             if config.AUTO_KILL == "on":

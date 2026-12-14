@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import unittest
+from unittest import mock
 
 import psutil
 
@@ -80,6 +81,34 @@ class TestDetectRogueProcess(unittest.TestCase):
             self.fail(
                 f"Detected processes was not killed by resmoke, exit code was {proc._process.returncode}, expected {self.sigkill_return}"
             )
+
+    def _start_rogue_process(self) -> process.Process:
+        tmp_ctime = os.environ["RESMOKE_PARENT_CTIME"]
+        os.environ["RESMOKE_PARENT_CTIME"] = str("rogue_process")
+        proc = process.Process(logging.getLogger(), self.command)
+        proc.start()
+        os.environ["RESMOKE_PARENT_CTIME"] = tmp_ctime
+        return proc
+
+    def test_on_process_exits_before_kill(self):
+        """A rogue process that exits between detection and kill must not crash resmoke."""
+        buildscripts.resmokelib.config.AUTO_KILL = "on"
+        buildscripts.resmokelib.config.SHELL_CONN_STRING = None
+
+        test_runner = MockTestRunner("test")
+        test_runner._setup_logging()
+
+        proc = self._start_rogue_process()
+        try:
+            # Patches psutil.Process.exe() to raise NoSuchProcess, as if the process had terminated.
+            def vanished(self_proc):
+                raise psutil.NoSuchProcess(self_proc.pid)
+
+            with mock.patch.object(psutil.Process, "exe", vanished):
+                test_runner._check_for_mongo_processes()
+        finally:
+            proc.stop(mode=fixture_interface.TeardownMode.KILL)
+            proc.wait()
 
     def test_off(self):
         buildscripts.resmokelib.config.AUTO_KILL = "off"
