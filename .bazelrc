@@ -607,6 +607,11 @@ common --bes_backend=grpcs://sodalite.cluster.engflow.com
 common --bes_results_url=https://sodalite.cluster.engflow.com/invocation/
 common --remote_cache_compression=true
 common --grpc_keepalive_time=30s
+# EngFlow schedulers limit the maximum gRPC streams to 50 per connection. Bazel's default of 100
+# oversubscribes each connection, so gRPC queues the excess client-side calls, leading to 
+# timeouts when those 50 streams are for long running actions. 
+# See also the EngFlow cluster setting `--grpc_max_calls_per_connection`.
+common --remote_max_concurrency_per_connection=50
 common --nolegacy_important_outputs
 common --bes_keywords=repo:mongo
 common --remote_upload_local_results=False
