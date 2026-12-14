@@ -89,7 +89,7 @@ function runRollbackDirectoryTest(shouldCreateRollbackFiles) {
     assert.eq("req", B.foo.findOne({key: "value1"}).req);
     assert.eq(null, B.foo.findOne({key: "value1"}).res);
 
-    // check here for rollback files
+    // check here for rollback files.
     let rollbackDir = Bpath + "rollback/";
     assert.eq(pathExists(rollbackDir), shouldCreateRollbackFiles, rollbackDir);
 

@@ -248,6 +248,54 @@ TEST(ReplSetHeartbeatResponse, InitializeNoWrittenWallTime) {
     ASSERT_EQUALS("", result.reason());
 }
 
+TEST(ReplSetHeartbeatResponse, InitializeResponseDate) {
+    ReplSetHeartbeatResponse hbResponse;
+    const auto date = Date_t() + Seconds(1000);
+    BSONObj initializerObj =
+        BSON("ok" << 1.0 << "durableOpTime" << OpTime(Timestamp(100, 0), 0).toBSON()
+                  << "durableWallTime" << Date_t() + Seconds(100) << "opTime"
+                  << OpTime(Timestamp(100, 0), 0).toBSON() << "wallTime" << Date_t() + Seconds(100)
+                  << "writtenOpTime" << OpTime(Timestamp(100, 0), 0).toBSON() << "writtenWallTime"
+                  << Date_t() + Seconds(100) << "responseDate" << date << "v" << 2);
+    Status result = hbResponse.initialize(initializerObj, 0);
+    ASSERT_EQUALS(ErrorCodes::OK, result);
+    ASSERT_TRUE(hbResponse.hasResponseDate());
+    ASSERT_EQUALS(date, hbResponse.getResponseDate());
+
+    // The response date survives a serialization round trip.
+    ReplSetHeartbeatResponse parsedResponse;
+    result = parsedResponse.initialize(hbResponse.toBSON(), 0);
+    ASSERT_EQUALS(ErrorCodes::OK, result);
+    ASSERT_TRUE(parsedResponse.hasResponseDate());
+    ASSERT_EQUALS(date, parsedResponse.getResponseDate());
+}
+
+TEST(ReplSetHeartbeatResponse, InitializeNoResponseDate) {
+    ReplSetHeartbeatResponse hbResponse;
+    BSONObj initializerObj =
+        BSON("ok" << 1.0 << "durableOpTime" << OpTime(Timestamp(100, 0), 0).toBSON()
+                  << "durableWallTime" << Date_t() + Seconds(100) << "opTime"
+                  << OpTime(Timestamp(100, 0), 0).toBSON() << "wallTime" << Date_t() + Seconds(100)
+                  << "writtenOpTime" << OpTime(Timestamp(100, 0), 0).toBSON() << "writtenWallTime"
+                  << Date_t() + Seconds(100) << "v" << 2);
+    Status result = hbResponse.initialize(initializerObj, 0);
+    ASSERT_EQUALS(ErrorCodes::OK, result);
+    ASSERT_FALSE(hbResponse.hasResponseDate());
+}
+
+TEST(ReplSetHeartbeatResponse, InitializeWrongResponseType) {
+    ReplSetHeartbeatResponse hbResponse;
+    BSONObj initializerObj =
+        BSON("ok" << 1.0 << "durableOpTime" << OpTime(Timestamp(100, 0), 0).toBSON()
+                  << "durableWallTime" << Date_t() + Seconds(100) << "opTime"
+                  << OpTime(Timestamp(100, 0), 0).toBSON() << "wallTime" << Date_t() + Seconds(100)
+                  << "writtenOpTime" << OpTime(Timestamp(100, 0), 0).toBSON() << "writtenWallTime"
+                  << Date_t() + Seconds(100) << "responseDate" << 12345LL << "v" << 2);
+    Status result = hbResponse.initialize(initializerObj, 0);
+    ASSERT_EQUALS(ErrorCodes::TypeMismatch, result);
+    ASSERT_STRING_CONTAINS(result.reason(), "Expected \"responseDate\" field");
+}
+
 TEST(ReplSetHeartbeatResponse, InitializeWrongLastStableRecoveryTimestampType) {
     ReplSetHeartbeatResponse hbResponse;
     BSONObj initializerObj =

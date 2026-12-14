@@ -476,6 +476,24 @@ mongo_cc_library(
     ],
     deps = [
         ":replica_set_messages",
+        "//src/mongo/otel/metrics:otel_metrics_service",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "member_data_test",
+    srcs = [
+        "member_data_test.cpp",
+    ],
+    tags = ["mongo_unittest_seventh_group"],
+    deps = [
+        ":member_data",
+        ":optime",
+        ":replica_set_messages",
+        "//src/mongo/otel/metrics:metrics_test_util",
+        "//src/mongo/otel/metrics:otel_metrics_service",
+        "//src/mongo/unittest",
+        "//src/mongo/util/net:network",
     ],
 )
 
@@ -2266,6 +2284,8 @@ mongo_cc_unit_test(
         "//src/mongo/db:read_write_concern_defaults_mock",
         "//src/mongo/db:server_base",
         "//src/mongo/db/storage:storage_options",
+        "//src/mongo/otel/metrics:metrics_test_util",
+        "//src/mongo/otel/metrics:otel_metrics_service",
     ],
 )
 

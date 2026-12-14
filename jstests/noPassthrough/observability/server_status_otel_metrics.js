@@ -54,4 +54,40 @@ describe("OTel metrics reported under serverStatus", function () {
             assert.eq(egress[counter], 0, `Expected ${counter} to be present and zero`, {egress});
         }
     });
+
+    it("reports the member opTime regression counter under metrics.repl.memberOpTimeWentBackInTime", function () {
+        // This counter only advances when a member reports a lastWritten opTime lower than the one
+        // it reported in its previous heartbeat response, so on a standalone mongod it will be zero.
+        const metrics = this.mongod.getDB(jsTestName()).serverStatus().metrics;
+        assert.eq(
+            metrics.repl.memberOpTimeWentBackInTime,
+            0,
+            "Expected memberOpTimeWentBackInTime counter to be present and zero",
+            {repl: metrics.repl},
+        );
+    });
+
+    it("reports the seconds-behind-max gauge under metrics.repl.approxSecondsMemberOpTimeBehindMax", function () {
+        // This gauge holds how far behind its highest reported lastWritten opTime a member is; on a
+        // standalone mongod no member data exists, so it must be present and zero.
+        const metrics = this.mongod.getDB(jsTestName()).serverStatus().metrics;
+        assert.eq(
+            metrics.repl.approxSecondsMemberOpTimeBehindMax,
+            0,
+            "Expected approxSecondsMemberOpTimeBehindMax gauge to be present and zero",
+            {repl: metrics.repl},
+        );
+    });
+
+    it("reports the caught-up-to-max counter under metrics.repl.memberOpTimeCaughtUpToMax", function () {
+        // This counter only advances when a member that was behind its highest reported lastWritten
+        // opTime reports one at least as high again, so on a standalone mongod it will be zero.
+        const metrics = this.mongod.getDB(jsTestName()).serverStatus().metrics;
+        assert.eq(
+            metrics.repl.memberOpTimeCaughtUpToMax,
+            0,
+            "Expected memberOpTimeCaughtUpToMax counter to be present and zero",
+            {repl: metrics.repl},
+        );
+    });
 });

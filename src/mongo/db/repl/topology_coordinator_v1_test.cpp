@@ -33,6 +33,8 @@
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/logv2/log.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/rpc/metadata/oplog_query_metadata.h"
 #include "mongo/rpc/metadata/repl_set_metadata.h"
@@ -313,19 +315,28 @@ protected:
                                        HostAndPort());
     }
 
-    HeartbeatResponseAction heartbeatFromMember(const HostAndPort& member,
-                                                const std::string& setName,
-                                                MemberState memberState,
-                                                const OpTime& lastOpTimeSender,
-                                                Milliseconds roundTripTime = Milliseconds(1)) {
-        return _receiveHeartbeatHelper(Status::OK(),
-                                       member,
-                                       setName,
-                                       memberState,
-                                       Timestamp(),
-                                       lastOpTimeSender,
-                                       roundTripTime,
-                                       HostAndPort());
+    HeartbeatResponseAction heartbeatFromMember(
+        const HostAndPort& member,
+        const std::string& setName,
+        MemberState memberState,
+        const OpTime& lastOpTimeSender,
+        Milliseconds roundTripTime = Milliseconds(1),
+        boost::optional<Date_t> responseDate = boost::none) {
+        const auto derivedWallTime = Date_t() + Seconds(lastOpTimeSender.getSecs());
+        return _receiveHeartbeatHelperWithMultiOptime(Status::OK(),
+                                                      member,
+                                                      setName,
+                                                      memberState,
+                                                      Timestamp(),
+                                                      lastOpTimeSender,
+                                                      lastOpTimeSender,
+                                                      lastOpTimeSender,
+                                                      roundTripTime,
+                                                      HostAndPort(),
+                                                      derivedWallTime,
+                                                      derivedWallTime,
+                                                      derivedWallTime,
+                                                      responseDate ? *responseDate : Date_t());
     }
 
     HeartbeatResponseAction heartbeatFromMemberWithMultiOptime(
@@ -429,7 +440,8 @@ private:
         const HostAndPort& syncingTo,
         Date_t lastDurableWallTime = Date_t(),
         Date_t lastAppliedWallTime = Date_t(),
-        Date_t lastWrittenWallTime = Date_t()) {
+        Date_t lastWrittenWallTime = Date_t(),
+        Date_t responseDate = Date_t()) {
         if (lastDurableWallTime == Date_t()) {
             lastDurableWallTime = Date_t() + Seconds(lastDurableOpTimeSender.getSecs());
         }
@@ -445,6 +457,10 @@ private:
         hb.setDurableOpTimeAndWallTime({lastDurableOpTimeSender, lastDurableWallTime});
         hb.setAppliedOpTimeAndWallTime({lastAppliedOpTimeSender, lastAppliedWallTime});
         hb.setWrittenOpTimeAndWallTime({lastWrittenOpTimeSender, lastWrittenWallTime});
+        if (responseDate != Date_t()) {
+            // This field was introduced in SERVER-135295, so handle heartbeats with and without it.
+            hb.setResponseDate(responseDate);
+        }
         hb.setElectionTime(electionTime);
         hb.setTerm(getTopoCoord().getTerm());
         hb.setSyncingTo(syncingTo);
@@ -543,6 +559,67 @@ TEST_F(TopoCoordTest, NodeReturnsSecondaryWithMostRecentDataAsSyncSource) {
                                  << BSON("_id" << 30 << "host" << "h3"))),
         0,
         false);
+}
+
+// When a reconfig removes a member, its MemberData is dropped but the metrics it reported are
+// process-global; they must be reset rather than keep reporting the removed member's last value.
+TEST_F(TopoCoordTest, ReconfigResetsTheRemovedMembersOpTimeBehindMaxGauge) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+
+    // Returns the seconds-behind-max gauge for a member id, treating a missing data point as 0.
+    auto readGauge = [&capturer](int memberId) {
+        try {
+            return capturer.readInt64Gauge(
+                otel::metrics::MetricNames::kReplApproxSecondsMemberOpTimeBehindMax,
+                std::make_tuple(memberId));
+        } catch (const DBException& e) {
+            if (e.code() != ErrorCodes::KeyNotFound) {
+                throw;
+            }
+            return static_cast<int64_t>(0);
+        }
+    };
+
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_SECONDARY);
+
+    const auto& setName = std::string(getCurrentConfig().getReplSetName());
+    const auto& hp2 = getCurrentConfig().getMemberAt(1).getHostAndPort();
+    const auto& hp3 = getCurrentConfig().getMemberAt(2).getHostAndPort();
+
+    // Member 30 reports going back in time, so its gauge is non-zero. The second response is
+    // generated after the first (fresh response date) but reports the lower OpTime the member
+    // went back to.
+    heartbeatFromMember(hp3,
+                        setName,
+                        MemberState::RS_SECONDARY,
+                        OpTime(Timestamp(3, 0), 0),
+                        Milliseconds(1),
+                        Date_t() + Seconds(3));
+    heartbeatFromMember(hp3,
+                        setName,
+                        MemberState::RS_SECONDARY,
+                        OpTime(Timestamp(2, 0), 0),
+                        Milliseconds(1),
+                        Date_t() + Seconds(4));
+    heartbeatFromMember(hp2, setName, MemberState::RS_SECONDARY, OpTime(Timestamp(1, 0), 0));
+    ASSERT_GT(readGauge(30), 0);
+
+    // A reconfig removes member 30.
+    updateConfig(BSON("_id" << "rs0" << "version" << 2 << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2"))),
+                 0);
+
+    // Its stale lag is no longer reported.
+    ASSERT_EQ(readGauge(30), 0);
 }
 
 TEST_F(TopoCoordTest, MostRecentDataWithPriorityPortSpecified) {

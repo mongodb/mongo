@@ -219,6 +219,16 @@ public:
     void setAuthIssue(Date_t now);
 
     /**
+     * Clears transient metrics of this member: the state-like values reporting what the
+     * member is currently reporting, as opposed to the historical counters and the persistent
+     * baselines. Called when the member goes down, reports no replication progress, or is removed
+     * from the replica set by a reconfig: in the last case this MemberData is dropped, but the
+     * metrics are process-global and would otherwise keep reporting the removed member's last
+     * values forever.
+     */
+    void clearTransientMetrics();
+
+    /**
      * Reset the boolean to record the last restart.
      */
     void restart() {
@@ -318,6 +328,16 @@ public:
 
 private:
     bool _checkAndSetLastDurableOpTime(OpTime opTime, Date_t now);
+
+    /**
+     * Compares 'newOpTime', the lastWritten OpTime this member reported about itself in a heartbeat
+     * response generated at responseDate on the member, with the highest value it has ever
+     * reported. Logs and counts the events when the member went back in time and it caught back up
+     * to its highest reported value. Also keeps the approxSecondsMemberOpTimeBehindMax metric up to
+     * date.
+     */
+    void checkOpTimeWentBackInTime(OpTime newOpTime, Date_t responseDate);
+
     // -1 = not checked yet, 0 = member is down/unreachable, 1 = member is up
     int _health;
 
@@ -359,6 +379,23 @@ private:
     // Last known OpTime that the replica has applied, whether journaled or unjournaled.
     OpTime _lastAppliedOpTime;
     Date_t _lastAppliedWallTime = Date_t();
+
+    // The last non-null lastWritten OpTime this member reported about itself in a heartbeat
+    // response, used to detect if a node's lastWritten goes back in time. This is tracked
+    // separately from _lastWrittenOpTime above, which can also be set by replSetUpdatePosition and
+    // thus can race with heartbeat processing, which would cause a false positive in the regression
+    // detection.
+    OpTime _lastHeartbeatReportedWrittenOpTime;
+
+    // The highest time at which any heartbeat response from this member was generated, according to
+    // the timestamp in the heartbeat response, if set.
+    Date_t _maxHeartbeatResponseDate;
+
+    // The highest lastWritten OpTime this member ever reported about itself in a heartbeat
+    // response, including in responses that were discarded as out of order. Used to measure how
+    // far behind a member that went back in time still is (it can stay behind for many
+    // heartbeats) and to detect when it catches back up to it.
+    OpTime _maxHeartbeatReportedWrittenOpTime;
 
     // Last known configVersion.
     int _configVersion = -1;

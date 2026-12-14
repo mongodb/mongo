@@ -113,6 +113,12 @@ public:
     Timestamp getLastStableRecoveryTimestamp() const {
         return *_lastStableRecoveryTimestamp;
     }
+    bool hasResponseDate() const {
+        return _responseDateSet;
+    }
+    Date_t getResponseDate() const {
+        return _responseDate;
+    }
 
     /**
      * Sets _setName to "name".
@@ -201,6 +207,15 @@ public:
         _lastStableRecoveryTimestamp = ts;
     }
 
+    /**
+     * Sets _responseDate to "responseDate", the responding node's own clock at the time it
+     * generated this response.
+     */
+    void setResponseDate(Date_t responseDate) {
+        _responseDateSet = true;
+        _responseDate = responseDate;
+    }
+
 private:
     bool _electionTimeSet = false;
     Timestamp _electionTime;
@@ -234,6 +249,9 @@ private:
 
     bool _electableSet = false;
     bool _electable = false;
+
+    bool _responseDateSet = false;
+    Date_t _responseDate;
 
     boost::optional<Timestamp> _lastStableRecoveryTimestamp;
 };

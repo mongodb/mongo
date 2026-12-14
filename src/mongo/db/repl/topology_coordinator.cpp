@@ -976,6 +976,11 @@ StatusWith<bool> TopologyCoordinator::prepareHeartbeatResponseV1(
 
     response->setSetName(ourSetName);
 
+    // Report our own clock at the time of generating this response. This comes from the replication
+    // coordinator caller, which generates the timestamp and calls this function with it under a
+    // mutex. So, it should allow the heartbeats to be ordered.
+    response->setResponseDate(now);
+
     response->setState(myState.s);
 
     if (myState.primary()) {
@@ -2697,6 +2702,24 @@ void TopologyCoordinator::_updateHeartbeatDataForReconfig(const ReplSetConfig& n
         newHeartbeatData.setConfigIndex(-1);
         newHeartbeatData.setIsSelf(true);
         _memberData.push_back(newHeartbeatData);
+    }
+
+    // The MemberData of members that is not carried over into the new config is dropped when
+    // 'oldHeartbeats' goes out of scope below, but the metrics it reported are process-global and
+    // would otherwise keep reporting that member's last value forever. Clear them. Similar to
+    // the predicate in the loop above, except self is always preserved: its data is either
+    // copied into its new entry or kept below when self is not in the new config.
+    for (auto&& oldMemberData : oldHeartbeats) {
+        const bool isInNewConfig =
+            std::any_of(newConfig.membersBegin(),
+                        newConfig.membersEnd(),
+                        [&oldMemberData](const MemberConfig& newMemberConfig) {
+                            return oldMemberData.getMemberId() == newMemberConfig.getId() &&
+                                oldMemberData.getHostAndPort() == newMemberConfig.getHostAndPort();
+                        });
+        if (oldMemberData.getMemberId() && !oldMemberData.isSelf() && !isInNewConfig) {
+            oldMemberData.clearTransientMetrics();
+        }
     }
 }
 

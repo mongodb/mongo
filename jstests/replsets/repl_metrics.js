@@ -79,6 +79,9 @@ const expectedReplSection = {
         },
     },
     "internodeConsistency": {"hashMismatch": {"insert": 0, "update": 0, "delete": 0}},
+    "approxSecondsMemberOpTimeBehindMax": 0,
+    "memberOpTimeCaughtUpToMax": 0,
+    "memberOpTimeWentBackInTime": 0,
     "network": {
         "bytes": 0,
         "bytesSent": 0,

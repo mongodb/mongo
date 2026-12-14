@@ -744,6 +744,13 @@ public:
     static constexpr MetricName kInternodeConsistencyHashMismatchDelete = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.repl.internodeConsistency.hashMismatch.delete");
 
+    static constexpr MetricName kReplMemberOpTimeWentBackInTime =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.memberOpTimeWentBackInTime");
+    static constexpr MetricName kReplApproxSecondsMemberOpTimeBehindMax = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.approxSecondsMemberOpTimeBehindMax");
+    static constexpr MetricName kReplMemberOpTimeCaughtUpToMax =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.memberOpTimeCaughtUpToMax");
+
     static constexpr MetricName kIndexBuildCompletedDurationMillis =
         MetricNameMaker::make("mongodb.index_builds.completed.duration_millis");
     static constexpr MetricName kIndexBuildCompletedKeysWritten =

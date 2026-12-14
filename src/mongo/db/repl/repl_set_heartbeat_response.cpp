@@ -42,6 +42,7 @@ const std::string kTermFieldName = "term";
 const std::string kTimestampFieldName = "ts";
 const std::string kIsElectableFieldName = "electable";
 const std::string kLastStableRecoveryTimestampFieldName = "lastStableRecoveryTimestamp";
+const std::string kResponseDateFieldName = "responseDate";
 
 }  // namespace
 
@@ -98,6 +99,9 @@ void ReplSetHeartbeatResponse::addToBSON(BSONObjBuilder* builder) const {
     }
     if (_lastStableRecoveryTimestamp) {
         builder->append(kLastStableRecoveryTimestampFieldName, *_lastStableRecoveryTimestamp);
+    }
+    if (_responseDateSet) {
+        builder->appendDate(kResponseDateFieldName, _responseDate);
     }
 }
 
@@ -210,6 +214,22 @@ Status ReplSetHeartbeatResponse::initialize(const BSONObj& doc, long long term) 
         _writtenWallTime = writtenWallTimeElement.Date();
     }
     _writtenOpTimeSet = true;
+
+    // Nodes older than the introduction of the field do not report when they generated the
+    // response.
+    const BSONElement responseDateElement = doc[kResponseDateFieldName];
+    if (responseDateElement.eoo()) {
+        _responseDateSet = false;
+    } else if (responseDateElement.type() != BSONType::date) {
+        return Status(ErrorCodes::TypeMismatch,
+                      str::stream() << "Expected \"" << kResponseDateFieldName
+                                    << "\" field in response to replSetHeartbeat to have "
+                                       "type Date, but found type "
+                                    << typeName(responseDateElement.type()));
+    } else {
+        _responseDateSet = true;
+        _responseDate = responseDateElement.Date();
+    }
 
     const BSONElement memberStateElement = doc[kMemberStateFieldName];
     if (memberStateElement.eoo()) {
