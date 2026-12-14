@@ -1425,19 +1425,16 @@ Status IndexCatalogImpl::resetUnfinishedIndexForRecovery(OperationContext* opCtx
     // Drop the ident if it exists. The storage engine will return OK if the ident is not found.
     auto engine = opCtx->getServiceContext()->getStorageEngine();
     const std::string ident = entry->getIdent();
-    Status status = engine->getEngine()->dropIdent(ru, ident, /*identHasSizeInfo=*/false);
-    if (!status.isOK()) {
-        return status;
-    }
+    engine->dropUnknownIdent(ru, Timestamp::min(), ident);
 
     // Recreate the ident on-disk.
     const auto indexDescriptor = entry->descriptor();
-    status = durable_catalog::createIndex(opCtx,
-                                          collection->getCatalogId(),
-                                          collection->ns(),
-                                          collection->getCollectionOptions(),
-                                          indexDescriptor->toIndexConfig(),
-                                          ident);
+    Status status = durable_catalog::createIndex(opCtx,
+                                                 collection->getCatalogId(),
+                                                 collection->ns(),
+                                                 collection->getCollectionOptions(),
+                                                 indexDescriptor->toIndexConfig(),
+                                                 ident);
     if (!status.isOK()) {
         return status;
     }

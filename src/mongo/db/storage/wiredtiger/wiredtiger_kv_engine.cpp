@@ -1988,7 +1988,10 @@ Status WiredTigerKVEngine::dropIdent(RecoveryUnit& ru,
         _identTableIds.erase(ident);
     }
 
-    if (MONGO_unlikely(WTDropEBUSY.shouldFail())) {
+    if (MONGO_unlikely(WTDropEBUSY.shouldFail([&](const BSONObj& data) {
+            auto prefix = data["identPrefix"];
+            return prefix.eoo() || ident.starts_with(prefix.valueStringDataSafe());
+        }))) {
         return {ErrorCodes::ObjectIsBusy,
                 str::stream() << "Failed to remove drop-pending ident " << ident};
     }
