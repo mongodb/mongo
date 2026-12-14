@@ -345,3 +345,133 @@ resmoke_suite_test(
         "//src/mongo/shell:mongo",
     ],
 )
+
+resmoke_suite_test(
+    name = "multi_shard_local_read_write_multi_stmt_txn_jscore_passthrough",
+    size = "large",
+    config = "//buildscripts/resmokeconfig:suites/multi_shard_local_read_write_multi_stmt_txn_jscore_passthrough.yml",
+    shard_count = 10,
+    tags = [
+        "ci-default",
+        "common",
+        "multi_shard",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "multi_shard_multi_stmt_txn_jscore_passthrough",
+    size = "large",
+    config = "//buildscripts/resmokeconfig:suites/multi_shard_multi_stmt_txn_jscore_passthrough.yml",
+    shard_count = 11,
+    tags = [
+        "ci-default",
+        "common",
+        "multi_shard",
+        "multi_stmt",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "multi_shard_multi_stmt_txn_kill_primary_jscore_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/multi_shard_multi_stmt_txn_kill_primary_jscore_passthrough.yml",
+    shard_count = 10,
+    tags = [
+        "ci-default",
+        "multi_shard",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "multi_shard_multi_stmt_txn_stepdown_primary_jscore_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/multi_shard_multi_stmt_txn_stepdown_primary_jscore_passthrough.yml",
+    shard_count = 9,
+    tags = [
+        "ci-default",
+        "incompatible_debug_mode",
+        "multi_shard",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "retryable_writes_jscore_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/retryable_writes_jscore_passthrough.yml",
+    shard_count = 14,
+    tags = [
+        "ci-default",
+        "retry",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "retryable_writes_jscore_stepdown_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/retryable_writes_jscore_stepdown_passthrough.yml",
+    shard_count = 4,
+    tags = [
+        "ci-default",
+        "retry",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "sharded_jscore_txns_without_snapshot",
+    config = "//buildscripts/resmokeconfig:suites/sharded_jscore_txns.yml",
+    resmoke_args = [
+        "--excludeWithAnyTags=uses_snapshot_read_concern",
+    ],
+    tags = [
+        "ci-default",
+        "jscore",
+        "sharding",
+        "wo_snapshot",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "sharded_multi_stmt_txn_jscore_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/sharded_multi_stmt_txn_jscore_passthrough.yml",
+    shard_count = 20,
+    tags = [
+        "ci-default",
+        "jscore",
+        "multi_stmt",
+        "sharding",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
