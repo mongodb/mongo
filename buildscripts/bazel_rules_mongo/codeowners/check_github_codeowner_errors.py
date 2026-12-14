@@ -160,6 +160,30 @@ def get_pr_info(
     return pr_info
 
 
+def get_merge_base_sha(
+    github_org: str,
+    github_repo: str,
+    base_sha: str,
+    head_sha: str,
+    github_token: str,
+) -> str:
+    """
+    Return the merge-base of the base and head commits using GitHub's compare API.
+
+    Falls back to base_sha if the merge-base cannot be determined.
+    """
+    url = f"https://api.github.com/repos/{github_org}/{github_repo}/compare/{base_sha}...{head_sha}"
+    headers = {"Authorization": f"Bearer {github_token}"}
+
+    try:
+        req = requests.get(url, params={"per_page": 1}, headers=headers, timeout=60)
+        req.raise_for_status()
+        return req.json()["merge_base_commit"]["sha"]
+    except (requests.exceptions.RequestException, KeyError, ValueError) as e:
+        LOGGER.warning("Could not determine merge-base, comparing against base", error=str(e))
+        return base_sha
+
+
 def error_signature(error: dict) -> tuple:
     """
     Create a unique signature for an error to enable comparison.
@@ -246,9 +270,16 @@ def main():
         head_sha = pr_info["headRefOid"]
         base_sha = pr_info["baseRefOid"]
 
+        # Compare against the merge-base rather than the base branch tip. A branch that is
+        # behind the base can carry rules that differ from the tip's, which would make
+        # pre-existing errors look new.
+        merge_base_sha = get_merge_base_sha(
+            github_org, github_repo, base_sha, head_sha, github_token
+        )
+
         # Fetch errors for both commits
         head_errors = fetch_codeowners_errors(github_org, github_repo, head_sha, github_token)
-        base_errors = fetch_codeowners_errors(github_org, github_repo, base_sha, github_token)
+        base_errors = fetch_codeowners_errors(github_org, github_repo, merge_base_sha, github_token)
 
         # Create sets of error signatures for comparison
         base_error_sigs = {error_signature(err) for err in base_errors}
@@ -281,10 +312,18 @@ def main():
             print()
 
         print(f"\nSummary:")
-        print(f"  Base commit ({base_sha[:7]}): {len(base_errors)} errors")
+        print(f"  Merge-base commit ({merge_base_sha[:7]}): {len(base_errors)} errors")
         print(f"  Head commit ({head_sha[:7]}): {len(head_errors)} errors")
         print(f"  New errors: {len(new_errors)}")
-        print(f"\nPlease fix the new CODEOWNERS errors before merging this PR.")
+        print("\nPlease fix the new CODEOWNERS errors before merging this PR.")
+        print(
+            "If this PR does not touch CODEOWNERS or OWNERS files, the errors may come from "
+            "a stale branch: rebase on the latest base branch and push."
+        )
+        print(
+            "Unknown owner errors do not necessarily mean the user is missing; the rule "
+            "may be outdated on this branch."
+        )
 
         return STATUS_ERROR
 
