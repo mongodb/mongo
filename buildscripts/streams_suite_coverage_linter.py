@@ -40,6 +40,7 @@ DUPLICATE_EXEMPT_SUITES: set[str] = {
 NON_TEST_PATTERNS: list[str] = [
     "utils.js",
     "*_utils.js",
+    "*_config.js",
     "*_helper.js",
     "*_common.js",
     "*_harness.js",
