@@ -90,6 +90,7 @@ struct __wti_clayered_op {
     WT_CURSOR *stable;               /* resolved slot == clayered->stable_cursor (may be NULL) */
     WT_TRUNCATE_LIST *truncate_list; /* the layered table's truncate list */
     WT_COLLATOR *collator;
+    uint64_t ignored_prepare_count; /* Transaction skip count at operation start */
     WTI_CLAYERED_WRITE_TARGET write_target;
     bool follower_blind_remove;
     bool ingest_refreshed; /* Ingest positioned or stepped in this merge pass */

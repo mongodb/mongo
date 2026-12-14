@@ -423,6 +423,8 @@ functions:
           # We execute it in a powershell environment as its easier to detect and source the Visual Studio
           # toolchain in a native Windows environment. We can't easily execute the build in a cygwin environment.
           echo "Using config flags $DEFINED_EVERGREEN_CONFIG_FLAGS ${windows_configure_flags|}"
+          # The VS build tools expect Windows-style paths.
+          LOCALAPPDATA="$(cygpath -aw "$LOCALAPPDATA")"
           powershell.exe  -NonInteractive '.\test\evergreen\build_windows.ps1' -configure 1 $DEFINED_EVERGREEN_CONFIG_FLAGS ${windows_configure_flags|}
         else
           echo "Using config flags $DEFINED_EVERGREEN_CONFIG_FLAGS ${posix_configure_flags|}"
@@ -643,7 +645,7 @@ functions:
             mkdir -p cmake_build
             pushd cmake_build
             # Adding -DENABLE_PYTHON=1 -DENABLE_STRICT=1 as 6.0 does not default these like develop.
-            $CMAKE -DCMAKE_C_FLAGS="-DMIGHT_NOT_RUN -Wno-error" -DENABLE_PYTHON=1 -DENABLE_STRICT=1 ../.
+            $CMAKE -DWT_USE_VCPKG=ON -DCMAKE_C_FLAGS="-DMIGHT_NOT_RUN -Wno-error" -DENABLE_PYTHON=1 -DENABLE_STRICT=1 ../.
             make -C lang/python -j ${num_jobs}
             # Pop to root project directory.
             popd
@@ -7761,6 +7763,11 @@ buildvariants:
   expansions:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 0
+    # vcpkg requires VCPKG_FORCE_SYSTEM_BINARIES for s390x builds.
+    # Before glibc 2.34, dlopen and dlsym require linking against libdl.
+    additional_env_vars: |
+      export VCPKG_FORCE_SYSTEM_BINARIES=1
+      export LDFLAGS="$LDFLAGS -ldl"
     posix_configure_flags: -DENABLE_ZSTD=0
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
   tasks:
@@ -7776,6 +7783,11 @@ buildvariants:
   batchtime: 720 # 12 hours
   expansions:
     REQUIRE_MDB_TOOLCHAIN: "1"
+    # vcpkg requires VCPKG_FORCE_SYSTEM_BINARIES for ppc64le builds.
+    # Before glibc 2.34, dlopen and dlsym require linking against libdl.
+    additional_env_vars: |
+      export VCPKG_FORCE_SYSTEM_BINARIES=1
+      export LDFLAGS="$LDFLAGS -ldl"
     format_test_setting: ulimit -c unlimited
     CMAKE_PRESET: linux-clang
     # Use quarter of the vCPUs to avoid OOM kill failure and disk issues on this variant.
@@ -7800,6 +7812,11 @@ buildvariants:
   expansions:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 0
+    # vcpkg requires VCPKG_FORCE_SYSTEM_BINARIES for s390x builds.
+    # Before glibc 2.34, dlopen and dlsym require linking against libdl.
+    additional_env_vars: |
+      export VCPKG_FORCE_SYSTEM_BINARIES=1
+      export LDFLAGS="$LDFLAGS -ldl"
     # Use half number of vCPU to avoid OOM kill failure
     num_jobs: $(echo $(grep -c ^processor /proc/cpuinfo) / 2 | bc)
   tasks:
@@ -8101,6 +8118,9 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 1
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    # FIXME-WT-19315: Remove this mapping once Snappy comes from vcpkg.
+    # The system Snappy package exports its library as NOCONFIG.
+    posix_configure_flags: "'-DCMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO=RelWithDebInfo;Release;None;NOCONFIG;'"
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo`" | bc)
     NONSTANDALONE: -DWT_STANDALONE_BUILD=0
     unit_test_variant_args: "--hook nonstandalone"
@@ -8161,6 +8181,9 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     ENABLE_TCMALLOC: 1
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    # FIXME-WT-19315: Remove this mapping once Snappy comes from vcpkg.
+    # The system Snappy package exports its library as NOCONFIG.
+    posix_configure_flags: "'-DCMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO=RelWithDebInfo;Release;None;NOCONFIG;'"
     num_jobs: $(echo "`grep -c ^processor /proc/cpuinfo` * 2" | bc)
   tasks:
     - name: compile

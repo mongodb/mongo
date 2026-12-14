@@ -1721,6 +1721,7 @@ __wt_txn_read_upd_list_internal(WT_SESSION_IMPL *session, WT_CURSOR_BTREE *cbt, 
         if (upd_visible == WT_VISIBLE_PREPARE) {
             /* Ignore the prepared update, if transaction configuration says so. */
             if (F_ISSET(session->txn, WT_TXN_IGNORE_PREPARE)) {
+                ++session->txn->ignored_prepare_count;
                 prepare_txnid = upd->txnid;
                 continue;
             }

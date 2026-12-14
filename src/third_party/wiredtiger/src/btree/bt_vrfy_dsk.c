@@ -387,6 +387,7 @@ __verify_dsk_row_int(WT_VERIFY_INFO *vi)
     enum { FIRST, WAS_KEY, WAS_VALUE } last_cell_type;
     uint32_t cell_num, cell_type, i, key_cnt;
     uint8_t *end;
+    uint64_t vrfy_key_order_time = 0;
 
     btree = S2BT(vi->session);
     bm = btree->bm;
@@ -519,14 +520,19 @@ __verify_dsk_row_int(WT_VERIFY_INFO *vi)
          * Be careful about the 0th key on internal pages: we only store the first byte and custom
          * collators may not be able to handle truncated keys.
          */
-        if (cell_num > 3)
+        if (cell_num > 3) {
+            uint64_t time_start = __wt_clock(vi->session);
             WT_ERR(__verify_row_key_order_check(last, cell_num - 2, current, cell_num, vi));
+            uint64_t time_stop = __wt_clock(vi->session);
+            vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+        }
 
         /* Swap the buffers. */
         tmp = last;
         last = current;
         current = tmp;
     }
+    WT_STAT_CONN_INCRV(vi->session, verify_row_key_order_time, vrfy_key_order_time);
     WT_ERR(__verify_dsk_memsize(cell, vi));
 
     /*

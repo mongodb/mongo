@@ -167,6 +167,7 @@ __conn_dhandle_destroy(WT_SESSION_IMPL *session, WT_DATA_HANDLE *dhandle)
         break;
     }
 
+    __wt_cond_destroy(session, &dhandle->write_lock_retry_cond);
     __wt_rwlock_destroy(session, &dhandle->rwlock);
     __wt_free(session, dhandle->name);
     __wt_free(session, dhandle->checkpoint);
@@ -227,6 +228,7 @@ __wt_conn_dhandle_alloc(WT_SESSION_IMPL *session, const char *uri, const char *c
         F_SET(dhandle, WT_DHANDLE_IS_METADATA);
 
     WT_ERR(__wt_rwlock_init(session, &dhandle->rwlock));
+    WT_ERR(__wt_cond_alloc(session, "dhandle lock wait", &dhandle->write_lock_retry_cond));
     dhandle->name_hash = __wt_hash_city64(uri, strlen(uri));
     WT_ERR(__wt_strdup(session, uri, &dhandle->name));
     WT_ERR(__wt_strdup(session, checkpoint, &dhandle->checkpoint));

@@ -96,14 +96,15 @@ accept leader writes and produce shared checkpoints for the disaggregated databa
 
 @subsection disagg_role_management_step_up_requirements Requirements
 
-Transactions and positioned cursors must not span step-up. The application must finish
-transactions and reset or close positioned cursors before the step-up reconfiguration.
+Transactions and positioned cursors must not span step-up, except prepared transactions. The
+application must finish all other transactions and reset or close positioned cursors before the
+step-up reconfiguration.
 
 @subsection disagg_role_management_step_up_flow Usual flow
 
 The usual flow of step-up is:
 
-1. Finish transactions and reset or close positioned cursors.
+1. Finish transactions, other than prepared transactions, and reset or close positioned cursors.
 2. Ensure the follower has adopted the concluding checkpoint and has applied the replicated
    operations needed for it to become the new leader.
 3. Call WT_CONNECTION::reconfigure with <code>disaggregated=(role=leader)</code>.
@@ -131,9 +132,10 @@ that checkpoint and reconfiguring the connection.
 
 @subsubsection disagg_role_management_blocking_requirements Requirements
 
-- All write transactions, including prepared transactions, must finish before taking the
-  concluding checkpoint. No writes are allowed from the start of that checkpoint through the
-  step-down reconfiguration.
+- All write transactions must finish before taking the concluding checkpoint, except prepared
+  transactions, which may stay open across the step-down as described in
+  @ref disagg_role_management_prepared. No writes are allowed from the start of that checkpoint
+  through the step-down reconfiguration.
 - The stable timestamp must cover every committed change before the concluding checkpoint is
   taken.
 - Cursors used for writes must be reset or closed before the step-down reconfiguration.
@@ -141,7 +143,8 @@ that checkpoint and reconfiguring the connection.
 
 @subsubsection disagg_role_management_blocking_flow Usual flow
 
-1. Stop new writes and finish all write transactions.
+1. Stop new writes and finish all write transactions other than prepared transactions left open
+   across the step-down.
 2. Advance the stable timestamp to cover their changes and take the concluding checkpoint with
    WT_SESSION::checkpoint.
 3. Hand off the concluding checkpoint, reset or close cursors used for writes, and call
@@ -180,15 +183,15 @@ in WT_CONNECTION::set_timestamp:
 - Truncate operations must finish before N is set and must not occur while it is set.
 - A transaction that begins after N is set may prepare while the node is still the leader. A
   prepared write transaction may commit or roll back while N is set, including after the
-  concluding checkpoint, as long as it finishes before demotion and meets the timestamp
-  requirements. A transaction prepared before N was set may be resolved with a durable or
-  rollback timestamp greater than N only on row-store layered tables.
+  concluding checkpoint, as long as it meets the timestamp requirements. A transaction prepared
+  before N was set may be resolved with a durable or rollback timestamp greater than N only on
+  row-store layered tables.
 - The stable timestamp must not advance above N. Both the stable timestamp and the timestamp of
   the last completed shared checkpoint must equal N at the step-down reconfiguration.
-- All write transactions, including prepared transactions, must finish before calling
-  WT_CONNECTION::reconfigure to switch the node to follower. Reset or close cursors used for
-  writes before the call, and keep writes stopped until it returns. Resolving a former leader's
-  outstanding prepared write after demotion is not supported.
+- All write transactions must finish before calling WT_CONNECTION::reconfigure to switch the
+  node to follower, except prepared transactions, which may stay open across the step-down as
+  described in @ref disagg_role_management_prepared. Reset or close cursors used for writes
+  before the call, and keep writes stopped until it returns.
 - Operations above N must be applied on the new leader, as described in
   @ref disagg_role_management_handoff.
 - When schema epochs are used, the requirements in @ref disagg_role_management_schema also
@@ -205,8 +208,8 @@ The usual flow of asynchronous step-down is:
 3. <b>Hand off the concluding checkpoint:</b> writes can continue while the next leader adopts
    it.
 4. <b>Stop serving write operations:</b> stop new writes, finish all ongoing write transactions
-   (commit or roll back any outstanding prepared transactions), and reset or close cursors used
-   for writes. Writes must remain stopped during the step-down reconfiguration.
+   other than prepared transactions left open across the step-down, and reset or close cursors
+   used for writes. Writes must remain stopped during the step-down reconfiguration.
 5. <b>Reconfigure:</b> call WT_CONNECTION::reconfigure with
    <code>disaggregated=(role=follower)</code> to switch WiredTiger to follower operations.
 6. Resume follower operations after reconfiguration completes.
@@ -223,6 +226,28 @@ Some transactions that overlap an asynchronous step-down receive WT_ROLLBACK:
   and positioned read cursors remain usable.
 
 See @ref error_handling for rollback handling.
+
+@subsection disagg_role_management_prepared Prepared transactions open at step-down
+
+A prepared transaction may still be open when the node steps down, with either blocking or
+asynchronous step-down. The step-down reconfiguration keeps its updates locally, so the
+transaction stays prepared on the follower:
+
+- Until the transaction is resolved, a read of one of its keys at or after the prepare timestamp
+  returns WT_PREPARE_CONFLICT and a write to one of its keys returns WT_ROLLBACK. This includes
+  readers whose transaction began before the step-down reconfiguration.
+- The owning session commits or rolls back the transaction after the reconfiguration as usual.
+  The resolution is retained locally and must be applied on the new leader, as described in
+  @ref disagg_role_management_handoff.
+- The transaction may stay prepared while this node steps up again, and across a later
+  step-down. Its keys keep returning these errors in either role until it is resolved.
+
+The application must meet the following requirements:
+
+- The owning session must not commit, roll back, or close during a step-down or step-up
+  reconfiguration.
+- The transaction must have modified only row-store layered tables, and must not include a
+  truncate.
 
 @subsection disagg_role_management_schema Schema operations during step-down
 

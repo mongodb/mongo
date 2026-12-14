@@ -525,6 +525,7 @@ struct __wt_connection_stats {
     int64_t cache_bytes_other;
     int64_t cache_scrub_image_bytes;
     int64_t cache_bytes_read;
+    int64_t cache_read_trimmed_bytes;
     int64_t cache_bytes_write;
     int64_t cache_tolerance_level;
     int64_t cache_eviction_blocked_checkpoint;
@@ -741,6 +742,7 @@ struct __wt_connection_stats {
     int64_t cache_read_deleted;
     int64_t cache_read_deleted_prepared;
     int64_t cache_read_checkpoint;
+    int64_t cache_read_trimmed;
     int64_t eviction_clear_ordinary;
     int64_t cache_pages_requested;
     int64_t cache_pages_prefetch;
@@ -1562,6 +1564,7 @@ struct __wt_connection_stats {
     int64_t txn_rollback_stepdown;
     int64_t verify_hs_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_row_key_order_time;
 };
 
 /*
@@ -1660,6 +1663,7 @@ struct __wt_dsrc_stats {
     int64_t cache_bytes_inuse;
     int64_t cache_bytes_dirty_total;
     int64_t cache_bytes_read;
+    int64_t cache_read_trimmed_bytes;
     int64_t cache_bytes_write;
     int64_t cache_eviction_blocked_checkpoint;
     int64_t cache_eviction_blocked_checkpoint_hs;
@@ -1739,6 +1743,7 @@ struct __wt_dsrc_stats {
     int64_t cache_read_deleted;
     int64_t cache_read_deleted_prepared;
     int64_t cache_read_checkpoint;
+    int64_t cache_read_trimmed;
     int64_t cache_pages_requested;
     int64_t cache_pages_prefetch;
     int64_t cache_pages_requested_internal;

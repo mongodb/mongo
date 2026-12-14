@@ -3,7 +3,10 @@
     "configurePresets": [
         {
             "name": "default",
-            "displayName": "Default"
+            "displayName": "Default",
+            "cacheVariables": {
+                "WT_USE_VCPKG": "ON"
+            }
         },
         {
             "name": "linux",

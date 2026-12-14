@@ -1,0 +1,2 @@
+EXPORTS
+    wiredtiger_extension_init

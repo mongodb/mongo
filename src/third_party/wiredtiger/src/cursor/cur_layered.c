@@ -593,6 +593,7 @@ __clayered_op_init(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP *op, uint32_t f
     op->stable = LF_ISSET(CLAYERED_ENTER_SKIP_STABLE) ? NULL : clayered->stable_cursor;
     op->truncate_list = &table->truncate_list;
     op->collator = table->collator;
+    op->ignored_prepare_count = session->txn->ignored_prepare_count;
     op->follower_blind_remove = LF_ISSET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
     op->ingest_refreshed = op->stable_refreshed = false;
 
@@ -2243,7 +2244,12 @@ __clayered_iterate_finish(WTI_CLAYERED_OP *op, uint32_t iter_flag, bool fresh_st
 
     if (ret == 0) {
         __clayered_clear_walk(clayered);
-        F_SET(clayered, iter_flag);
+        /*
+         * Re-seek the alternate on the next step if we skipped a prepared update that could become
+         * visible without a snapshot change.
+         */
+        if (CUR2S(clayered)->txn->ignored_prepare_count == op->ignored_prepare_count)
+            F_SET(clayered, iter_flag);
     } else if (ret == WT_PREPARE_CONFLICT && fresh_start)
         /*
          * Initial bounded positioning can conflict without retaining a key to retry from.

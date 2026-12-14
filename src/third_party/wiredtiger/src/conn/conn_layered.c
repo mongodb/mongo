@@ -2380,7 +2380,6 @@ __disagg_mark_btrees_outdated_then_step_down(WT_SESSION_IMPL *session)
     return (0);
 }
 
-#ifdef HAVE_DIAGNOSTIC
 /*
  * __disagg_assert_no_active_writes_callback --
  *     Check that application writers have finished or are waiting for prepared resolution.
@@ -2399,7 +2398,74 @@ __disagg_assert_no_active_writes_callback(
       "application write transaction is active during disaggregated step-down");
     return (0);
 }
-#endif
+
+/*
+ * WT_DISAGG_PREPARED_SESSIONS --
+ *     The sessions holding a prepared transaction at step-down.
+ */
+typedef struct {
+    WT_SESSION_IMPL **sessions;
+    size_t alloc;
+    u_int count;
+} WT_DISAGG_PREPARED_SESSIONS;
+
+/*
+ * __disagg_step_down_prepared_session_callback --
+ *     Record a session that holds a prepared write transaction.
+ */
+static int
+__disagg_step_down_prepared_session_callback(
+  WT_SESSION_IMPL *session, WT_SESSION_IMPL *txn_session, bool *exit_walkp, void *cookiep)
+{
+    WT_DISAGG_PREPARED_SESSIONS *prepared;
+    WT_TXN *txn;
+
+    WT_UNUSED(exit_walkp);
+    prepared = (WT_DISAGG_PREPARED_SESSIONS *)cookiep;
+    txn = txn_session->txn;
+
+    if (!F_ISSET(txn, WT_TXN_PREPARE) || txn->mod_count == 0)
+        return (0);
+
+    WT_RET(__wt_realloc_def(session, &prepared->alloc, prepared->count + 1, &prepared->sessions));
+    prepared->sessions[prepared->count++] = txn_session;
+    return (0);
+}
+
+/*
+ * __disagg_step_down_copy_prepared --
+ *     Copy the updates of prepared transactions still open at step-down to ingest.
+ */
+static int
+__disagg_step_down_copy_prepared(WT_SESSION_IMPL *session)
+{
+    WT_CONNECTION_IMPL *conn;
+    WT_DECL_RET;
+    WT_DISAGG_PREPARED_SESSIONS prepared;
+    u_int i;
+
+    conn = S2C(session);
+    WT_CLEAR(prepared);
+
+    /*
+     * Session open and close allocate and free transactions, so find the prepared transactions
+     * under the lock that serializes them. The copy itself opens cursors and cannot hold that lock;
+     * the sessions found stay valid because their owners must not use them during the step-down.
+     */
+    WT_STAT_CONN_INCR(session, txn_walk_sessions);
+    __wt_spin_lock(session, &conn->api_lock);
+    ret = __wt_session_array_walk(
+      session, __disagg_step_down_prepared_session_callback, true, &prepared);
+    __wt_spin_unlock(session, &conn->api_lock);
+    WT_ERR(ret);
+
+    for (i = 0; i < prepared.count; i++)
+        WT_ERR(__wt_txn_stepdown_copy_prepared(session, prepared.sessions[i]));
+
+err:
+    __wt_free(session, prepared.sessions);
+    return (ret);
+}
 
 /*
  * __disagg_step_down_int --
@@ -2426,7 +2492,6 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     tsp.tv_nsec = 0;
     __wt_timing_stress(session, WT_TIMING_STRESS_DISAGG_ROLE_TRANSITION, &tsp);
 
-#ifdef HAVE_DIAGNOSTIC
     /*
      * WT_TXN structures are allocated and freed as sessions are activated and closed. Lock the
      * session open/close to ensure we don't race.
@@ -2436,7 +2501,12 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
     ret = __wt_session_array_walk(session, __disagg_assert_no_active_writes_callback, true, NULL);
     __wt_spin_unlock(session, &conn->api_lock);
     WT_ERR(ret);
-#endif
+
+    /*
+     * Copy prepared updates to ingest while this node is still the leader, so no follower reader
+     * sees ingest without them.
+     */
+    WT_ERR(__disagg_step_down_copy_prepared(session));
 
     /*
      * Mark disaggregated btrees outdated before switching role to follower so eviction discards

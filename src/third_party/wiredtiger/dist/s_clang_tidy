@@ -25,7 +25,7 @@ echo "$0: clang-tidy: $tidy"
 
 rm -rf ${t_pfx}build && mkdir ${t_pfx}build
 (cd ${t_pfx}build &&
-    cmake -DHAVE_DIAGNOSTIC=1 -DENABLE_STRICT=1 ../.) > /dev/null || exit 1
+    cmake --preset=default -DHAVE_DIAGNOSTIC=1 -DENABLE_STRICT=1 ../.) > /dev/null || exit 1
 
 # We need a custom wiredtiger_config.h, clang-tidy doesn't know where to
 # find the x86intrin.h include file.

@@ -14,8 +14,10 @@ t_build=__s_clang_scan_tmp_build
 echo "$0: running scan-build in $PWD"
 
 compiler=$(which clang)
+cxx_compiler=$(which clang++)
 scan=$(which scan-build)
 echo "$0: compiler: $compiler"
+echo "$0: C++ compiler: $cxx_compiler"
 echo "$0: scan-build: $scan"
 
 # Check if Clang is available with the desired version.
@@ -31,9 +33,9 @@ rm -rf clangScanBuildReports && mkdir clangScanBuildReports
 rm -rf ${t_build} && mkdir ${t_build}
 
 cd ${t_build} || exit 1
-args="$args --use-cc=$compiler"
+args="$args --use-cc=$compiler --use-c++=$cxx_compiler"
 args="$args -disable-checker core.NullDereference"
-$scan $args cmake -G Ninja ../. > /dev/null
+$scan $args cmake --preset=default -G Ninja ../. > /dev/null
 $scan $args ninja wt > ../$t_out 2>&1
 cd ..
 

@@ -97,6 +97,7 @@ static const char *const __stats_dsrc_desc[] = {
   "cache: bytes currently in the cache",
   "cache: bytes dirty in the cache cumulative",
   "cache: bytes read into cache",
+  "cache: bytes released by trimming page read buffers",
   "cache: bytes written from cache",
   "cache: checkpoint blocked page eviction",
   "cache: checkpoint of history store file blocked non-history store page eviction",
@@ -189,6 +190,7 @@ static const char *const __stats_dsrc_desc[] = {
   "cache: pages read into cache after truncate",
   "cache: pages read into cache after truncate in prepare state",
   "cache: pages read into cache by checkpoint",
+  "cache: pages read into cache whose read buffer was trimmed to the page size",
   "cache: pages requested from the cache",
   "cache: pages requested from the cache due to pre-fetch",
   "cache: pages requested from the cache internal",
@@ -638,6 +640,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_EVICTION_APP_THREADS_FILL_RATIO_GT_75,
   WT_STAT_DSRC_CACHE_EVICTION_APP_THREADS_SKIP_UPDATES_DIRTY_PAGE,
   WT_STAT_DSRC_CACHE_BYTES_DIRTY_TOTAL,
+  WT_STAT_DSRC_CACHE_READ_TRIMMED_BYTES,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_CHECKPOINT,
   WT_STAT_DSRC_CACHE_EVICTION_BLOCKED_CHECKPOINT_HS,
   WT_STAT_DSRC_CACHE_WRITE_RESTORE_SCRUB_SKIPPED_DIRTY,
@@ -715,6 +718,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_CACHE_READ_DELETED,
   WT_STAT_DSRC_CACHE_READ_DELETED_PREPARED,
   WT_STAT_DSRC_CACHE_READ_CHECKPOINT,
+  WT_STAT_DSRC_CACHE_READ_TRIMMED,
   WT_STAT_DSRC_CACHE_PAGES_PREFETCH,
   WT_STAT_DSRC_CACHE_PAGES_REQUESTED_INTERNAL,
   WT_STAT_DSRC_CACHE_PAGES_REQUESTED_LEAF,
@@ -1194,6 +1198,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_eviction_app_threads_fill_ratio_gt_75 = 0;
     stats->cache_eviction_app_threads_skip_updates_dirty_page = 0;
     /* not clearing cache_bytes_dirty_total */
+    stats->cache_read_trimmed_bytes = 0;
     stats->cache_eviction_blocked_checkpoint = 0;
     stats->cache_eviction_blocked_checkpoint_hs = 0;
     stats->cache_write_restore_scrub_skipped_dirty = 0;
@@ -1271,6 +1276,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->cache_read_deleted = 0;
     stats->cache_read_deleted_prepared = 0;
     stats->cache_read_checkpoint = 0;
+    stats->cache_read_trimmed = 0;
     stats->cache_pages_prefetch = 0;
     stats->cache_pages_requested_internal = 0;
     stats->cache_pages_requested_leaf = 0;
@@ -1729,6 +1735,7 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cache_bytes_inuse += from->cache_bytes_inuse;
     to->cache_bytes_dirty_total += from->cache_bytes_dirty_total;
     to->cache_bytes_read += from->cache_bytes_read;
+    to->cache_read_trimmed_bytes += from->cache_read_trimmed_bytes;
     to->cache_bytes_write += from->cache_bytes_write;
     to->cache_eviction_blocked_checkpoint += from->cache_eviction_blocked_checkpoint;
     to->cache_eviction_blocked_checkpoint_hs += from->cache_eviction_blocked_checkpoint_hs;
@@ -1819,6 +1826,7 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->cache_read_deleted += from->cache_read_deleted;
     to->cache_read_deleted_prepared += from->cache_read_deleted_prepared;
     to->cache_read_checkpoint += from->cache_read_checkpoint;
+    to->cache_read_trimmed += from->cache_read_trimmed;
     to->cache_pages_requested += from->cache_pages_requested;
     to->cache_pages_prefetch += from->cache_pages_prefetch;
     to->cache_pages_requested_internal += from->cache_pages_requested_internal;
@@ -2290,6 +2298,7 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cache_bytes_inuse += WT_STAT_DSRC_READ(from, cache_bytes_inuse);
     to->cache_bytes_dirty_total += WT_STAT_DSRC_READ(from, cache_bytes_dirty_total);
     to->cache_bytes_read += WT_STAT_DSRC_READ(from, cache_bytes_read);
+    to->cache_read_trimmed_bytes += WT_STAT_DSRC_READ(from, cache_read_trimmed_bytes);
     to->cache_bytes_write += WT_STAT_DSRC_READ(from, cache_bytes_write);
     to->cache_eviction_blocked_checkpoint +=
       WT_STAT_DSRC_READ(from, cache_eviction_blocked_checkpoint);
@@ -2404,6 +2413,7 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->cache_read_deleted += WT_STAT_DSRC_READ(from, cache_read_deleted);
     to->cache_read_deleted_prepared += WT_STAT_DSRC_READ(from, cache_read_deleted_prepared);
     to->cache_read_checkpoint += WT_STAT_DSRC_READ(from, cache_read_checkpoint);
+    to->cache_read_trimmed += WT_STAT_DSRC_READ(from, cache_read_trimmed);
     to->cache_pages_requested += WT_STAT_DSRC_READ(from, cache_pages_requested);
     to->cache_pages_prefetch += WT_STAT_DSRC_READ(from, cache_pages_prefetch);
     to->cache_pages_requested_internal += WT_STAT_DSRC_READ(from, cache_pages_requested_internal);
@@ -2929,6 +2939,7 @@ static const char *const __stats_connection_desc[] = {
   "cache: bytes not belonging to page images in the cache",
   "cache: bytes of clean re-instantiation images retained by checkpoint scrub",
   "cache: bytes read into cache",
+  "cache: bytes released by trimming page read buffers",
   "cache: bytes written from cache",
   "cache: cache tolerance configured",
   "cache: checkpoint blocked page eviction",
@@ -3175,6 +3186,7 @@ static const char *const __stats_connection_desc[] = {
   "cache: pages read into cache after truncate",
   "cache: pages read into cache after truncate in prepare state",
   "cache: pages read into cache by checkpoint",
+  "cache: pages read into cache whose read buffer was trimmed to the page size",
   "cache: pages removed from the ordinary queue to be queued for urgent eviction",
   "cache: pages requested from the cache",
   "cache: pages requested from the cache due to pre-fetch",
@@ -4028,6 +4040,7 @@ static const char *const __stats_connection_desc[] = {
   "boundary",
   "verify: history store verify time (usecs)",
   "verify: verify disk image time (usecs)",
+  "verify: verify row key order time (usecs)",
 };
 
 int
@@ -4182,6 +4195,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_BYTES_DIRTY_TOTAL,
   WT_STAT_CONN_CACHE_BYTES_OTHER,
   WT_STAT_CONN_CACHE_SCRUB_IMAGE_BYTES,
+  WT_STAT_CONN_CACHE_READ_TRIMMED_BYTES,
   WT_STAT_CONN_CACHE_TOLERANCE_LEVEL,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_CHECKPOINT,
   WT_STAT_CONN_CACHE_EVICTION_BLOCKED_CHECKPOINT_HS,
@@ -4386,6 +4400,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_CACHE_READ_DELETED,
   WT_STAT_CONN_CACHE_READ_DELETED_PREPARED,
   WT_STAT_CONN_CACHE_READ_CHECKPOINT,
+  WT_STAT_CONN_CACHE_READ_TRIMMED,
   WT_STAT_CONN_EVICTION_CLEAR_ORDINARY,
   WT_STAT_CONN_CACHE_PAGES_PREFETCH,
   WT_STAT_CONN_CACHE_PAGES_REQUESTED_INTERNAL,
@@ -5185,6 +5200,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_TXN_ROLLBACK_STEPDOWN,
   WT_STAT_CONN_VERIFY_HS_TIME,
   WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME,
+  WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME,
 };
 
 int
@@ -5394,6 +5410,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     /* not clearing cache_bytes_dirty_total */
     /* not clearing cache_bytes_other */
     /* not clearing cache_scrub_image_bytes */
+    stats->cache_read_trimmed_bytes = 0;
     /* not clearing cache_tolerance_level */
     stats->cache_eviction_blocked_checkpoint = 0;
     stats->cache_eviction_blocked_checkpoint_hs = 0;
@@ -5598,6 +5615,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->cache_read_deleted = 0;
     stats->cache_read_deleted_prepared = 0;
     stats->cache_read_checkpoint = 0;
+    stats->cache_read_trimmed = 0;
     stats->eviction_clear_ordinary = 0;
     stats->cache_pages_prefetch = 0;
     stats->cache_pages_requested_internal = 0;
@@ -6397,6 +6415,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->txn_rollback_stepdown = 0;
     stats->verify_hs_time = 0;
     stats->verify_dsk_image_time = 0;
+    stats->verify_row_key_order_time = 0;
 }
 
 void
@@ -6569,6 +6588,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cache_bytes_other += WT_STAT_CONN_READ(from, cache_bytes_other);
     to->cache_scrub_image_bytes += WT_STAT_CONN_READ(from, cache_scrub_image_bytes);
     to->cache_bytes_read += WT_STAT_CONN_READ(from, cache_bytes_read);
+    to->cache_read_trimmed_bytes += WT_STAT_CONN_READ(from, cache_read_trimmed_bytes);
     to->cache_bytes_write += WT_STAT_CONN_READ(from, cache_bytes_write);
     to->cache_tolerance_level += WT_STAT_CONN_READ(from, cache_tolerance_level);
     to->cache_eviction_blocked_checkpoint +=
@@ -6883,6 +6903,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->cache_read_deleted += WT_STAT_CONN_READ(from, cache_read_deleted);
     to->cache_read_deleted_prepared += WT_STAT_CONN_READ(from, cache_read_deleted_prepared);
     to->cache_read_checkpoint += WT_STAT_CONN_READ(from, cache_read_checkpoint);
+    to->cache_read_trimmed += WT_STAT_CONN_READ(from, cache_read_trimmed);
     to->eviction_clear_ordinary += WT_STAT_CONN_READ(from, eviction_clear_ordinary);
     to->cache_pages_requested += WT_STAT_CONN_READ(from, cache_pages_requested);
     to->cache_pages_prefetch += WT_STAT_CONN_READ(from, cache_pages_prefetch);
@@ -7945,6 +7966,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->txn_rollback_stepdown += WT_STAT_CONN_READ(from, txn_rollback_stepdown);
     to->verify_hs_time += WT_STAT_CONN_READ(from, verify_hs_time);
     to->verify_dsk_image_time += WT_STAT_CONN_READ(from, verify_dsk_image_time);
+    to->verify_row_key_order_time += WT_STAT_CONN_READ(from, verify_row_key_order_time);
 }
 
 static const char *const __stats_session_desc[] = {

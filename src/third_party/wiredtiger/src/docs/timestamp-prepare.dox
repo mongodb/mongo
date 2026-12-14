@@ -90,6 +90,9 @@ prepared transaction is resolved could return a different value. Additionally,
 setting the \c ignore_prepare configuration also causes the transaction to
 be read-only, and attempts to update items in the transaction will fail.
 
+On a layered cursor, a prepared commit between cursor steps can also make a
+key visible ahead of the cursor without starting a new read transaction.
+
 \warning
 The \c ignore_prepare configuration can also be set to \c force, which not
 only causes readers to ignore prepared transactions, but also allows the
