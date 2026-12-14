@@ -114,6 +114,9 @@ libzstd
 "
 
 ADDITIONAL_PACKAGES["amazonlinux:2023"]="
+brotli
+brotli-devel
+libbrotli
 hostname
 iproute
 libzstd

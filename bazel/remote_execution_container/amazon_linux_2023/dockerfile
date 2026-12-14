@@ -16,12 +16,15 @@ FROM amazonlinux:2023@sha256:32f61af6a24e178e8142fb7b0079f4af3a5cda6816cd53d2c61
 
 RUN yum check-update || true && \
     yum install -y \
+        brotli-1.1.0-1.amzn2023.0.2 \
+        brotli-devel-1.1.0-1.amzn2023.0.2 \
         cyrus-sasl-devel-2.1.27-18.amzn2023.0.3 \
         cyrus-sasl-gssapi-2.1.27-18.amzn2023.0.3 \
         glibc-devel-2.34-231.amzn2023.0.4 \
         hostname-3.23-4.amzn2023.0.3 \
         iproute-6.10.0-319.amzn2023.0.1 \
         krb5-devel-1.21.3-7.amzn2023.0.1 \
+        libbrotli-1.1.0-1.amzn2023.0.2 \
         libcurl-devel-8.17.0-1.amzn2023.0.3 \
         libzstd-1.5.5-1.amzn2023.0.1 \
         openldap-devel-2.4.57-6.amzn2023.0.7 \
