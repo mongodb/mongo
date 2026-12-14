@@ -527,7 +527,8 @@ def is_windows_build(distro_id: str | None, build_variant: str | None) -> bool:
         return False
     distro = distro_id.removeprefix("release-")
     return distro.startswith("windows-") or (
-        distro == "ubuntu2404-xlarge" and build_variant in ("windows", "enterprise-windows")
+        distro in ("ubuntu2404-xlarge", "ubuntu2404-arm64-m8g-4xlarge")
+        and build_variant in ("windows", "enterprise-windows")
     )
 
 

@@ -498,7 +498,11 @@ assert result['status'] == 'fail'
                 )
 
     def test_windows_patch_does_not_fetch_missing_capture(self) -> None:
-        for distro in ("windows-vsCurrent-large", "ubuntu2404-xlarge"):
+        for distro in (
+            "windows-vsCurrent-large",
+            "ubuntu2404-xlarge",
+            "release-ubuntu2404-arm64-m8g-4xlarge",
+        ):
             with (
                 self.subTest(distro=distro),
                 mock.patch.object(under_test, "fetch_task_artifact_text") as fetch,
@@ -513,7 +517,7 @@ assert result['status'] == 'fail'
 
     def test_cross_build_toolchain_exemption_uses_evergreen_task_variant(self) -> None:
         provenance = {
-            "distro_id": "release-ubuntu2404-xlarge",
+            "distro_id": "release-ubuntu2404-arm64-m8g-4xlarge",
             "task_id": "build",
             "build_variant": "enterprise-windows",
         }
@@ -537,7 +541,8 @@ assert result['status'] == 'fail'
                 f"bazel build --config=public-release-local --config=windows-cross-x86_64 "
                 f"archive-dist-stripped {release_local_suffix()}"
             )
-            Path(f"{command}.distro_id").write_text("release-ubuntu2404-xlarge\n")
+            distro = "release-ubuntu2404-arm64-m8g-4xlarge"
+            Path(f"{command}.distro_id").write_text(f"{distro}\n")
             archive_path = root / "binaries.zip"
             with zipfile.ZipFile(archive_path, "w") as archive:
                 for name in under_test.RELEASE_BINARY_NAMES:
@@ -550,7 +555,7 @@ assert result['status'] == 'fail'
                     provenance = under_test.make_release_binary_provenance(
                         command, archive_path, toolchain_provenance_file=root / "not-captured.json"
                     )
-                    self.assertEqual("release-ubuntu2404-xlarge", provenance["distro_id"])
+                    self.assertEqual(distro, provenance["distro_id"])
                     self.assertNotIn("toolchain", provenance)
                     under_test.validate_release_binary_provenance_against_archive(
                         json.dumps(provenance), archive_path
