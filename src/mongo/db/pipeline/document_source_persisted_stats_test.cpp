@@ -3,6 +3,7 @@
 
 #include "mongo/db/pipeline/document_source_persisted_stats.h"
 
+#include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/exec/matcher/matcher.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/server_options.h"
@@ -28,9 +29,11 @@ TEST_F(DocumentSourcePersistedStatsTest, CanParseSamples) {
 TEST_F(DocumentSourcePersistedStatsTest, ParserRejectsInvalid) {
     ASSERT_THROWS_CODE(
         parse("{$persistedStats: ''}"), AssertionException, ErrorCodes::FailedToParse);
-    // these two come from IDL which does not guarantee a specific code
+    // these come from IDL which does not guarantee a specific code
     ASSERT_THROWS(parse("{$persistedStats: {statType: 'bogus'}}"), AssertionException);
     ASSERT_THROWS(parse("{$persistedStats: {statType: 'samples', extra: 1}}"), AssertionException);
+    ASSERT_THROWS(parse("{$persistedStats: {statType: 'samples', targetedShard: 1}}"),
+                  AssertionException);
 }
 
 TEST_F(DocumentSourcePersistedStatsTest, OptimizerAbsorbsFollowingMatch) {
@@ -111,4 +114,19 @@ TEST_F(DocumentSourcePersistedStatsTest, OptimizerAbsorbsAllFiltersThatFollow) {
     ASSERT_FALSE(
         exec::matcher::matchesBSON(filter->getMatchExpression(), fromjson("{a: 1, b: 1, c: 0}")));
 }
+
+class PersistedStatsMongoProcessInterface final : public StubMongoProcessInterface {
+public:
+    std::string getShardName(OperationContext*) const override {
+        return "testShardName";
+    }
+};
+
+TEST_F(DocumentSourcePersistedStatsTest, TargetedShardMismatchReturnsEOF) {
+    getExpCtx()->setMongoProcessInterface(std::make_shared<PersistedStatsMongoProcessInterface>());
+    auto stage = exec::agg::buildStage(
+        parse("{$persistedStats: {statType: 'samples', targetedShard: 'otherShard'}}"));
+    ASSERT(stage->getNext().isEOF());
+}
+
 }  // namespace mongo

@@ -61,6 +61,15 @@ public:
         // rejects unless featureFlagPersistentStats is enabled
         void validate(const OperationContext* opCtx) const override;
 
+        // TODO SERVER-140902: once this is resolved, we may be able to re-enable this.
+        void bindResolvedNamespace(const ResolvedNamespace& view,
+                                   const ResolvedNamespaceMap& resolvedNamespaces) override {
+            // TODO SERVER-132557: enable timeseries views
+            uassert(ErrorCodes::CommandNotSupportedOnView,
+                    str::stream() << kStageName << " is not supported on views",
+                    view.getNamespace().isEmpty());
+        }
+
     private:
         const NamespaceString _nss;
     };
@@ -72,7 +81,6 @@ public:
     StageConstraints constraints(PipelineSplitState = PipelineSplitState::kUnsplit) const override {
         StageConstraints constraints{StreamType::kStreaming,
                                      PositionRequirement::kFirst,
-                                     // TODO SERVER-124352: figure out what to put here
                                      HostTypeRequirement::kTargetedShards,
                                      DiskUseRequirement::kNoDiskUse,
                                      FacetRequirement::kNotAllowed,

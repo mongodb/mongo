@@ -31,7 +31,7 @@ structs:
                 description:
                     If set, only the shard with this name returns results.
                     If unspecified, returns results from all shards.
-                    Required when statType is samples and run through mongos
+                    Required when statType is samples and run through mongos.
                 type: string
                 optional: true
                 query_shape: anonymize

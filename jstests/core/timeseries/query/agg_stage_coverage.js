@@ -17,6 +17,7 @@
  *   does_not_support_repeated_reads
  * ]
  */
+import {isMongos} from "jstests/concurrency/fsm_workload_helpers/server_types.js";
 import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 import {isViewlessTimeseriesOnlySuite} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
@@ -197,7 +198,16 @@ const noUnpackTests = [
     {stage: "$indexStats", pipeline: [{$indexStats: {}}]},
     {
         stage: "$persistedStats",
-        pipeline: [{$persistedStats: {statType: "samples"}}],
+        pipeline: [
+            {
+                $persistedStats: {
+                    statType: "samples",
+                    ...(isMongos(db)
+                        ? {targetedShard: db.adminCommand({listShards: 1}).shards[0]._id}
+                        : {}),
+                },
+            },
+        ],
         // TODO SERVER-132557: Persistent samples are not supported on timeseries collections.
         zeroDocsReturned: true,
         skipTest: !FeatureFlagUtil.isPresentAndEnabled(db, "PersistentStats"),

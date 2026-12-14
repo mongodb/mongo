@@ -49,10 +49,13 @@ boost::intrusive_ptr<DocumentSource> DocumentSourcePersistedStats::createFromBso
             str::stream() << kStageName
                           << " does not yet support statType 'fieldStats', use 'samples'",
             spec.getStatType() == PersistedStatTypeEnum::kSamples);
-    // TODO SERVER-124352: support shard targeting
-    uassert(ErrorCodes::NotImplemented,
-            str::stream() << kStageName << " does not yet support 'targetedShard' parameter",
-            spec.getTargetedShard() == boost::none);
+
+    if (spec.getStatType() == PersistedStatTypeEnum::kSamples && expCtx->getInRouter()) {
+        uassert(ErrorCodes::InvalidOptions,
+                str::stream() << kStageName << " requires 'targetedShard' when run through mongos",
+                spec.getTargetedShard().has_value());
+    }
+
     return make_intrusive<DocumentSourcePersistedStats>(expCtx, std::move(spec));
 }
 

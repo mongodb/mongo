@@ -73,6 +73,27 @@ describe("$persistedStats", function () {
         assert.throws(() => this.run([{$match: {}}, {$persistedStats: {statType: "samples"}}]));
     });
 
+    it("rejects non-empty view", function () {
+        const viewName = jsTestName() + "_nonEmptyView";
+        assert.commandWorked(this.db.createView(viewName, this.coll.getName(), [{$match: {a: 0}}]));
+        assert.throws(() =>
+            this.db[viewName].aggregate([{$persistedStats: {statType: "samples"}}]),
+        );
+    });
+
+    it("rejects an empty view", function () {
+        const viewName = jsTestName() + "_emptyView";
+        assert.commandWorked(this.db.createView(viewName, this.coll.getName(), []));
+        assert.commandFailedWithCode(
+            this.db.runCommand({
+                aggregate: viewName,
+                pipeline: [{$persistedStats: {statType: "samples"}}],
+                cursor: {},
+            }),
+            ErrorCodes.CommandNotSupportedOnView,
+        );
+    });
+
     it("returns every page of a multi-page sample", function () {
         const collName = jsTestName() + "_paged";
         // 16MB sample takes 2 pages

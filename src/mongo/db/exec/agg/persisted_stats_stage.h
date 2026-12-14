@@ -26,8 +26,10 @@ public:
 private:
     GetNextResult doGetNext() override;
 
+    void loadPages();
+
     PersistedStatTypeEnum _statType;
-    // TODO SERVER-124352: if running on a sharded cluster, which shard to target
+    // if running on a sharded cluster, which shard to target
     boost::optional<std::string> _targetedShard;
     // $persistedStats can push a match down to avoid copying all of the stats data
     boost::intrusive_ptr<DocumentSourceMatch> _absorbedMatch;

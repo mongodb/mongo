@@ -38,10 +38,26 @@ PersistedStatsStage::PersistedStatsStage(
                                    : boost::none),
       _absorbedMatch(absorbedMatch) {}
 
+void PersistedStatsStage::loadPages() {
+    auto* opCtx = pExpCtx->getOperationContext();
+    if (_targetedShard &&
+        *_targetedShard != pExpCtx->getMongoProcessInterface()->getShardName(opCtx)) {
+        return;
+    }
+
+    auto pages = ce::loadRawPersistentSamplePages(opCtx, pExpCtx->getNamespaceString());
+
+    // If a shard doesn't have the collection, don't error, just ignore.
+    if (pages.getStatus().code() == ErrorCodes::NamespaceNotFound && pExpCtx->getFromRouter()) {
+        return;
+    }
+
+    _pages = uassertStatusOK(std::move(pages));
+}
+
 GetNextResult PersistedStatsStage::doGetNext() {
     if (!_loaded) {
-        _pages = uassertStatusOK(ce::loadRawPersistentSamplePages(pExpCtx->getOperationContext(),
-                                                                  pExpCtx->getNamespaceString()));
+        loadPages();
         _pagesIter = _pages.begin();
         _loaded = true;
     }
