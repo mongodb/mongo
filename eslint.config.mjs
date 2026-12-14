@@ -391,6 +391,36 @@ export default [
         },
     },
     {
+        // replSetStepUp/replSetStepDown calls must be wrapped in retry helpers.
+        files: ["jstests/**/*.js", "src/mongo/db/modules/*/jstests/**/*.js"],
+        // TODO(SERVER-141542): fix the remaining violations and remove this list.
+        ignores: [
+            "jstests/libs/**",
+            "jstests/noPassthrough/admission/execution_control/**",
+            "jstests/noPassthrough/catalog/**",
+            "jstests/noPassthrough/cluster_scalability_misc/**",
+            "jstests/noPassthrough/database_name/**",
+            "jstests/noPassthrough/direct_conn_to_shard/**",
+            "jstests/noPassthrough/global_catalog/**",
+            "jstests/noPassthrough/index_builds/**",
+            "jstests/noPassthrough/libs/**",
+            "jstests/noPassthrough/network/**",
+            "jstests/noPassthrough/oplog/**",
+            "jstests/noPassthrough/query/change_streams/**",
+            "jstests/noPassthrough/query/out_merge/**",
+            "jstests/noPassthrough/query/queryStats/query_stats_for_errors/**",
+            "jstests/noPassthrough/replication/**",
+            "jstests/noPassthrough/shard_catalog/**",
+            "jstests/noPassthrough/txns_retryable_writes_sessions/**",
+            "jstests/noPassthrough/validate/**",
+            "jstests/replsets/**",
+            "jstests/sharding/**",
+            "src/mongo/db/modules/atlas/jstests/disagg_storage/**",
+            "src/mongo/db/modules/enterprise/jstests/fcbis/**",
+        ],
+        rules: {"mongodb/no-naked-repl-oneshots": "error"},
+    },
+    {
         // Shell-specific: extra strict!
         files: ["jstests/core/js/**", "jstests/noPassthrough/shell/**", "src/mongo/shell/**"],
         rules: {

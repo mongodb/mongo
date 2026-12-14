@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@aspect_rules_js//npm:defs.bzl", "npm_package")
 
 npm_package(
@@ -5,10 +6,22 @@ npm_package(
     srcs = [
         "package.json",
         "plugin.js",
+        "rules/no-naked-repl-oneshots.js",
         "rules/no-non-shell-imports.js",
         "rules/no-print-fn.js",
         "rules/no-printing-tojson.js",
     ],
     package = "eslint-plugin-mongodb",
     visibility = ["//visibility:public"],
+)
+
+js_test(
+    name = "no_naked_repl_oneshots_test",
+    size = "small",
+    data = [
+        "package.json",
+        "rules/no-naked-repl-oneshots.js",
+        "//:node_modules/eslint",
+    ],
+    entry_point = "rules/no-naked-repl-oneshots.test.js",
 )
