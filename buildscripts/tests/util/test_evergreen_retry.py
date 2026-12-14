@@ -21,11 +21,13 @@ class TestGetEvergreenApi(unittest.TestCase):
         # HTTPAdapter already mounted using the default Retry policy.
         real_api = RetryingEvergreenApi(api_server=API_SERVER)
 
-        # Sanity check: out of the box the session only retries the default number of times,
-        # and (urllib3 default) does not retry POST -- the verb task activation actually uses.
+        # Sanity check: out of the box the session only retries the default number
+        # of times. evergreen.py's default policy retries every verb (its Retry is
+        # built with allowed_methods=None; None and False both mean "every verb"),
+        # including POST -- the verb task activation actually uses.
         default_adapter = real_api.session.get_adapter(API_SERVER)
         self.assertEqual(default_adapter.max_retries.total, DEFAULT_HTTP_RETRY_ATTEMPTS)
-        self.assertNotIn("POST", default_adapter.max_retries.allowed_methods)
+        self.assertFalse(default_adapter.max_retries.allowed_methods)
 
         with patch.object(under_test.RetryingEvergreenApi, "get_api", return_value=real_api):
             evg_api = under_test.get_extra_retry_evergreen_api("ignored.yml")
