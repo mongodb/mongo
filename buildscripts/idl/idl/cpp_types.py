@@ -4,13 +4,12 @@
 
 from abc import ABCMeta, abstractmethod
 
-from . import bson, writer
+from . import ast, bson, writer
 
 _STD_ARRAY_UINT8_16 = "std::array<std::uint8_t,16>"
 
 
-def is_primitive_scalar_type(cpp_type):
-    # type: (str) -> bool
+def is_primitive_scalar_type(cpp_type: str) -> bool:
     """
     Return True if a cpp_type is a primitive scalar type.
 
@@ -30,27 +29,23 @@ def is_primitive_scalar_type(cpp_type):
     ]
 
 
-def is_primitive_type(cpp_type):
-    # type: (str) -> bool
+def is_primitive_type(cpp_type: str) -> bool:
     """Return True if a cpp_type is a primitive type and should not be returned as reference."""
     cpp_type = cpp_type.replace(" ", "")
     return is_primitive_scalar_type(cpp_type) or cpp_type == _STD_ARRAY_UINT8_16
 
 
-def _qualify_optional_type(cpp_type):
-    # type: (str) -> str
+def _qualify_optional_type(cpp_type: str) -> str:
     """Qualify the type as optional."""
     return "boost::optional<%s>" % (cpp_type)
 
 
-def _qualify_array_type(cpp_type):
-    # type: (str) -> str
+def _qualify_array_type(cpp_type: str) -> str:
     """Qualify the type if the field is an array."""
     return "std::vector<%s>" % (cpp_type)
 
 
-def _optionally_make_call(method_name, param):
-    # type: (str, str) -> str
+def _optionally_make_call(method_name: str, param: str) -> str:
     """Return a call to method_name if it is not None, otherwise return an empty string."""
     if not method_name:
         return ""
@@ -61,74 +56,62 @@ def _optionally_make_call(method_name, param):
 class CppTypeBase(metaclass=ABCMeta):
     """Base type for C++ Type information."""
 
-    def __init__(self, field, cpp_type_name):
-        # type: (ast.Field, str) -> None
+    def __init__(self, field: ast.Field, cpp_type_name: str) -> None:
         """Construct a CppTypeBase."""
         self._field = field
         self._cpp_type_name = cpp_type_name
 
     @abstractmethod
-    def get_type_name(self):
-        # type: () -> str
+    def get_type_name(self) -> str:
         """Get the C++ type name for a field."""
         pass
 
     @abstractmethod
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         """Get the C++ type name for the storage of class member for a field."""
         pass
 
     @abstractmethod
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         """Get the C++ type name for the getter/setter parameter for a field."""
         pass
 
     @abstractmethod
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         """Return True if the type should be returned by reference."""
         pass
 
     @abstractmethod
-    def is_view_type(self):
-        # type: () -> bool
+    def is_view_type(self) -> bool:
         """Return True if the C++ is returned as a view type from an IDL class."""
         pass
 
     @abstractmethod
-    def has_storage_type_setter(self):
-        # type: () -> bool
+    def has_storage_type_setter(self) -> bool:
         """Return true if a setter with a parameter of the storage type should be generated."""
         pass
 
     @abstractmethod
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         """Get the body of the getter."""
         pass
 
     @abstractmethod
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         """Get the body of the setter."""
         pass
 
-    def get_storage_type_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_storage_type_setter_body(self, member_name: str, validator_method_name: str) -> str:
         """Get the body of the setter that takes a parameter of the storage type."""
         return f"{_optionally_make_call(validator_method_name, 'value')} {member_name} = std::move(value);"
 
     @abstractmethod
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         """Get the expression to transform the input expression into the getter type."""
         pass
 
     @abstractmethod
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         """Get the expression to transform the input expression into the storage type."""
         pass
 
@@ -136,242 +119,195 @@ class CppTypeBase(metaclass=ABCMeta):
 class _CppTypeBasic(CppTypeBase):
     """Default class for C++ Type information. Does not handle view types."""
 
-    def get_type_name(self):
-        # type: () -> str
+    def get_type_name(self) -> str:
         return self._cpp_type_name
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return self.get_type_name()
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return self.get_type_name()
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         return not is_primitive_type(self.get_type_name()) and not self._field.type.is_enum
 
-    def is_view_type(self):
-        # type: () -> bool
+    def is_view_type(self) -> bool:
         return False
 
-    def has_storage_type_setter(self):
-        # type: () -> bool
+    def has_storage_type_setter(self) -> bool:
         return False
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         return f"return {member_name};"
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         return f"{_optionally_make_call(validator_method_name, 'value')} {member_name} = std::move(value);"
 
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         return None
 
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         return None
 
 
 class _CppTypeView(CppTypeBase):
     """Base type for C++ View Types information."""
 
-    def __init__(self, field, cpp_type_name, storage_type, view_type):
-        # type: (ast.Field, str, str, str) -> None
+    def __init__(
+        self, field: ast.Field, cpp_type_name: str, storage_type: str, view_type: str
+    ) -> None:
         self._storage_type = storage_type
         self._view_type = view_type
         super(_CppTypeView, self).__init__(field, cpp_type_name)
 
-    def get_type_name(self):
-        # type: () -> str
+    def get_type_name(self) -> str:
         return self._storage_type
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return self._storage_type
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return self._view_type
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         return False
 
-    def is_view_type(self):
-        # type: () -> bool
+    def is_view_type(self) -> bool:
         return True
 
-    def has_storage_type_setter(self):
-        # type: () -> bool
+    def has_storage_type_setter(self) -> bool:
         return True
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         return f"return {member_name};"
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         convert = self.get_transform_to_storage_type("value")
         opt_call = _optionally_make_call(validator_method_name, "_tmpValue")
         return f"auto _tmpValue = {convert}; {opt_call} {member_name} = std::move(_tmpValue);"
 
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         return None
 
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         return f"std::string{{{expression}}}"
 
 
 class _CppTypeVector(CppTypeBase):
     """Base type for C++ Std::Vector Types information."""
 
-    def __init__(self, field):
-        # type: (ast.Field) -> None
+    def __init__(self, field: ast.Field) -> None:
         super(_CppTypeVector, self).__init__(field, "std::vector<std::uint8_t>")
 
-    def get_type_name(self):
-        # type: () -> str
+    def get_type_name(self) -> str:
         return self._cpp_type_name
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return self.get_type_name()
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return "ConstDataRange"
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         return False
 
-    def is_view_type(self):
-        # type: () -> bool
+    def is_view_type(self) -> bool:
         return True
 
-    def has_storage_type_setter(self):
-        # type: () -> bool
+    def has_storage_type_setter(self) -> bool:
         return False
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         return f"return ConstDataRange({member_name});"
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         convert = self.get_transform_to_storage_type("value")
         opt_call = _optionally_make_call(validator_method_name, "_tmpValue")
         return f"auto _tmpValue = {convert}; {opt_call} {member_name} = std::move(_tmpValue);"
 
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         return f"ConstDataRange({expression});"
 
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         return f"std::vector<std::uint8_t>(reinterpret_cast<const uint8_t*>({expression}.data()), reinterpret_cast<const uint8_t*>({expression}.data()) + {expression}.length())"
 
 
 class _CppTypeDelegating(CppTypeBase):
     """Delegates all method calls a nested instance of CppTypeBase. Used to build other classes."""
 
-    def __init__(self, base, field, cpp_type_name):
-        # type: (CppTypeBase, ast.Field, str) -> None
+    def __init__(self, base: CppTypeBase, field: ast.Field, cpp_type_name: str) -> None:
         self._base = base
         super(_CppTypeDelegating, self).__init__(field, cpp_type_name)
 
-    def get_type_name(self):
-        # type: () -> str
+    def get_type_name(self) -> str:
         return self._base.get_type_name()
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return self._base.get_storage_type()
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return self._base.get_getter_setter_type()
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         return self._base.return_by_reference()
 
-    def is_view_type(self):
-        # type: () -> bool
+    def is_view_type(self) -> bool:
         return self._base.is_view_type()
 
-    def has_storage_type_setter(self):
-        # type: () -> bool
+    def has_storage_type_setter(self) -> bool:
         return self._base.has_storage_type_setter()
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         return self._base.get_getter_body(member_name)
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         return self._base.get_setter_body(member_name, validator_method_name)
 
-    def get_storage_type_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> Optional[str]
+    def get_storage_type_setter_body(
+        self, member_name: str, validator_method_name: str
+    ) -> str | None:
         return self._base.get_storage_type_setter_body(member_name, validator_method_name)
 
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         return self._base.get_transform_to_getter_type(expression)
 
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         return self._base.get_transform_to_storage_type(expression)
 
 
 class _CppTypeArray(_CppTypeDelegating):
     """C++ Array type for wrapping a base C++ Type information."""
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return _qualify_array_type(self._base.get_storage_type())
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return _qualify_array_type(self._base.get_getter_setter_type())
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         if self._base.is_view_type():
             return False
         return True
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         convert = self.get_transform_to_getter_type(member_name)
         if convert:
             return f"return {convert};"
         return self._base.get_getter_body(member_name)
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         convert = self.get_transform_to_storage_type("value")
         if convert:
             opt_call = _optionally_make_call(validator_method_name, "_tmpValue")
             return f"auto _tmpValue = {convert}; {opt_call} {member_name} = std::move(_tmpValue);"
         return self._base.get_setter_body(member_name, validator_method_name)
 
-    def get_transform_to_getter_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_getter_type(self, expression: str) -> str | None:
         if self._base.get_storage_type() != self._base.get_getter_setter_type():
             return f"transformVector({expression})"
         return None
 
-    def get_transform_to_storage_type(self, expression):
-        # type: (str) -> Optional[str]
+    def get_transform_to_storage_type(self, expression: str) -> str | None:
         if self._base.get_storage_type() != self._base.get_getter_setter_type():
             return f"transformVector({expression})"
         return None
@@ -380,22 +316,18 @@ class _CppTypeArray(_CppTypeDelegating):
 class _CppTypeOptional(_CppTypeDelegating):
     """Base type for Optional C++ Type information which wraps C++ types."""
 
-    def get_storage_type(self):
-        # type: () -> str
+    def get_storage_type(self) -> str:
         return _qualify_optional_type(self._base.get_storage_type())
 
-    def get_getter_setter_type(self):
-        # type: () -> str
+    def get_getter_setter_type(self) -> str:
         return _qualify_optional_type(self._base.get_getter_setter_type())
 
-    def return_by_reference(self):
-        # type: () -> bool
+    def return_by_reference(self) -> bool:
         if self._base.is_view_type():
             return False
         return self._base.return_by_reference()
 
-    def get_getter_body(self, member_name):
-        # type: (str) -> str
+    def get_getter_body(self, member_name: str) -> str:
         base_expression = f"*{member_name}"
 
         convert = self._base.get_transform_to_getter_type(base_expression)
@@ -415,8 +347,7 @@ if ({member_name}.is_initialized()) {{
             return f"return {self.get_getter_setter_type()}{{ {member_name} }};"
         return f"return {member_name};"
 
-    def _get_setter_body(self, member_name, validator_method_name, convert):
-        # type: (str, str, str) -> str
+    def _get_setter_body(self, member_name: str, validator_method_name: str, convert: str) -> str:
         if convert or validator_method_name:
             if not convert:
                 convert = "*value"
@@ -431,19 +362,18 @@ if (value.is_initialized()) {{
 """
         return self._base.get_setter_body(member_name, validator_method_name)
 
-    def get_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         convert = self._base.get_transform_to_storage_type("(*value)")
         return self._get_setter_body(member_name, validator_method_name, convert)
 
-    def get_storage_type_setter_body(self, member_name, validator_method_name):
-        # type: (str, str) -> str
+    def get_storage_type_setter_body(self, member_name: str, validator_method_name: str) -> str:
         convert = "std::move(*value)"
         return self._get_setter_body(member_name, validator_method_name, convert)
 
 
-def get_cpp_type_from_cpp_type_name(field, cpp_type_name, array):
-    # type: (ast.Field, str, bool) -> CppTypeBase
+def get_cpp_type_from_cpp_type_name(
+    field: ast.Field, cpp_type_name: str, array: bool
+) -> CppTypeBase:
     """Get the C++ Type information for the given C++ type name, e.g. std::string."""
     cpp_type_info: CppTypeBase
     if cpp_type_name == "std::string":
@@ -459,14 +389,12 @@ def get_cpp_type_from_cpp_type_name(field, cpp_type_name, array):
     return cpp_type_info
 
 
-def get_cpp_type_without_optional(field):
-    # type: (ast.Field) -> CppTypeBase
+def get_cpp_type_without_optional(field: ast.Field) -> CppTypeBase:
     """Get the C++ Type information for the given field but ignore optional."""
     return get_cpp_type_from_cpp_type_name(field, field.type.cpp_type, field.type.is_array)
 
 
-def get_cpp_type(field):
-    # type: (ast.Field) -> CppTypeBase
+def get_cpp_type(field: ast.Field) -> CppTypeBase:
     """Get the C++ Type information for the given field."""
 
     cpp_type_info = get_cpp_type_without_optional(field)
@@ -480,36 +408,37 @@ def get_cpp_type(field):
 class BsonCppTypeBase(object, metaclass=ABCMeta):
     """Base type for custom C++ support for BSON Types information."""
 
-    def __init__(self, ast_type):
-        # type: (ast.Type) -> None
+    def __init__(self, ast_type: ast.Type) -> None:
         """Construct a BsonCppTypeBase."""
         self._ast_type = ast_type
 
     @abstractmethod
-    def gen_deserializer_expression(self, indented_writer, object_instance):
-        # type: (writer.IndentedTextWriter, str) -> str
+    def gen_deserializer_expression(
+        self, indented_writer: writer.IndentedTextWriter, object_instance: str
+    ) -> str:
         """Generate code with the text writer and return an expression to deserialize the type."""
         pass
 
     @abstractmethod
-    def has_serializer(self):
-        # type: () -> bool
+    def has_serializer(self) -> bool:
         """Return True if this class generate a serializer for the given field."""
         pass
 
     @abstractmethod
     def gen_serializer_expression(
-        self, indented_writer, expression, should_shapify=False, is_catalog_ctxt=False
-    ):
-        # type: (writer.IndentedTextWriter, str, bool, bool) -> str
+        self,
+        indented_writer: writer.IndentedTextWriter,
+        expression: str,
+        should_shapify: bool = False,
+        is_catalog_ctxt: bool = False,
+    ) -> str:
         """Generate code with the text writer and return an expression to serialize the type."""
         pass
 
 
 def _call_method_or_global_function(
-    expression, ast_type, should_shapify=False, is_catalog_ctxt=False
-):
-    # type: (str, ast.Type, bool, bool) -> str
+    expression: str, ast_type: ast.Type, should_shapify: bool = False, is_catalog_ctxt: bool = False
+) -> str:
     """
     Given a fully-qualified method name, call it correctly.
 
@@ -543,23 +472,25 @@ def _call_method_or_global_function(
 class _CommonBsonCppTypeBase(BsonCppTypeBase):
     """Custom C++ support for basic BSON types."""
 
-    def __init__(self, ast_type, deserialize_method_name):
-        # type: (ast.Type, str) -> None
+    def __init__(self, ast_type: ast.Type, deserialize_method_name: str) -> None:
         self._deserialize_method_name = deserialize_method_name
         super(_CommonBsonCppTypeBase, self).__init__(ast_type)
 
-    def gen_deserializer_expression(self, indented_writer, object_instance):
-        # type: (writer.IndentedTextWriter, str) -> str
+    def gen_deserializer_expression(
+        self, indented_writer: writer.IndentedTextWriter, object_instance: str
+    ) -> str:
         return f"{object_instance}.{self._deserialize_method_name}()"
 
-    def has_serializer(self):
-        # type: () -> bool
+    def has_serializer(self) -> bool:
         return self._ast_type.serializer is not None
 
     def gen_serializer_expression(
-        self, indented_writer, expression, should_shapify=False, is_catalog_ctxt=False
-    ):
-        # type: (writer.IndentedTextWriter, str, bool, bool) -> str
+        self,
+        indented_writer: writer.IndentedTextWriter,
+        expression: str,
+        should_shapify: bool = False,
+        is_catalog_ctxt: bool = False,
+    ) -> str:
         return _call_method_or_global_function(
             expression, self._ast_type, should_shapify, is_catalog_ctxt
         )
@@ -568,8 +499,9 @@ class _CommonBsonCppTypeBase(BsonCppTypeBase):
 class _ObjectBsonCppTypeBase(BsonCppTypeBase):
     """Custom C++ support for object BSON types."""
 
-    def gen_deserializer_expression(self, indented_writer, object_instance):
-        # type: (writer.IndentedTextWriter, str) -> str
+    def gen_deserializer_expression(
+        self, indented_writer: writer.IndentedTextWriter, object_instance: str
+    ) -> str:
         if self._ast_type.deserializer:
             # Call a method like: Class::method(const BSONObj& value)
             indented_writer.write_line(f"const BSONObj localObject = {object_instance}.Obj();")
@@ -578,14 +510,16 @@ class _ObjectBsonCppTypeBase(BsonCppTypeBase):
         # Just pass the BSONObj through without trying to parse it.
         return f"{object_instance}.Obj()"
 
-    def has_serializer(self):
-        # type: () -> bool
+    def has_serializer(self) -> bool:
         return self._ast_type.serializer is not None
 
     def gen_serializer_expression(
-        self, indented_writer, expression, should_shapify=False, is_catalog_ctxt=False
-    ):
-        # type: (writer.IndentedTextWriter, str, bool, bool) -> str
+        self,
+        indented_writer: writer.IndentedTextWriter,
+        expression: str,
+        should_shapify: bool = False,
+        is_catalog_ctxt: bool = False,
+    ) -> str:
         method_name = writer.get_method_name(self._ast_type.serializer)
         function_arguments = []
         # SerializationContext is tied to tenant deserialization
@@ -604,8 +538,9 @@ class _ObjectBsonCppTypeBase(BsonCppTypeBase):
 class _ArrayBsonCppTypeBase(BsonCppTypeBase):
     """Custom C++ support for array BSON types."""
 
-    def gen_deserializer_expression(self, indented_writer, object_instance):
-        # type: (writer.IndentedTextWriter, str) -> str
+    def gen_deserializer_expression(
+        self, indented_writer: writer.IndentedTextWriter, object_instance: str
+    ) -> str:
         if self._ast_type.deserializer:
             indented_writer.write_line(f"BSONArray localArray({object_instance}.Obj());")
             return "localArray"
@@ -613,14 +548,16 @@ class _ArrayBsonCppTypeBase(BsonCppTypeBase):
         # Just pass the BSONObj through without trying to parse it.
         return f"BSONArray({object_instance}.Obj())"
 
-    def has_serializer(self):
-        # type: () -> bool
+    def has_serializer(self) -> bool:
         return self._ast_type.serializer is not None
 
     def gen_serializer_expression(
-        self, indented_writer, expression, should_shapify=False, is_catalog_ctxt=False
-    ):
-        # type: (writer.IndentedTextWriter, str, bool, bool) -> str
+        self,
+        indented_writer: writer.IndentedTextWriter,
+        expression: str,
+        should_shapify: bool = False,
+        is_catalog_ctxt: bool = False,
+    ) -> str:
         method_name = writer.get_method_name(self._ast_type.serializer)
         indented_writer.write_line(f"BSONArray localArray({expression}.{method_name}());")
         return "localArray"
@@ -629,20 +566,23 @@ class _ArrayBsonCppTypeBase(BsonCppTypeBase):
 class _BinDataBsonCppTypeBase(BsonCppTypeBase):
     """Custom C++ support for all binData BSON types."""
 
-    def gen_deserializer_expression(self, indented_writer, object_instance):
-        # type: (writer.IndentedTextWriter, str) -> str
+    def gen_deserializer_expression(
+        self, indented_writer: writer.IndentedTextWriter, object_instance: str
+    ) -> str:
         if self._ast_type.bindata_subtype == "uuid":
             return f"uassertStatusOK(UUID::parse({object_instance}))"
         return f"{object_instance}._binDataVector()"
 
-    def has_serializer(self):
-        # type: () -> bool
+    def has_serializer(self) -> bool:
         return True
 
     def gen_serializer_expression(
-        self, indented_writer, expression, should_shapify=False, is_catalog_ctxt=False
-    ):
-        # type: (writer.IndentedTextWriter, str, bool, bool) -> str
+        self,
+        indented_writer: writer.IndentedTextWriter,
+        expression: str,
+        should_shapify: bool = False,
+        is_catalog_ctxt: bool = False,
+    ) -> str:
         if self._ast_type.serializer:
             method_name = writer.get_method_name(self._ast_type.serializer)
             indented_writer.write_line(f"ConstDataRange tempCDR = {expression}.{method_name}();")
@@ -656,8 +596,7 @@ class _BinDataBsonCppTypeBase(BsonCppTypeBase):
 # For some types, we want to support custom serialization but defer most of the serialization to
 # the core BSONElement class. This means that callers need to only process a string, a vector of
 # bytes, or a integer, not a BSONElement or BSONObj.
-def get_bson_cpp_type(ast_type):
-    # type: (ast.Type) -> Optional[BsonCppTypeBase]
+def get_bson_cpp_type(ast_type: ast.Type) -> BsonCppTypeBase | None:
     """Get a class that provides custom serialization for the given BSON type."""
 
     # Does not support list of types

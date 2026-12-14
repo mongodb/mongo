@@ -4,6 +4,7 @@
 
 import io
 import unittest
+from typing import Any
 
 if __name__ == "testcase":
     import sys
@@ -15,8 +16,7 @@ else:
     from .context import idl
 
 
-def errors_to_str(errors):
-    # type: (idl.errors.ParserErrorCollection) -> str
+def errors_to_str(errors: idl.errors.ParserErrorCollection) -> str:
     """Dump the list of errors as a multiline text string."""
     if errors is not None:
         return "\n".join(errors.to_list())
@@ -26,13 +26,11 @@ def errors_to_str(errors):
 class NothingImportResolver(idl.parser.ImportResolverBase):
     """An import resolver that does nothing."""
 
-    def resolve(self, base_file, imported_file_name):
-        # type: (str, str) -> str
+    def resolve(self, base_file: str, imported_file_name: str) -> str:
         """Return the complete path to an imported file name."""
         return imported_file_name
 
-    def open(self, imported_file_name):
-        # type: (str) -> Any
+    def open(self, imported_file_name: str) -> Any:
         """Return an empty io.Stream."""
         return io.StringIO("")
 
@@ -40,8 +38,9 @@ class NothingImportResolver(idl.parser.ImportResolverBase):
 class IDLTestcase(unittest.TestCase):
     """IDL Test case base class."""
 
-    def _parse(self, doc_str, resolver):
-        # type: (str, idl.parser.ImportResolverBase) -> idl.syntax.IDLParsedSpec
+    def _parse(
+        self, doc_str: str, resolver: idl.parser.ImportResolverBase
+    ) -> idl.syntax.IDLParsedSpec:
         """Parse a document and throw a unittest failure if it fails to parse as a valid YAML document."""
 
         try:
@@ -49,8 +48,7 @@ class IDLTestcase(unittest.TestCase):
         except:
             self.fail("Failed to parse document:\n%s" % (doc_str))
 
-    def _assert_parse(self, doc_str, parsed_doc):
-        # type: (str, idl.syntax.IDLParsedSpec) -> None
+    def _assert_parse(self, doc_str: str, parsed_doc: idl.syntax.IDLParsedSpec) -> None:
         """Assert a document parsed correctly by the IDL compiler and returned no errors."""
         self.assertIsNone(
             parsed_doc.errors,
@@ -59,16 +57,20 @@ class IDLTestcase(unittest.TestCase):
         )
         self.assertIsNotNone(parsed_doc.spec, "Expected a parsed doc")
 
-    def assert_parse(self, doc_str, resolver=NothingImportResolver()):
-        # type: (str, idl.parser.ImportResolverBase) -> None
+    def assert_parse(
+        self, doc_str: str, resolver: idl.parser.ImportResolverBase = NothingImportResolver()
+    ) -> None:
         """Assert a document parsed correctly by the IDL compiler and returned no errors."""
         parsed_doc = self._parse(doc_str, resolver)
         self._assert_parse(doc_str, parsed_doc)
 
     def assert_parse_fail(
-        self, doc_str, error_id, multiple=False, resolver=NothingImportResolver()
-    ):
-        # type: (str, str, bool, idl.parser.ImportResolverBase) -> None
+        self,
+        doc_str: str,
+        error_id: str,
+        multiple: bool = False,
+        resolver: idl.parser.ImportResolverBase = NothingImportResolver(),
+    ) -> None:
         """
         Assert a document parsed correctly by the YAML parser, but not the by the IDL compiler.
 
@@ -93,8 +95,9 @@ class IDLTestcase(unittest.TestCase):
             % (doc_str, error_id, errors_to_str(parsed_doc.errors)),
         )
 
-    def assert_bind(self, doc_str, resolver=NothingImportResolver()):
-        # type: (str, idl.parser.ImportResolverBase) -> idl.ast.IDLBoundSpec
+    def assert_bind(
+        self, doc_str: str, resolver: idl.parser.ImportResolverBase = NothingImportResolver()
+    ) -> idl.ast.IDLBoundSpec:
         """Assert a document parsed and bound correctly by the IDL compiler and returned no errors."""
         parsed_doc = self._parse(doc_str, resolver)
         self._assert_parse(doc_str, parsed_doc)
@@ -110,8 +113,13 @@ class IDLTestcase(unittest.TestCase):
 
         return bound_doc.spec
 
-    def assert_bind_fail(self, doc_str, error_id, multiple=False, resolver=NothingImportResolver()):
-        # type: (str, str, bool, idl.parser.ImportResolverBase) -> None
+    def assert_bind_fail(
+        self,
+        doc_str: str,
+        error_id: str,
+        multiple: bool = False,
+        resolver: idl.parser.ImportResolverBase = NothingImportResolver(),
+    ) -> None:
         """
         Assert a document parsed correctly by the YAML parser and IDL parser, but not bound by the IDL binder.
 
@@ -139,8 +147,9 @@ class IDLTestcase(unittest.TestCase):
             % (doc_str, error_id, errors_to_str(bound_doc.errors)),
         )
 
-    def assert_generate(self, doc_str, resolver=NothingImportResolver()):
-        # type: (str, idl.parser.ImportResolverBase) -> Tuple[str,str]
+    def assert_generate(
+        self, doc_str: str, resolver: idl.parser.ImportResolverBase = NothingImportResolver()
+    ) -> tuple[str, str]:
         """Assert a document parsed, bound, and generated correctly by the IDL compiler."""
         spec = self.assert_bind(doc_str, resolver)
 

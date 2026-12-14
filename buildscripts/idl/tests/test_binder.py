@@ -22,8 +22,7 @@ else:
 INDENT_SPACE_COUNT = 4
 
 
-def fill_spaces(count):
-    # type: (int) -> str
+def fill_spaces(count: int) -> str:
     """Fill a string full of spaces."""
     fill = ""
     for _ in range(count * INDENT_SPACE_COUNT):
@@ -32,8 +31,7 @@ def fill_spaces(count):
     return fill
 
 
-def indent_text(count, unindented_text):
-    # type: (int, str) -> str
+def indent_text(count: int, unindented_text: str) -> str:
     """Indent each line of a multi-line string."""
     lines = unindented_text.splitlines()
     fill = fill_spaces(count)
@@ -102,13 +100,11 @@ class TestBinder(testcase.IDLTestcase):
             is_view: false
     """)
 
-    def test_empty(self):
-        # type: () -> None
+    def test_empty(self) -> None:
         """Test an empty document works."""
         self.assert_bind("")
 
-    def test_global_positive(self):
-        # type: () -> None
+    def test_global_positive(self) -> None:
         """Postive global tests."""
         spec = self.assert_bind(
             textwrap.dedent("""
@@ -129,8 +125,7 @@ class TestBinder(testcase.IDLTestcase):
         )
         self.assertEqual(spec.globals.cpp_namespace, "mongo::nested")
 
-    def test_global_negatives(self):
-        # type: () -> None
+    def test_global_negatives(self) -> None:
         """Postive global tests."""
         self.assert_bind_fail(
             textwrap.dedent("""
@@ -140,8 +135,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_BAD_CPP_NAMESPACE,
         )
 
-    def test_type_positive(self):
-        # type: () -> None
+    def test_type_positive(self) -> None:
         """Positive type tests."""
         self.assert_bind(
             textwrap.dedent("""
@@ -275,8 +269,7 @@ class TestBinder(testcase.IDLTestcase):
                 )
             )
 
-    def test_type_negative(self):
-        # type: () -> None
+    def test_type_negative(self) -> None:
         """Negative type tests for properties that types and fields share."""
 
         # Test bad bson type name
@@ -653,8 +646,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_ARRAY_NOT_VALID_TYPE,
         )
 
-    def test_struct_positive(self):
-        # type: () -> None
+    def test_struct_positive(self) -> None:
         """Positive struct tests."""
 
         # Setup some common types
@@ -694,8 +686,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_struct_negative(self):
-        # type: () -> None
+    def test_struct_negative(self) -> None:
         """Negative struct tests."""
 
         # Setup some common types
@@ -737,8 +728,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_strict_reply_struct_negative(self):
-        # type: () -> None
+    def test_strict_reply_struct_negative(self) -> None:
         """Negative tests for reply structs with strict: true (SERVER-130246)."""
 
         test_preamble = self.common_types + indent_text(
@@ -993,8 +983,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_variant_positive(self):
-        # type: () -> None
+    def test_variant_positive(self) -> None:
         """Positive variant test cases."""
 
         # Setup some common types
@@ -1086,8 +1075,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_variant_negative(self):
-        # type: () -> None
+    def test_variant_negative(self) -> None:
         """Negative variant test cases."""
 
         # Setup some common types
@@ -1309,8 +1297,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_VARIANT_DUPLICATE_TYPES,
         )
 
-    def test_field_positive(self):
-        # type: () -> None
+    def test_field_positive(self) -> None:
         """Positive test cases for field."""
 
         # Setup some common types
@@ -1432,8 +1419,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_field_negative(self):
-        # type: () -> None
+    def test_field_negative(self) -> None:
         """Negative field tests."""
 
         # Setup some common types
@@ -1629,8 +1615,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_NON_CONST_GETTER_IN_IMMUTABLE_STRUCT,
         )
 
-    def test_ignored_field_negative(self):
-        # type: () -> None
+    def test_ignored_field_negative(self) -> None:
         """Test that if a field is marked as ignored, no other properties are set."""
         for test_value in [
             "optional: true",
@@ -1655,8 +1640,7 @@ class TestBinder(testcase.IDLTestcase):
                 idl.errors.ERROR_ID_FIELD_MUST_BE_EMPTY_FOR_IGNORED,
             )
 
-    def test_chained_struct_positive(self):
-        # type: () -> None
+    def test_chained_struct_positive(self) -> None:
         """Positive parser chaining test cases."""
         # Setup some common types
         test_preamble = (
@@ -1826,8 +1810,7 @@ class TestBinder(testcase.IDLTestcase):
             )
         )
 
-    def test_chained_struct_negative(self):
-        # type: () -> None
+    def test_chained_struct_negative(self) -> None:
         """Negative parser chaining test cases."""
         # Setup some common types
         test_preamble = (
@@ -1955,8 +1938,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_CHAINED_NO_NESTED_STRUCT_STRICT,
         )
 
-    def test_enum_positive(self):
-        # type: () -> None
+    def test_enum_positive(self) -> None:
         """Positive enum test cases."""
 
         # Test int
@@ -2000,8 +1982,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_enum_negative(self):
-        # type: () -> None
+    def test_enum_negative(self) -> None:
         """Negative enum test cases."""
 
         # Test wrong type
@@ -2059,8 +2040,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_ENUM_NON_UNIQUE_VALUES,
         )
 
-    def test_struct_enum_negative(self):
-        # type: () -> None
+    def test_struct_enum_negative(self) -> None:
         """Negative enum test cases."""
 
         test_preamble = self.common_types + textwrap.dedent("""
@@ -2087,8 +2067,7 @@ class TestBinder(testcase.IDLTestcase):
             True,
         )
 
-    def test_command_positive(self):
-        # type: () -> None
+    def test_command_positive(self) -> None:
         """Positive command tests."""
 
         # Setup some common types
@@ -2117,8 +2096,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_negative(self):
-        # type: () -> None
+    def test_command_negative(self) -> None:
         """Negative command tests."""
 
         # Setup some common types
@@ -2215,8 +2193,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_INVALID_REPLY_TYPE,
         )
 
-    def test_command_doc_sequence_positive(self):
-        # type: () -> None
+    def test_command_doc_sequence_positive(self) -> None:
         """Positive supports_doc_sequence tests."""
 
         # Setup some common types
@@ -2261,8 +2238,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_doc_sequence_negative(self):
-        # type: () -> None
+    def test_command_doc_sequence_negative(self) -> None:
         """Negative supports_doc_sequence tests."""
 
         # Setup some common types
@@ -2346,8 +2322,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_NO_DOC_SEQUENCE_FOR_NON_OBJECT,
         )
 
-    def test_command_type_positive(self):
-        # type: () -> None
+    def test_command_type_positive(self) -> None:
         """Positive command custom type test cases."""
         # Setup some common types
         test_preamble = self.common_types
@@ -2386,8 +2361,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_type_negative(self):
-        # type: () -> None
+    def test_command_type_negative(self) -> None:
         """Negative command type test cases."""
         # Setup some common types
         test_preamble = self.common_types
@@ -2410,8 +2384,7 @@ class TestBinder(testcase.IDLTestcase):
             True,
         )
 
-    def test_server_parameter_positive(self):
-        # type: () -> None
+    def test_server_parameter_positive(self) -> None:
         """Positive server parameter test cases."""
 
         # server parameter with storage.
@@ -2595,8 +2568,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_server_parameter_annotations_positive(self):
-        # type: () -> None
+    def test_server_parameter_annotations_positive(self) -> None:
         """Positive server parameter annotations test cases."""
 
         # server parameter with cpp_varname and simple annotations.
@@ -2665,8 +2637,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_server_parameter_negative(self):
-        # type: () -> None
+    def test_server_parameter_negative(self) -> None:
         """Negative server parameter test cases."""
 
         # Invalid set_at values.
@@ -2773,8 +2744,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_SERVER_PARAMETER_REQUIRED_ATTR,
         )
 
-    def test_config_option_positive(self):
-        # type: () -> None
+    def test_config_option_positive(self) -> None:
         """Positive config option test cases."""
 
         # Every field.
@@ -2881,8 +2851,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_config_option_negative(self):
-        # type: () -> None
+    def test_config_option_negative(self) -> None:
         """Negative config option test cases."""
 
         # Invalid source.
@@ -3006,8 +2975,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_MISSING_SHORT_NAME_WITH_SINGLE_NAME,
         )
 
-    def test_feature_flag(self):
-        # type: () -> None
+    def test_feature_flag(self) -> None:
         """Test feature flag checks around version."""
 
         # feature flag can default to false without a version (fcv_gated can be true or false)
@@ -3336,8 +3304,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_FEATURE_FLAG_WITHOUT_DEFAULT_VALUE,
         )
 
-    def test_ifr_phase_helpers(self):
-        # type: () -> None
+    def test_ifr_phase_helpers(self) -> None:
         """Test the phase predicates used by resmoke to classify IFR feature flags."""
         expected = {
             # phase: (enabled by default, unreleased, rollout phase, IFR)
@@ -3363,8 +3330,7 @@ class TestBinder(testcase.IDLTestcase):
         flag = idl.syntax.FeatureFlag("test.idl", 1, 1)
         self.assertFalse(idl.binder.is_rollout_phase_incremental_rollout_feature_flag(flag))
 
-    def test_access_check(self):
-        # type: () -> None
+    def test_access_check(self) -> None:
         """Test access check."""
 
         test_preamble = self.common_types + textwrap.dedent("""
@@ -3478,8 +3444,7 @@ class TestBinder(testcase.IDLTestcase):
             """)
         )
 
-    def test_access_check_negative(self):
-        # type: () -> None
+    def test_access_check_negative(self) -> None:
         """Negative access check tests."""
 
         test_preamble = self.common_types + textwrap.dedent("""
@@ -3884,8 +3849,7 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_CANNOT_DECLARE_SHAPE_LITERAL,
         )
 
-    def test_struct_unsafe_dangerous_disable_extra_field_duplicate_checks_negative(self):
-        # type: () -> None
+    def test_struct_unsafe_dangerous_disable_extra_field_duplicate_checks_negative(self) -> None:
         """Negative struct tests for unsafe_dangerous_disable_extra_field_duplicate_checks."""
 
         # Setup some common types

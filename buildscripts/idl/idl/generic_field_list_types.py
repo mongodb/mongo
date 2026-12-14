@@ -9,13 +9,11 @@ from .struct_types import MethodInfo
 class FieldListInfo:
     """Class encapsulating code gen information needed for fields in a special command generic argument/reply struct."""
 
-    def __init__(self, struct):
-        # type: (ast.Struct) -> None
+    def __init__(self, struct: ast.Struct) -> None:
         """Create a FieldListInfo instance."""
         self.struct = struct
 
-    def get_has_field_method(self):
-        # type: () -> MethodInfo
+    def get_has_field_method(self) -> MethodInfo:
         """Get the hasField method for a generic argument or generic reply field list."""
         class_name = common.title_case(self.struct.cpp_name)
         return MethodInfo(
@@ -35,8 +33,7 @@ class FieldListInfo:
         else:
             return field.forward_from_shards
 
-    def get_should_forward_method(self):
-        # type: () -> MethodInfo
+    def get_should_forward_method(self) -> MethodInfo:
         """Get the method for checking the shard-forwarding rule of an argument or reply field."""
         class_name = common.title_case(self.struct.cpp_name)
         return MethodInfo(
@@ -48,8 +45,7 @@ class FieldListInfo:
         )
 
 
-def get_field_list_info(struct):
-    # type: (ast.Struct) -> FieldListInfo
+def get_field_list_info(struct: ast.Struct) -> FieldListInfo:
     """Get type information about the generic argument or reply field list to generate C++ code."""
 
     return FieldListInfo(struct)

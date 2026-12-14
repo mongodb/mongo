@@ -6,6 +6,7 @@
 import io
 import textwrap
 import unittest
+from typing import Any
 
 # import package so that it works regardless of whether we run as a module or file
 if __package__ is None:
@@ -23,22 +24,19 @@ else:
 class DictionaryImportResolver(idl.parser.ImportResolverBase):
     """An import resolver resolves files from a dictionary."""
 
-    def __init__(self, import_dict):
-        # type: (Dict[str, str]) -> None
+    def __init__(self, import_dict: dict[str, str]) -> None:
         """Construct a DictionaryImportResolver."""
         self._import_dict = import_dict
         super(DictionaryImportResolver, self).__init__()
 
-    def resolve(self, base_file, imported_file_name):
-        # type: (str, str) -> str
+    def resolve(self, base_file: str, imported_file_name: str) -> str:
         """Return the complete path to an imported file name."""
         if imported_file_name not in self._import_dict:
             return None
 
         return "imported_%s" % (imported_file_name)
 
-    def open(self, resolved_file_name):
-        # type: (str) -> Any
+    def open(self, resolved_file_name: str) -> Any:
         """Return an io.Stream for the requested file."""
         assert resolved_file_name.startswith("imported_")
         imported_file_name = resolved_file_name.replace("imported_", "")
@@ -50,8 +48,7 @@ class TestImport(testcase.IDLTestcase):
     """Test cases for the IDL binder."""
 
     # Test: import wrong types
-    def test_import_negative_parser(self):
-        # type: () -> None
+    def test_import_negative_parser(self) -> None:
         """Negative import parser tests."""
 
         self.assert_parse_fail(
@@ -81,8 +78,7 @@ class TestImport(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_TYPE,
         )
 
-    def test_import_positive(self):
-        # type: () -> None
+    def test_import_positive(self) -> None:
         """Postive import tests."""
 
         import_dict = {
@@ -334,8 +330,7 @@ class TestImport(testcase.IDLTestcase):
             resolver=resolver,
         )
 
-    def test_import_negative(self):
-        # type: () -> None
+    def test_import_negative(self) -> None:
         """Negative import tests."""
 
         import_dict = {

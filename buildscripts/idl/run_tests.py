@@ -13,8 +13,7 @@ import unittest
 from xmlrunner import XMLTestRunner
 
 
-def run_tests():
-    # type: () -> None
+def run_tests() -> None:
     """Run all the tests."""
 
     # my-py's typeshed does not have defaultTestLoader and TestLoader type information so suppresss

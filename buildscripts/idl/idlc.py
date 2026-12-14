@@ -10,8 +10,7 @@ import sys
 import idl.compiler
 
 
-def main():
-    # type: () -> None
+def main() -> None:
     """Execute Main Entry point."""
     parser = argparse.ArgumentParser(description="MongoDB IDL Compiler.")
 

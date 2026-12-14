@@ -10,8 +10,9 @@ from typing import cast
 from . import ast, bson, common, enum_types, errors, syntax
 
 
-def _validate_single_bson_type(ctxt, idl_type, syntax_type):
-    # type: (errors.ParserContext, Union[syntax.Type, ast.Type], str) -> bool
+def _validate_single_bson_type(
+    ctxt: errors.ParserContext, idl_type: syntax.Type | ast.Type, syntax_type: str
+) -> bool:
     """Validate bson serialization type is correct for a type."""
     bson_type = idl_type.bson_serialization_type[0]
 
@@ -40,8 +41,9 @@ def _validate_single_bson_type(ctxt, idl_type, syntax_type):
     return True
 
 
-def _validate_bson_types_list(ctxt, idl_type, syntax_type):
-    # type: (errors.ParserContext, Union[syntax.Type, ast.Type], str) -> bool
+def _validate_bson_types_list(
+    ctxt: errors.ParserContext, idl_type: syntax.Type | ast.Type, syntax_type: str
+) -> bool:
     """Validate bson serialization type(s) is correct for a type."""
 
     bson_types = idl_type.bson_serialization_type
@@ -70,8 +72,7 @@ def _validate_bson_types_list(ctxt, idl_type, syntax_type):
     return True
 
 
-def _validate_type(ctxt, idl_type):
-    # type: (errors.ParserContext, syntax.Type) -> None
+def _validate_type(ctxt: errors.ParserContext, idl_type: syntax.Type) -> None:
     """Validate each type is correct."""
 
     # Validate naming restrictions
@@ -81,8 +82,9 @@ def _validate_type(ctxt, idl_type):
     _validate_type_properties(ctxt, idl_type, "type")
 
 
-def _validate_cpp_type(ctxt, idl_type, syntax_type):
-    # type: (errors.ParserContext, Union[syntax.Type, ast.Type], str) -> None
+def _validate_cpp_type(
+    ctxt: errors.ParserContext, idl_type: syntax.Type | ast.Type, syntax_type: str
+) -> None:
     """Validate the cpp_type is correct."""
 
     # Validate cpp_type
@@ -140,8 +142,9 @@ def _validate_cpp_type(ctxt, idl_type, syntax_type):
             return
 
 
-def _validate_chain_type_properties(ctxt, idl_type, syntax_type):
-    # type: (errors.ParserContext, Union[syntax.Type, ast.Type], str) -> None
+def _validate_chain_type_properties(
+    ctxt: errors.ParserContext, idl_type: syntax.Type | ast.Type, syntax_type: str
+) -> None:
     """Validate a chained type has both a deserializer and serializer."""
     assert (
         len(idl_type.bson_serialization_type) == 1
@@ -159,8 +162,9 @@ def _validate_chain_type_properties(ctxt, idl_type, syntax_type):
         )
 
 
-def _validate_type_properties(ctxt, idl_type, syntax_type):
-    # type: (errors.ParserContext, Union[syntax.Type, ast.Type], str) -> None
+def _validate_type_properties(
+    ctxt: errors.ParserContext, idl_type: syntax.Type | ast.Type, syntax_type: str
+) -> None:
     """Validate each type is correct."""
     # Validate bson type restrictions
     if not _validate_bson_types_list(ctxt, idl_type, syntax_type):
@@ -206,16 +210,16 @@ def _validate_type_properties(ctxt, idl_type, syntax_type):
     _validate_cpp_type(ctxt, idl_type, syntax_type)
 
 
-def _validate_types(ctxt, parsed_spec):
-    # type: (errors.ParserContext, syntax.IDLSpec) -> None
+def _validate_types(ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec) -> None:
     """Validate all types are correct."""
 
     for idl_type in parsed_spec.symbols.types:
         _validate_type(ctxt, idl_type)
 
 
-def _is_duplicate_field(ctxt, field_container, fields, ast_field):
-    # type: (errors.ParserContext, str, List[ast.Field], ast.Field) -> bool
+def _is_duplicate_field(
+    ctxt: errors.ParserContext, field_container: str, fields: list[ast.Field], ast_field: ast.Field
+) -> bool:
     """Return True if there is a naming conflict for a given field."""
 
     # This is normally tested in the parser as part of duplicate detection in a map
@@ -230,15 +234,17 @@ def _is_duplicate_field(ctxt, field_container, fields, ast_field):
     return False
 
 
-def _get_struct_qualified_cpp_name(struct):
-    # type: (syntax.Struct) -> str
+def _get_struct_qualified_cpp_name(struct: syntax.Struct) -> str:
     return common.qualify_cpp_name(
         struct.cpp_namespace, common.title_case(struct.cpp_name or struct.name)
     )
 
 
-def _compute_field_is_view(resolved_field, ctxt, symbols):
-    # type: (Union[syntax.Type, syntax.Enum, syntax.Struct], errors.ParserContext, syntax.SymbolTable) -> bool
+def _compute_field_is_view(
+    resolved_field: syntax.Type | syntax.Enum | syntax.Struct,
+    ctxt: errors.ParserContext,
+    symbols: syntax.SymbolTable,
+) -> bool:
     """Compute is_view for a symbol referenced by a field."""
     # Resolved field is an array.
     if isinstance(resolved_field, syntax.ArrayType):
@@ -261,8 +267,12 @@ def _compute_field_is_view(resolved_field, ctxt, symbols):
         return _compute_is_view(resolved_field, ctxt, symbols)
 
 
-def _compute_chained_item_is_view(struct, ctxt, symbols, chained_item):
-    # type: (syntax.Struct, errors.ParserContext, syntax.SymbolTable, syntax.ChainedStruct) -> bool
+def _compute_chained_item_is_view(
+    struct: syntax.Struct,
+    ctxt: errors.ParserContext,
+    symbols: syntax.SymbolTable,
+    chained_item: syntax.ChainedStruct,
+) -> bool:
     """Helper to compute is_view of chained types or structs."""
     resolved_chained_item = symbols.resolve_type_from_name(
         ctxt, struct, chained_item.name, chained_item.name
@@ -275,8 +285,12 @@ def _compute_chained_item_is_view(struct, ctxt, symbols, chained_item):
     return _compute_is_view(resolved_chained_item, ctxt, symbols)
 
 
-def _compute_command_type_is_view(struct, ctxt, symbols, field_type):
-    # type: (syntax.Struct, errors.ParserContext, syntax.SymbolTable, syntax.FieldType) -> bool
+def _compute_command_type_is_view(
+    struct: syntax.Struct,
+    ctxt: errors.ParserContext,
+    symbols: syntax.SymbolTable,
+    field_type: syntax.FieldType,
+) -> bool:
     """
     Compute is_view for the command parameter type.
 
@@ -304,8 +318,9 @@ def _compute_command_type_is_view(struct, ctxt, symbols, field_type):
     return False
 
 
-def _compute_struct_is_view(struct, ctxt, symbols):
-    # type: (syntax.Struct, errors.ParserContext, syntax.SymbolTable) -> bool
+def _compute_struct_is_view(
+    struct: syntax.Struct, ctxt: errors.ParserContext, symbols: syntax.SymbolTable
+) -> bool:
     """Compute is_view for structs. A struct is a view if any of its fields are views."""
     # Empty structs are non view types.
     if not struct.fields:
@@ -344,8 +359,11 @@ def _compute_struct_is_view(struct, ctxt, symbols):
     return False
 
 
-def _compute_is_view(symbol, ctxt, symbols):
-    # type: (Union[syntax.Type, syntax.Enum, syntax.Struct], errors.ParserContext, syntax.SymbolTable) -> bool
+def _compute_is_view(
+    symbol: syntax.Type | syntax.Enum | syntax.Struct,
+    ctxt: errors.ParserContext,
+    symbols: syntax.SymbolTable,
+) -> bool:
     """Compute is_view for any symbol."""
     if isinstance(symbol, syntax.Type):
         return symbol.is_view
@@ -358,9 +376,12 @@ def _compute_is_view(symbol, ctxt, symbols):
         return True
 
 
-def _bind_struct_common(ctxt, parsed_spec, struct, ast_struct):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Struct, ast.Struct) -> None
-
+def _bind_struct_common(
+    ctxt: errors.ParserContext,
+    parsed_spec: syntax.IDLSpec,
+    struct: syntax.Struct,
+    ast_struct: ast.Struct,
+) -> None:
     _inject_hidden_fields(struct)
 
     ast_struct.name = struct.name
@@ -454,7 +475,7 @@ def _bind_struct_common(ctxt, parsed_spec, struct, ast_struct):
         # If the user did not specify an ordering of fields, then number all fields in
         # declared field.
         use_default_order = True
-        comparison_orders = set()  # type: Set[int]
+        comparison_orders: set[int] = set()
 
         for ast_field in ast_struct.fields:
             if not ast_field.comparison_order == -1:
@@ -473,8 +494,7 @@ def _bind_struct_common(ctxt, parsed_spec, struct, ast_struct):
                 pos += 1
 
 
-def _inject_hidden_fields(struct):
-    # type: (syntax.Struct) -> None
+def _inject_hidden_fields(struct: syntax.Struct) -> None:
     """Inject hidden fields to aid deserialization/serialization for structs."""
 
     # Don't generate if no fields exist or it's already included in this struct
@@ -495,8 +515,9 @@ def _inject_hidden_fields(struct):
     struct.fields.append(serialization_context_field)
 
 
-def _bind_struct(ctxt, parsed_spec, struct):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Struct) -> ast.Struct
+def _bind_struct(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, struct: syntax.Struct
+) -> ast.Struct:
     """
     Bind a struct.
 
@@ -511,8 +532,7 @@ def _bind_struct(ctxt, parsed_spec, struct):
     return ast_struct
 
 
-def _get_hidden_command_fields(command):
-    # type: (syntax.Command) -> List[syntax.Field]
+def _get_hidden_command_fields(command: syntax.Command) -> list[syntax.Field]:
     """Inject hidden fields to aid deserialization/serialization for OpMsg parsing of commands."""
 
     # Inject a "$db" which we can decode during command parsing
@@ -530,8 +550,7 @@ def _get_hidden_command_fields(command):
     return [db_field]
 
 
-def _bind_struct_type(struct):
-    # type: (syntax.Struct) -> ast.Type
+def _bind_struct_type(struct: syntax.Struct) -> ast.Type:
     # Use Type to represent a struct-type field. (The Struct class is to generate a C++ class, not
     # represent a field's type.)
     ast_type = ast.Type(struct.file_name, struct.line, struct.column)
@@ -544,8 +563,11 @@ def _bind_struct_type(struct):
     return ast_type
 
 
-def _bind_struct_field(ctxt, ast_field, idl_type):
-    # type: (errors.ParserContext, ast.Field, Union[syntax.Enum, syntax.Struct, syntax.Type]) -> None
+def _bind_struct_field(
+    ctxt: errors.ParserContext,
+    ast_field: ast.Field,
+    idl_type: syntax.Enum | syntax.Struct | syntax.Type,
+) -> None:
     # The signature includes Enum to match SymbolTable.resolve_field_type, but it's not allowed.
     assert not isinstance(idl_type, syntax.Enum)
     if isinstance(idl_type, syntax.Struct):
@@ -566,8 +588,11 @@ def _bind_struct_field(ctxt, ast_field, idl_type):
     _validate_default_of_type_struct(ctxt, ast_field)
 
 
-def _bind_variant_field(ctxt, ast_field, idl_type):
-    # type: (errors.ParserContext, ast.Field, Union[syntax.VariantType, syntax.ArrayType]) -> None
+def _bind_variant_field(
+    ctxt: errors.ParserContext,
+    ast_field: ast.Field,
+    idl_type: syntax.VariantType | syntax.ArrayType,
+) -> None:
     ast_field.type = _bind_type(idl_type)
     ast_field.type.is_variant = True
 
@@ -604,8 +629,9 @@ def _bind_variant_field(ctxt, ast_field, idl_type):
     _validate_doc_sequence_field(ctxt, ast_field)
 
 
-def _bind_command_type(ctxt, parsed_spec, command):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Command) -> ast.Field
+def _bind_command_type(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, command: syntax.Command
+) -> ast.Field:
     """Bind the type field in a command as the first field."""
     ast_field = ast.Field(command.file_name, command.line, command.column)
     ast_field.name = command.name
@@ -661,8 +687,9 @@ def _bind_command_type(ctxt, parsed_spec, command):
     return ast_field
 
 
-def _bind_command_reply_type(ctxt, parsed_spec, command):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Command) -> ast.Field
+def _bind_command_reply_type(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, command: syntax.Command
+) -> ast.Field:
     """Bind the reply_type field in a command."""
     ast_field = ast.Field(command.file_name, command.line, command.column)
     ast_field.name = "replyType"
@@ -684,8 +711,9 @@ def _bind_command_reply_type(ctxt, parsed_spec, command):
     return ast_field
 
 
-def resolve_enum_value(ctxt, location, syntax_enum, name):
-    # type: (errors.ParserContext, common.SourceLocation, syntax.Enum, str) -> syntax.EnumValue
+def resolve_enum_value(
+    ctxt: errors.ParserContext, location: common.SourceLocation, syntax_enum: syntax.Enum, name: str
+) -> syntax.EnumValue:
     """Resolve a single enum value in an enum."""
 
     for value in syntax_enum.values:
@@ -697,9 +725,13 @@ def resolve_enum_value(ctxt, location, syntax_enum, name):
     return None
 
 
-def _bind_enum_value(ctxt, parsed_spec, location, enum_name, enum_value):
-    # type: (errors.ParserContext, syntax.IDLSpec, common.SourceLocation, str, str) -> str
-
+def _bind_enum_value(
+    ctxt: errors.ParserContext,
+    parsed_spec: syntax.IDLSpec,
+    location: common.SourceLocation,
+    enum_name: str,
+    enum_value: str,
+) -> str:
     # Look up the enum for "enum_name" in the symbol table
     access_check_enum = parsed_spec.symbols.resolve_type_from_name(
         ctxt, location, "access_check", enum_name
@@ -722,8 +754,9 @@ def _bind_enum_value(ctxt, parsed_spec, location, enum_name, enum_value):
     return syntax_enum.name
 
 
-def _bind_single_check(ctxt, parsed_spec, access_check):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.AccessCheck) -> ast.AccessCheck
+def _bind_single_check(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, access_check: syntax.AccessCheck
+) -> ast.AccessCheck:
     """Bind a single access_check."""
 
     ast_access_check = ast.AccessCheck(
@@ -770,8 +803,9 @@ def _bind_single_check(ctxt, parsed_spec, access_check):
     return ast_access_check
 
 
-def _validate_check_uniqueness(ctxt, access_checks):
-    # type: (errors.ParserContext, List[ast.AccessCheck]) -> bool
+def _validate_check_uniqueness(
+    ctxt: errors.ParserContext, access_checks: list[ast.AccessCheck]
+) -> bool:
     """Validate there is no duplication among checks."""
     checks_set = set()
     for ac in access_checks:
@@ -803,8 +837,9 @@ def _validate_check_uniqueness(ctxt, access_checks):
     return True
 
 
-def _bind_access_check(ctxt, parsed_spec, command):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Command) -> Optional[List[ast.AccessCheck]]
+def _bind_access_check(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, command: syntax.Command
+) -> list[ast.AccessCheck] | None:
     """Bind the access_check field in a command."""
 
     if not command.access_check:
@@ -838,8 +873,9 @@ def _bind_access_check(ctxt, parsed_spec, command):
     return None
 
 
-def _bind_command(ctxt, parsed_spec, command):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Command) -> ast.Command
+def _bind_command(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, command: syntax.Command
+) -> ast.Command:
     """
     Bind a command.
 
@@ -888,8 +924,7 @@ def _bind_command(ctxt, parsed_spec, command):
     return ast_command
 
 
-def _validate_ignored_field(ctxt, field):
-    # type: (errors.ParserContext, syntax.Field) -> None
+def _validate_ignored_field(ctxt: errors.ParserContext, field: syntax.Field) -> None:
     """Validate that for ignored fields, no other properties are set."""
     if field.optional:
         ctxt.add_ignored_field_must_be_empty_error(field, field.name, "optional")
@@ -897,23 +932,24 @@ def _validate_ignored_field(ctxt, field):
         ctxt.add_ignored_field_must_be_empty_error(field, field.name, "default")
 
 
-def _validate_default_of_type_struct(ctxt, field):
-    # type: (errors.ParserContext, Union[syntax.Field, ast.Field]) -> None
+def _validate_default_of_type_struct(
+    ctxt: errors.ParserContext, field: syntax.Field | ast.Field
+) -> None:
     """Validate that for fields with a type of struct, the only default permitted is true, which causes it to be default-constructed."""
     if (field.default is not None) and (field.default != "true"):
         ctxt.add_struct_default_must_be_true_or_empty_error(field, field.name)
 
 
-def _validate_variant_type(ctxt, syntax_symbol, field):
-    # type: (errors.ParserContext, syntax.VariantType, syntax.Field) -> None
+def _validate_variant_type(
+    ctxt: errors.ParserContext, syntax_symbol: syntax.VariantType, field: syntax.Field
+) -> None:
     """Validate that this field is a proper variant type."""
 
     # Check for duplicate BSON serialization types.
     type_count: typing.Counter[str] = collections.Counter()
     array_type_count: typing.Counter[str] = collections.Counter()
 
-    def add_to_count(counter, bson_serialization_type):
-        # type: (typing.Counter[str], List[str]) -> None
+    def add_to_count(counter: typing.Counter[str], bson_serialization_type: list[str]) -> None:
         for the_type in bson_serialization_type:
             counter[the_type] += 1
 
@@ -946,16 +982,16 @@ def _validate_variant_type(ctxt, syntax_symbol, field):
         ctxt.add_useless_variant_error(syntax_symbol)
 
 
-def _validate_array_type(ctxt, syntax_symbol, field):
-    # type: (errors.ParserContext, syntax.ArrayType, syntax.Field) -> None
+def _validate_array_type(
+    ctxt: errors.ParserContext, syntax_symbol: syntax.ArrayType, field: syntax.Field
+) -> None:
     """Validate this an array of plain objects or a struct."""
     elem_type = syntax_symbol.element_type
     if field.default or isinstance(elem_type, syntax.Type) and elem_type.default:
         ctxt.add_array_no_default_error(field, field.name)
 
 
-def _validate_field_properties(ctxt, ast_field):
-    # type: (errors.ParserContext, ast.Field) -> None
+def _validate_field_properties(ctxt: errors.ParserContext, ast_field: ast.Field) -> None:
     """Validate field specific rules."""
 
     if ast_field.default:
@@ -973,8 +1009,7 @@ def _validate_field_properties(ctxt, ast_field):
         ctxt.add_bad_array_of_chain(ast_field, ast_field.name)
 
 
-def _validate_doc_sequence_field(ctxt, ast_field):
-    # type: (errors.ParserContext, ast.Field) -> None
+def _validate_doc_sequence_field(ctxt: errors.ParserContext, ast_field: ast.Field) -> None:
     """Validate the doc_sequence is an array of plain objects."""
     if not ast_field.supports_doc_sequence:
         return
@@ -987,8 +1022,7 @@ def _validate_doc_sequence_field(ctxt, ast_field):
             ctxt.add_bad_non_object_as_doc_sequence_error(ast_field, ast_field.name)
 
 
-def _normalize_method_name(cpp_type_name, cpp_method_name):
-    # type: (str, str) -> str
+def _normalize_method_name(cpp_type_name: str, cpp_method_name: str) -> str:
     """Normalize the method name to be fully-qualified with the type name."""
     # Default deserializer
     if not cpp_method_name:
@@ -1012,8 +1046,7 @@ def _normalize_method_name(cpp_type_name, cpp_method_name):
     return cpp_method_name
 
 
-def _bind_expression(expr, allow_literal_string=True):
-    # type: (syntax.Expression, bool) -> ast.Expression
+def _bind_expression(expr: syntax.Expression, allow_literal_string: bool = True) -> ast.Expression:
     """Bind an expression."""
     node = ast.Expression(expr.file_name, expr.line, expr.column)
 
@@ -1058,8 +1091,7 @@ def _bind_expression(expr, allow_literal_string=True):
     return None
 
 
-def _bind_validator(ctxt, validator):
-    # type: (errors.ParserContext, syntax.Validator) -> ast.Validator
+def _bind_validator(ctxt: errors.ParserContext, validator: syntax.Validator) -> ast.Validator:
     """Bind a validator from the idl.syntax tree."""
 
     ast_validator = ast.Validator(validator.file_name, validator.line, validator.column)
@@ -1082,8 +1114,7 @@ def _bind_validator(ctxt, validator):
     return ast_validator
 
 
-def _bind_condition(condition, condition_for):
-    # type: (syntax.Condition, str) -> ast.Condition
+def _bind_condition(condition: syntax.Condition, condition_for: str) -> ast.Condition:
     """Bind a condition from the idl.syntax tree."""
 
     if not condition:
@@ -1105,8 +1136,7 @@ def _bind_condition(condition, condition_for):
     return ast_condition
 
 
-def _bind_type(idltype):
-    # type: (syntax.Type) -> ast.Type
+def _bind_type(idltype: syntax.Type) -> ast.Type:
     """Bind a type."""
     if isinstance(idltype, syntax.ArrayType):
         if isinstance(idltype.element_type, syntax.Struct):
@@ -1131,8 +1161,9 @@ def _bind_type(idltype):
     return ast_type
 
 
-def _bind_field(ctxt, parsed_spec, field):
-    # type: (errors.ParserContext, syntax.IDLSpec, syntax.Field) -> ast.Field
+def _bind_field(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, field: syntax.Field
+) -> ast.Field:
     """
     Bind a field from the idl.syntax tree.
 
@@ -1245,8 +1276,13 @@ def _bind_field(ctxt, parsed_spec, field):
     return ast_field
 
 
-def _bind_chained_struct(ctxt, parsed_spec, ast_struct, chained_struct, nested_chained_parent=None):
-    # type: (errors.ParserContext, syntax.IDLSpec, ast.Struct, syntax.ChainedStruct, ast.Field) -> None
+def _bind_chained_struct(
+    ctxt: errors.ParserContext,
+    parsed_spec: syntax.IDLSpec,
+    ast_struct: ast.Struct,
+    chained_struct: syntax.ChainedStruct,
+    nested_chained_parent: ast.Field = None,
+) -> None:
     """Bind the specified chained struct."""
     syntax_symbol = parsed_spec.symbols.resolve_type_from_name(
         ctxt, ast_struct, chained_struct.name, chained_struct.name
@@ -1316,8 +1352,7 @@ def _bind_chained_struct(ctxt, parsed_spec, ast_struct, chained_struct, nested_c
             ast_struct.fields.append(ast_field)
 
 
-def _bind_globals(ctxt, parsed_spec):
-    # type: (errors.ParserContext, syntax.IDLSpec) -> ast.Global
+def _bind_globals(ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec) -> ast.Global:
     """Bind the globals object from the idl.syntax tree into the idl.ast tree by doing a deep copy."""
     if parsed_spec.globals:
         ast_global = ast.Global(
@@ -1354,12 +1389,11 @@ def _bind_globals(ctxt, parsed_spec):
     return ast_global
 
 
-def _validate_enum_int(ctxt, idl_enum):
-    # type: (errors.ParserContext, syntax.Enum) -> None
+def _validate_enum_int(ctxt: errors.ParserContext, idl_enum: syntax.Enum) -> None:
     """Validate an integer enumeration."""
 
     # Check they are all ints
-    int_values_set = set()  # type: Set[int]
+    int_values_set: set[int] = set()
 
     for enum_value in idl_enum.values:
         try:
@@ -1371,8 +1405,7 @@ def _validate_enum_int(ctxt, idl_enum):
             return
 
 
-def _bind_enum(ctxt, idl_enum):
-    # type: (errors.ParserContext, syntax.Enum) -> ast.Enum
+def _bind_enum(ctxt: errors.ParserContext, idl_enum: syntax.Enum) -> ast.Enum:
     """
     Bind an enum.
 
@@ -1400,7 +1433,7 @@ def _bind_enum(ctxt, idl_enum):
         ast_enum_value.extra_data = enum_value.extra_data
         ast_enum.values.append(ast_enum_value)
 
-    values_set = set()  # type: Set[str]
+    values_set: set[str] = set()
     for enum_value in idl_enum.values:
         values_set.add(enum_value.value)
 
@@ -1414,8 +1447,9 @@ def _bind_enum(ctxt, idl_enum):
     return ast_enum
 
 
-def _bind_server_parameter_class(ctxt, ast_param, param):
-    # type: (errors.ParserContext, ast.ServerParameter, syntax.ServerParameter) -> ast.ServerParameter
+def _bind_server_parameter_class(
+    ctxt: errors.ParserContext, ast_param: ast.ServerParameter, param: syntax.ServerParameter
+) -> ast.ServerParameter:
     """Bind and validate ServerParameter attributes specific to specialized ServerParameters."""
 
     # Fields specific to bound and unbound standard params.
@@ -1451,8 +1485,9 @@ def _bind_server_parameter_class(ctxt, ast_param, param):
     return ast_param
 
 
-def _bind_server_parameter_with_storage(ctxt, ast_param, param):
-    # type: (errors.ParserContext, ast.ServerParameter, syntax.ServerParameter) -> ast.ServerParameter
+def _bind_server_parameter_with_storage(
+    ctxt: errors.ParserContext, ast_param: ast.ServerParameter, param: syntax.ServerParameter
+) -> ast.ServerParameter:
     """Bind and validate ServerParameter attributes specific to bound ServerParameters."""
 
     # Fields specific to specialized and unbound standard params.
@@ -1478,8 +1513,7 @@ def _bind_server_parameter_with_storage(ctxt, ast_param, param):
     return ast_param
 
 
-def _bind_server_parameter_set_at(ctxt, param):
-    # type: (errors.ParserContext, syntax.ServerParameter) -> str
+def _bind_server_parameter_set_at(ctxt: errors.ParserContext, param: syntax.ServerParameter) -> str:
     """Translate set_at options to C++ enum value."""
 
     if param.set_at == ["readonly"]:
@@ -1515,8 +1549,9 @@ def _bind_server_parameter_set_at(ctxt, param):
     return None
 
 
-def _bind_server_parameter(ctxt, param):
-    # type: (errors.ParserContext, syntax.ServerParameter) -> ast.ServerParameter
+def _bind_server_parameter(
+    ctxt: errors.ParserContext, param: syntax.ServerParameter
+) -> ast.ServerParameter:
     """Bind a serverParameter setting."""
     ast_param = ast.ServerParameter(param.file_name, param.line, param.column)
     ast_param.name = param.name
@@ -1554,8 +1589,9 @@ def _bind_server_parameter(ctxt, param):
         return None
 
 
-def _bind_feature_flag_phase(ctxt, param):
-    # type: (errors.ParserContext, syntax.FeatureFlag) -> ast.FeatureFlagRolloutPhase
+def _bind_feature_flag_phase(
+    ctxt: errors.ParserContext, param: syntax.FeatureFlag
+) -> ast.FeatureFlagRolloutPhase:
     if param.incremental_rollout_phase is None:
         return ast.FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT
 
@@ -1567,8 +1603,9 @@ def _bind_feature_flag_phase(ctxt, param):
     return feature_flag_phase
 
 
-def _is_ifr_feature_flag_enabled_by_default(feature_flag_phase):
-    # type: (ast.FeatureFlagRolloutPhase) -> bool
+def _is_ifr_feature_flag_enabled_by_default(
+    feature_flag_phase: ast.FeatureFlagRolloutPhase,
+) -> bool:
     # Only 'release' flags are on by default. 'rollout' flags are enabled only through the Incremental
     # Feature Rollout process or by explicit configuration (e.g. --enableUnreleasedRolloutFlags).
     # Note this is not simply `phase == RELEASE`: is_feature_flag_enabled_by_default() can pass
@@ -1580,17 +1617,18 @@ def _is_ifr_feature_flag_enabled_by_default(feature_flag_phase):
     )
 
 
-def _is_ifr_feature_flag_unreleased(feature_flag_phase):
-    # type: (ast.FeatureFlagRolloutPhase) -> bool
+def _is_ifr_feature_flag_unreleased(feature_flag_phase: ast.FeatureFlagRolloutPhase) -> bool:
     return (
         feature_flag_phase == ast.FeatureFlagRolloutPhase.IN_DEVELOPMENT
         or feature_flag_phase == ast.FeatureFlagRolloutPhase.ROLLOUT
     )
 
 
-def _bind_ifr_feature_flag_default(ctxt, param, feature_flag_phase):
-    # type: (errors.ParserContext, syntax.FeatureFlag, ast.FeatureFlagRolloutPhase) -> ast.Expression
-
+def _bind_ifr_feature_flag_default(
+    ctxt: errors.ParserContext,
+    param: syntax.FeatureFlag,
+    feature_flag_phase: ast.FeatureFlagRolloutPhase,
+) -> ast.Expression:
     # The 'default' value for an IFR flag is determined by its IFR phase. The flag can optionally
     # specify a default value, but it must match the phase's default value.
     default_value = (
@@ -1616,8 +1654,9 @@ def _bind_ifr_feature_flag_default(ctxt, param, feature_flag_phase):
     return bound_expr
 
 
-def _bind_non_ifr_feature_flag_default(ctxt, param):
-    # type: (errors.ParserContext, syntax.FeatureFlag) -> ast.Expression
+def _bind_non_ifr_feature_flag_default(
+    ctxt: errors.ParserContext, param: syntax.FeatureFlag
+) -> ast.Expression:
     expr_for_default = syntax.Expression(
         param.default.file_name, param.default.line, param.default.column
     )
@@ -1635,8 +1674,11 @@ def _bind_non_ifr_feature_flag_default(ctxt, param):
     return bound_expr
 
 
-def _bind_feature_flag_cpp_vartype(ctxt, param, feature_flag_phase):
-    # type: (errors.ParserContext, syntax.FeatureFlag, ast.FeatureFlagRolloutPhase) -> str
+def _bind_feature_flag_cpp_vartype(
+    ctxt: errors.ParserContext,
+    param: syntax.FeatureFlag,
+    feature_flag_phase: ast.FeatureFlagRolloutPhase,
+) -> str:
     if param.fcv_gated.literal == "true":
         # FCV flags must not also be IFR flags.
         if feature_flag_phase != ast.FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT:
@@ -1660,8 +1702,9 @@ def _bind_feature_flag_cpp_vartype(ctxt, param, feature_flag_phase):
         return "::mongo::IncrementalRolloutFeatureFlag"
 
 
-def _bind_feature_flags(ctxt, param):
-    # type: (errors.ParserContext, syntax.FeatureFlag) -> ast.ServerParameter
+def _bind_feature_flags(
+    ctxt: errors.ParserContext, param: syntax.FeatureFlag
+) -> ast.ServerParameter:
     """Bind a FeatureFlag as a serverParameter setting."""
     ast_param = ast.ServerParameter(param.file_name, param.line, param.column)
     ast_param.name = param.name
@@ -1751,14 +1794,12 @@ def _bind_feature_flags(ctxt, param):
     return ast_param
 
 
-def _is_invalid_config_short_name(name):
-    # type: (str) -> bool
+def _is_invalid_config_short_name(name: str) -> bool:
     """Check if a given name is valid as a short name."""
     return ("." in name) or ("," in name)
 
 
-def _parse_config_option_sources(source_list):
-    # type: (List[str]) -> str
+def _parse_config_option_sources(source_list: list[str]) -> str:
     """Parse source list into enum value used by runtime."""
     sources = 0
     if not source_list:
@@ -1786,8 +1827,9 @@ def _parse_config_option_sources(source_list):
     return source_map[sources - 1]
 
 
-def _bind_config_option(ctxt, globals_spec, option):
-    # type: (errors.ParserContext, syntax.Global, syntax.ConfigOption) -> ast.ConfigOption
+def _bind_config_option(
+    ctxt: errors.ParserContext, globals_spec: syntax.Global, option: syntax.ConfigOption
+) -> ast.ConfigOption:
     """Bind a config setting."""
 
     node = ast.ConfigOption(option.file_name, option.line, option.column)
@@ -1889,8 +1931,7 @@ def _bind_config_option(ctxt, globals_spec, option):
     return node
 
 
-def is_feature_flag_enabled_by_default(feature_flag):
-    # type: (syntax.FeatureFlag) -> bool
+def is_feature_flag_enabled_by_default(feature_flag: syntax.FeatureFlag) -> bool:
     """Determine if an idl.FeatureFlag should be enabled by default without validating its syntax"""
 
     if feature_flag.incremental_rollout_phase:
@@ -1901,22 +1942,23 @@ def is_feature_flag_enabled_by_default(feature_flag):
         return feature_flag.default.literal == "true"
 
 
-def is_unreleased_incremental_rollout_feature_flag(feature_flag):
+def is_unreleased_incremental_rollout_feature_flag(feature_flag: syntax.FeatureFlag) -> bool:
     """Determine if an idl.FeatureFlag is an Incremental Feature Rollout (IFR) flag in the
     'in_development' or 'rollout' state without validating its syntax.
     """
-    # type: (syntax.FeatureFlag) -> bool
 
-    return feature_flag.incremental_rollout_phase and _is_ifr_feature_flag_unreleased(
-        ast.FeatureFlagRolloutPhase.bind(feature_flag.incremental_rollout_phase)
+    return bool(
+        feature_flag.incremental_rollout_phase
+        and _is_ifr_feature_flag_unreleased(
+            ast.FeatureFlagRolloutPhase.bind(feature_flag.incremental_rollout_phase)
+        )
     )
 
 
-def is_rollout_phase_incremental_rollout_feature_flag(feature_flag):
+def is_rollout_phase_incremental_rollout_feature_flag(feature_flag: syntax.FeatureFlag) -> bool:
     """Determine if an idl.FeatureFlag is an Incremental Feature Rollout (IFR) flag in the
     'rollout' phase without validating its syntax.
     """
-    # type: (syntax.FeatureFlag) -> bool
 
     return (
         ast.FeatureFlagRolloutPhase.bind(feature_flag.incremental_rollout_phase)
@@ -1924,11 +1966,10 @@ def is_rollout_phase_incremental_rollout_feature_flag(feature_flag):
     )
 
 
-def is_incremental_feature_rollout_flag(feature_flag):
+def is_incremental_feature_rollout_flag(feature_flag: syntax.FeatureFlag) -> bool:
     """Determine if an idl.FeatureFlag is an Incremental Feature Rollout (IFR) flag
     in any phase (in_development, rollout, or release) without validating its syntax.
     """
-    # type: (syntax.FeatureFlag) -> bool
 
     if not feature_flag.incremental_rollout_phase:
         return False
@@ -1936,18 +1977,20 @@ def is_incremental_feature_rollout_flag(feature_flag):
     return phase is not None and phase != ast.FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT
 
 
-def _validate_reply_structs_not_strict(ctxt, parsed_spec):
-    # type: (errors.ParserContext, syntax.IDLSpec) -> None
+def _validate_reply_structs_not_strict(
+    ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec
+) -> None:
     """Validate that no struct reachable from a reply position is strict. See SERVER-130246."""
     symbols = parsed_spec.symbols
 
     # The bind pass has already resolved (and reported) any unresolvable field types; resolution
     # failures here are silently skipped so this validation cannot add duplicate errors.
     silent_ctxt = errors.ParserContext("unknown", errors.ParserErrorCollection())
-    visited = set()  # type: Set[str]
+    visited: set[str] = set()
 
-    def visit_resolved_type(resolved, reply_root_name):
-        # type: (Union[syntax.Enum, syntax.Struct, syntax.Type], str) -> None
+    def visit_resolved_type(
+        resolved: syntax.Enum | syntax.Struct | syntax.Type, reply_root_name: str
+    ) -> None:
         """Visit a resolved type, recursing into nested struct types."""
         if isinstance(resolved, syntax.ArrayType):
             # Arrays of structs parse each element with the struct's own parser.
@@ -1955,15 +1998,14 @@ def _validate_reply_structs_not_strict(ctxt, parsed_spec):
         elif isinstance(resolved, syntax.VariantType):
             # A variant alternative may be a struct or an array of structs; the latter
             # resolves into variant_types as an ArrayType wrapping the struct.
-            for alternative in resolved.variant_struct_types:
-                visit_resolved_type(alternative, reply_root_name)
+            for struct_alternative in resolved.variant_struct_types:
+                visit_resolved_type(struct_alternative, reply_root_name)
             for alternative in resolved.variant_types:
                 visit_resolved_type(alternative, reply_root_name)
         elif isinstance(resolved, syntax.Struct):
             visit_struct(resolved, reply_root_name)
 
-    def visit_struct(struct, reply_root_name):
-        # type: (syntax.Struct, str) -> None
+    def visit_struct(struct: syntax.Struct, reply_root_name: str) -> None:
         """Visit a struct reachable from a reply position, and recurse into its fields."""
         if struct.name in visited:
             return
@@ -2005,8 +2047,7 @@ def _validate_reply_structs_not_strict(ctxt, parsed_spec):
             visit_struct(struct, struct.name)
 
 
-def bind(parsed_spec):
-    # type: (syntax.IDLSpec) -> ast.IDLBoundSpec
+def bind(parsed_spec: syntax.IDLSpec) -> ast.IDLBoundSpec:
     """Read an idl.syntax, create an idl.ast tree, and validate the final IDL Specification."""
 
     ctxt = errors.ParserContext("unknown", errors.ParserErrorCollection())

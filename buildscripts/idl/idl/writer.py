@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: SSPL-1.0
 """Text Writing Utilites."""
 
+import io
+from collections.abc import Callable
+
 # Number of spaces to indent code
 _INDENT_SPACE_COUNT = 4
 
 
-def _fill_spaces(count):
-    # type: (int) -> str
+def _fill_spaces(count: int) -> str:
     """Fill a string full of spaces."""
     fill = ""
     for _ in range(count * _INDENT_SPACE_COUNT):
@@ -16,16 +18,14 @@ def _fill_spaces(count):
     return fill
 
 
-def _indent_text(count, unindented_text):
-    # type: (int, str) -> str
+def _indent_text(count: int, unindented_text: str) -> str:
     """Indent each line of a multi-line string."""
     lines = unindented_text.splitlines()
     fill = _fill_spaces(count)
     return "\n".join(fill + line for line in lines)
 
 
-def is_function(name):
-    # type: (str) -> bool
+def is_function(name: str) -> bool:
     """
     Return True if a serializer/deserializer is function.
 
@@ -35,8 +35,7 @@ def is_function(name):
     return name.startswith("::")
 
 
-def get_method_name(name):
-    # type: (str) -> str
+def get_method_name(name: str) -> str:
     """Get a method name from a fully qualified method name."""
     pos = name.rfind("::")
     if pos == -1:
@@ -44,8 +43,7 @@ def get_method_name(name):
     return name[pos + 2 :]
 
 
-def get_method_name_from_qualified_method_name(name):
-    # type: (str) -> str
+def get_method_name_from_qualified_method_name(name: str) -> str:
     """Get a method name from a fully qualified method name."""
     # TODO: in the future, we may want to support full-qualified calls to static methods
     # Strip the global prefix from enum functions
@@ -69,37 +67,31 @@ class IndentedTextWriter(object):
     full of blank spaces.
     """
 
-    def __init__(self, stream):
-        # type: (io.StringIO) -> None
+    def __init__(self, stream: io.StringIO) -> None:
         """Create an indented text writer."""
         self._stream = stream
         self._indent = 0
 
-    def write_unindented_line(self, msg):
-        # type: (str) -> None
+    def write_unindented_line(self, msg: str) -> None:
         """Write an unindented line to the stream, no template formattin applied."""
         self._stream.write(msg)
         self._stream.write("\n")
 
-    def indent(self):
-        # type: () -> None
+    def indent(self) -> None:
         """Indent the text by one level."""
         self._indent += 1
 
-    def unindent(self):
-        # type: () -> None
+    def unindent(self) -> None:
         """Unindent the text by one level."""
         assert self._indent > 0
         self._indent -= 1
 
-    def write_line(self, msg):
-        # type: (str) -> None
+    def write_line(self, msg: str) -> None:
         """Write a line to the stream, no template formattin applied."""
         self._stream.write(_indent_text(self._indent, msg))
         self._stream.write("\n")
 
-    def write_empty_line(self):
-        # type: () -> None
+    def write_empty_line(self) -> None:
         """Write a line to the stream."""
         self._stream.write("\n")
 
@@ -107,13 +99,11 @@ class IndentedTextWriter(object):
 class WriterBlock(object):
     """Interface for block types below."""
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Open a block."""
         pass
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """Close the block."""
         pass
 
@@ -121,18 +111,15 @@ class WriterBlock(object):
 class EmptyBlock(WriterBlock):
     """Do not generate an indented block."""
 
-    def __init__(self):
-        # type: () -> None
+    def __init__(self) -> None:
         """Create an empty block."""
         pass
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Do nothing."""
         pass
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """Do nothing."""
         pass
 
@@ -140,21 +127,18 @@ class EmptyBlock(WriterBlock):
 class IndentedScopedBlock(WriterBlock):
     """Generate a block, template the parameters, and indent the contents."""
 
-    def __init__(self, writer, opening, closing):
-        # type: (IndentedTextWriter, str, str) -> None
+    def __init__(self, writer: IndentedTextWriter, opening: str, closing: str) -> None:
         """Create a block."""
         self._writer = writer
         self._opening = opening
         self._closing = closing
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Write the beginning of the block and then indent."""
         self._writer.write_line(self._opening)
         self._writer.indent()
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """Unindent the block and print the ending."""
         self._writer.unindent()
         self._writer.write_line(self._closing)
@@ -165,21 +149,18 @@ class NamespaceScopeBlock(WriterBlock):
 
     def __init__(
         self, indented_writer: IndentedTextWriter, namespaces: list[str], mod_vis_str: str = ""
-    ):
-        # type: (IndentedTextWriter, List[str]) -> None
+    ) -> None:
         """Create a block."""
         self._writer = indented_writer
         self._namespaces = namespaces
         self._mod_vis_str = mod_vis_str
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Write the beginning of the block and do not indent."""
         for namespace in self._namespaces:
             self._writer.write_unindented_line(f"namespace {self._mod_vis_str}{namespace} {{")
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """Write the end of the block and do not change indentation."""
         self._namespaces.reverse()
 
@@ -190,20 +171,17 @@ class NamespaceScopeBlock(WriterBlock):
 class UnindentedBlock(WriterBlock):
     """Generate a block without indentation."""
 
-    def __init__(self, writer, opening, closing):
-        # type: (IndentedTextWriter, str, str) -> None
+    def __init__(self, writer: IndentedTextWriter, opening: str, closing: str) -> None:
         """Create a block."""
         self._writer = writer
         self._opening = opening
         self._closing = closing
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Write the beginning of the block."""
         self._writer.write_unindented_line(self._opening)
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """Write the ending of the block."""
         self._writer.write_unindented_line(self._closing)
 
@@ -211,26 +189,22 @@ class UnindentedBlock(WriterBlock):
 class MultiBlock(WriterBlock):
     """Proxy container for a list of WriterBlocks."""
 
-    def __init__(self, blocks):
-        # type: (MultiBlock, List[WriterBlock]) -> None
+    def __init__(self: "MultiBlock", blocks: list[WriterBlock]) -> None:
         """Create a multi-block."""
         self._blocks = blocks
 
-    def __enter__(self):
-        # type: () -> None
+    def __enter__(self) -> None:
         """Enter each block forwards."""
         for i in self._blocks:
             i.__enter__()
 
-    def __exit__(self, *args):
-        # type: (*str) -> None
+    def __exit__(self, *args: str) -> None:
         """And leave each block in reverse."""
         for i in reversed(self._blocks):
             i.__exit__(*args)
 
 
-def _get_common_prefix(words):
-    # type: (List[str]) -> str
+def _get_common_prefix(words: list[str]) -> str:
     """Returns a common prefix for a set of strings.
 
     Returns empty string if there is no prefix or a empty string
@@ -253,8 +227,7 @@ def _get_common_prefix(words):
         return ""
 
 
-def gen_trie(words, writer, callback):
-    # type: (List[str], IndentedTextWriter, Callable[[str], None]) -> None
+def gen_trie(words: list[str], writer: IndentedTextWriter, callback: Callable[[str], None]) -> None:
     """
     Generate a trie for a list of strings.
 
@@ -266,8 +239,9 @@ def gen_trie(words, writer, callback):
     _gen_trie("", words, writer, callback)
 
 
-def _gen_trie(prefix, words, writer, callback):
-    # type: (str, List[str], IndentedTextWriter, Callable[[str], None]) -> None
+def _gen_trie(
+    prefix: str, words: list[str], writer: IndentedTextWriter, callback: Callable[[str], None]
+) -> None:
     """
     Recursively generate a trie.
 
@@ -364,8 +338,9 @@ def _gen_trie(prefix, words, writer, callback):
             first_if = False
 
 
-def gen_string_table_find_function_block(out, in_str, on_match, on_fail, words):
-    # type: (IndentedTextWriter, str, str, str, list[str]) -> None
+def gen_string_table_find_function_block(
+    out: IndentedTextWriter, in_str: str, on_match: str, on_fail: str, words: list[str]
+) -> None:
     """Wrap a gen_trie generated block as a function."""
     index = {word: i for i, word in enumerate(words)}
     out.write_line(f"std::string_view fieldName{{{in_str}}};")

@@ -22,13 +22,11 @@ else:
 class TestParser(testcase.IDLTestcase):
     """Test the IDL parser only."""
 
-    def test_empty(self):
-        # type: () -> None
+    def test_empty(self) -> None:
         """Test an empty document works."""
         self.assert_parse("")
 
-    def test_root_negative(self):
-        # type: () -> None
+    def test_root_negative(self) -> None:
         """Test unknown root scalar fails."""
         self.assert_parse_fail(
             textwrap.dedent("""
@@ -38,8 +36,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_UNKNOWN_ROOT,
         )
 
-    def test_global_positive(self):
-        # type: () -> None
+    def test_global_positive(self) -> None:
         """Postive global tests."""
         # cpp_namespace alone
         self.assert_parse(
@@ -64,8 +61,7 @@ class TestParser(testcase.IDLTestcase):
                 - 'foo'""")
         )
 
-    def test_global_negative(self):
-        # type: () -> None
+    def test_global_negative(self) -> None:
         """Negative global tests."""
 
         # Global is a scalar
@@ -151,8 +147,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_UNKNOWN_NODE,
         )
 
-    def test_type_positive(self):
-        # type: () -> None
+    def test_type_positive(self) -> None:
         """Positive type test cases."""
 
         # Test all positive fields works
@@ -185,8 +180,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_type_negative(self):
-        # type: () -> None
+    def test_type_negative(self) -> None:
         """Negative type test cases."""
 
         # Test duplicate types
@@ -301,8 +295,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_MISSING_REQUIRED_FIELD,
         )
 
-    def test_struct_positive(self):
-        # type: () -> None
+    def test_struct_positive(self) -> None:
         """Positive struct test cases."""
 
         # All fields with true for bools
@@ -347,8 +340,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_struct_negative(self):
-        # type: () -> None
+    def test_struct_negative(self) -> None:
         """Negative struct test cases."""
 
         # Struct as a scalar
@@ -438,8 +430,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_UNKNOWN_NODE,
         )
 
-    def test_variant_positive(self):
-        # type: () -> None
+    def test_variant_positive(self) -> None:
         """Positive variant test cases."""
 
         self.assert_parse(
@@ -460,8 +451,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_variant_negative(self):
-        # type: () -> None
+    def test_variant_negative(self) -> None:
         """Negative variant test cases."""
 
         self.assert_parse_fail(
@@ -533,8 +523,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_VARIANT_COMPARISON,
         )
 
-    def test_field_positive(self):
-        # type: () -> None
+    def test_field_positive(self) -> None:
         """Positive field test cases."""
 
         # Test short types
@@ -582,8 +571,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_field_negative(self):
-        # type: () -> None
+    def test_field_negative(self) -> None:
         """Negative field test cases."""
 
         # Test duplicate fields
@@ -677,8 +665,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_VALID_NON_NEGATIVE_INT,
         )
 
-    def test_chained_struct_positive(self):
-        # type: () -> None
+    def test_chained_struct_positive(self) -> None:
         """Positive parser chaining test cases."""
         self.assert_parse(
             textwrap.dedent("""
@@ -691,8 +678,7 @@ class TestParser(testcase.IDLTestcase):
         """)
         )
 
-    def test_chained_struct_negative(self):
-        # type: () -> None
+    def test_chained_struct_negative(self) -> None:
         """Negative parser chaining test cases."""
         self.assert_parse_fail(
             textwrap.dedent("""
@@ -733,8 +719,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_DUPLICATE_NODE,
         )
 
-    def test_enum_positive(self):
-        # type: () -> None
+    def test_enum_positive(self) -> None:
         """Positive enum test cases."""
 
         # Test all positive fields works
@@ -779,8 +764,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_enum_negative(self):
-        # type: () -> None
+    def test_enum_negative(self) -> None:
         """Negative enum test cases."""
         # Test scalar fails
         self.assert_parse_fail(
@@ -960,8 +944,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_TYPE,
         )
 
-    def test_command_positive(self):
-        # type: () -> None
+    def test_command_positive(self) -> None:
         """Positive command test cases."""
 
         # All fields with true for bools
@@ -1094,8 +1077,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_negative(self):
-        # type: () -> None
+    def test_command_negative(self) -> None:
         """Negative command test cases."""
 
         # Command as a scalar
@@ -1322,8 +1304,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_TYPE,
         )
 
-    def test_command_doc_sequence_positive(self):
-        # type: () -> None
+    def test_command_doc_sequence_positive(self) -> None:
         """Positive supports_doc_sequence test cases."""
 
         # supports_doc_sequence can be false
@@ -1358,8 +1339,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_doc_sequence_negative(self):
-        # type: () -> None
+    def test_command_doc_sequence_negative(self) -> None:
         """Negative supports_doc_sequence test cases."""
 
         # supports_doc_sequence must be a bool
@@ -1379,8 +1359,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_VALID_BOOL,
         )
 
-    def test_command_type_positive(self):
-        # type: () -> None
+    def test_command_type_positive(self) -> None:
         """Positive command custom type test cases."""
         # string
         self.assert_parse(
@@ -1428,8 +1407,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_command_type_negative(self):
-        # type: () -> None
+    def test_command_type_negative(self) -> None:
         """Negative command type test cases."""
 
         # supports_doc_sequence must be a bool
@@ -1447,8 +1425,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_MISSING_REQUIRED_FIELD,
         )
 
-    def test_stability_positive(self):
-        # type: () -> None
+    def test_stability_positive(self) -> None:
         """Positive stability-field test cases."""
         for stability in ("stable", "unstable", "internal"):
             self.assert_parse(
@@ -1467,8 +1444,7 @@ class TestParser(testcase.IDLTestcase):
                 """)
             )
 
-    def test_stability_negative(self):
-        # type: () -> None
+    def test_stability_negative(self) -> None:
         """Negative stability-field test cases."""
         self.assert_parse_fail(
             textwrap.dedent("""
@@ -1520,8 +1496,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_DUPLICATE_UNSTABLE_STABILITY,
         )
 
-    def test_scalar_or_mapping_negative(self):
-        # type: () -> None
+    def test_scalar_or_mapping_negative(self) -> None:
         """Negative test for scalar_or_mapping type."""
 
         # Test for scalar_or_mapping with a sequence.
@@ -1540,8 +1515,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_TYPE_SCALAR_OR_MAPPING,
         )
 
-    def test_server_parameter_annotations_positive(self):
-        # type: () -> None
+    def test_server_parameter_annotations_positive(self) -> None:
         """Positive server parameter annotations tests."""
 
         # server parameter with annotations mapping.
@@ -1560,8 +1534,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_server_parameter_annotations_negative(self):
-        # type: () -> None
+    def test_server_parameter_annotations_negative(self) -> None:
         """Negative server parameter annotations tests."""
 
         # annotations as a scalar should fail. Must be a mapping.
@@ -1608,8 +1581,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_IS_NODE_TYPE,
         )
 
-    def test_feature_flag(self):
-        # type: () -> None
+    def test_feature_flag(self) -> None:
         """Test feature flag."""
 
         # Missing fcv_gated
@@ -1624,8 +1596,7 @@ class TestParser(testcase.IDLTestcase):
             idl.errors.ERROR_ID_MISSING_REQUIRED_FIELD,
         )
 
-    def test_command_alias(self):
-        # type: () -> None
+    def test_command_alias(self) -> None:
         """Test the 'command_alis' field."""
 
         # The 'command_name' and 'command_alias' fields cannot have same value.
@@ -1672,8 +1643,7 @@ class TestParser(testcase.IDLTestcase):
             """),
         )
 
-    def test_duplicate_command_names_allowed(self):
-        # type: () -> None
+    def test_duplicate_command_names_allowed(self) -> None:
         """Test that duplicate names (command_name, command defintition name) are allowed across different commands."""
         self.assert_parse(
             textwrap.dedent("""
@@ -1740,8 +1710,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_access_checks_positive(self):
-        # type: () -> None
+    def test_access_checks_positive(self) -> None:
         """Positive access_check test cases."""
 
         self.assert_parse(
@@ -1839,8 +1808,7 @@ class TestParser(testcase.IDLTestcase):
             """)
         )
 
-    def test_access_checks_negative(self):
-        # type: () -> None
+    def test_access_checks_negative(self) -> None:
         """Negative access_check test cases."""
 
         # check and privilege are present

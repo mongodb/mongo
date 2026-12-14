@@ -12,7 +12,7 @@ from typing import cast
 
 import bson
 
-from . import ast, common, writer
+from . import ast, common, syntax, writer
 
 _SERIALIZER_ADL_HOOK = "idlSerialize"
 _DESERIALIZER_ADL_HOOK = "idlDeserialize"
@@ -22,70 +22,62 @@ _DEFAULT_PARSER_ADL_HOOK = "idlGetDefaultParserFieldName"
 class EnumTypeInfoBase(object, metaclass=ABCMeta):
     """Base type for enumeration type information."""
 
-    def __init__(self, idl_enum):
-        # type: (Union[syntax.Enum,ast.Enum]) -> None
+    def __init__(self, idl_enum: syntax.Enum | ast.Enum) -> None:
         """Construct a EnumTypeInfoBase."""
         self._enum = idl_enum
 
-    def get_qualified_cpp_type_name(self):
-        # type: () -> str
+    def get_qualified_cpp_type_name(self) -> str:
         """Get the fully qualified C++ type name for an enum."""
         return common.qualify_cpp_name(self._enum.cpp_namespace, self.get_cpp_type_name())
 
     @abstractmethod
-    def get_cpp_type_name(self):
-        # type: () -> str
+    def get_cpp_type_name(self) -> str:
         """Get the C++ type name for an enum."""
         pass
 
     @abstractmethod
-    def get_bson_types(self):
-        # type: () -> List[str]
+    def get_bson_types(self) -> list[str]:
         """Get the BSON type names for an enum."""
         pass
 
-    def get_enum_deserializer_name(self):
-        # type: () -> str
+    def get_enum_deserializer_name(self) -> str:
         """Return the C++ name of the public deserializer function."""
         return f"::mongo::idl::deserialize<::{self.get_qualified_cpp_type_name()}>"
 
-    def get_enum_serializer_name(self):
-        # type: () -> str
+    def get_enum_serializer_name(self) -> str:
         """Return the C++ name of the public serializer function."""
         return f"::mongo::idl::serialize<::{self.get_qualified_cpp_type_name()}>"
 
-    def _get_enum_extra_data_name(self):
-        # type: () -> str
+    def _get_enum_extra_data_name(self) -> str:
         """Return the name of the get_extra_data function without prefix."""
         return f"{common.title_case(self._enum.name)}_get_extra_data"
 
     @abstractmethod
-    def get_cpp_value_assignment(self, enum_value):
-        # type: (ast.EnumValue) -> str
+    def get_cpp_value_assignment(self, enum_value: ast.EnumValue) -> str:
         """Get the textual representation of the enum value, includes equal sign."""
         pass
 
     @abstractmethod
-    def get_deserializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_deserializer_adl_hook_declaration(self, mod_tag: str) -> str:
         """Get the deserializer ADL hook function declaration minus trailing semicolon."""
         pass
 
     @abstractmethod
-    def gen_deserializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_deserializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         """Generate the deserializer ADL hook function definition."""
         pass
 
     @abstractmethod
-    def get_serializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_serializer_adl_hook_declaration(self, mod_tag: str) -> str:
         """Get the serializer ADL hook function declaration minus trailing semicolon."""
         pass
 
     @abstractmethod
-    def gen_serializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         """Generate the serializer ADL hook function definition."""
         pass
 
@@ -95,8 +87,9 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
         cpp_type = self.get_cpp_type_name()
         return f'{mod_tag}constexpr std::string_view {_DEFAULT_PARSER_ADL_HOOK}({cpp_type}) {{ return "{cpp_type}"; }}'
 
-    def gen_values_declaration(self, indented_writer, mod_tag):
-        # type: (writer.IndentedTextWriter, str) -> None
+    def gen_values_declaration(
+        self, indented_writer: writer.IndentedTextWriter, mod_tag: str
+    ) -> None:
         """Generate a constexpr array of all enum values in declaration order."""
         cpp_type = self.get_cpp_type_name()
         with writer.IndentedScopedBlock(
@@ -105,13 +98,11 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
             for e in self._enum.values:
                 indented_writer.write_line(f"{cpp_type}::{e.name},")
 
-    def _get_populated_extra_values(self):
-        # type: () -> List[Union[syntax.EnumValue,ast.EnumValue]]
+    def _get_populated_extra_values(self) -> list[syntax.EnumValue | ast.EnumValue]:
         """Filter the enum values to just those containing extra_data."""
         return [val for val in self._enum.values if val.extra_data is not None]
 
-    def get_extra_data_declaration(self, mod_tag):
-        # type: () -> Optional[str]
+    def get_extra_data_declaration(self, mod_tag: str) -> str | None:
         """Get the get_extra_data function declaration minus trailing semicolon."""
         if len(self._get_populated_extra_values()) == 0:
             return None
@@ -120,8 +111,7 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
             f"{mod_tag}BSONObj {self._get_enum_extra_data_name()}({self.get_cpp_type_name()} value)"
         )
 
-    def gen_extra_data_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_extra_data_definition(self, indented_writer: writer.IndentedTextWriter) -> None:
         """Generate the get_extra_data function definition."""
 
         extra_values = self._get_populated_extra_values()
@@ -168,25 +158,22 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
 class _EnumTypeInt(EnumTypeInfoBase, metaclass=ABCMeta):
     """Type information for integer enumerations."""
 
-    def get_cpp_type_name(self):
-        # type: () -> str
+    def get_cpp_type_name(self) -> str:
         return common.title_case(self._enum.name)
 
-    def get_bson_types(self):
-        # type: () -> List[str]
+    def get_bson_types(self) -> list[str]:
         return [self._enum.type]
 
-    def get_cpp_value_assignment(self, enum_value):
-        # type: (ast.EnumValue) -> str
+    def get_cpp_value_assignment(self, enum_value: ast.EnumValue) -> str:
         return " = %s" % (enum_value.value)
 
-    def get_deserializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_deserializer_adl_hook_declaration(self, mod_tag: str) -> str:
         cpp_type = self.get_cpp_type_name()
         return f"{mod_tag}void {_DESERIALIZER_ADL_HOOK}({cpp_type}& en, std::int32_t value, const IDLParserContext& ctxt)"
 
-    def gen_deserializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_deserializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         enum_values = sorted(cast(ast.Enum, self._enum).values, key=lambda ev: int(ev.value))
 
         enum_name = self.get_cpp_type_name()
@@ -206,13 +193,13 @@ void {_DESERIALIZER_ADL_HOOK}({cpp_type}& en, std::int32_t value, const IDLParse
     }}
 }}""")
 
-    def get_serializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_serializer_adl_hook_declaration(self, mod_tag: str) -> str:
         """Get the serializer ADL hook function declaration minus trailing semicolon."""
         return f"{mod_tag}std::int32_t {_SERIALIZER_ADL_HOOK}({self.get_cpp_type_name()} value)"
 
-    def gen_serializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         """Generate the serializer ADL hook function definition."""
 
         indented_writer._stream.write(f"""
@@ -221,8 +208,9 @@ void {_DESERIALIZER_ADL_HOOK}({cpp_type}& en, std::int32_t value, const IDLParse
 }}""")
 
 
-def _get_constant_enum_extra_data_name(idl_enum, enum_value):
-    # type: (Union[syntax.Enum,ast.Enum], Union[syntax.EnumValue,ast.EnumValue]) -> str
+def _get_constant_enum_extra_data_name(
+    idl_enum: syntax.Enum | ast.Enum, enum_value: syntax.EnumValue | ast.EnumValue
+) -> str:
     """Return the C++ name for a string constant of enum extra data value."""
     return f"k{common.title_case(idl_enum.name)}_{enum_value.name}_extra_data"
 
@@ -230,25 +218,22 @@ def _get_constant_enum_extra_data_name(idl_enum, enum_value):
 class _EnumTypeString(EnumTypeInfoBase, metaclass=ABCMeta):
     """Type information for string enumerations."""
 
-    def get_cpp_type_name(self):
-        # type: () -> str
+    def get_cpp_type_name(self) -> str:
         return f"{common.title_case(self._enum.name)}Enum"
 
-    def get_bson_types(self):
-        # type: () -> List[str]
+    def get_bson_types(self) -> list[str]:
         return [self._enum.type]
 
-    def get_cpp_value_assignment(self, enum_value):
-        # type: (ast.EnumValue) -> str
+    def get_cpp_value_assignment(self, enum_value: ast.EnumValue) -> str:
         return ""
 
-    def get_deserializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_deserializer_adl_hook_declaration(self, mod_tag: str) -> str:
         cpp_type = self.get_cpp_type_name()
         return f"{mod_tag}void {_DESERIALIZER_ADL_HOOK}({cpp_type}& en, std::string_view value, const IDLParserContext& ctxt)"
 
-    def gen_deserializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_deserializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         cpp_type = self.get_cpp_type_name()
         with writer.NamespaceScopeBlock(indented_writer, [""]):
             with writer.IndentedScopedBlock(
@@ -275,14 +260,14 @@ class _EnumTypeString(EnumTypeInfoBase, metaclass=ABCMeta):
                 [e.value for e in self._enum.values],
             )
 
-    def get_serializer_adl_hook_declaration(self, mod_tag):
-        # type: () -> str
+    def get_serializer_adl_hook_declaration(self, mod_tag: str) -> str:
         """Get the serializer ADL hook function declaration minus trailing semicolon."""
         cpp_type = self.get_cpp_type_name()
         return f"{mod_tag} std::string_view {_SERIALIZER_ADL_HOOK}({cpp_type} value)"
 
-    def gen_serializer_adl_hook_definition(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer_adl_hook_definition(
+        self, indented_writer: writer.IndentedTextWriter
+    ) -> None:
         """Generate the serializer ADL hook function definition."""
         cpp_type = self.get_cpp_type_name()
         indented_writer._stream.write(f"""
@@ -294,8 +279,7 @@ std::string_view {_SERIALIZER_ADL_HOOK}({cpp_type} value) {{
 """)
 
 
-def get_type_info(idl_enum):
-    # type: (Union[syntax.Enum,ast.Enum]) -> Optional[EnumTypeInfoBase]
+def get_type_info(idl_enum: syntax.Enum | ast.Enum) -> EnumTypeInfoBase | None:
     """Get the type information for a given enumeration type, return None if not supported."""
     if idl_enum.type == "int":
         return _EnumTypeInt(idl_enum)

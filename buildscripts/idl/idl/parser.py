@@ -9,6 +9,8 @@ Only validates the document is syntatically correct, not semantically.
 
 import re
 from abc import ABCMeta, abstractmethod
+from collections.abc import Callable
+from typing import Any
 
 import yaml
 
@@ -34,37 +36,44 @@ class _RuleDesc(object):
     OPTIONAL = 2
 
     def __init__(
-        self, node_type, required=OPTIONAL, mapping_parser_func=None, sequence_parser_func=None
-    ):
-        # type: (str, int, Callable[[errors.ParserContext,yaml.nodes.MappingNode], Any], Callable[[errors.ParserContext,yaml.nodes.SequenceNode], Any]) -> None
+        self,
+        node_type: str,
+        required: int = OPTIONAL,
+        mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any] = None,
+        sequence_parser_func: Callable[[errors.ParserContext, yaml.nodes.SequenceNode], Any] = None,
+    ) -> None:
         """Construct a parser rule description."""
         assert required in (_RuleDesc.REQUIRED, _RuleDesc.OPTIONAL)
 
-        self.node_type = node_type  # type: str
-        self.required = required  # type: int
-        self.mapping_parser_func = mapping_parser_func  # type: Callable[[errors.ParserContext,yaml.nodes.MappingNode], Any]
+        self.node_type: str = node_type
+        self.required: int = required
+        self.mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any] = (
+            mapping_parser_func
+        )
 
         def default_seq_parser(ctxt, node):
             return ctxt.get_list(node)
 
-        self.sequence_parser_func = sequence_parser_func or default_seq_parser  # type: Callable[[errors.ParserContext,yaml.nodes.SequenceNode], Any]
+        self.sequence_parser_func: Callable[
+            [errors.ParserContext, yaml.nodes.SequenceNode], Any
+        ] = sequence_parser_func or default_seq_parser
 
 
 def _has_field(
-    node,  # type: Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]
-    field_name,  # type: str
-):  # type: (...) -> bool
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+    field_name: str,
+) -> bool:
     return any(kv[0].value == field_name for kv in node.value)
 
 
 def _generic_parser(
-    ctxt,  # type: errors.ParserContext
-    node,  # type: Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]
-    syntax_node_name,  # type: str
-    syntax_node,  # type: Any
-    mapping_rules,  # type: Dict[str, _RuleDesc]
-):  # type: (...) -> None
-    field_name_set = set()  # type: Set[str]
+    ctxt: errors.ParserContext,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+    syntax_node_name: str,
+    syntax_node: Any,
+    mapping_rules: dict[str, _RuleDesc],
+) -> None:
+    field_name_set: set[str] = set()
 
     for [first_node, second_node] in node.value:
         first_name = first_node.value
@@ -139,12 +148,20 @@ def _generic_parser(
 
 
 def _parse_mapping(
-    ctxt,  # type: errors.ParserContext
-    spec,  # type: syntax.IDLSpec
-    node,  # type: Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]
-    syntax_node_name,  # type: str
-    func,  # type: Callable[[errors.ParserContext,syntax.IDLSpec,str,Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]], None]
-):  # type: (...) -> None
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+    syntax_node_name: str,
+    func: Callable[
+        [
+            errors.ParserContext,
+            syntax.IDLSpec,
+            str,
+            yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+        ],
+        None,
+    ],
+) -> None:
     """Parse a top-level mapping section in the IDL file."""
     if not ctxt.is_mapping_node(node, syntax_node_name):
         return
@@ -155,8 +172,9 @@ def _parse_mapping(
         func(ctxt, spec, first_name, second_node)
 
 
-def _parse_initializer(ctxt, node):
-    # type: (errors.ParserContext, Union[yaml.nodes.ScalarNode, yaml.nodes.MappingNode]) -> syntax.GlobalInitializer
+def _parse_initializer(
+    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
+) -> syntax.GlobalInitializer:
     """Parse a global initializer."""
     init = syntax.GlobalInitializer(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -178,8 +196,9 @@ def _parse_initializer(ctxt, node):
     return init
 
 
-def _parse_config_global(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.ConfigGlobal
+def _parse_config_global(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> syntax.ConfigGlobal:
     """Parse global settings for config options."""
     config = syntax.ConfigGlobal(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -210,8 +229,11 @@ def _validate_mod_visibility(
         ctxt.add_bad_visibility(node, mod_visibility)
 
 
-def _parse_global(ctxt, spec, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_global(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a global section in the IDL file."""
     if not ctxt.is_mapping_node(node, "global"):
         return
@@ -236,8 +258,11 @@ def _parse_global(ctxt, spec, node):
     spec.globals = idlglobal
 
 
-def _parse_imports(ctxt, spec, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_imports(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse an imports section in the IDL file."""
     if not ctxt.is_scalar_sequence(node, "imports"):
         imports = syntax.Import(ctxt.file_name, None, None)
@@ -249,8 +274,12 @@ def _parse_imports(ctxt, spec, node):
         spec.imports = imports
 
 
-def _parse_type(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_type(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a type section in the IDL file."""
     if not ctxt.is_mapping_node(node, "type"):
         return
@@ -281,8 +310,9 @@ def _parse_type(ctxt, spec, name, node):
     spec.symbols.add_type(ctxt, idltype)
 
 
-def _parse_expression(ctxt, node):
-    # type: (errors.ParserContext, Union[yaml.nodes.ScalarNode,yaml.nodes.MappingNode]) -> syntax.Expression
+def _parse_expression(
+    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
+) -> syntax.Expression:
     """Parse an expression as either a scalar or a mapping."""
     expr = syntax.Expression(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -304,8 +334,7 @@ def _parse_expression(ctxt, node):
     return expr
 
 
-def _parse_validator(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.Validator
+def _parse_validator(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Validator:
     """Parse a validator for a field."""
     validator = syntax.Validator(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -326,8 +355,7 @@ def _parse_validator(ctxt, node):
     return validator
 
 
-def _parse_condition(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.Condition
+def _parse_condition(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Condition:
     """Parse a condition."""
     condition = syntax.Condition(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -348,14 +376,14 @@ def _parse_condition(ctxt, node):
     return condition
 
 
-def _parse_variant_alternatives(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.SequenceNode) -> List[syntax.FieldType]
+def _parse_variant_alternatives(
+    ctxt: errors.ParserContext, node: yaml.nodes.SequenceNode
+) -> list[syntax.FieldType]:
     """Parse a variant field type's alternative types."""
     return [_parse_field_type(ctxt, child) for child in node.value]
 
 
-def _parse_field_type(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.FieldType
+def _parse_field_type(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.FieldType:
     """Parse a struct field's type.
 
     Can be a scalar like "string", or a mapping like {variant: ["string", "int"]}.
@@ -407,8 +435,11 @@ def _parse_field_type(ctxt, node):
         return single
 
 
-def _parse_field(ctxt, name, node):
-    # type: (errors.ParserContext, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> syntax.Field
+def _parse_field(
+    ctxt: errors.ParserContext,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> syntax.Field:
     """Parse a field in a struct/command in the IDL file."""
     field = syntax.Field(ctxt.file_name, node.start_mark.line, node.start_mark.column)
     field.name = name
@@ -444,13 +475,12 @@ def _parse_field(ctxt, name, node):
     return field
 
 
-def _parse_fields(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> List[syntax.Field]
+def _parse_fields(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> list[syntax.Field]:
     """Parse a fields section in a struct in the IDL file."""
 
     fields = []
 
-    field_name_set = set()  # type: Set[str]
+    field_name_set: set[str] = set()
 
     for [first_node, second_node] in node.value:
         first_name = first_node.value
@@ -504,8 +534,9 @@ def _parse_fields(ctxt, node):
     return fields
 
 
-def _parse_chained_struct(ctxt, name, node):
-    # type: (errors.ParserContext, str, yaml.nodes.MappingNode) -> syntax.ChainedStruct
+def _parse_chained_struct(
+    ctxt: errors.ParserContext, name: str, node: yaml.nodes.MappingNode
+) -> syntax.ChainedStruct:
     """Parse a chained struct in a struct in the IDL file."""
     chain = syntax.ChainedStruct(ctxt.file_name, node.start_mark.line, node.start_mark.column)
     chain.name = name
@@ -523,12 +554,13 @@ def _parse_chained_struct(ctxt, name, node):
     return chain
 
 
-def _parse_chained_structs(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> List[syntax.ChainedStruct]
+def _parse_chained_structs(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> list[syntax.ChainedStruct]:
     """Parse a chained structs in a struct in the IDL file."""
     chained_items = []
 
-    field_name_set = set()  # type: Set[str]
+    field_name_set: set[str] = set()
 
     for [first_node, second_node] in node.value:
         first_name = first_node.value
@@ -554,8 +586,12 @@ def _parse_chained_structs(ctxt, node):
     return chained_items
 
 
-def _parse_struct(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_struct(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a struct section in the IDL file."""
     if not ctxt.is_mapping_node(node, "struct"):
         return
@@ -605,8 +641,10 @@ def _parse_struct(ctxt, spec, name, node):
             spec.symbols.add_generic_reply_field_list(struct)
 
 
-def _parse_arbitrary_value(ctxt, node):
-    # type: (errors.ParserContext, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> Any
+def _parse_arbitrary_value(
+    ctxt: errors.ParserContext,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> Any:
     """Parse a generic YAML type to a Python type."""
 
     if node.id == "mapping":
@@ -620,13 +658,14 @@ def _parse_arbitrary_value(ctxt, node):
         return None
 
 
-def _parse_enum_values(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> List[syntax.EnumValue]
+def _parse_enum_values(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> list[syntax.EnumValue]:
     """Parse a values section in an enum in the IDL file."""
 
     enum_values = []
 
-    field_name_set = set()  # type: Set[str]
+    field_name_set: set[str] = set()
 
     for [first_node, second_node] in node.value:
         first_name = first_node.value
@@ -660,8 +699,12 @@ def _parse_enum_values(ctxt, node):
     return enum_values
 
 
-def _parse_enum(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_enum(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse an enum section in the IDL file."""
     if not ctxt.is_mapping_node(node, "enum"):
         return
@@ -690,8 +733,7 @@ def _parse_enum(ctxt, spec, name, node):
     spec.symbols.add_enum(ctxt, idl_enum)
 
 
-def _parse_privilege(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.Privilege
+def _parse_privilege(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Privilege:
     """Parse a access check section in a struct in the IDL file."""
 
     if not ctxt.is_mapping_node(node, "privilege"):
@@ -714,8 +756,9 @@ def _parse_privilege(ctxt, node):
     return privilege
 
 
-def _parse_privilege_or_check(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.AccessCheck
+def _parse_privilege_or_check(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> syntax.AccessCheck:
     """Parse a privilege section in an access_check in the IDL file."""
 
     access_check = syntax.AccessCheck(ctxt.file_name, node.start_mark.line, node.start_mark.column)
@@ -740,14 +783,16 @@ def _parse_privilege_or_check(ctxt, node):
     return access_check
 
 
-def _parse_complex_sequence(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.SequenceNode) -> List[syntax.AccessCheck]
+def _parse_complex_sequence(
+    ctxt: errors.ParserContext, node: yaml.nodes.SequenceNode
+) -> list[syntax.AccessCheck]:
     """Parse a variant field type's alternative types."""
     return [_parse_privilege_or_check(ctxt, child) for child in node.value]
 
 
-def _parse_access_checks(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> syntax.AccessChecks
+def _parse_access_checks(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> syntax.AccessChecks:
     """Parse an access check section in a struct in the IDL file."""
 
     access_checks = syntax.AccessChecks(
@@ -782,8 +827,12 @@ def _parse_access_checks(ctxt, node):
     return access_checks
 
 
-def _parse_command(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_command(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a command section in the IDL file."""
 
     if not ctxt.is_mapping_node(node, "command"):
@@ -866,8 +915,9 @@ def _parse_command(ctxt, spec, name, node):
     spec.symbols.add_command(ctxt, command)
 
 
-def _parse_server_parameter_class(ctxt, node):
-    # type: (errors.ParserContext, Union[yaml.nodes.ScalarNode,yaml.nodes.MappingNode]) -> syntax.ServerParameterClass
+def _parse_server_parameter_class(
+    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
+) -> syntax.ServerParameterClass:
     """Parse a server_parameter.cpp_class as either a scalar or a mapping."""
     spc = syntax.ServerParameterClass(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
@@ -893,15 +943,18 @@ def _parse_server_parameter_class(ctxt, node):
     return spc
 
 
-def _parse_annotations(ctxt, node):
-    # type: (errors.ParserContext, yaml.nodes.MappingNode) -> Dict[str, Any]
+def _parse_annotations(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> dict[str, Any]:
     """Parse an annotations block as an opaque YAML mapping."""
     constructor = yaml.constructor.SafeConstructor()
     return constructor.construct_object(node, deep=True)
 
 
-def _parse_server_parameter(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_server_parameter(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a server_parameters section in the IDL file."""
     if not ctxt.is_mapping_node(node, "server_parameters"):
         return
@@ -942,8 +995,12 @@ def _parse_server_parameter(ctxt, spec, name, node):
     spec.server_parameters.append(param)
 
 
-def _parse_feature_flag(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_feature_flag(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a feature_flags section in the IDL file."""
     if not ctxt.is_mapping_node(node, "feature_flags"):
         return
@@ -977,8 +1034,12 @@ def _parse_feature_flag(ctxt, spec, name, node):
     spec.feature_flags.append(param)
 
 
-def _parse_config_option(ctxt, spec, name, node):
-    # type: (errors.ParserContext, syntax.IDLSpec, str, Union[yaml.nodes.MappingNode, yaml.nodes.ScalarNode, yaml.nodes.SequenceNode]) -> None
+def _parse_config_option(
+    ctxt: errors.ParserContext,
+    spec: syntax.IDLSpec,
+    name: str,
+    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
+) -> None:
     """Parse a configs section in the IDL file."""
     if not ctxt.is_mapping_node(node, "configs"):
         return
@@ -1022,8 +1083,7 @@ def _parse_config_option(ctxt, spec, name, node):
     spec.configs.append(option)
 
 
-def _prefix_with_namespace(cpp_namespace, cpp_name):
-    # type: (str, str) -> str
+def _prefix_with_namespace(cpp_namespace: str, cpp_name: str) -> str:
     """Preface a C++ type name with a namespace if not already qualified or a primitive type."""
     if "::" in cpp_name or cpp_types.is_primitive_scalar_type(cpp_name):
         return cpp_name
@@ -1031,8 +1091,7 @@ def _prefix_with_namespace(cpp_namespace, cpp_name):
     return cpp_namespace + "::" + cpp_name
 
 
-def _propagate_globals(spec):
-    # type: (syntax.IDLSpec) -> None
+def _propagate_globals(spec: syntax.IDLSpec) -> None:
     """Propagate the globals information to each type and struct as needed."""
     if not spec.globals or not spec.globals.cpp_namespace:
         return
@@ -1052,8 +1111,9 @@ def _propagate_globals(spec):
         idltype.cpp_type = _prefix_with_namespace(cpp_namespace, idltype.cpp_type)
 
 
-def parse_file(stream, error_file_name, parse_non_forward_compatible_section=True):
-    # type: (Any, str, bool) -> syntax.IDLParsedSpec
+def parse_file(
+    stream: Any, error_file_name: str, parse_non_forward_compatible_section: bool = True
+) -> syntax.IDLParsedSpec:
     """
     Parse a YAML document into an idl.syntax tree.
 
@@ -1080,7 +1140,7 @@ def parse_file(stream, error_file_name, parse_non_forward_compatible_section=Tru
             % root_node.id
         )
 
-    field_name_set = set()  # type: Set[str]
+    field_name_set: set[str] = set()
 
     for [first_node, second_node] in root_node.value:
         first_name = first_node.value
@@ -1124,26 +1184,27 @@ def parse_file(stream, error_file_name, parse_non_forward_compatible_section=Tru
 class ImportResolverBase(object, metaclass=ABCMeta):
     """Base class for resolving imported files."""
 
-    def __init__(self):
-        # type: () -> None
+    def __init__(self) -> None:
         """Construct a ImportResolver."""
         pass
 
     @abstractmethod
-    def resolve(self, base_file, imported_file_name):
-        # type: (str, str) -> str
+    def resolve(self, base_file: str, imported_file_name: str) -> str:
         """Return the complete path to an imported file name."""
         pass
 
     @abstractmethod
-    def open(self, resolved_file_name):
-        # type: (str) -> Any
+    def open(self, resolved_file_name: str) -> Any:
         """Return an io.Stream for the requested file."""
         pass
 
 
-def parse(stream, input_file_name, resolver, parse_non_forward_compatible_section=True):
-    # type: (Any, str, ImportResolverBase, bool) -> syntax.IDLParsedSpec
+def parse(
+    stream: Any,
+    input_file_name: str,
+    resolver: ImportResolverBase,
+    parse_non_forward_compatible_section: bool = True,
+) -> syntax.IDLParsedSpec:
     """
     Parse a YAML document into an idl.syntax tree.
 
@@ -1158,19 +1219,19 @@ def parse(stream, input_file_name, resolver, parse_non_forward_compatible_sectio
     if root_doc.errors:
         return root_doc
 
-    imports = []  # type: List[Tuple[common.SourceLocation, str, str]]
+    imports: list[tuple[common.SourceLocation, str, str]] = []
 
     if root_doc.spec.symbols.commands:
         imports.append((None, input_file_name, common.GENERIC_ARGS_FILENAME))
 
-    needs_include = []  # type: List[str]
+    needs_include: list[str] = []
     if root_doc.spec.imports:
         imports += [
             (root_doc.spec.imports, input_file_name, import_file_name)
             for import_file_name in root_doc.spec.imports.imports
         ]
 
-    resolved_file_names = []  # type: List[str]
+    resolved_file_names: list[str] = []
 
     ctxt = errors.ParserContext(input_file_name, errors.ParserErrorCollection())
 

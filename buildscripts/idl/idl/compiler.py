@@ -10,6 +10,7 @@ import io
 import logging
 import os
 import platform
+from typing import Any
 
 from . import binder, errors, generator, parser, syntax
 
@@ -17,34 +18,31 @@ from . import binder, errors, generator, parser, syntax
 class CompilerArgs(object):
     """Set of compiler arguments."""
 
-    def __init__(self):
-        # type: () -> None
+    def __init__(self) -> None:
         """Create a container for compiler arguments."""
-        self.import_directories = None  # type: List[str]
-        self.input_file = None  # type: str
-        self.target_arch = None  # type: str
+        self.import_directories: list[str] = None
+        self.input_file: str = None
+        self.target_arch: str = None
 
-        self.output_source = None  # type: str
-        self.output_header = None  # type: str
-        self.output_base_dir = None  # type: str
-        self.output_suffix = None  # type: str
+        self.output_source: str = None
+        self.output_header: str = None
+        self.output_base_dir: str = None
+        self.output_suffix: str = None
 
-        self.write_dependencies = False  # type: bool
-        self.write_dependencies_inline = False  # type: bool
+        self.write_dependencies: bool = False
+        self.write_dependencies_inline: bool = False
 
 
 class CompilerImportResolver(parser.ImportResolverBase):
     """Class for the IDL compiler to resolve imported files."""
 
-    def __init__(self, import_directories):
-        # type: (List[str]) -> None
+    def __init__(self, import_directories: list[str]) -> None:
         """Construct a ImportResolver."""
         self._import_directories = import_directories
 
         super(CompilerImportResolver, self).__init__()
 
-    def resolve(self, base_file, imported_file_name):
-        # type: (str, str) -> str
+    def resolve(self, base_file: str, imported_file_name: str) -> str:
         """Return the complete path to an imported file name."""
 
         logging.debug("Resolving imported file '%s' for file '%s'", imported_file_name, base_file)
@@ -90,14 +88,12 @@ class CompilerImportResolver(parser.ImportResolverBase):
 
         raise errors.IDLError(msg)
 
-    def open(self, resolved_file_name):
-        # type: (str) -> Any
+    def open(self, resolved_file_name: str) -> Any:
         """Return an io.Stream for the requested file."""
         return io.open(resolved_file_name, encoding="utf-8")
 
 
-def _write_dependencies(spec, write_dependencies_inline):
-    # type: (syntax.IDLSpec, bool) -> None
+def _write_dependencies(spec: syntax.IDLSpec, write_dependencies_inline: bool) -> None:
     """Write a list of dependencies to standard out."""
     if not spec.imports:
         return
@@ -110,8 +106,9 @@ def _write_dependencies(spec, write_dependencies_inline):
         print(resolved_file_name)
 
 
-def _update_import_includes(args, spec, header_file_name):
-    # type: (CompilerArgs, syntax.IDLSpec, str) -> None
+def _update_import_includes(
+    args: CompilerArgs, spec: syntax.IDLSpec, header_file_name: str
+) -> None:
     """Update the list of imports with a list of include files for each import with structs."""
     # This function is fragile:
     # In order to try to generate headers with an "include what you use" set of headers, the IDL
@@ -161,8 +158,7 @@ def _update_import_includes(args, spec, header_file_name):
         spec.globals.cpp_includes.append(include_h_file_name)
 
 
-def compile_idl(args):
-    # type: (CompilerArgs) -> bool
+def compile_idl(args: CompilerArgs) -> bool:
     """Compile an IDL file into C++ code."""
     # Named compile_idl to avoid naming conflict with builtin
     if not os.path.exists(args.input_file):

@@ -5,11 +5,10 @@
 import textwrap
 from abc import ABCMeta, abstractmethod
 
-from . import ast, common, cpp_types
+from . import ast, common, cpp_types, writer
 
 
-def _is_required_constructor_arg(field):
-    # type: (ast.Field) -> bool
+def _is_required_constructor_arg(field: ast.Field) -> bool:
     """Get whether we require this field to have a value set for constructor purposes."""
     return (
         not field.ignore
@@ -21,8 +20,7 @@ def _is_required_constructor_arg(field):
     )
 
 
-def _get_arg_for_field(field):
-    # type: (ast.Field) -> str
+def _get_arg_for_field(field: ast.Field) -> str:
     """Generate a moveable parameter."""
     cpp_type_info = cpp_types.get_cpp_type(field)
     # Use the storage type for the constructor argument since the generated code will use std::move.
@@ -31,8 +29,7 @@ def _get_arg_for_field(field):
     return "%s %s" % (member_type, common.camel_case(field.cpp_name))
 
 
-def _get_required_parameters(struct):
-    # type: (ast.Struct) -> List[str]
+def _get_required_parameters(struct: ast.Struct) -> list[str]:
     """Get a list of arguments for required parameters."""
     params = [
         _get_arg_for_field(field) for field in struct.fields if _is_required_constructor_arg(field)
@@ -49,8 +46,7 @@ def _get_serialization_ctx_arg():
 class ArgumentInfo(object):
     """Class that encapsulates information about an argument to a method."""
 
-    def __init__(self, arg):
-        # type: (str) -> None
+    def __init__(self, arg: str) -> None:
         """Create a instance of the ArgumentInfo class by parsing the argument string."""
         self.defaults = None
         equal_tokens = arg.split("=")
@@ -61,8 +57,7 @@ class ArgumentInfo(object):
         self.type = " ".join(space_tokens[0:-1])
         self.name = space_tokens[-1]
 
-    def get_string(self, get_defaults):
-        # type: (bool) -> str
+    def get_string(self, get_defaults: bool) -> str:
         """Return a formatted argument string."""
         if self.defaults and get_defaults:
             return "%s %s = %s" % (self.type, self.name, self.defaults)  # type: ignore
@@ -74,16 +69,15 @@ class MethodInfo(object):
 
     def __init__(
         self,
-        class_name,
-        method_name,
-        args,
-        return_type=None,
-        static=False,
-        const=False,
-        explicit=False,
-        desc_for_comment=None,
-    ):
-        # type: (str, str, List[str], str, bool, bool, bool, Optional[str]) -> None
+        class_name: str,
+        method_name: str,
+        args: list[str],
+        return_type: str = None,
+        static: bool = False,
+        const: bool = False,
+        explicit: bool = False,
+        desc_for_comment: str | None = None,
+    ) -> None:
         """Create a MethodInfo instance."""
         self.class_name = class_name
         self.method_name = method_name
@@ -94,8 +88,7 @@ class MethodInfo(object):
         self.explicit = explicit
         self.desc_for_comment = desc_for_comment
 
-    def get_declaration(self):
-        # type: () -> str
+    def get_declaration(self) -> str:
         """Get a declaration for a method."""
         pre_modifiers = ""
         post_modifiers = ""
@@ -116,8 +109,7 @@ class MethodInfo(object):
         args = ", ".join([arg.get_string(True) for arg in self.args])
         return f"{pre_modifiers}{return_type_str}{self.method_name}({args}){post_modifiers};"
 
-    def get_definition(self):
-        # type: () -> str
+    def get_definition(self) -> str:
         """Get a definition for a method."""
         post_modifiers = ""
         return_type_str = ""
@@ -131,8 +123,7 @@ class MethodInfo(object):
         args = ", ".join([arg.get_string(False) for arg in self.args])
         return f"{return_type_str}{self.class_name}::{self.method_name}({args}){post_modifiers}"
 
-    def get_call(self, obj):
-        # type: (Optional[str]) -> str
+    def get_call(self, obj: str | None) -> str:
         """Generate a simple call to the method using the defined args list."""
 
         args = ", ".join([arg.name for arg in self.args])
@@ -142,8 +133,7 @@ class MethodInfo(object):
 
         return f"{self.method_name}({args});"
 
-    def get_desc_for_comment(self):
-        # type: () -> Optional[str]
+    def get_desc_for_comment(self) -> str | None:
         """Get the description of this method suitable for commenting it."""
         return self.desc_for_comment
 
@@ -152,92 +142,79 @@ class StructTypeInfoBase(object, metaclass=ABCMeta):
     """Base class for struct and command code generation."""
 
     @abstractmethod
-    def get_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         """Get the constructor method for a struct."""
         pass
 
     @abstractmethod
-    def get_required_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_required_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         """Get the constructor method for a struct with parameters for required fields."""
         pass
 
     @abstractmethod
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         """Get the serializer method for a struct."""
         pass
 
     @abstractmethod
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         """Get the to_bson method for a struct."""
         pass
 
     @abstractmethod
-    def get_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_static_method(self) -> MethodInfo:
         """Get the public static deserializer method for a struct."""
         pass
 
     @abstractmethod
-    def get_sharing_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_sharing_deserializer_static_method(self) -> MethodInfo:
         """Get the public static deserializer method for a struct that participates in shared ownership of underlying data we are deserializing from."""
         pass
 
     @abstractmethod
-    def get_owned_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_owned_deserializer_static_method(self) -> MethodInfo:
         """Get the public static deserializer method for a struct that takes exclusive ownership of underlying data we are deserializing from."""
         pass
 
     @abstractmethod
-    def get_deserializer_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_method(self) -> MethodInfo:
         """Get the protected deserializer method for a struct."""
         pass
 
     @abstractmethod
-    def get_op_msg_request_serializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_serializer_method(self) -> MethodInfo | None:
         """Get the OpMsg serializer method for a struct."""
         pass
 
     @abstractmethod
-    def get_op_msg_request_deserializer_static_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_static_method(self) -> MethodInfo | None:
         """Get the public static OpMsg deserializer method for a struct."""
         pass
 
     @abstractmethod
-    def get_op_msg_request_deserializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_method(self) -> MethodInfo | None:
         """Get the protected OpMsg deserializer method for a struct."""
         pass
 
     @abstractmethod
-    def gen_methods(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_methods(self, indented_writer: writer.IndentedTextWriter) -> None:
         """Generate the additional methods for a class."""
         pass
 
     @abstractmethod
-    def gen_member(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_member(self, indented_writer: writer.IndentedTextWriter) -> None:
         """Generate the additional members for a class."""
         pass
 
     @abstractmethod
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         """Serialize the first field of a Command."""
         pass
 
     @abstractmethod
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         """Generate the namespace check predicate for a command."""
         pass
 
@@ -245,23 +222,19 @@ class StructTypeInfoBase(object, metaclass=ABCMeta):
 class _StructTypeInfo(StructTypeInfoBase):
     """Class for struct code generation."""
 
-    def __init__(self, struct):
-        # type: (ast.Struct) -> None
+    def __init__(self, struct: ast.Struct) -> None:
         """Create a _StructTypeInfo instance."""
         self._struct = struct
 
-    def get_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(class_name, class_name, [_get_serialization_ctx_arg()])
 
-    def get_required_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_required_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(class_name, class_name, _get_required_parameters(self._struct))
 
-    def get_sharing_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_sharing_deserializer_static_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         comment = textwrap.dedent(f"""\
                 Factory function that parses a {class_name} from a BSONObj. A {class_name} parsed
@@ -279,8 +252,7 @@ class _StructTypeInfo(StructTypeInfoBase):
             desc_for_comment=comment,
         )
 
-    def get_owned_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_owned_deserializer_static_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         comment = textwrap.dedent(f"""\
                 Factory function that parses a {class_name} from a BSONObj. A {class_name} parsed
@@ -298,8 +270,7 @@ class _StructTypeInfo(StructTypeInfoBase):
             desc_for_comment=comment,
         )
 
-    def get_deserializer_static_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_static_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         comment = textwrap.dedent(f"""\
                 Factory function that parses a {class_name} from a BSONObj. A {class_name} parsed
@@ -320,8 +291,7 @@ class _StructTypeInfo(StructTypeInfoBase):
             desc_for_comment=comment,
         )
 
-    def get_deserializer_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -334,8 +304,7 @@ class _StructTypeInfo(StructTypeInfoBase):
             "void",
         )
 
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         args = ["BSONObjBuilder* builder"]
         if self._struct.query_shape_component:
             args.append("const query_shape::SerializationOptions& options = {}")
@@ -343,8 +312,7 @@ class _StructTypeInfo(StructTypeInfoBase):
             common.title_case(self._struct.cpp_name), "serialize", args, "void", const=True
         )
 
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         args = []
         if self._struct.query_shape_component:
             args.append("const query_shape::SerializationOptions& options = {}")
@@ -352,53 +320,45 @@ class _StructTypeInfo(StructTypeInfoBase):
             common.title_case(self._struct.cpp_name), "toBSON", args, "BSONObj", const=True
         )
 
-    def get_op_msg_request_serializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_serializer_method(self) -> MethodInfo | None:
         return None
 
-    def get_op_msg_request_deserializer_static_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_static_method(self) -> MethodInfo | None:
         return None
 
-    def get_op_msg_request_deserializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_method(self) -> MethodInfo | None:
         return None
 
-    def gen_methods(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_methods(self, indented_writer: writer.IndentedTextWriter) -> None:
         pass
 
-    def gen_member(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_member(self, indented_writer: writer.IndentedTextWriter) -> None:
         pass
 
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         pass
 
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         pass
 
 
 class _CommandBaseTypeInfo(_StructTypeInfo):
     """Base class for command code generation."""
 
-    def __init__(self, command):
-        # type: (ast.Command) -> None
+    def __init__(self, command: ast.Command) -> None:
         """Create a _CommandBaseTypeInfo instance."""
         self._command = command
 
         super(_CommandBaseTypeInfo, self).__init__(command)
 
-    def get_op_msg_request_serializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_serializer_method(self) -> MethodInfo | None:
         return MethodInfo(
             common.title_case(self._struct.cpp_name), "serialize", [], "OpMsgRequest", const=True
         )
 
-    def get_op_msg_request_deserializer_static_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_static_method(self) -> MethodInfo | None:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -412,8 +372,7 @@ class _CommandBaseTypeInfo(_StructTypeInfo):
             static=True,
         )
 
-    def get_op_msg_request_deserializer_method(self):
-        # type: () -> Optional[MethodInfo]
+    def get_op_msg_request_deserializer_method(self) -> MethodInfo | None:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -430,15 +389,13 @@ class _CommandBaseTypeInfo(_StructTypeInfo):
 class _IgnoredCommandTypeInfo(_CommandBaseTypeInfo):
     """Class for command code generation."""
 
-    def __init__(self, command):
-        # type: (ast.Command) -> None
+    def __init__(self, command: ast.Command) -> None:
         """Create a _IgnoredCommandTypeInfo instance."""
         self._command = command
 
         super(_IgnoredCommandTypeInfo, self).__init__(command)
 
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name),
             "serialize",
@@ -447,24 +404,22 @@ class _IgnoredCommandTypeInfo(_CommandBaseTypeInfo):
             const=True,
         )
 
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         # Commands that require namespaces require it as a parameter to serialize()
         return MethodInfo(
             common.title_case(self._struct.cpp_name), "toBSON", [], "BSONObj", const=True
         )
 
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line(f'builder->append("{self._command.name}", 1);')
 
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         pass
 
 
-def _get_command_type_parameter(command, gen_header=False):
-    # type: (ast.Command, bool) -> str
+def _get_command_type_parameter(command: ast.Command, gen_header: bool = False) -> str:
     """Get the parameter for the command type."""
     cpp_type_info = cpp_types.get_cpp_type(command.command_field)
     # Use the storage type for the constructor argument since the generated code will use std::move.
@@ -478,23 +433,20 @@ def _get_command_type_parameter(command, gen_header=False):
 class _CommandFromType(_CommandBaseTypeInfo):
     """Class for command code generation for custom type."""
 
-    def __init__(self, command):
-        # type: (ast.Command) -> None
+    def __init__(self, command: ast.Command) -> None:
         """Create a _CommandFromType instance."""
         assert command.command_field
         self._command = command
         super(_CommandFromType, self).__init__(command)
 
-    def get_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
 
         arg = _get_command_type_parameter(self._command, gen_header)
         sc_arg = _get_serialization_ctx_arg()
         return MethodInfo(class_name, class_name, [arg, sc_arg], explicit=True)
 
-    def get_required_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_required_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
 
         arg = _get_command_type_parameter(self._command, gen_header)
@@ -502,8 +454,7 @@ class _CommandFromType(_CommandBaseTypeInfo):
             class_name, class_name, [arg] + _get_required_parameters(self._struct), explicit=True
         )
 
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name),
             "serialize",
@@ -512,14 +463,12 @@ class _CommandFromType(_CommandBaseTypeInfo):
             const=True,
         )
 
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name), "toBSON", [], "BSONObj", const=True
         )
 
-    def get_deserializer_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -532,20 +481,18 @@ class _CommandFromType(_CommandBaseTypeInfo):
             "void",
         )
 
-    def gen_methods(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_methods(self, indented_writer: writer.IndentedTextWriter) -> None:
         raise NotImplementedError
 
-    def gen_member(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_member(self, indented_writer: writer.IndentedTextWriter) -> None:
         raise NotImplementedError
 
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         raise NotImplementedError
 
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         # TODO: should the name of the first element be validated??
         raise NotImplementedError
 
@@ -553,8 +500,7 @@ class _CommandFromType(_CommandBaseTypeInfo):
 class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
     """Class for command code generation."""
 
-    def __init__(self, command):
-        # type: (ast.Command) -> None
+    def __init__(self, command: ast.Command) -> None:
         """Create a _CommandWithNamespaceTypeInfo instance."""
         self._command = command
 
@@ -567,16 +513,14 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
             nss_param = "const " + nss_param
         return nss_param
 
-    def get_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         sc_arg = _get_serialization_ctx_arg()
         return MethodInfo(
             class_name, class_name, [self._get_nss_param(gen_header), sc_arg], explicit=True
         )
 
-    def get_required_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_required_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -584,8 +528,7 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
             [self._get_nss_param(gen_header)] + _get_required_parameters(self._struct),
         )
 
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name),
             "serialize",
@@ -594,14 +537,12 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
             const=True,
         )
 
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name), "toBSON", [], "BSONObj", const=True
         )
 
-    def get_deserializer_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -614,8 +555,7 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
             "void",
         )
 
-    def gen_methods(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_methods(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line(
             "void setNamespace(NamespaceString nss) { _nss = std::move(nss); }"
         )
@@ -623,12 +563,10 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
         if self._struct.non_const_getter:
             indented_writer.write_line("NamespaceString& getNamespace() { return _nss; }")
 
-    def gen_member(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_member(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line("NamespaceString _nss;")
 
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         if self._struct.allow_global_collection_name:
             indented_writer.write_line(
                 '_nss.serializeCollectionName(builder, "%s");' % (self._command.name)
@@ -638,8 +576,9 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
             indented_writer.write_line('builder->append("%s", _nss.coll());' % (self._command.name))
         indented_writer.write_empty_line()
 
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         # TODO: should the name of the first element be validated??
         indented_writer.write_line("invariant(_nss.isEmpty());")
         allow_global = "true" if self._struct.allow_global_collection_name else "false"
@@ -659,8 +598,7 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
 class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
     """Class for command with namespace or UUID code generation."""
 
-    def __init__(self, command):
-        # type: (ast.Command) -> None
+    def __init__(self, command: ast.Command) -> None:
         """Create a _CommandWithUUIDNamespaceTypeInfo instance."""
         self._command = command
 
@@ -673,16 +611,14 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
             nss_param = "const " + nss_param
         return nss_param
 
-    def get_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         sc_arg = _get_serialization_ctx_arg()
         return MethodInfo(
             class_name, class_name, [self._get_nss_param(gen_header), sc_arg], explicit=True
         )
 
-    def get_required_constructor_method(self, gen_header=False):
-        # type: (bool) -> MethodInfo
+    def get_required_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -690,8 +626,7 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
             [self._get_nss_param(gen_header)] + _get_required_parameters(self._struct),
         )
 
-    def get_serializer_method(self):
-        # type: () -> MethodInfo
+    def get_serializer_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name),
             "serialize",
@@ -700,14 +635,12 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
             const=True,
         )
 
-    def get_to_bson_method(self):
-        # type: () -> MethodInfo
+    def get_to_bson_method(self) -> MethodInfo:
         return MethodInfo(
             common.title_case(self._struct.cpp_name), "toBSON", [], "BSONObj", const=True
         )
 
-    def get_deserializer_method(self):
-        # type: () -> MethodInfo
+    def get_deserializer_method(self) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
         return MethodInfo(
             class_name,
@@ -720,8 +653,7 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
             "void",
         )
 
-    def gen_methods(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_methods(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line(
             "void setNamespaceOrUUID(NamespaceStringOrUUID nssOrUUID) { _nssOrUUID = std::move(nssOrUUID); }"
         )
@@ -733,19 +665,18 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
                 "NamespaceStringOrUUID& getNamespaceOrUUID() { return _nssOrUUID; }"
             )
 
-    def gen_member(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_member(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line("NamespaceStringOrUUID _nssOrUUID;")
 
-    def gen_serializer(self, indented_writer):
-        # type: (writer.IndentedTextWriter) -> None
+    def gen_serializer(self, indented_writer: writer.IndentedTextWriter) -> None:
         indented_writer.write_line(
             '_nssOrUUID.serialize(builder, std::string_view{"%s"});' % (self._command.name)
         )
         indented_writer.write_empty_line()
 
-    def gen_namespace_check(self, indented_writer, db_name, element):
-        # type: (writer.IndentedTextWriter, str, str) -> None
+    def gen_namespace_check(
+        self, indented_writer: writer.IndentedTextWriter, db_name: str, element: str
+    ) -> None:
         indented_writer._stream.write(f"""
     auto collOrUUID = ctxt.checkAndAssertCollectionNameOrUUID({element});
     _nssOrUUID = std::holds_alternative<std::string_view>(collOrUUID) ? NamespaceStringUtil::deserialize({db_name}, get<std::string_view>(collOrUUID)) : NamespaceStringOrUUID({db_name}, get<UUID>(collOrUUID));
@@ -753,8 +684,7 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
 """)
 
 
-def get_struct_info(struct):
-    # type: (ast.Struct) -> StructTypeInfoBase
+def get_struct_info(struct: ast.Struct) -> StructTypeInfoBase:
     """Get type information about the struct or command to generate C++ code."""
 
     if isinstance(struct, ast.Command):

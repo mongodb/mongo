@@ -60,8 +60,7 @@ class TestGenerator(testcase.IDLTestcase):
                 if os.path.exists(file_path):
                     os.remove(file_path)
 
-    def test_compile(self):
-        # type: () -> None
+    def test_compile(self) -> None:
         """Exercise the code generator so code coverage can be measured."""
         args = idl.compiler.CompilerArgs()
         args.output_suffix = self.output_suffix
@@ -78,8 +77,7 @@ class TestGenerator(testcase.IDLTestcase):
             args.input_file = os.path.join(self._idl_dir, f"{idl_file}.idl")
             self.assertTrue(idl.compiler.compile_idl(args))
 
-    def test_enum_non_const(self):
-        # type: () -> None
+    def test_enum_non_const(self) -> None:
         """Validate enums are not marked as const in getters."""
         header, _ = self.assert_generate("""
         types:
@@ -1862,8 +1860,7 @@ class TestGenerator(testcase.IDLTestcase):
 class TestAnnotationsCodegen(testcase.IDLTestcase):
     """Direct unit tests for the _gen_annotations_* helpers on _CppSourceFileWriter."""
 
-    def _emit(self, key, value, depth=0):
-        # type: (object, object, int) -> str
+    def _emit(self, key: object, value: object, depth: int = 0) -> str:
         """Run _gen_annotations_elem on a fresh writer and return the generated text."""
         stream = io.StringIO()
         source_writer = idl.generator._CppSourceFileWriter(

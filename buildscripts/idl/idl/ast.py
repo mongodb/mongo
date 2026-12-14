@@ -10,15 +10,15 @@ the enums and structs that need code generated for them, and just enough informa
 """
 
 import enum
+from typing import Any
 
-from . import common
+from . import common, errors
 
 
 class IDLBoundSpec(object):
     """A bound IDL document or a set of errors if parsing failed."""
 
-    def __init__(self, spec, error_collection):
-        # type: (IDLAST, errors.ParserErrorCollection) -> None
+    def __init__(self, spec: "IDLAST", error_collection: errors.ParserErrorCollection) -> None:
         """Must specify either an IDL document or errors, not both."""
         assert (spec is None and error_collection is not None) or (
             spec is not None and error_collection is None
@@ -30,16 +30,15 @@ class IDLBoundSpec(object):
 class IDLAST(object):
     """The in-memory representation of an IDL file."""
 
-    def __init__(self):
-        # type: () -> None
+    def __init__(self) -> None:
         """Construct an IDLAST."""
-        self.globals = None  # type: Global
+        self.globals: Global = None
 
-        self.commands = []  # type: List[Command]
-        self.enums = []  # type: List[Enum]
-        self.structs = []  # type: List[Struct]
-        self.server_parameters = []  # type: List[ServerParameter]
-        self.configs = []  # type: List[ConfigOption]
+        self.commands: list[Command] = []
+        self.enums: list[Enum] = []
+        self.structs: list[Struct] = []
+        self.server_parameters: list[ServerParameter] = []
+        self.configs: list[ConfigOption] = []
 
 
 class Global(common.SourceLocation):
@@ -49,13 +48,12 @@ class Global(common.SourceLocation):
     cpp_namespace and cpp_includes are only populated if the IDL document contains these YAML nodes.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Global."""
-        self.cpp_namespace = None  # type: str
-        self.cpp_includes = []  # type: List[str]
-        self.mod_visibility = None  # type: str
-        self.configs = None  # type: ConfigGlobal
+        self.cpp_namespace: str = None
+        self.cpp_includes: list[str] = []
+        self.mod_visibility: str = None
+        self.configs: ConfigGlobal = None
 
         super(Global, self).__init__(file_name, line, column)
 
@@ -67,27 +65,26 @@ class Type(common.SourceLocation):
     The type of a struct field or command field, for the sake of C++ code generation.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Type."""
-        self.name = None  # type: str
-        self.cpp_type = None  # type: str
-        self.bson_serialization_type = None  # type: List[str]
-        self.bindata_subtype = None  # type: str
-        self.serializer = None  # type: str
-        self.deserializer = None  # type: str
-        self.is_enum = False  # type: bool
-        self.is_array = False  # type: bool
-        self.is_variant = False  # type: bool
-        self.is_struct = False  # type: bool
-        self.variant_types = []  # type: List[Type]
-        self.variant_struct_types = None  # type: List[Type]
-        self.first_element_field_name = None  # type: str
-        self.deserialize_with_tenant = False  # type: bool
-        self.internal_only = False  # type: bool
+        self.name: str = None
+        self.cpp_type: str = None
+        self.bson_serialization_type: list[str] = None
+        self.bindata_subtype: str = None
+        self.serializer: str = None
+        self.deserializer: str = None
+        self.is_enum: bool = False
+        self.is_array: bool = False
+        self.is_variant: bool = False
+        self.is_struct: bool = False
+        self.variant_types: list[Type] = []
+        self.variant_struct_types: list[Type] = None
+        self.first_element_field_name: str = None
+        self.deserialize_with_tenant: bool = False
+        self.internal_only: bool = False
         # Marks whether this type is a query shape component.
         # Can only be true if is_struct is true.
-        self.is_query_shape_component = False  # type: bool
+        self.is_query_shape_component: bool = False
         super(Type, self).__init__(file_name, line, column)
 
 
@@ -102,33 +99,32 @@ class Struct(common.SourceLocation):
     represent that struct type using ast.Type with is_struct=True.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a struct."""
-        self.name = None  # type: str
-        self.cpp_name = None  # type: str
-        self.qualified_cpp_name = None  # type: str
-        self.mod_visibility = None  # type: str
-        self.description = None  # type: str
-        self.strict = True  # type: bool
-        self.immutable = False  # type: bool
-        self.inline_chained_structs = False  # type: bool
-        self.generate_comparison_operators = False  # type: bool
-        self.fields = []  # type: List[Field]
-        self.allow_global_collection_name = False  # type: bool
-        self.non_const_getter = False  # type: bool
-        self.cpp_validator_func = None  # type: str
-        self.is_command_reply = False  # type: bool
-        self.is_catalog_ctxt = False  # type: bool
-        self.generic_list_type = None  # type: Optional[GenericListType]
+        self.name: str = None
+        self.cpp_name: str = None
+        self.qualified_cpp_name: str = None
+        self.mod_visibility: str = None
+        self.description: str = None
+        self.strict: bool = True
+        self.immutable: bool = False
+        self.inline_chained_structs: bool = False
+        self.generate_comparison_operators: bool = False
+        self.fields: list[Field] = []
+        self.allow_global_collection_name: bool = False
+        self.non_const_getter: bool = False
+        self.cpp_validator_func: str = None
+        self.is_command_reply: bool = False
+        self.is_catalog_ctxt: bool = False
+        self.generic_list_type: GenericListType | None = None
         # Determines whether or not this IDL struct can be a component of a query shape. See WRITING-13831.
-        self.query_shape_component = False  # type: bool
-        self.unsafe_dangerous_disable_extra_field_duplicate_checks = None  # type: bool
+        self.query_shape_component: bool = False
+        self.unsafe_dangerous_disable_extra_field_duplicate_checks: bool = None
 
         # Indicates if the struct is a view type or not. If a struct is a view type, then the
         # struct may not own all of it's members. If a struct is not a view type, then the struct
         # owns all of it's members.
-        self.is_view = True  # type: Optional[bool]
+        self.is_view: bool | None = True
 
         super(Struct, self).__init__(file_name, line, column)
 
@@ -141,13 +137,12 @@ class GenericListType(enum.Enum):
 class GenericFieldInfo(common.SourceLocation):
     """Options for a field in a field list."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a FieldListEntry."""
-        self.name = None  # type: str
-        self.forward_to_shards = False  # type: bool
-        self.forward_from_shards = False  # type: bool
-        self.arg = True  # type: bool
+        self.name: str = None
+        self.forward_to_shards: bool = False
+        self.forward_from_shards: bool = False
+        self.arg: bool = True
         super(GenericFieldInfo, self).__init__(file_name, line, column)
 
     def get_should_forward(self):
@@ -160,12 +155,11 @@ class GenericFieldInfo(common.SourceLocation):
 class Expression(common.SourceLocation):
     """Literal of C++ expression representation."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Expression."""
-        self.expr = None  # type: str
-        self.validate_constexpr = True  # type: bool
-        self.export = False  # type: bool
+        self.expr: str = None
+        self.validate_constexpr: bool = True
+        self.export: bool = False
 
         super(Expression, self).__init__(file_name, line, column)
 
@@ -178,15 +172,14 @@ class Validator(common.SourceLocation):
     If more than one is included, they must ALL evaluate to true.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Validator."""
         # Don't lint gt/lt as bad attribute names.
-        self.gt = None  # type: Expression
-        self.lt = None  # type: Expression
-        self.gte = None  # type: Expression
-        self.lte = None  # type: Expression
-        self.callback = None  # type: Optional[str]
+        self.gt: Expression = None
+        self.lt: Expression = None
+        self.gte: Expression = None
+        self.lte: Expression = None
+        self.callback: str | None = None
 
         super(Validator, self).__init__(file_name, line, column)
 
@@ -203,8 +196,7 @@ class QueryShapeFieldType(enum.Enum):
     CUSTOM = enum.auto()
 
     @classmethod
-    def bind(cls, string_value):
-        # type: (Optional[str]) -> Optional[QueryShapeFieldType]
+    def bind(cls, string_value: str | None) -> "QueryShapeFieldType | None":
         if string_value is None:
             return None
         bindings = {
@@ -224,51 +216,49 @@ class Field(common.SourceLocation):
     Not all fields are set, it depends on the input document.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Field."""
-        self.name = None  # type: str
-        self.description = None  # type: str
-        self.cpp_name = None  # type: str
-        self.optional = False  # type: bool
-        self.ignore = False  # type: bool
+        self.name: str = None
+        self.description: str = None
+        self.cpp_name: str = None
+        self.optional: bool = False
+        self.ignore: bool = False
         # True if this field is a chained struct.
-        self.chained = False  # type: bool
-        self.comparison_order = -1  # type: int
-        self.non_const_getter = False  # type: bool
-        self.stability = None  # type: Optional[str]
-        self.default = None  # type: str
-        self.type = None  # type: Type
-        self.always_serialize = False  # type: bool
+        self.chained: bool = False
+        self.comparison_order: int = -1
+        self.non_const_getter: bool = False
+        self.stability: str | None = None
+        self.default: str = None
+        self.type: Type = None
+        self.always_serialize: bool = False
 
         # Properties specific to fields which are arrays.
-        self.supports_doc_sequence = False  # type: bool
+        self.supports_doc_sequence: bool = False
 
         # Properties specific to fields inlined from chained_structs
-        self.chained_struct_field = None  # type: Field
+        self.chained_struct_field: Field = None
 
         # If this field is a nested chained struct, add the parent field which this field is chained from.
-        self.nested_chained_parent = None  # type: Field
+        self.nested_chained_parent: Field = None
 
         # Internal fields - not generated by parser
-        self.serialize_op_msg_request_only = False  # type: bool
-        self.constructed = False  # type: bool
+        self.serialize_op_msg_request_only: bool = False
+        self.constructed: bool = False
 
         # Validation rules.
-        self.validator = None  # type: Optional[Validator]
+        self.validator: Validator | None = None
 
         # Extra info for generic fields.
-        self.generic_field_info = None  # type: Optional[GenericFieldInfo]
+        self.generic_field_info: GenericFieldInfo | None = None
 
         # Determines whether or not this field represents a literal value that should be abstracted when serializing a query shape.
         # See WRITING-13831 for details on query shape.
-        self.query_shape = None  # type: Optional[QueryShapeFieldType]
+        self.query_shape: QueryShapeFieldType | None = None
 
         super(Field, self).__init__(file_name, line, column)
 
     @property
-    def should_serialize_with_options(self):
-        # type: () -> bool
+    def should_serialize_with_options(self) -> bool:
         """Returns true if the IDL compiler should add a call to serialization options for this field."""
         return self.query_shape is not None and self.query_shape in [
             QueryShapeFieldType.LITERAL,
@@ -283,12 +273,11 @@ class Field(common.SourceLocation):
 class Privilege(common.SourceLocation):
     """IDL privilege information."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Privilege."""
 
-        self.resource_pattern = None  # type: str
-        self.action_type = None  # type: List[str]
+        self.resource_pattern: str = None
+        self.action_type: list[str] = None
 
         super(Privilege, self).__init__(file_name, line, column)
 
@@ -296,12 +285,11 @@ class Privilege(common.SourceLocation):
 class AccessCheck(common.SourceLocation):
     """IDL commmand access check information."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an AccessCheck."""
 
-        self.check = None  # type: str
-        self.privilege = None  # type: Privilege
+        self.check: str = None
+        self.privilege: Privilege = None
 
         super(AccessCheck, self).__init__(file_name, line, column)
 
@@ -313,17 +301,16 @@ class Command(Struct):
     All fields are either required or have a non-None default.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a command."""
-        self.namespace = None  # type: str
-        self.command_name = None  # type: str
-        self.command_alias = None  # type: str
-        self.command_field = None  # type: Field
-        self.reply_type = None  # type: Field
-        self.api_version = ""  # type: str
-        self.is_deprecated = False  # type: bool
-        self.access_checks = None  # type: List[AccessCheck]
+        self.namespace: str = None
+        self.command_name: str = None
+        self.command_alias: str = None
+        self.command_field: Field = None
+        self.reply_type: Field = None
+        self.api_version: str = ""
+        self.is_deprecated: bool = False
+        self.access_checks: list[AccessCheck] = None
         super(Command, self).__init__(file_name, line, column)
 
 
@@ -334,13 +321,12 @@ class EnumValue(common.SourceLocation):
     All fields are either required or have a non-None default.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Enum."""
-        self.name = None  # type: str
-        self.description = None  # type: str
-        self.value = None  # type: str
-        self.extra_data = None  # type: Dict[str, Any]
+        self.name: str = None
+        self.description: str = None
+        self.value: str = None
+        self.extra_data: dict[str, Any] = None
 
         super(EnumValue, self).__init__(file_name, line, column)
 
@@ -352,15 +338,14 @@ class Enum(common.SourceLocation):
     All fields are either required or have a non-None default.
     """
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Enum."""
-        self.name = None  # type: str
-        self.description = None  # type: str
-        self.cpp_namespace = None  # type: str
-        self.mod_visibility = None  # type: str
-        self.type = None  # type: str
-        self.values = []  # type: List[EnumValue]
+        self.name: str = None
+        self.description: str = None
+        self.cpp_namespace: str = None
+        self.mod_visibility: str = None
+        self.type: str = None
+        self.values: list[EnumValue] = []
 
         super(Enum, self).__init__(file_name, line, column)
 
@@ -368,14 +353,13 @@ class Enum(common.SourceLocation):
 class Condition(common.SourceLocation):
     """Condition(s) for a ServerParameter or ConfigOption."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Condition."""
-        self.expr = None  # type: str
-        self.constexpr = None  # type: str
-        self.preprocessor = None  # type: str
-        self.feature_flag = None  # type: str
-        self.min_fcv = None  # type: str
+        self.expr: str = None
+        self.constexpr: str = None
+        self.preprocessor: str = None
+        self.feature_flag: str = None
+        self.min_fcv: str = None
 
         super(Condition, self).__init__(file_name, line, column)
 
@@ -383,16 +367,15 @@ class Condition(common.SourceLocation):
 class ServerParameterClass(common.SourceLocation):
     """ServerParameter as C++ class specialization."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ServerParameterClass."""
 
-        self.name = None  # type: str
-        self.data = None  # type: str
-        self.override_ctor = False  # type: bool
-        self.override_set = False  # type: bool
-        self.override_validate = False  # type: bool
-        self.override_warn_if_deprecated = False  # type: bool
+        self.name: str = None
+        self.data: str = None
+        self.override_ctor: bool = False
+        self.override_set: bool = False
+        self.override_validate: bool = False
+        self.override_warn_if_deprecated: bool = False
 
         super(ServerParameterClass, self).__init__(file_name, line, column)
 
@@ -409,8 +392,7 @@ class FeatureFlagRolloutPhase(enum.Enum):
     RELEASE = enum.auto()
 
     @classmethod
-    def bind(cls, string_value):
-        # type: (Optional[str]) -> Optional[FeatureFlagRolloutPhase]
+    def bind(cls, string_value: str | None) -> "FeatureFlagRolloutPhase | None":
         if string_value is None:
             return None
         bindings = {
@@ -443,31 +425,30 @@ class FeatureFlagRolloutPhase(enum.Enum):
 class ServerParameter(common.SourceLocation):
     """IDL ServerParameter setting."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ServerParameter."""
-        self.name = None  # type: str
-        self.set_at = None  # type: str
-        self.description = None  # type: str
-        self.cpp_class = None  # type: ServerParameterClass
-        self.cpp_vartype = None  # type: str
-        self.cpp_varname = None  # type: str
-        self.mod_visibility = None  # type: str
-        self.condition = None  # type: Condition
-        self.redact = False  # type: bool
-        self.omit_in_ftdc = False  # type: bool
-        self.test_only = False  # type: bool
-        self.deprecated_name = []  # type: List[str]
-        self.default = None  # type: Expression
-        self.feature_flag_phase = None  # type: FeatureFlagRolloutPhase
+        self.name: str = None
+        self.set_at: str = None
+        self.description: str = None
+        self.cpp_class: ServerParameterClass = None
+        self.cpp_vartype: str = None
+        self.cpp_varname: str = None
+        self.mod_visibility: str = None
+        self.condition: Condition = None
+        self.redact: bool = False
+        self.omit_in_ftdc: bool = False
+        self.test_only: bool = False
+        self.deprecated_name: list[str] = []
+        self.default: Expression = None
+        self.feature_flag_phase: FeatureFlagRolloutPhase = None
 
         # Only valid if cpp_varname is specified.
-        self.validator = None  # type: Validator
-        self.on_update = None  # type: str
+        self.validator: Validator = None
+        self.on_update: str = None
 
-        self.is_deprecated = False  # type: bool
+        self.is_deprecated: bool = False
 
-        self.annotations = None  # type: Dict[str, Any]
+        self.annotations: dict[str, Any] = None
 
         super(ServerParameter, self).__init__(file_name, line, column)
 
@@ -475,13 +456,12 @@ class ServerParameter(common.SourceLocation):
 class GlobalInitializer(common.SourceLocation):
     """Initializer details for custom registration/storage."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a GlobalInitializer."""
 
-        self.name = None  # type: str
-        self.register = None  # type: str
-        self.store = None  # type: str
+        self.name: str = None
+        self.register: str = None
+        self.store: str = None
 
         super(GlobalInitializer, self).__init__(file_name, line, column)
 
@@ -489,12 +469,11 @@ class GlobalInitializer(common.SourceLocation):
 class ConfigGlobal(common.SourceLocation):
     """IDL ConfigOption Globals."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ConfigGlobal."""
 
         # Other config globals are consumed in bind phase.
-        self.initializer = None  # type: GlobalInitializer
+        self.initializer: GlobalInitializer = None
 
         super(ConfigGlobal, self).__init__(file_name, line, column)
 
@@ -502,34 +481,33 @@ class ConfigGlobal(common.SourceLocation):
 class ConfigOption(common.SourceLocation):
     """IDL ConfigOption setting."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ConfigOption."""
-        self.name = None  # type: str
-        self.short_name = None  # type: str
-        self.deprecated_name = []  # type: List[str]
-        self.deprecated_short_name = []  # type: List[str]
+        self.name: str = None
+        self.short_name: str = None
+        self.deprecated_name: list[str] = []
+        self.deprecated_short_name: list[str] = []
 
-        self.description = None  # type: Expression
-        self.section = None  # type: str
-        self.arg_vartype = None  # type: str
-        self.cpp_vartype = None  # type: str
-        self.cpp_varname = None  # type: str
-        self.mod_visibility = None  # type: str
-        self.condition = None  # type: Condition
+        self.description: Expression = None
+        self.section: str = None
+        self.arg_vartype: str = None
+        self.cpp_vartype: str = None
+        self.cpp_varname: str = None
+        self.mod_visibility: str = None
+        self.condition: Condition = None
 
-        self.conflicts = []  # type: List[str]
-        self.requires = []  # type: List[str]
-        self.hidden = False  # type: bool
-        self.redact = False  # type: bool
-        self.default = None  # type: Expression
-        self.implicit = None  # type: Expression
-        self.source = None  # type: str
-        self.canonicalize = None  # type: str
+        self.conflicts: list[str] = []
+        self.requires: list[str] = []
+        self.hidden: bool = False
+        self.redact: bool = False
+        self.default: Expression = None
+        self.implicit: Expression = None
+        self.source: str = None
+        self.canonicalize: str = None
 
-        self.duplicates_append = False  # type: bool
-        self.positional_start = None  # type: int
-        self.positional_end = None  # type: int
-        self.validator = None  # type: Validator
+        self.duplicates_append: bool = False
+        self.positional_start: int = None
+        self.positional_end: int = None
+        self.validator: Validator = None
 
         super(ConfigOption, self).__init__(file_name, line, column)

@@ -16,8 +16,7 @@ COMMAND_NAMESPACE_TYPE = "type"
 GENERIC_ARGS_FILENAME = "mongo/idl/generic_argument.idl"
 
 
-def title_case(name):
-    # type: (str) -> str
+def title_case(name: str) -> str:
     """Return a CapitalCased version of a string."""
 
     # Only capitalize the last part of a fully-qualified name
@@ -28,14 +27,12 @@ def title_case(name):
     return name[0:1].upper() + name[1:]
 
 
-def camel_case(name):
-    # type: (str) -> str
+def camel_case(name: str) -> str:
     """Return a camelCased version of a string."""
     return name[0:1].lower() + name[1:]
 
 
-def qualify_cpp_name(cpp_namespace, cpp_type_name):
-    # type: (str, str) -> str
+def qualify_cpp_name(cpp_namespace: str, cpp_type_name: str) -> str:
     """Preprend a type name with a C++ namespace if cpp_namespace is not None."""
     if cpp_namespace:
         return cpp_namespace + "::" + cpp_type_name
@@ -46,15 +43,13 @@ def qualify_cpp_name(cpp_namespace, cpp_type_name):
 class SourceLocation(object):
     """Source location information about an idl.syntax or idl.AST object."""
 
-    def __init__(self, file_name, line, column):
-        # type: (str, int, int) -> None
+    def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a source location."""
         self.file_name = file_name
         self.line = line
         self.column = column
 
-    def __str__(self):
-        # type: () -> str
+    def __str__(self) -> str:
         """
         Return a formatted location.
 
