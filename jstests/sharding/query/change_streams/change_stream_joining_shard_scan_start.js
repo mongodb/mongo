@@ -27,6 +27,7 @@ import {withFailPoint} from "jstests/libs/fail_point_util.js";
 import {
     collectUntilSentinel,
     getClusterTime,
+    itWhenEndOfTransactionIsUsable,
     oplogScanStart,
     shardCommandAttrsSince,
     withChangeStreamTest,
@@ -174,65 +175,69 @@ describe("a shard that joins an already-open change stream", function () {
 
     // Synthetic: the floor is injected by the test-only
     // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
-    it("does not inherit the end-of-transaction backfill floor after a reshardCollection", function () {
-        setupShardedCollection();
+    itWhenEndOfTransactionIsUsable(
+        () => mongos.getDB(dbName),
+        "does not inherit the end-of-transaction backfill floor after a reshardCollection",
+        function () {
+            setupShardedCollection();
 
-        // The fail point lets the client set the internal-only 'backfillingStartAtOperationTime'
-        // field, so the stream behaves like one rebuilt after an end-of-transaction lookback.
-        withFailPoint(mongos, "allowClientBackfillingStartAtOperationTime", () => {
-            withChangeStreamTest(mongos.getDB(dbName), (cst) => {
-                // The stream's original position, which must not be the joining shard's scan start.
-                const t0 = getClusterTime(mongos.getDB("admin"));
-                // The internal end-of-transaction backfill floor. It is set to the stream's start
-                // rather than to a strictly earlier time: a floor below the resume point makes the
-                // shard scan events that predate the resume token, which the resume-check stage
-                // rejects. A joining shard that inherits the floor would scan from it (the stream's
-                // start) rather than from the placement change time, which the assertion below
-                // detects.
-                const backfillFloor = t0;
+            // The fail point lets the client set the internal-only 'backfillingStartAtOperationTime'
+            // field, so the stream behaves like one rebuilt after an end-of-transaction lookback.
+            withFailPoint(mongos, "allowClientBackfillingStartAtOperationTime", () => {
+                withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+                    // The stream's original position, which must not be the joining shard's scan start.
+                    const t0 = getClusterTime(mongos.getDB("admin"));
+                    // The internal end-of-transaction backfill floor. It is set to the stream's start
+                    // rather than to a strictly earlier time: a floor below the resume point makes the
+                    // shard scan events that predate the resume token, which the resume-check stage
+                    // rejects. A joining shard that inherits the floor would scan from it (the stream's
+                    // start) rather than from the placement change time, which the assertion below
+                    // detects.
+                    const backfillFloor = t0;
 
-                const cursor = cst.startWatchingChanges({
-                    pipeline: [
-                        {
-                            $changeStream: {
-                                version: "v2",
-                                startAtOperationTime: t0,
-                                backfillingStartAtOperationTime: backfillFloor,
+                    const cursor = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    version: "v2",
+                                    startAtOperationTime: t0,
+                                    backfillingStartAtOperationTime: backfillFloor,
+                                },
                             },
-                        },
-                    ],
-                    collection: collName,
-                });
+                        ],
+                        collection: collName,
+                    });
 
-                // Open the stream's own initial data shard cursors and prove it by delivering a
-                // sentinel. Those shards keep the backfill floor and are not checked below.
-                insertSentinel(initialSentinelId);
-                collectUntilSentinel(cst, cursor, collName, initialSentinelId);
-                const logOffset = checkLog.getGlobalLog(mongos).length;
+                    // Open the stream's own initial data shard cursors and prove it by delivering a
+                    // sentinel. Those shards keep the backfill floor and are not checked below.
+                    insertSentinel(initialSentinelId);
+                    collectUntilSentinel(cst, cursor, collName, initialSentinelId);
+                    const logOffset = checkLog.getGlobalLog(mongos).length;
 
-                // Add shard2 to the collection, so its cursor joins the already-open stream.
-                reshardOntoNewShard();
+                    // Add shard2 to the collection, so its cursor joins the already-open stream.
+                    reshardOntoNewShard();
 
-                insertSentinel(sentinelId);
-                collectUntilSentinel(cst, cursor, collName, sentinelId);
+                    insertSentinel(sentinelId);
+                    collectUntilSentinel(cst, cursor, collName, sentinelId);
 
-                const commands = shardCommandAttrsSince(mongos, logOffset);
-                assert.gt(
-                    commands.length,
-                    0,
-                    "the router did not log a command for the joining shard",
-                );
-                for (const attr of commands) {
-                    const scanStart = oplogScanStart(attr);
+                    const commands = shardCommandAttrsSince(mongos, logOffset);
                     assert.gt(
-                        scanStart,
-                        t0,
-                        "a shard that joins an already-open stream must not inherit the " +
-                            "end-of-transaction backfill floor of the rebuilt stream",
-                        {attr, scanStart, t0, backfillFloor},
+                        commands.length,
+                        0,
+                        "the router did not log a command for the joining shard",
                     );
-                }
+                    for (const attr of commands) {
+                        const scanStart = oplogScanStart(attr);
+                        assert.gt(
+                            scanStart,
+                            t0,
+                            "a shard that joins an already-open stream must not inherit the " +
+                                "end-of-transaction backfill floor of the rebuilt stream",
+                            {attr, scanStart, t0, backfillFloor},
+                        );
+                    }
+                });
             });
-        });
-    });
+        },
+    );
 });

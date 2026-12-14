@@ -13,9 +13,6 @@ import {getFirstOplogEntry} from "jstests/replsets/rslib.js";
 import {isTimestamp} from "jstests/libs/timestamp_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
-// The resume-token monotonicity checks in this file assume a consistent v2 change stream
-// implementation. Mixed-version clusters may observe non-monotonic tokens, so the checks are disabled in multiversion tests.
-// TODO SERVER-134853 Enable the check in multiversion tests as well.
 const isMultiversion = Boolean(
     jsTest.options().useRandomBinVersionsWithinReplicaSet ||
         (TestData &&
@@ -801,6 +798,11 @@ export function ChangeStreamTest(_db, options) {
     let _allCursors = new CursorList();
     // Map to store cursor-specific data
     let _cursorData = new Map();
+    // Each cursor gets a stable key that survives the server closing it and replacing its id
+    // with 0. Keying state by the wire cursor id would make the final batch of every closed
+    // stream share the single "0" entry, losing the preceding token of the stream being read.
+    let _nextCursorKey = 0;
+    const _cursorKeyFor = (cursor) => cursor._changeStreamTestCursorKey ?? String(cursor.id);
     let self = this;
     options = options || {};
     const eventModifier = options.eventModifier || canonicalizeEventForTesting;
@@ -938,11 +940,11 @@ export function ChangeStreamTest(_db, options) {
 
     function updateResumeToken(cursor, changeEvents) {
         // This isn't fool proof since anyone can just a getMore command on the raw cursor.
-        const cursorId = String(cursor.id);
-        if (!_cursorData.has(cursorId)) {
-            _cursorData.set(cursorId, {});
+        const cursorKey = _cursorKeyFor(cursor);
+        if (!_cursorData.has(cursorKey)) {
+            _cursorData.set(cursorKey, {});
         }
-        const cursorInfo = _cursorData.get(cursorId);
+        const cursorInfo = _cursorData.get(cursorKey);
 
         const events = changeEvents && changeEvents.length > 0 ? changeEvents : null;
 
@@ -961,7 +963,6 @@ export function ChangeStreamTest(_db, options) {
         }
 
         const getRequestedResumeToken = () => {
-            const cursorInfo = _cursorData.get(String(cursor.id));
             if (!cursorInfo || !cursorInfo.pipeline || cursorInfo.pipeline.length === 0) {
                 return null;
             }
@@ -983,58 +984,62 @@ export function ChangeStreamTest(_db, options) {
             );
         };
 
-        // Outside of multiversion tests, the server must never return a resume token that sorts
-        // before the resume/start point requested by the caller.
-        // TODO SERVER-134853 Enable the check in multiversion tests as well.
-        if (!isMultiversion) {
-            const requestedToken = getRequestedResumeToken(cursor);
-            let previousToken = requestedToken || cursorInfo.resumeToken || null;
-
-            // Check every event token in order. They must not regress, but need not be strictly
-            // monotonic: some DDL/resharding events (e.g. reshardBlockingWrites) are emitted once
-            // per shard, and the resume token does not include the recipient shard id, so events
-            // from different shards may produce exactly the same resume token.
-            if (events) {
-                for (let i = 0; i < events.length; i++) {
-                    const eventToken = events[i]._id;
-                    if (previousToken) {
-                        assertNotRegressed(eventToken, previousToken, "event token at index " + i);
-                    }
-                    previousToken = eventToken;
-                }
-            }
-
-            // Check the postBatchResumeToken against the previous token (last event, or
-            // requested/previous if no events). PBRT must not regress.
-            if (cursor.postBatchResumeToken) {
-                if (previousToken) {
-                    assertNotRegressed(
-                        cursor.postBatchResumeToken,
-                        previousToken,
-                        "postBatchResumeToken",
-                    );
-                }
-
-                // A PBRT that is an event token must be a resumable event. The v2 change stream
-                // reader swallows internal control events before they reach
-                // DSCSEnsureResumeTokenPresent, so their event tokens are not resumable and must
-                // never be exposed as a PBRT.
-                assertNoControlEventToken(cursor.postBatchResumeToken);
-                previousToken = cursor.postBatchResumeToken;
-            }
-
-            // Persist the latest seen resume token for the next getMore.
-            cursorInfo.resumeToken = previousToken;
-        } else {
-            // In multiversion mode, just track the latest token without validation.
-            // TODO SERVER-134853 Remove this branch.
-            if (events) {
-                const lastEvent = events[events.length - 1];
-                cursorInfo.resumeToken = lastEvent._id;
-            } else {
-                cursorInfo.resumeToken = cursor.postBatchResumeToken || cursorInfo.resumeToken;
+        // The server must never return a resume token that sorts before the last token observed
+        // on this stream. The resume/start point requested by the caller is the baseline only
+        // until a token has been recorded: it is fixed for the lifetime of the cursor, while the
+        // stream can advance well past it.
+        const requestedToken = getRequestedResumeToken();
+        // 'startAtOperationTime' has no resume token to compare against, so check the first
+        // token the stream returns directly against the requested timestamp.
+        const startAtOperationTime = cursorInfo.pipeline?.[0]?.$changeStream?.startAtOperationTime;
+        if (!cursorInfo.resumeToken && startAtOperationTime) {
+            const firstToken = events ? events[0]._id : cursor.postBatchResumeToken;
+            if (firstToken) {
+                assert.gte(
+                    timestampCmp(decodeResumeToken(firstToken).clusterTime, startAtOperationTime),
+                    0,
+                    "First resume token is before startAtOperationTime",
+                    {firstToken, startAtOperationTime},
+                );
             }
         }
+        let previousToken = cursorInfo.resumeToken || requestedToken || null;
+
+        // Check every event token in order. They must not regress, but need not be strictly
+        // monotonic: some DDL/resharding events (e.g. reshardBlockingWrites) are emitted once
+        // per shard, and the resume token does not include the recipient shard id, so events
+        // from different shards may produce exactly the same resume token.
+        if (events) {
+            for (let i = 0; i < events.length; i++) {
+                const eventToken = events[i]._id;
+                if (previousToken) {
+                    assertNotRegressed(eventToken, previousToken, "event token at index " + i);
+                }
+                previousToken = eventToken;
+            }
+        }
+
+        // Check the postBatchResumeToken against the previous token (last event, or
+        // requested/previous if no events). PBRT must not regress.
+        if (cursor.postBatchResumeToken) {
+            if (previousToken) {
+                assertNotRegressed(
+                    cursor.postBatchResumeToken,
+                    previousToken,
+                    "postBatchResumeToken",
+                );
+            }
+
+            // A PBRT that is an event token must be a resumable event. The v2 change stream
+            // reader swallows internal control events before they reach
+            // DSCSEnsureResumeTokenPresent, so their event tokens are not resumable and must
+            // never be exposed as a PBRT.
+            assertNoControlEventToken(cursor.postBatchResumeToken);
+            previousToken = cursor.postBatchResumeToken;
+        }
+
+        // Persist the latest seen resume token for the next getMore.
+        cursorInfo.resumeToken = previousToken;
     }
 
     function addResumeToken(pipeline, resumeToken) {
@@ -1122,6 +1127,7 @@ export function ChangeStreamTest(_db, options) {
             // returns its final events with cursor id 0; consumers handle closed
             // cursors, so this is not an error.
 
+            const cursorKey = `cst-${_nextCursorKey++}`;
             const cursorInfo = {
                 pipeline,
                 collName,
@@ -1131,7 +1137,7 @@ export function ChangeStreamTest(_db, options) {
             if (querySettings) {
                 cursorInfo.querySettings = querySettings;
             }
-            _cursorData.set(String(res.cursor.id), cursorInfo);
+            _cursorData.set(cursorKey, cursorInfo);
 
             // Register the cursor for cleanup before running any validation or feature probe, so
             // that a failure cannot leak it. Pass the original response to DBCommandCursor: it
@@ -1158,8 +1164,13 @@ export function ChangeStreamTest(_db, options) {
                 _usesShowCommitTimestamp(pipeline) &&
                 pipelinePreservesCommitTimestampMetadata(pipeline);
 
-            updateResumeToken(res.cursor, firstBatch);
-            return {...res.cursor, _changeStreamVersion: res._changeStreamVersion};
+            const returnedCursor = {
+                ...res.cursor,
+                _changeStreamVersion: res._changeStreamVersion,
+                _changeStreamTestCursorKey: cursorKey,
+            };
+            updateResumeToken(returnedCursor, firstBatch);
+            return returnedCursor;
         });
     };
 
@@ -1190,7 +1201,7 @@ export function ChangeStreamTest(_db, options) {
      */
     self.restartChangeStream = function (cursor) {
         const cursorId = String(cursor.id);
-        const cursorInfo = _cursorData.get(cursorId);
+        const cursorInfo = _cursorData.get(_cursorKeyFor(cursor));
         if (!cursorInfo || !cursorInfo.resumeToken) {
             throw new Error("Cannot resume change stream - no resume token available for cursor");
         }
@@ -1221,9 +1232,10 @@ export function ChangeStreamTest(_db, options) {
         // 'startWatchingChanges' installs a fresh cursorInfo for the new cursor. Carry over the
         // end-of-transaction validation state from the cursor being replaced, otherwise an event
         // observed after the restart could bypass the ordering and commit-timestamp checks.
-        const newCursorInfo = _cursorData.get(String(newCursor.id));
+        const newCursorInfo = _cursorData.get(_cursorKeyFor(newCursor));
         assert(newCursorInfo, "Missing cursor info for restarted change stream", {
             newCursorId: String(newCursor.id),
+            newCursorKey: _cursorKeyFor(newCursor),
         });
         _copyEndOfTransactionState(cursorInfo, newCursorInfo);
 
@@ -1244,8 +1256,7 @@ export function ChangeStreamTest(_db, options) {
      * Returns the resume token for the most recent batch returned by the change stream cursor. Throws an error if there is no resume token available for the cursor.
      */
     self.getResumeToken = function (cursor) {
-        const cursorId = String(cursor.id);
-        const cursorInfo = _cursorData.get(cursorId);
+        const cursorInfo = _cursorData.get(_cursorKeyFor(cursor));
         if (!cursorInfo || !cursorInfo.resumeToken) {
             throw new Error("Cannot get resume token - no resume token available for cursor");
         }

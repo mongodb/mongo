@@ -401,28 +401,6 @@
         # This test explicitly runs on a standalone mongod.
         - jstests/sharding/drop_config_db.js
 
-        # Exclude change streams v2 tests from multiversion testing until v2 is rolled out everywhere.
-        # TODO SERVER-134853 Reenable these tests.
-        - jstests/sharding/query/change_streams/change_stream_all_databases_v2_smoke.js
-        - jstests/sharding/query/change_streams/change_stream_all_databases_v2_white_box.js
-        - jstests/sharding/query/change_streams/change_stream_cluster_v2_ignore_removed_shards_smoke.js
-        - jstests/sharding/query/change_streams/change_stream_collection_v2_ignore_removed_shards_smoke.js
-        - jstests/sharding/query/change_streams/change_stream_collection_v2_smoke.js
-        - jstests/sharding/query/change_streams/change_stream_collection_v2_strict_whitebox.js
-        - jstests/sharding/query/change_streams/change_stream_database_v2_ignore_removed_shards_smoke.js
-        - jstests/sharding/query/change_streams/change_stream_database_v2_strict_whitebox.js
-        - jstests/sharding/query/change_streams/change_stream_initial_shard_open_retry.js
-        - jstests/sharding/query/change_streams/change_stream_joining_shard_scan_start.js
-        - jstests/sharding/query/change_streams/change_stream_resumes_on_v2_disable.js
-        - jstests/sharding/query/change_streams/change_stream_resume_after_rename.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_cluster.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_collection.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_database.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_ignore_removed_shards_cluster.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_ignore_removed_shards_collection.js
-        - jstests/sharding/query/change_streams/change_stream_v2_topology_stage_state_transitions_ignore_removed_shards_database.js
-        - jstests/sharding/query/change_streams/test_change_stream_sharding_move_chunk_events.js
-
 - name: sharding_multiversion_testdata_last_lts
   value:
     executor:
