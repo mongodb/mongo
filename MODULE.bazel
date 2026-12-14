@@ -673,11 +673,78 @@ single_version_override(
         "//bazel/rules_rust:windows_cross_execution.patch",
         "//bazel/rules_rust:cargo_build_script_reproducible_cflags.patch",
         "//bazel/rules_rust:cargo_manifest_copy.patch",
+        "//bazel/rules_rust:lto_rlib_flags.patch",
     ],
     version = "0.69.0",
 )
 
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+
+# Hashes of the 1.95.0 archives, which the known_shas.bzl of this rules_rust version does
+# not have yet: every tool for every host rules_rust defines toolchains for, the standard
+# library for those hosts and for the wasm targets below, and rust-src. An archive that is
+# not listed here would be downloaded without a check, so add its hash when adding a host
+# or a target triple. From https://static.rust-lang.org/dist/<archive>.sha256.
+RUST_STABLE_SHA256S = {
+    "cargo-1.95.0-aarch64-apple-darwin.tar.xz": "6c2ffed8e1ac9cf4dc9e80f282a869a6b237a153e7c55cca039d33de29d80aaf",
+    "cargo-1.95.0-aarch64-pc-windows-msvc.tar.xz": "e645b30fa035a18aa12d28b699052014c7efa9dd4a33dabd223f0d16b5fa28e8",
+    "cargo-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "7c070aeba9bbf12073646995a03f36c346bb5f541d0078ba6d9dc2a7adaaf6af",
+    "cargo-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "a7744cab4bf40d78ff8344d320bb7a41fee4af1f2fbb6eb67aebcc13b30a49e0",
+    "cargo-1.95.0-s390x-unknown-linux-gnu.tar.xz": "01f2854ed29843949fb5baab852316c36382e9df6d39166508006c1dad830f08",
+    "cargo-1.95.0-x86_64-apple-darwin.tar.xz": "e2e1131ade2dddc0d779e0ab3a6a990085c7a654951235742823c3a1ce0f190f",
+    "cargo-1.95.0-x86_64-pc-windows-msvc.tar.xz": "cab2606cb2d0aa31c55d50512fe07a9f15e893227566fbeb448306760cd0d2bf",
+    "cargo-1.95.0-x86_64-unknown-freebsd.tar.xz": "07621ab1e2a27e7beb4d790d15b3d8def37cba8dfe3e636b3495849ba0eb5cfc",
+    "cargo-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "e74edd2cf7d0f1f1383b4f00eb90c843750bc489e2ccf7214e6476678a907425",
+    "clippy-1.95.0-aarch64-apple-darwin.tar.xz": "fd183baa023d0c4e0c5b8184226e2d4c85126adf156cb1f3a726ec593bba8d62",
+    "clippy-1.95.0-aarch64-pc-windows-msvc.tar.xz": "44c1b7ada72aa8f3fcaceb37a3899665bc9b160c2fea77879c8ecb65a9e97eba",
+    "clippy-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "fb021e0c0fc2238be9266d7614f4a26bc372544c4cba3528d729ab24ad229fc9",
+    "clippy-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "2d29ef33a42d2f2291fa0107e48ffc35b7be0d318ad6bfe231fb1b751a0fe214",
+    "clippy-1.95.0-s390x-unknown-linux-gnu.tar.xz": "39ca2e54ba9945ca94ffa4ab9a276f192d993be331ed25a53ab0e1039dd60528",
+    "clippy-1.95.0-x86_64-apple-darwin.tar.xz": "e47367f6b1489d74cbba93b387310adcb82e27a51e44b2c6ff543eb4f199fe32",
+    "clippy-1.95.0-x86_64-pc-windows-msvc.tar.xz": "ddc151d6f58c6658b7380292ecaef36e62d063bbdbf7f5802669810575bb5b75",
+    "clippy-1.95.0-x86_64-unknown-freebsd.tar.xz": "87258ef61b93031ce5b77604a9719930b5144911ff90a72333a7d672b4e91d93",
+    "clippy-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "ac779bc9839dd47180806b133e4e2563c4a34716284cd5b8fede8ef289f452ca",
+    "llvm-tools-1.95.0-aarch64-apple-darwin.tar.xz": "f3cf1f1532b31d39fa9f5bf67fd0388766e66d26db856c607eb4d855e957104e",
+    "llvm-tools-1.95.0-aarch64-pc-windows-msvc.tar.xz": "27f76ff37c47d7e2b088edac57722b903cdaaac74c60a2a33ebeff6f7c8c1dc6",
+    "llvm-tools-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "6ddb95a935eb75683890e284117dedb2e9d0e6cb51876dfa9ca884332c966370",
+    "llvm-tools-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "fc8cb20c1698acf9bb9ba6ff54fccb513c3003829a88a5c4760eadbbbd20406e",
+    "llvm-tools-1.95.0-s390x-unknown-linux-gnu.tar.xz": "0cdea71d59838bb8bdfd63f82f07de1e16dbbd58ef4063833d4e72c5e0a7e11b",
+    "llvm-tools-1.95.0-x86_64-apple-darwin.tar.xz": "6e1eb11c58114797b28f65a7924d1c2248bf7e50b568e1e00e4b6282f1a89dd3",
+    "llvm-tools-1.95.0-x86_64-pc-windows-msvc.tar.xz": "d87671f9473dff3316b1561f132ab7df353e9c1dacf83d0fbaba0ce205a7b529",
+    "llvm-tools-1.95.0-x86_64-unknown-freebsd.tar.xz": "209d8bb236bbfbfd245ddfdc75601f18037c644a4f1cf8cae069542537ed6828",
+    "llvm-tools-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "037d534bb21bf1d833bb9ef6e2304878ecc5cc04176b6674a90a73fa7a4ac0b1",
+    "rust-src-1.95.0.tar.xz": "67b09138c8db96afc4bbfc69ea771ac9a091fd777698acb43f6dfd9fb7dea363",
+    "rust-std-1.95.0-aarch64-apple-darwin.tar.xz": "9b30089b0f767cb91b2190ffec55a9beeb2a21a1405d8da0f664d7e09d08e6d8",
+    "rust-std-1.95.0-aarch64-pc-windows-msvc.tar.xz": "be21b5a8a71c49b4dcbc19956233b0de7bfda3ee3c8a199148299f867e95cb42",
+    "rust-std-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "3a21b271b1ff973b94d69b25e7a39992f9fbcae1ab6d9475844a23e6ad3908ac",
+    "rust-std-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "2370d9266051a0b23346d42e43a00f91b2daff22a963fb03e28ae50cb0b76c50",
+    "rust-std-1.95.0-s390x-unknown-linux-gnu.tar.xz": "31978c1286afff9a0bb7f01c2ae4a39f40727b6100a82b6d934f146b06cde510",
+    "rust-std-1.95.0-wasm32-unknown-unknown.tar.xz": "5587b89ff69623d09e476439d44a24453b4e4ea3d5e0b53a5c0a935151ff3fd1",
+    "rust-std-1.95.0-wasm32-wasip1.tar.xz": "86e5b6d98c7520bb9c3ad4f8cbbbf14beaf230b0f06b437db398e3c4f7dae43e",
+    "rust-std-1.95.0-wasm32-wasip2.tar.xz": "68146eb4c887431379966efa21d75dc957f18bd1166239c1deaa53fe38cb9ab4",
+    "rust-std-1.95.0-x86_64-apple-darwin.tar.xz": "2be13c14122b8d4d09b7f7c434fca9ae7215ec72049944189c88c4d9128ce504",
+    "rust-std-1.95.0-x86_64-pc-windows-msvc.tar.xz": "7c659bdc88646e7e1befa370881bd311be87b26f006933a28b40dcab2f7cc832",
+    "rust-std-1.95.0-x86_64-unknown-freebsd.tar.xz": "dfe913c2f477172db10d3723d9f5c536d8b6f42776c979cc855820d8249adec3",
+    "rust-std-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "047ea7098803d3500fa1072e9cee5392697e21525559e4458128a2bf874aa382",
+    "rustc-1.95.0-aarch64-apple-darwin.tar.xz": "149e85a285b6eba58eb6c8bdf7deb1b93763890598e62cb635a712e3a8454f04",
+    "rustc-1.95.0-aarch64-pc-windows-msvc.tar.xz": "0dbec9739b93427ccdd3948c3b1f83cec42e4c9545d930a8d1e1464ff4092c5f",
+    "rustc-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "0fe3689eeaed603e5ef24572d11597d3edadaefd2cb181674ad621260f2501d2",
+    "rustc-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "5333b31e79482c71337cae23074483cb392e708528e383d587a9cd160bfb63fa",
+    "rustc-1.95.0-s390x-unknown-linux-gnu.tar.xz": "4f3812e0371d8eea904b0fbb08b94043d2ba7227632239e94ce7b35ef5285c2e",
+    "rustc-1.95.0-x86_64-apple-darwin.tar.xz": "33db457715446a69ed6f69f78f5fbb9ca8e17a16585d1d7a0060479bfe4c7afc",
+    "rustc-1.95.0-x86_64-pc-windows-msvc.tar.xz": "4cb1f3b578adc6541cbe13a6f85f1fd8c0ce643d90b506a36dee24c680864c67",
+    "rustc-1.95.0-x86_64-unknown-freebsd.tar.xz": "0c6377140a5c265f3148b24ec57dad2f2bb97fd92b7d9bcb85d503f12c4a917e",
+    "rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "8426a3d170a5879f5682f5fbdd024a1779b3951e7baba685af2d6dc32a6dfc15",
+    "rustfmt-1.95.0-aarch64-apple-darwin.tar.xz": "c54af79adfdc790d27fc56e24407e370c80be5a89ad537eef9fbd45d3c3e28e8",
+    "rustfmt-1.95.0-aarch64-pc-windows-msvc.tar.xz": "a873c048743e6da29e09a8b55c774ee113f8f6ae4fd57d988d304a6453801b34",
+    "rustfmt-1.95.0-aarch64-unknown-linux-gnu.tar.xz": "64cce868f0f3d29f1524e11e9bab01ac9d538a31665fea1cd6b78af46a1c0a41",
+    "rustfmt-1.95.0-powerpc64le-unknown-linux-gnu.tar.xz": "81cadcbd680ed31fa7f2b825e4a1167b9c59b02d7cc0707093c6ae6692b9578b",
+    "rustfmt-1.95.0-s390x-unknown-linux-gnu.tar.xz": "4a014f2971ab8803ea636bbf5aa6cc98c8b5ec1ddd94798b1542fda41bedaad1",
+    "rustfmt-1.95.0-x86_64-apple-darwin.tar.xz": "5f7228f40a160e80d260e74e068d6fec8627aa02f1f5ae29d2019b9347076401",
+    "rustfmt-1.95.0-x86_64-pc-windows-msvc.tar.xz": "8bcf91606e36b8a0164efafde50709cd7a3c02143a2edaa81dbf3dccd6ed8f4c",
+    "rustfmt-1.95.0-x86_64-unknown-freebsd.tar.xz": "5bee4f7d99fb2de374c8bddf6ce400dc107604ce4ba23530e4ce4744e7bcbecf",
+    "rustfmt-1.95.0-x86_64-unknown-linux-gnu.tar.xz": "f1b2a7301513ffdd95ebf22ebbdd932e4d17fc806f748d93924740d0297b1396",
+}
 
 # The known_shas.bzl in rules_rust has a list of hashes for nightly tools
 # Make sure this version is set to one of those, or specify the hashes yourself
@@ -695,7 +762,15 @@ rust.toolchain(
         "x86_64-pc-windows-msvc",  # Linux-hosted Windows Rust cross compilation.
         "x86_64-unknown-linux-gnu",
     ],
-    versions = ["nightly/2026-02-12"],
+    sha256s = RUST_STABLE_SHA256S,
+    # The nightly is what --@rules_rust//rust/toolchain/channel=nightly in .bazelrc
+    # selects, for the flags of //bazel/toolchains/rust. The stable release is for code
+    # that is also built with cargo on that release; it is selected with the channel
+    # setting, per target, by a configuration transition.
+    versions = [
+        "nightly/2026-02-12",
+        "1.95.0",
+    ],
 )
 
 rust_host = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")
@@ -704,7 +779,13 @@ rust_host.host_tools(
     edition = "2024",
     version = "nightly/2026-02-12",
 )
-use_repo(rust_host, "rust_host_tools_nightly")
+rust_host.host_tools(
+    name = "rust_host_tools_stable",
+    edition = "2024",
+    sha256s = RUST_STABLE_SHA256S,
+    version = "1.95.0",
+)
+use_repo(rust_host, "rust_host_tools_nightly", "rust_host_tools_stable")
 
 # The toolchains above can't carry per-target flags, so //bazel/toolchains/rust wraps
 # the linux-targeting ones to add mongo's rustc flags. Root module registrations take

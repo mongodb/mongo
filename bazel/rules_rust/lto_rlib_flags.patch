@@ -1,0 +1,17 @@
+--- rust/private/lto.bzl
++++ rust/private/lto.bzl
+@@ -103,8 +103,12 @@
+     format = _determine_lto_object_format(ctx, toolchain, crate_info)
+     args = []
+ 
+-    # proc-macros do not benefit from LTO, and cannot be dynamically linked with LTO.
+-    if mode in ["thin", "fat", "off"] and not is_exec_configuration(ctx) and crate_info.type != "proc-macro":
++    # proc-macros do not benefit from LTO, and cannot be dynamically linked with LTO.
++    # Crates that only carry bitcode for a later LTO (rlibs) get -Clinker-plugin-lto
++    # below and no -Clto, as with cargo: -Clto=fat there makes rustc optimize their
++    # bitcode with the pre-link pipeline of fat LTO instead of the one cargo's rlibs get,
++    # and the linked program comes out with different code.
++    if mode in ["thin", "fat", "off"] and not is_exec_configuration(ctx) and crate_info.type != "proc-macro" and not (mode != "off" and format == "only_bitcode"):
+         args.append("-Clto=%s" % mode)
+ 
+     if format == "object_and_bitcode":

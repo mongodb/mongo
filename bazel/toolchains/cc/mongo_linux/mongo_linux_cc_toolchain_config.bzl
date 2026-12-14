@@ -487,7 +487,11 @@ def _impl(ctx):
                 ] + all_link_actions + lto_index_actions,
                 flag_groups = [
                     flag_group(
-                        flags = ["--sysroot", "%{sysroot}"],
+                        # One argument, as in the toolchain configs that come with Bazel.
+                        # Rules that hand these flags to other build systems (rules_rust
+                        # to cargo build scripts, for one) make the path absolute only in
+                        # this form, and those run the compiler from other directories.
+                        flags = ["--sysroot=%{sysroot}"],
                         expand_if_available = "sysroot",
                     ),
                 ],
