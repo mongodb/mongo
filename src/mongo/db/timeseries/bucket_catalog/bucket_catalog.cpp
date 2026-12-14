@@ -697,12 +697,15 @@ MetaSortedBucket* findOpenMetaSortedBucketForMeasurement(BucketCatalog& catalog,
                                                          Stripe& stripe,
                                                          WithLock stripeLock,
                                                          const BucketKey& bucketKey,
-                                                         const Date_t& measurementTimestamp) {
+                                                         const Date_t& measurementTimestamp,
+                                                         bool& bucketOpenedDueToMetadata) {
     const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(measurementTimestamp);
 
     MetaSortedBucket* eligibleBucket = nullptr;
     for (MetaSortedBucket* openBucket :
          internal::findOpenBuckets(internal::MetaSortedTag{}, stripe, stripeLock, bucketKey)) {
+        // We found at least one bucket with the same metadata.
+        bucketOpenedDueToMetadata = false;
         auto reason = openBucket->rolloverReason;
         switch (getRolloverAction(reason)) {
             case RolloverAction::kNone: {
@@ -933,10 +936,15 @@ MetaSortedBucket& getEligibleMetaSortedBucket(BucketCatalog& catalog,
                                               const Date_t& measurementTimestamp,
                                               const TimeseriesOptions& options,
                                               const StringDataComparator* comparator,
-                                              ExecutionStatsController& stats) {
+                                              ExecutionStatsController& stats,
+                                              bool& bucketOpenedDueToMetadata) {
     // 1. Try to find an eligible open bucket for the next measurement.
-    if (auto eligibleBucket = findOpenMetaSortedBucketForMeasurement(
-            catalog, stripe, stripeLock, bucketKey, measurementTimestamp)) {
+    if (auto eligibleBucket = findOpenMetaSortedBucketForMeasurement(catalog,
+                                                                     stripe,
+                                                                     stripeLock,
+                                                                     bucketKey,
+                                                                     measurementTimestamp,
+                                                                     bucketOpenedDueToMetadata)) {
         return *eligibleBucket;
     }
 
@@ -1268,6 +1276,62 @@ void stageInsertBatch(OperationContext* opCtx,
              * ineligible bucket and try again. If this happened, the previous bucket must have a
              * rollover reason set or we'd just loop forever trying to insert into it.
              */
+            invariant(eligibleBucket.rolloverReason != RolloverReason::kNone);
+        }
+    }
+
+    invariant(currentPosition == batch.measurementsTimesAndIndices.size());
+}
+
+// The unnamed parameters are only needed for reopening, which is future work for meta-sorted
+// buckets. They are part of the signature so that it matches stageInsertBatch() and callers do not
+// have to change when reopening is added; see the declaration.
+void stageMetaSortedWritesToBucketCatalog(
+    OperationContext* /*opCtx*/,
+    BucketCatalog& bucketCatalog,
+    const Collection* /*bucketsColl*/,
+    const OperationId& opId,
+    const StringDataComparator* comparator,
+    uint64_t storageCacheSizeBytes,
+    const CompressAndWriteBucketFunc& /*compressAndWriteBucketFunc*/,
+    AllowQueryBasedReopening /*allowQueryBasedReopening*/,
+    BatchedInsertContext& batch,
+    TimeseriesWriteBatches& writeBatches) {
+    auto& stripe = *bucketCatalog.stripes[batch.stripeNumber];
+    std::unique_lock<std::mutex> stripeLock{stripe.mutex};
+    size_t currentPosition = 0;
+    while (currentPosition < batch.measurementsTimesAndIndices.size()) {
+        const auto& measurementTimestamp =
+            std::get<Date_t>(batch.measurementsTimesAndIndices[currentPosition]);
+        // Reopening meta-sorted buckets is future work. Once it exists, a successful reopen must
+        // also clear this flag, as getReopenedBucket() does for regular buckets.
+        bool bucketOpenedDueToMetadata = true;
+        auto& eligibleBucket = getEligibleMetaSortedBucket(bucketCatalog,
+                                                           stripe,
+                                                           stripeLock,
+                                                           batch.key,
+                                                           measurementTimestamp,
+                                                           batch.options,
+                                                           comparator,
+                                                           batch.stats,
+                                                           bucketOpenedDueToMetadata);
+
+        auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(bucketCatalog,
+                                                                       opId,
+                                                                       comparator,
+                                                                       batch,
+                                                                       stripeLock,
+                                                                       storageCacheSizeBytes,
+                                                                       eligibleBucket,
+                                                                       currentPosition);
+
+        if (writeBatch) {
+            writeBatch->openedDueToMetadata = bucketOpenedDueToMetadata;
+            writeBatches.push_back(std::move(writeBatch));
+        } else {
+            // The bucket failed the rollover re-check inside stageInsertBatchIntoEligibleBucket()
+            // (see stageInsertBatch()). It has a rollover reason now, so the next call to
+            // getEligibleMetaSortedBucket() will not return it again.
             invariant(eligibleBucket.rolloverReason != RolloverReason::kNone);
         }
     }

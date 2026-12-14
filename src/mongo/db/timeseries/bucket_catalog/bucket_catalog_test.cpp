@@ -73,6 +73,10 @@ protected:
     // Allocates a new meta-sorted bucket for the window containing 'time'.
     MetaSortedBucket& _allocateMetaSortedBucket(BatchedInsertContext& ctx, Date_t time);
 
+    // Calls stageMetaSortedWritesToBucketCatalog() with _ns1's collator. The reopening-only
+    // arguments are ignored by that function, so they are null here.
+    void _stageMetaSortedWrites(BatchedInsertContext& ctx, TimeseriesWriteBatches& writeBatches);
+
     // Returns the eligible meta-sorted bucket for 'ctx.key' at 'time', allocating one if needed.
     MetaSortedBucket& _getEligibleMetaSortedBucket(BatchedInsertContext& ctx, Date_t time);
 
@@ -344,6 +348,20 @@ MetaSortedBucket& BucketCatalogTest::_allocateMetaSortedBucket(BatchedInsertCont
                                     ctx.stats);
 }
 
+void BucketCatalogTest::_stageMetaSortedWrites(BatchedInsertContext& ctx,
+                                               TimeseriesWriteBatches& writeBatches) {
+    stageMetaSortedWritesToBucketCatalog(_opCtx,
+                                         *_bucketCatalog,
+                                         /*bucketsColl=*/nullptr,
+                                         _opCtx->getOpID(),
+                                         _getCollator(_ns1),
+                                         _storageCacheSizeBytes,
+                                         _compressBucketFuncUnused,
+                                         AllowQueryBasedReopening::kAllow,
+                                         ctx,
+                                         writeBatches);
+}
+
 MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertContext& ctx,
                                                                   Date_t time) {
     return _getEligibleMetaSortedBucket(ctx, ctx.key, time);
@@ -352,6 +370,7 @@ MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertC
 MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertContext& ctx,
                                                                   const BucketKey& key,
                                                                   Date_t time) {
+    bool bucketOpenedDueToMetadata = true;
     return getEligibleMetaSortedBucket(*_bucketCatalog,
                                        *_bucketCatalog->stripes[ctx.stripeNumber],
                                        WithLock::withoutLock(),
@@ -359,7 +378,8 @@ MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertC
                                        time,
                                        ctx.options,
                                        _getCollator(_ns1),
-                                       ctx.stats);
+                                       ctx.stats,
+                                       bucketOpenedDueToMetadata);
 }
 
 void BucketCatalogTest::_commit(const NamespaceString& ns,
@@ -6160,6 +6180,31 @@ TEST_F(BucketCatalogTest, RemoveMetaSortedBucketUnlinksFromIdleList) {
     EXPECT_EQ(ctxStripe.numIdleBucketsCount.load(), 0);
 }
 
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketReportsOpenedDueToMetadata) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+    auto get = [&](Date_t time) {
+        bool opened = true;
+        getEligibleMetaSortedBucket(*_bucketCatalog,
+                                    ctxStripe,
+                                    WithLock::withoutLock(),
+                                    ctx.key,
+                                    time,
+                                    ctx.options,
+                                    _getCollator(_ns1),
+                                    ctx.stats,
+                                    opened);
+        return opened;
+    };
+
+    // No open bucket for the series yet.
+    EXPECT_TRUE(get(windowStart));
+    // An open bucket for the series exists, even when it is for a different window.
+    EXPECT_FALSE(get(windowStart + Minutes{5}));
+    EXPECT_FALSE(get(windowStart + Hours{1}));
+}
+
+
 #undef META_SORTED_TEST_CTX
 
 
@@ -7013,5 +7058,217 @@ TEST_F(BucketCatalogTest, StagingRecheckRolloverDoesNotLeakBatch) {
 
     _commit(_ns1, secondBatch, 0);
 }
+
+TEST_F(BucketCatalogTest, StageMetaSortedWritesSameWindowUsesOneBucket) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const std::vector<BSONObj> measurements{
+        BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << (windowStart + Minutes{10}) << _metaField << _metaValue << "v" << 2),
+        BSON(_timeField << (windowStart + Minutes{59}) << _metaField << _metaValue << "v" << 3),
+    };
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                               _uuid1,
+                                               tsOptions,
+                                               measurements,
+                                               /*startIndex=*/0,
+                                               measurements.size(),
+                                               /*indices=*/{},
+                                               errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(contexts.size(), 1U);
+
+    TimeseriesWriteBatches writeBatches;
+    _stageMetaSortedWrites(contexts[0], writeBatches);
+
+    ASSERT_EQ(writeBatches.size(), 1U);
+    EXPECT_EQ(writeBatches[0]->measurements.size(), measurements.size());
+    auto& stripe = *_bucketCatalog->stripes[contexts[0].stripeNumber];
+    EXPECT_EQ(stripe.openMetaSortedBucketsById.size(), 1U);
+    EXPECT_TRUE(stripe.openBucketsById.empty());
+}
+
+TEST_F(BucketCatalogTest, StageMetaSortedWritesRollsOverAcrossWindows) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t window10 = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const Date_t window11 = window10 + Hours{1};
+    const std::vector<BSONObj> measurements{
+        BSON(_timeField << window10 << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << (window10 + Minutes{30}) << _metaField << _metaValue << "v" << 2),
+        BSON(_timeField << window11 << _metaField << _metaValue << "v" << 3),
+    };
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                               _uuid1,
+                                               tsOptions,
+                                               measurements,
+                                               /*startIndex=*/0,
+                                               measurements.size(),
+                                               /*indices=*/{},
+                                               errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(contexts.size(), 1U);
+
+    TimeseriesWriteBatches writeBatches;
+    _stageMetaSortedWrites(contexts[0], writeBatches);
+
+    // The third measurement is outside the first bucket's window, so it gets its own bucket.
+    ASSERT_EQ(writeBatches.size(), 2U);
+    EXPECT_EQ(writeBatches[0]->measurements.size(), 2U);
+    EXPECT_EQ(writeBatches[1]->measurements.size(), 1U);
+    // The first bucket is opened because the series had none; the second is not, since the
+    // series already has an open bucket for another window.
+    EXPECT_TRUE(writeBatches[0]->openedDueToMetadata);
+    EXPECT_FALSE(writeBatches[1]->openedDueToMetadata);
+    EXPECT_NE(writeBatches[0]->bucketId, writeBatches[1]->bucketId);
+    auto& stripe = *_bucketCatalog->stripes[contexts[0].stripeNumber];
+    EXPECT_EQ(stripe.openMetaSortedBucketsById.size(), 2U);
+}
+
+
+TEST_F(BucketCatalogTest, StageMetaSortedWritesForcedRolloverMovesToNewBuckets) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const std::vector<BSONObj> measurements{
+        BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << (windowStart + Minutes{1}) << _metaField << _metaValue << "v" << 2),
+        BSON(_timeField << (windowStart + Minutes{2}) << _metaField << _metaValue << "v" << 3),
+    };
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                               _uuid1,
+                                               tsOptions,
+                                               measurements,
+                                               /*startIndex=*/0,
+                                               measurements.size(),
+                                               /*indices=*/{},
+                                               errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(contexts.size(), 1U);
+
+    TimeseriesWriteBatches writeBatches;
+    {
+        // Every non-empty bucket fails the rollover re-check, so each bucket takes exactly one
+        // measurement and the loop must request a fresh bucket each time.
+        FailPointEnableBlock forceRecheckRollover("timeseriesForceStagingRecheckRollover");
+        _stageMetaSortedWrites(contexts[0], writeBatches);
+    }
+
+    ASSERT_EQ(writeBatches.size(), measurements.size());
+    for (size_t i = 0; i < writeBatches.size(); ++i) {
+        EXPECT_EQ(writeBatches[i]->measurements.size(), 1U);
+        for (size_t j = i + 1; j < writeBatches.size(); ++j) {
+            EXPECT_NE(writeBatches[i]->bucketId, writeBatches[j]->bucketId);
+        }
+    }
+}
+
+
+TEST_F(BucketCatalogTest, StageMetaSortedWritesRetriesWhenEligibleBucketFailsRecheck) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+
+    auto stage = [&](const BSONObj& measurement, TimeseriesWriteBatches& writeBatches) {
+        const std::vector<BSONObj> measurements{measurement};
+        std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+        auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                   _uuid1,
+                                                   tsOptions,
+                                                   measurements,
+                                                   /*startIndex=*/0,
+                                                   measurements.size(),
+                                                   /*indices=*/{},
+                                                   errorsAndIndices);
+        ASSERT_TRUE(errorsAndIndices.empty());
+        ASSERT_EQ(contexts.size(), 1U);
+        _stageMetaSortedWrites(contexts[0], writeBatches);
+    };
+
+    // Leave a populated, eligible bucket open for the window.
+    TimeseriesWriteBatches first;
+    stage(BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1), first);
+    ASSERT_EQ(first.size(), 1U);
+
+    // getEligibleMetaSortedBucket() returns that bucket, but it fails the re-check for the only
+    // measurement offered, so staging returns no batch. The loop must move on to a new bucket
+    // rather than spin on the marked one.
+    TimeseriesWriteBatches second;
+    {
+        FailPointEnableBlock forceRecheckRollover("timeseriesForceStagingRecheckRollover");
+        stage(
+            BSON(_timeField << (windowStart + Minutes{1}) << _metaField << _metaValue << "v" << 2),
+            second);
+    }
+    ASSERT_EQ(second.size(), 1U);
+    EXPECT_NE(second[0]->bucketId, first[0]->bucketId);
+    EXPECT_EQ(second[0]->measurements.size(), 1U);
+}
+
+
+TEST_F(BucketCatalogTest, StageMetaSortedWritesAllocationFailureLeavesBatchesToAbort) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t window10 = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const Date_t window11 = window10 + Hours{1};
+    const std::vector<BSONObj> measurements{
+        BSON(_timeField << window10 << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << window11 << _metaField << _metaValue << "v" << 2),
+    };
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                               _uuid1,
+                                               tsOptions,
+                                               measurements,
+                                               /*startIndex=*/0,
+                                               measurements.size(),
+                                               /*indices=*/{},
+                                               errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(contexts.size(), 1U);
+    auto& ctx = contexts[0];
+
+    // Make every id the allocator will try for the second window unusable, so allocating its bucket
+    // fails after the first window's measurement has already been staged.
+    const auto first = _bucketCatalog->partitionedBucketIdAllocator.allocateBucketId(
+        _uuid1, window11, ctx.key.metadata.toBSON());
+    for (int i = 0; i < gTimeseriesInsertMaxRetriesOnDuplicates.load(); ++i) {
+        const storage::PartitionedBucketId id(first.getTimePartition(),
+                                              first.getMetaIndex(),
+                                              first.getTimeIndex(),
+                                              first.getCounter() + i);
+        freezeBucket(_bucketCatalog->bucketStateRegistry,
+                     toBucketId(PartitionedId{_uuid1, id, ctx.key.signature()}));
+    }
+
+    TimeseriesWriteBatches writeBatches;
+    ASSERT_THROWS_CODE(_stageMetaSortedWrites(ctx, writeBatches), DBException, 14092300);
+
+    // The batch staged before the failure is handed back and still pending, so the caller owns
+    // aborting it. The stripe lock was released by the unwind, or aborting would deadlock.
+    ASSERT_EQ(writeBatches.size(), 1U);
+    EXPECT_FALSE(isWriteBatchFinished(*writeBatches[0]));
+
+    const Status abortStatus{ErrorCodes::InternalError, "test abort"};
+    abortWriteBatches(*_bucketCatalog, writeBatches, abortStatus);
+    EXPECT_TRUE(isWriteBatchFinished(*writeBatches[0]));
+    EXPECT_EQ(getWriteBatchStatus(*writeBatches[0]), abortStatus);
+
+    // The aborted bucket does not block later writes to the same window.
+    TimeseriesWriteBatches retry;
+    const std::vector<BSONObj> retryMeasurements{measurements[0]};
+    auto retryContexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                    _uuid1,
+                                                    tsOptions,
+                                                    retryMeasurements,
+                                                    /*startIndex=*/0,
+                                                    retryMeasurements.size(),
+                                                    /*indices=*/{},
+                                                    errorsAndIndices);
+    ASSERT_EQ(retryContexts.size(), 1U);
+    _stageMetaSortedWrites(retryContexts[0], retry);
+    ASSERT_EQ(retry.size(), 1U);
+    EXPECT_NE(retry[0]->bucketId, writeBatches[0]->bucketId);
+}
+
 }  // namespace
 }  // namespace mongo::timeseries::bucket_catalog

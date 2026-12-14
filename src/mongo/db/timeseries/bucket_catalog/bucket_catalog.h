@@ -445,12 +445,17 @@ StatusWith<Bucket*> potentiallyReopenBucket(
  * 'measurementTimestamp', or nullptr if there is none. Rolls over (closes, or marks for closure
  * once its batches finish) any bucket for 'bucketKey' that has a rollover reason. Buckets for other
  * time windows are left open. A bucket whose state conflicts with inserts is aborted and removed.
+ *
+ * Sets 'bucketOpenedDueToMetadata' to false if 'stripe' has any open bucket for 'bucketKey',
+ * whatever its window or state; it is left untouched otherwise. This matches
+ * findAndRolloverOpenBuckets().
  */
 MetaSortedBucket* findOpenMetaSortedBucketForMeasurement(BucketCatalog& catalog,
                                                          Stripe& stripe,
                                                          WithLock stripeLock,
                                                          const BucketKey& bucketKey,
-                                                         const Date_t& measurementTimestamp);
+                                                         const Date_t& measurementTimestamp,
+                                                         bool& bucketOpenedDueToMetadata);
 
 /**
  * Returns a bucket where 'measurement' can be inserted. Attempts to get the bucket with the steps:
@@ -489,6 +494,9 @@ Bucket& getEligibleBucket(OperationContext* opCtx,
  * (stageInsertBatchIntoEligibleBucket() does that and marks the bucket for rollover). A bucket
  * marked that way is rolled over the next time this runs, so callers must call this again if
  * staging returns without inserting a measurement.
+ *
+ * 'bucketOpenedDueToMetadata' is set to false if 'stripe' already had an open bucket for
+ * 'bucketKey'; callers initialize it to true.
  */
 MetaSortedBucket& getEligibleMetaSortedBucket(BucketCatalog& catalog,
                                               Stripe& stripe,
@@ -497,7 +505,8 @@ MetaSortedBucket& getEligibleMetaSortedBucket(BucketCatalog& catalog,
                                               const Date_t& measurementTimestamp,
                                               const TimeseriesOptions& options,
                                               const StringDataComparator* comparator,
-                                              ExecutionStatsController& stats);
+                                              ExecutionStatsController& stats,
+                                              bool& bucketOpenedDueToMetadata);
 
 /**
  * Given a batch of user measurements for a collection that does not have a metaField value, returns
@@ -588,6 +597,37 @@ void stageInsertBatch(OperationContext* opCtx,
                       AllowQueryBasedReopening allowQueryBasedReopening,
                       BatchedInsertContext& batch,
                       TimeseriesWriteBatches& writeBatches);
+
+/**
+ * Meta-sorted counterpart of stageInsertBatch(), for the simplified staging path. Stages every
+ * measurement of 'batch' into meta-sorted buckets, alternating between
+ * getEligibleMetaSortedBucket() to pick a bucket and stageInsertBatchIntoEligibleBucket() to fill
+ * it. When a bucket is marked for rollover mid-batch, a new eligible bucket is requested for the
+ * remaining measurements.
+ *
+ * The signature deliberately matches stageInsertBatch() exactly, including the parameters that
+ * only matter for reopening ('opCtx', 'bucketsColl', 'compressAndWriteBucketFunc' and
+ * 'allowQueryBasedReopening'). Reopening and archiving meta-sorted buckets is future work, so those
+ * four are accepted and ignored for now. Keeping them means callers written before reopening
+ * exists will not need to change when it is added. Keep this in sync with stageInsertBatch(), and
+ * start using the parameters here rather than adding new ones. Callers may pass a null
+ * 'bucketsColl' and a null 'compressAndWriteBucketFunc' while they are ignored, but should pass
+ * real values if they have them.
+ *
+ * Each write batch is appended to 'writeBatches' as soon as it has been staged into, with the same
+ * abort contract as stageInsertBatch().
+ */
+void stageMetaSortedWritesToBucketCatalog(
+    OperationContext* opCtx,
+    BucketCatalog& bucketCatalog,
+    const Collection* bucketsColl,
+    const OperationId& opId,
+    const StringDataComparator* comparator,
+    uint64_t storageCacheSizeBytes,
+    const CompressAndWriteBucketFunc& compressAndWriteBucketFunc,
+    AllowQueryBasedReopening allowQueryBasedReopening,
+    BatchedInsertContext& batch,
+    TimeseriesWriteBatches& writeBatches);
 
 /**
  * Aborts every batch in 'writeBatches' with 'status', taking each batch's stripe lock in turn.
