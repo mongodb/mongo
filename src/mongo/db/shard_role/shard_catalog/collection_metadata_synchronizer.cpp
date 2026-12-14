@@ -11,8 +11,7 @@
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/global_catalog/sharding_catalog_client_impl.h"
 #include "mongo/db/global_catalog/type_chunk.h"
-#include "mongo/db/global_catalog/type_collection.h"
-#include "mongo/db/pipeline/aggregate_command_gen.h"
+#include "mongo/db/global_catalog/type_collection_gen.h"
 #include "mongo/db/query/collation/collator_factory_interface.h"
 #include "mongo/db/read_concern_mongod_gen.h"
 #include "mongo/db/repl/replication_coordinator.h"
@@ -25,6 +24,8 @@
 #include "mongo/db/versioning_protocol/chunk_version.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/future_util.h"
+
+#include <algorithm>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kSharding
 
@@ -99,10 +100,11 @@ CollectionMetadata readCollectionMetadataFromDisk(OperationContext* opCtx,
 
     // No collection document means the collection is untracked, as the presence of an entry implies
     // that the collection is tracked on the sharding catalog.
-    boost::optional<CollectionType> coll;
+    boost::optional<ShardCatalogCollectionTypeBase> coll;
     for (const auto& elem : aggResult) {
         if (!elem.getField("chunks")) {
-            coll.emplace(elem);
+            coll = ShardCatalogCollectionTypeBase::parse(
+                elem, IDLParserContext("ShardCatalogCollectionTypeBase"));
             break;
         }
     }
@@ -110,12 +112,19 @@ CollectionMetadata readCollectionMetadataFromDisk(OperationContext* opCtx,
         return CollectionMetadata::UNTRACKED();
     }
 
+    // The persisted historyFloor bounds the on-disk chunk map. The effective value should be the
+    // max timestamp (i.e. most recent) of the value we have already computed and whatever it has
+    // been persisted.
+    historyFloor = std::max(historyFloor, coll->getShardLocal().get_value_or({}).getHistoryFloor());
+
     std::vector<ChunkType> chunks;
     chunks.reserve(aggResult.size());
     for (const auto& elem : aggResult) {
         if (const auto chunkElem = elem.getField("chunks")) {
-            chunks.emplace_back(uassertStatusOK(ChunkType::parseFromConfigBSON(
-                chunkElem.Obj(), coll->getEpoch(), coll->getTimestamp())));
+            chunks.emplace_back(uassertStatusOK(
+                ChunkType::parseFromConfigBSON(chunkElem.Obj(),
+                                               coll->getPre22CompatibleEpoch().get_value_or({}),
+                                               coll->getTimestamp())));
         }
     }
 
@@ -125,10 +134,11 @@ CollectionMetadata readCollectionMetadataFromDisk(OperationContext* opCtx,
             static_cast<long long>(chunks.size()));
 
     auto defaultCollator = [&]() -> std::unique_ptr<CollatorInterface> {
-        if (auto collation = coll->getDefaultCollation(); !collation.isEmpty()) {
+        if (auto collation = coll->getDefaultCollation();
+            collation.has_value() && !collation->isEmpty()) {
             // The collation should have been validated upon collection creation
-            return uassertStatusOK(
-                CollatorFactoryInterface::get(opCtx->getServiceContext())->makeFromBSON(collation));
+            return uassertStatusOK(CollatorFactoryInterface::get(opCtx->getServiceContext())
+                                       ->makeFromBSON(*collation));
         }
         return nullptr;
     }();
@@ -139,11 +149,9 @@ CollectionMetadata readCollectionMetadataFromDisk(OperationContext* opCtx,
                                                  coll->getUnsplittable(),
                                                  std::move(defaultCollator),
                                                  coll->getUnique(),
-                                                 coll->getEpoch(),
+                                                 coll->getPre22CompatibleEpoch().get_value_or({}),
                                                  coll->getTimestamp(),
                                                  coll->getTimeseriesFields(),
-                                                 coll->getReshardingFields(),
-                                                 coll->getAllowMigrations(),
                                                  chunks,
                                                  historyFloor))};
     auto cm = CurrentChunkManager{std::move(rt)};

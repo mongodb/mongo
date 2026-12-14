@@ -167,7 +167,7 @@ void assertRoutingTablesEqual(const CollectionMetadata& lhs, const CollectionMet
 class MetadataSynchronizerFixture : public ShardServerTestFixture {
 protected:
     void seedShardCatalogOnDisk(OperationContext* opCtx,
-                                const CollectionType& collType,
+                                const auto& collType,
                                 const std::vector<ChunkType>& chunks) {
         createTestCollection(opCtx, NamespaceString::kConfigShardCatalogCollectionsNamespace);
         createTestCollection(opCtx, NamespaceString::kConfigShardCatalogChunksNamespace);
@@ -193,12 +193,19 @@ protected:
         std::vector<ChunkType> expired;
     };
 
-    MixedHistoryChunks seedMixedHistoryCollection(OperationContext* opCtx) {
+    // When 'persistedHistoryFloor' is set, it is stored as the 'shardLocal.historyFloor' field of
+    // the collection document, mirroring a shard catalog whose chunk history was already pruned.
+    MixedHistoryChunks seedMixedHistoryCollection(
+        OperationContext* opCtx, boost::optional<Timestamp> persistedHistoryFloor = boost::none) {
         const UUID uuid = UUID::gen();
         const OID epoch = OID::gen();
         const Timestamp collTimestamp(Date_t::now());
-        CollectionType collType{
-            kTestNss, epoch, collTimestamp, Date_t::now(), uuid, kShardKeyPattern};
+        auto coll =
+            CollectionType{kTestNss, epoch, collTimestamp, Date_t::now(), uuid, kShardKeyPattern}
+                .asShardCatalogType();
+        ShardLocalFields slf{};
+        slf.setHistoryFloor(persistedHistoryFloor);
+        coll.setShardLocal(std::move(slf));
 
         auto version = ChunkVersion({epoch, collTimestamp}, {1, 0});
         auto nextVersion = [&version] {
@@ -239,7 +246,7 @@ protected:
         keep(makeChunkWithHistory(
             uuid, shardKey(500), BSON(kShardKey << MAXKEY), nextVersion(), kAbove, kMyShardName));
 
-        seedShardCatalogOnDisk(opCtx, collType, allChunks);
+        seedShardCatalogOnDisk(opCtx, coll, allChunks);
         return chunks;
     }
 
@@ -514,6 +521,103 @@ TEST_F(MetadataSynchronizerFixture, DeltaAppliedOnFilteredMetadataCarriesHistory
     // The floor rode along unchanged.
     ASSERT_TRUE(historyFloorOf(*collMetadata).has_value());
     ASSERT_EQ(kOldest, *historyFloorOf(*collMetadata));
+}
+
+// With the filter disabled no chunk is skipped, but a floor persisted in the collection document
+// still bounds the on-disk chunk map, so the recovered metadata must carry it.
+TEST_F(MetadataSynchronizerFixture, RecoveryHonorsPersistedHistoryFloorWhenFlagDisabled) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               false};
+    OperationContext* opCtx = operationContext();
+    const auto chunks = seedMixedHistoryCollection(opCtx, kOldest);
+    setOldestTimestamp(kBelow);
+
+    const auto metadata = recoverMetadata(opCtx);
+
+    ASSERT_TRUE(historyFloorOf(metadata).has_value());
+    ASSERT_EQ(kOldest, *historyFloorOf(metadata));
+    for (const auto& chunk : chunks.retained) {
+        assertChunkPresent(metadata, chunk);
+    }
+    for (const auto& chunk : chunks.expired) {
+        assertChunkPresent(metadata, chunk);
+    }
+    ASSERT_EQ(metadata.getChunkManager()->numChunks(),
+              chunks.retained.size() + chunks.expired.size());
+}
+
+// With the filter disabled and no floor persisted, neither source provides a floor, so the
+// recovered history is complete and no floor is recorded.
+TEST_F(MetadataSynchronizerFixture, RecoveryStoresNoHistoryFloorWhenNeitherFloorIsSet) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               false};
+    OperationContext* opCtx = operationContext();
+    const auto chunks = seedMixedHistoryCollection(opCtx, /*persistedHistoryFloor=*/boost::none);
+    setOldestTimestamp(kOldest);
+
+    {
+        DBDirectClient client(opCtx);
+        const auto collDoc =
+            client.findOne(NamespaceString::kConfigShardCatalogCollectionsNamespace, BSONObj{});
+        ASSERT_FALSE(collDoc.isEmpty());
+        ASSERT_TRUE(collDoc.getObjectField(ShardCatalogCollectionTypeBase::kShardLocalFieldName)
+                        .getField(ShardLocalFields::kHistoryFloorFieldName)
+                        .eoo());
+    }
+
+    const auto metadata = recoverMetadata(opCtx);
+
+    ASSERT_EQ(boost::none, historyFloorOf(metadata));
+    ASSERT_EQ(metadata.getChunkManager()->numChunks(),
+              chunks.retained.size() + chunks.expired.size());
+}
+
+// A persisted floor more recent than the storage engine's oldest timestamp wins. The filter still
+// skips against oldest only: the persisted floor raises the floor but does not drop more chunks.
+TEST_F(MetadataSynchronizerFixture, RecoveryUsesPersistedHistoryFloorWhenAboveOldestTimestamp) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               true};
+    OperationContext* opCtx = operationContext();
+    const auto chunks = seedMixedHistoryCollection(opCtx, kAbove);
+    setOldestTimestamp(kOldest);
+
+    const auto metadata = recoverMetadata(opCtx);
+
+    ASSERT_TRUE(historyFloorOf(metadata).has_value());
+    ASSERT_EQ(kAbove, *historyFloorOf(metadata));
+    for (const auto& chunk : chunks.retained) {
+        assertChunkPresent(metadata, chunk);
+    }
+    for (const auto& chunk : chunks.expired) {
+        ASSERT_THROWS(
+            metadata.getChunkManager()->findIntersectingChunkWithSimpleCollation(chunk.getMin()),
+            DBException);
+    }
+    ASSERT_EQ(metadata.getChunkManager()->numChunks(), chunks.retained.size());
+}
+
+// A persisted floor older than the storage engine's oldest timestamp must not lower the floor below
+// the timestamp the filter skipped against.
+TEST_F(MetadataSynchronizerFixture, RecoveryUsesOldestTimestampWhenAbovePersistedHistoryFloor) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagShardCatalogExpiredHistoryFiltering",
+                                               true};
+    OperationContext* opCtx = operationContext();
+    const auto chunks = seedMixedHistoryCollection(opCtx, kBelow);
+    setOldestTimestamp(kOldest);
+
+    const auto metadata = recoverMetadata(opCtx);
+
+    ASSERT_TRUE(historyFloorOf(metadata).has_value());
+    ASSERT_EQ(kOldest, *historyFloorOf(metadata));
+    for (const auto& chunk : chunks.retained) {
+        assertChunkPresent(metadata, chunk);
+    }
+    for (const auto& chunk : chunks.expired) {
+        ASSERT_THROWS(
+            metadata.getChunkManager()->findIntersectingChunkWithSimpleCollation(chunk.getMin()),
+            DBException);
+    }
+    ASSERT_EQ(metadata.getChunkManager()->numChunks(), chunks.retained.size());
 }
 
 TEST_F(MetadataSynchronizerFixture, QueryableBackupModeRecoversFromLocalCatalogWithoutExecutor) {

@@ -137,8 +137,6 @@ protected:
                                                        epoch,
                                                        Timestamp(1, 1),
                                                        timeseriesFields,
-                                                       boost::none /* reshardingFields */,
-                                                       true,
                                                        chunks,
                                                        std::move(historyFloor))
             : RoutingTableHistory::makeNew(kNss,

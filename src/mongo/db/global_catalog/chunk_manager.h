@@ -379,8 +379,6 @@ public:
         OID epoch,
         const Timestamp& timestamp,
         boost::optional<TypeCollectionTimeseriesFields> timeseriesFields,
-        boost::optional<TypeCollectionReshardingFields> reshardingFields,
-        bool allowMigrations,
         const std::vector<ChunkType>& chunks,
         boost::optional<Timestamp> historyFloor = boost::none);
 

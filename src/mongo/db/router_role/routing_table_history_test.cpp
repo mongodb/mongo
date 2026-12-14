@@ -919,8 +919,6 @@ public:
                                                         collEpoch(),
                                                         collTimestamp(),
                                                         /*timeseriesFields=*/boost::none,
-                                                        /*reshardingFields=*/boost::none,
-                                                        true,
                                                         chunks);
     }
 

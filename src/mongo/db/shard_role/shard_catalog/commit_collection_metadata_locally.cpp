@@ -432,8 +432,6 @@ CollectionMetadata buildOwnedCollectionMetadata(OperationContext* opCtx,
                                                         coll.getEpoch(),
                                                         coll.getTimestamp(),
                                                         coll.getTimeseriesFields(),
-                                                        coll.getReshardingFields(),
-                                                        coll.getAllowMigrations(),
                                                         chunks,
                                                         boost::none /*historyFloor*/);
     }();

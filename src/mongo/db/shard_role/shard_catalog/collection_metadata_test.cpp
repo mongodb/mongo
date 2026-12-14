@@ -161,8 +161,6 @@ CollectionMetadata makeGappedCollectionMetadata(
                                                  epoch,
                                                  timestamp,
                                                  /*timeseriesFields=*/boost::none,
-                                                 /*reshardingFields=*/boost::none,
-                                                 true,
                                                  chunks,
                                                  std::move(historyFloor)));
     return CollectionMetadata(CurrentChunkManager(std::move(routingTableHistory)), kThisShard);

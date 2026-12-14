@@ -125,8 +125,6 @@ protected:
                                                            chunks[0].getVersion().epoch(),
                                                            chunks[0].getVersion().getTimestamp(),
                                                            boost::none,
-                                                           boost::none,
-                                                           true,
                                                            chunks);
         const auto version = rt.getVersion();
         const auto rtHandle = RoutingTableHistoryValueHandle(

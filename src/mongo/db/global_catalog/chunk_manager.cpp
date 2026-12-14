@@ -1131,8 +1131,6 @@ RoutingTableHistory RoutingTableHistory::makeNewAllowingGaps(
     OID epoch,
     const Timestamp& timestamp,
     boost::optional<TypeCollectionTimeseriesFields> timeseriesFields,
-    boost::optional<TypeCollectionReshardingFields> reshardingFields,
-    bool allowMigrations,
     const std::vector<ChunkType>& chunks,
     boost::optional<Timestamp> historyFloor) {
 
@@ -1146,8 +1144,8 @@ RoutingTableHistory RoutingTableHistory::makeNewAllowingGaps(
         std::move(defaultCollator),
         std::move(unique),
         std::move(timeseriesFields),
-        std::move(reshardingFields),
-        allowMigrations,
+        /*reshardingFields=*/boost::none,
+        /*allowMigrations=*/true,
         ChunkMap{epoch, timestamp, static_cast<size_t>(gRoutingTableCacheChunkBucketSize), true}
             .createMerged(std::move(changedChunkInfos)),
         std::move(historyFloor));

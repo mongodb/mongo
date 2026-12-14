@@ -181,8 +181,6 @@ public:
                                                            _epoch,
                                                            _collTimestamp,
                                                            /*timeseriesFields=*/boost::none,
-                                                           /*reshardingFields=*/boost::none,
-                                                           true,
                                                            chunks,
                                                            std::move(historyFloor));
         auto version = rt.getVersion();

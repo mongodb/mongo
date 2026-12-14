@@ -31,6 +31,8 @@
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/uuid.h"
 
+#include <algorithm>
+
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kSharding
 
 namespace mongo {
@@ -136,10 +138,17 @@ struct CollectionAndChunksMetadata {
     std::vector<ChunkType> chunks;
 };
 
+// Makes sure that every new timestamp is strictly greater than the last one.
+Timestamp nextCollectionTimestamp() {
+    static Timestamp last{};
+    last = std::max(Timestamp(Date_t::now()), last + 1);
+    return last;
+}
+
 CollectionAndChunksMetadata makeCollectionMetadata(const NamespaceString& nss, int nChunks) {
     const UUID uuid = UUID::gen();
     const OID epoch = OID::gen();
-    const Timestamp timestamp(Date_t::now());
+    const Timestamp timestamp = nextCollectionTimestamp();
 
     CollectionType collType{nss, epoch, timestamp, Date_t::now(), uuid, kShardKeyPattern};
 

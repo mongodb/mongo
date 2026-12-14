@@ -163,8 +163,6 @@ public:
                                                      epoch,
                                                      timestamp,
                                                      /*timeseriesFields=*/boost::none,
-                                                     /*reshardingFields=*/boost::none,
-                                                     true,
                                                      chunks)));
         return CollectionMetadata(std::move(cm), std::move(collectionShardId));
     }
