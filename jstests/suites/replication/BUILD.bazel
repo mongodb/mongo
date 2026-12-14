@@ -45,6 +45,7 @@ resmoke_suite_test(
     shard_count = 8,
     tags = [
         "ci-all-variants",
+        "ci-development-critical-single-variant",
         "common",
         "concurrency",
         "repl",
@@ -94,6 +95,7 @@ resmoke_suite_test(
     shard_count = 5,
     tags = [
         "ci-all-variants",
+        "ci-development-critical-single-variant",
         "concurrency",
         "large",
         "non_live_record",
@@ -343,6 +345,7 @@ resmoke_suite_test(
     shard_count = 3,
     tags = [
         "ci-all-variants",
+        "ci-development-critical-single-variant",
         "common",
         "concurrency",
         "large",
