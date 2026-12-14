@@ -322,6 +322,7 @@ resmoke_suite_test(
         "ci-default",
         "concurrency",
         "incompatible_debug_mode",
+        "non_deterministic",
         "sharded",
     ],
     deps = [
@@ -452,6 +453,7 @@ resmoke_suite_test(
         "has_bazel_target",
         "incompatible_debug_mode",
         "large",
+        "non_deterministic",
         "sharded",
         "stepdowns",
     ],
@@ -663,6 +665,7 @@ resmoke_suite_test(
     srcs = [":resharding_fuzzer_idempotency_tests"],
     config = "//buildscripts/resmokeconfig:suites/resharding_fuzzer_idempotency.yml",
     tags = [
+        "non_deterministic",
         "non_required",
         "random_name",
         "require_npm",
@@ -706,6 +709,7 @@ resmoke_suite_test(
         "ci-default",
         "feature_flag_guarded",
         "incompatible_disaggregated_storage",
+        "non_deterministic",
         "random_name",
         "require_npm",
         "requires_all_feature_flags",
