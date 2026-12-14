@@ -339,3 +339,6 @@ filters:
   - "causally_consistent_jscore_passthrough.yml":
     approvers:
       - 10gen/server-catalog-and-routing
+  - "sharded_causally_consistent_jscore_passthrough.yml":
+    approvers:
+      - 10gen/server-catalog-and-routing
