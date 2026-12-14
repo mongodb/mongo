@@ -6,7 +6,7 @@ filters:
   - "append_oplog_note_mongos.js":
     approvers:
       - 10gen/server-oplog
-  - "auto_split_vector_basic.js":
+  - "*split_vector*":
     approvers:
       - 10gen/server-cluster-scalability
   - "balancer_*":
