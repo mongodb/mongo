@@ -17,6 +17,8 @@
 #include "mongo/db/shard_role/shard_catalog/collection_type.h"
 
 #include <concepts>
+#include <functional>
+#include <variant>
 
 #include <boost/optional/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
@@ -59,7 +61,8 @@ struct DeleteTypes {
  * query logs)
  *
  * Returns a DeferredQueryShape for the command, or boost::none if query stats collection is
- * unsupported for this command (ex feature flag disabled, or encrypted fields present).
+ * unsupported for this command (e.g. the feature flag is disabled, or encrypted fields are
+ * present).
  */
 template <WriteCmdTypes T>
 boost::optional<query_shape::DeferredQueryShape> computeAndStoreQueryShapeHash(
@@ -128,5 +131,48 @@ void registerBulkWriteInsertGroupQueryStats(OperationContext* opCtx,
                                             size_t firstOpIdx,
                                             const NamespaceString& nss,
                                             query_shape::CollectionType collType);
+
+/**
+ * The parsed findAndModify write whose shape is being computed: either the update branch or the
+ * remove branch. Like 'ParsedFindAndModify', which stores the same two alternatives, the branch is
+ * modeled as a variant so the shape computation is written once. The references are borrowed: they
+ * must outlive the shape built from them.
+ */
+using FindAndModifyParsedWrite = std::variant<std::reference_wrapper<const ParsedUpdate>,
+                                              std::reference_wrapper<const ParsedDelete>>;
+
+/**
+ * Computes the query shape of a findAndModify command, records its hash in CurOp (for slow query
+ * logs), and registers it with the query stats store.
+ *
+ * findAndModify has no WriteCommandRequestBase, so it cannot use the WriteCmdTypes template; like
+ * insert, it gets its own entry point.
+ *
+ * Skips computing the shape if query stats collection is unsupported for this command (ex feature
+ * flag disabled, or encrypted fields present).
+ */
+void computeFindAndModifyShapeAndRegisterQueryStats(
+    OperationContext* opCtx,
+    const write_ops::FindAndModifyCommandRequest& wholeOp,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const FindAndModifyParsedWrite& parsed,
+    query_shape::CollectionType collType);
+
+/**
+ * Builds the findAndModify query shape from the parsed write and records its hash in CurOp, like
+ * the registration entry point above, but does not register it with the query stats store.
+ *
+ * The returned deferred shape borrows the parsed write in 'parsed' and the request it references.
+ * They must remain alive until the deferred shape is destroyed; some paths (for example the
+ * simple _id fast path or internal-client exclusions) can return without forcing the shape.
+ *
+ * Returns boost::none when query stats collection is unsupported for this command (ex feature
+ * flag disabled, or encrypted fields present).
+ */
+boost::optional<query_shape::DeferredQueryShape> makeFindAndModifyShapeAndStoreHash(
+    OperationContext* opCtx,
+    const write_ops::FindAndModifyCommandRequest& wholeOp,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const FindAndModifyParsedWrite& parsed);
 
 }  // namespace mongo::query_stats

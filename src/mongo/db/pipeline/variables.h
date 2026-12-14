@@ -222,6 +222,13 @@ public:
      */
     void copyToExpCtx(const VariablesParseState& vps, ExpressionContext* expCtx) const;
 
+    /**
+     * Replaces the query-constant definitions with a private copy, so later mutation of this
+     * Variables object is not observed by Variables objects it was copied from or into (copies
+     * share the definitions map).
+     */
+    void detachQueryConstantDefinitions();
+
     LegacyRuntimeConstants transitionalExtractRuntimeConstants() const;
 
     static std::string getBuiltinVariableName(Variables::Id variable) {

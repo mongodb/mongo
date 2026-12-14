@@ -363,6 +363,11 @@ void Variables::copyToExpCtx(const VariablesParseState& vps, ExpressionContext* 
     expCtx->variablesParseState = vps.copyWith(expCtx->variables.useIdGenerator());
 }
 
+void Variables::detachQueryConstantDefinitions() {
+    _queryConstantDefinitions =
+        std::make_shared<absl::flat_hash_map<Id, ValueAndState>>(*_queryConstantDefinitions);
+}
+
 LegacyRuntimeConstants Variables::transitionalExtractRuntimeConstants() const {
     // Ensure both NOW and CLUSTER_TIME are initialized since they are required fields of
     // LegacyRuntimeConstants.

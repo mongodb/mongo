@@ -4,6 +4,8 @@
 //   exclude_from_timeseries_crud_passthrough,
 // ]
 
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
+
 const t = db[jsTestName()];
 t.drop();
 
@@ -120,7 +122,15 @@ function runFindAndModify(shouldMatch, upsert, newParam) {
         upsert: upsert,
         new: newParam,
     });
-    assert.commandFailedWithCode(res, 31325);
+    // TODO(SERVER-137429): Remove QueryStatsFailedToRecord once query stats no longer interferes.
+    const expectedCodes = FeatureFlagUtil.isPresentAndEnabled(
+        db,
+        "QueryStatsAdditionalWriteCommands",
+        true /* ignoreFCV */,
+    )
+        ? [31325, ErrorCodes.QueryStatsFailedToRecord]
+        : [31325];
+    assert.commandFailedWithCode(res, expectedCodes);
 }
 
 // Insert case.

@@ -5,11 +5,14 @@
 
 #include "mongo/db/commands/query_cmd/bulk_write_gen.h"
 #include "mongo/db/curop.h"
+#include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_shape/bulk_write_cmd_shape.h"
+#include "mongo/db/query/query_shape/find_and_modify_cmd_shape.h"
 #include "mongo/db/query/query_shape/insert_cmd_shape.h"
 #include "mongo/db/query/query_shape/query_shape_hash.h"
 #include "mongo/db/query/query_shape/shape_helpers.h"
+#include "mongo/db/query/query_stats/find_and_modify_key.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/server_options.h"
 #include "mongo/util/functional.h"
@@ -26,9 +29,8 @@ namespace {
 /**
  * Helper with shared checks for when query shape computation should be skipped
  */
-template <WriteCommandRequest Request>
 bool shouldComputeQueryShape(OperationContext* opCtx,
-                             const Request& wholeOp,
+                             bool hasEncryptionInformation,
                              const FCVGatedFeatureFlag* featureFlag) {
     // Skip computing the shape when the feature flag is disabled.
     if (featureFlag &&
@@ -41,11 +43,29 @@ bool shouldComputeQueryShape(OperationContext* opCtx,
     // Skip computing the shape with encrypted fields as indicated by the inclusion of
     // encryptionInformation. It is important to do this before canonicalizing and optimizing
     // the query, each of which would alter the query shape.
-    if (wholeOp.getEncryptionInformation()) {
+    if (hasEncryptionInformation) {
         return false;
     }
 
     return true;
+}
+
+template <WriteCommandRequest Request>
+bool shouldComputeQueryShape(OperationContext* opCtx,
+                             const Request& wholeOp,
+                             const FCVGatedFeatureFlag* featureFlag) {
+    return shouldComputeQueryShape(opCtx, bool(wholeOp.getEncryptionInformation()), featureFlag);
+}
+
+/**
+ * Helper with the findAndModify-specific checks for when query shape computation should be
+ * skipped. findAndModify has no WriteCommandRequestBase, so it cannot use the template above.
+ */
+bool shouldComputeFindAndModifyQueryShape(OperationContext* opCtx,
+                                          const write_ops::FindAndModifyCommandRequest& wholeOp) {
+    return shouldComputeQueryShape(opCtx,
+                                   bool(wholeOp.getEncryptionInformation()),
+                                   &feature_flags::gFeatureFlagQueryStatsAdditionalWriteCommands);
 }
 
 void registerBulkWriteOp(
@@ -198,6 +218,78 @@ void computeShapeAndRegisterQueryStats(OperationContext* opCtx,
                                                  parsedRequest.getRequest()->getHint(),
                                                  std::move(deferredShape->getValue()),
                                                  collType);
+    });
+}
+
+boost::optional<query_shape::DeferredQueryShape> makeFindAndModifyShapeAndStoreHash(
+    OperationContext* opCtx,
+    const write_ops::FindAndModifyCommandRequest& wholeOp,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const FindAndModifyParsedWrite& parsed) {
+    if (!shouldComputeFindAndModifyQueryShape(opCtx, wholeOp)) {
+        return boost::none;
+    }
+
+    auto deferredShape = query_shape::DeferredQueryShape{[wholeOp, parsed, expCtx] {
+        // Parse the projection on a copy of the context: the executor parses it again on the
+        // original, so charging the shape parse there too would count one memory-intensive
+        // expression twice and reject an otherwise valid command. A copy also keeps a failed
+        // shape parse from leaving the execution context partially charged.
+        auto shapeExpCtx =
+            makeCopyFromExpressionContext(expCtx, expCtx->getNamespaceString(), expCtx->getUUID());
+        // The copy shares its query-constant definitions with the execution context. Detach them:
+        // shape-only parsing lazily initializes system variables referenced by the query or the
+        // returned-document projection (for example '$$USER_ROLES' in 'fields'), and that must not
+        // change what the executor observes.
+        shapeExpCtx->variables.detachQueryConstantDefinitions();
+        shapeExpCtx->setEnabledCounters(false);
+        // The shape has one constructor per parsed branch, and tryMakeShape requires a concrete
+        // parsed type, so the visit picks the branch.
+        return std::visit(
+            [&](const auto& parsedBranch) {
+                return shape_helpers::tryMakeShape<query_shape::FindAndModifyCmdShape>(
+                    wholeOp, parsedBranch.get(), shapeExpCtx);
+            },
+            parsed);
+    }};
+
+    // Like update and delete, the simple _id fast path (no parsed find command) does not produce
+    // a query shape hash.
+    // TODO(SERVER-102484): Provide fast path QueryShape and QueryShapeHash computation for
+    // Express queries.
+    std::ignore = CurOp::get(opCtx)->debug().ensureQueryShapeHash(
+        opCtx, [&]() -> boost::optional<query_shape::QueryShapeHash> {
+            if (!std::visit(
+                    [](const auto& parsedBranch) {
+                        return parsedBranch.get().hasParsedFindCommand();
+                    },
+                    parsed)) {
+                return boost::none;
+            }
+            return shape_helpers::computeQueryShapeHash(
+                expCtx, deferredShape, /*skipInternalClientCheck=*/true);
+        });
+
+    return deferredShape;
+}
+
+void computeFindAndModifyShapeAndRegisterQueryStats(
+    OperationContext* opCtx,
+    const write_ops::FindAndModifyCommandRequest& wholeOp,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const FindAndModifyParsedWrite& parsed,
+    query_shape::CollectionType collType) {
+    auto maybeDeferredShape = makeFindAndModifyShapeAndStoreHash(opCtx, wholeOp, expCtx, parsed);
+    if (!maybeDeferredShape) {
+        return;
+    }
+    const auto& deferredShape = *maybeDeferredShape;
+
+    // Register query stats collection.
+    query_stats::registerWriteRequest(opCtx, wholeOp.getNamespace(), [&]() {
+        uassertStatusOKWithContext(deferredShape->getStatus(), "Failed to compute query shape");
+        return std::make_unique<query_stats::FindAndModifyKey>(
+            expCtx, wholeOp, std::move(deferredShape->getValue()), collType);
     });
 }
 

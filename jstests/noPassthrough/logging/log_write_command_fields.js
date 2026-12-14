@@ -15,6 +15,7 @@
  * `type` to select the op entry. `findAndModify` and `insert` produce a single entry.
  */
 
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {
     checkCollectionType,
@@ -236,7 +237,7 @@ describe("write command slow query logs", function () {
         });
     });
 
-    it("findAndModify (update) logs ns, collectionType and nreturned", function () {
+    it("findAndModify (update) logs ns, collectionType, nreturned and queryShapeHash", function () {
         resetColl(this.db);
         const comment = comments.findAndModifyUpdate;
         assert.commandWorked(
@@ -254,7 +255,11 @@ describe("write command slow query logs", function () {
             type: "command",
             expectedNs: fullNs,
             expectedNReturned: 1,
-            expectQueryShapeHash: false,
+            // TODO(SERVER-137429): drop the gating once the feature flag is removed.
+            expectQueryShapeHash: FeatureFlagUtil.isPresentAndEnabled(
+                this.db,
+                "QueryStatsAdditionalWriteCommands",
+            ),
         });
         checkCollectionType({
             db: this.db,
@@ -264,7 +269,7 @@ describe("write command slow query logs", function () {
         });
     });
 
-    it("findAndModify (remove) logs ns, collectionType and nreturned", function () {
+    it("findAndModify (remove) logs ns, collectionType, nreturned and queryShapeHash", function () {
         resetColl(this.db);
         const comment = comments.findAndModifyRemove;
         assert.commandWorked(
@@ -281,7 +286,11 @@ describe("write command slow query logs", function () {
             type: "command",
             expectedNs: fullNs,
             expectedNReturned: 1,
-            expectQueryShapeHash: false,
+            // TODO(SERVER-137429): drop the gating once the feature flag is removed.
+            expectQueryShapeHash: FeatureFlagUtil.isPresentAndEnabled(
+                this.db,
+                "QueryStatsAdditionalWriteCommands",
+            ),
         });
         checkCollectionType({
             db: this.db,

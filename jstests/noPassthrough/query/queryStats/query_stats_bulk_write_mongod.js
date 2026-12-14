@@ -242,18 +242,6 @@ function runBulkWriteTests(ctxFn) {
         assert.eq({batchSize: "?number"}, withBatchSize[0].key.cursor, rows);
     });
 
-    // TODO SERVER-137429 Expect findAndModify to be recorded.
-    it("does not record findAndModify", function () {
-        const {conn, testDB, collName} = ctxFn();
-        assert.commandWorked(
-            testDB.runCommand({findAndModify: collName, query: {v: 1}, update: {$set: {a: 1}}}),
-        );
-        assert.commandWorked(
-            testDB.runCommand({findAndModify: collName, query: {v: 2}, remove: true}),
-        );
-        assert.eq([], getQueryStats(conn, {collName}));
-    });
-
     // TODO SERVER-119643 Expect timeseries ops to be recorded.
     it("does not record ops on a timeseries collection", function () {
         const {conn, testDB} = ctxFn();

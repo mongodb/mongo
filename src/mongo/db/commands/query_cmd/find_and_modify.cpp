@@ -23,6 +23,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/legacy_runtime_constants_gen.h"
 #include "mongo/db/pipeline/variables.h"
+#include "mongo/db/query/client_cursor/collect_query_stats_mongod.h"
 #include "mongo/db/query/explain.h"
 #include "mongo/db/query/explain_options.h"
 #include "mongo/db/query/find_command.h"
@@ -30,6 +31,7 @@
 #include "mongo/db/query/get_executor.h"
 #include "mongo/db/query/plan_yield_policy.h"
 #include "mongo/db/query/query_settings/query_settings_gen.h"
+#include "mongo/db/query/query_stats/write_cmd_shape_registration.h"
 #include "mongo/db/query/write_ops/canonical_delete.h"
 #include "mongo/db/query/write_ops/canonical_update.h"
 #include "mongo/db/query/write_ops/delete_request_gen.h"
@@ -127,6 +129,28 @@ write_ops::FindAndModifyCommandReply buildResponse(
     return result;
 }
 
+/**
+ * Persists the query stats key registered for this findAndModify to the query stats store, as the
+ * batch write command paths do. Unlike those paths, the number of documents returned has already
+ * been recorded by 'performUpdate'/'performDelete', so it must be preserved rather than reset.
+ */
+void collectFindAndModifyQueryStats(OperationContext* opCtx) {
+    auto& curOp = *CurOp::get(opCtx);
+    auto& queryStatsInfo = curOp.debug().getQueryStatsInfo();
+    auto key = std::move(queryStatsInfo.key);
+    if (key || queryStatsInfo.metricsRequested) {
+        auto& metrics = curOp.debug().getAdditiveMetrics();
+        // 'performUpdate'/'performDelete' always record the number of documents returned for
+        // findAndModify: both branches request the document (RETURN_OLD/RETURN_NEW for the update
+        // branch, and 'setReturnDeleted(true)' for the remove branch).
+        tassert(13848812, "findAndModify must record nreturned", metrics.nreturned.has_value());
+        curOp.setEndOfOpMetrics(metrics.nreturned.value_or(0));
+    }
+    if (key) {
+        collectQueryStatsMongod(opCtx, std::move(key));
+    }
+}
+
 void recordStatsForTopCommand(OperationContext* opCtx) {
     auto curOp = CurOp::get(opCtx);
     Top::getDecoration(opCtx).record(opCtx,
@@ -137,6 +161,35 @@ void recordStatsForTopCommand(OperationContext* opCtx) {
                                      curOp->isCommand(),
                                      curOp->getReadWriteType());
 }
+
+/**
+ * Computes and registers the findAndModify query shape from the parsed (pre-canonicalization)
+ * state of the write request being executed.
+ */
+class FindAndModifyQueryStatsObserver final : public write_ops_exec::ParsedWriteObserver {
+public:
+    FindAndModifyQueryStatsObserver(OperationContext* opCtx,
+                                    const write_ops::FindAndModifyCommandRequest& request)
+        : _opCtx(opCtx), _request(request) {}
+
+    void onParsedUpdate(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                        const ParsedUpdate& parsedUpdate,
+                        query_shape::CollectionType collectionType) final {
+        query_stats::computeFindAndModifyShapeAndRegisterQueryStats(
+            _opCtx, _request, expCtx, std::cref(parsedUpdate), collectionType);
+    }
+
+    void onParsedDelete(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                        const ParsedDelete& parsedDelete,
+                        query_shape::CollectionType collectionType) final {
+        query_stats::computeFindAndModifyShapeAndRegisterQueryStats(
+            _opCtx, _request, expCtx, std::cref(parsedDelete), collectionType);
+    }
+
+private:
+    OperationContext* _opCtx;
+    const write_ops::FindAndModifyCommandRequest& _request;
+};
 
 void checkIfTransactionOnCappedColl(const CollectionPtr& coll, bool inTransaction) {
     if (coll && coll->isCapped()) {
@@ -509,6 +562,13 @@ write_ops::FindAndModifyCommandReply CmdFindAndModify::Invocation::typedRun(
     const bool inTransaction = opCtx->inMultiDocumentTransaction();
 
     auto doWork = [&] {
+        FindAndModifyQueryStatsObserver shapeObserverImpl(opCtx, req);
+        // TODO(SERVER-119643): Collect query stats for timeseries updates.
+        // TODO(SERVER-120999): Collect query stats for timeseries deletes.
+        // For both, the executed plan is derived from the logical query, which is what the shape
+        // would capture, so the recorded shape would not correspond to the plan.
+        write_ops_exec::ParsedWriteObserver* shapeObserver =
+            isTimeseriesLogicalRequest ? nullptr : &shapeObserverImpl;
         if (req.getRemove().value_or(false)) {
             DeleteRequest deleteRequest;
             deleteRequest.setNsString(nsString);
@@ -524,7 +584,9 @@ write_ops::FindAndModifyCommandReply CmdFindAndModify::Invocation::typedRun(
                                           inTransaction,
                                           docFound,
                                           preConditions,
-                                          isTimeseriesLogicalRequest);
+                                          isTimeseriesLogicalRequest,
+                                          shapeObserver);
+            collectFindAndModifyQueryStats(opCtx);
             recordStatsForTopCommand(opCtx);
             return buildResponse(boost::none, /*isRemove=*/true, docFound);
         } else {
@@ -564,7 +626,9 @@ write_ops::FindAndModifyCommandReply CmdFindAndModify::Invocation::typedRun(
                                                       docFound,
                                                       &updateRequest,
                                                       preConditions,
-                                                      isTimeseriesLogicalRequest);
+                                                      isTimeseriesLogicalRequest,
+                                                      shapeObserver);
+                    collectFindAndModifyQueryStats(opCtx);
                     recordStatsForTopCommand(opCtx);
                     return buildResponse(updateResult, req.getRemove().value_or(false), docFound);
 
