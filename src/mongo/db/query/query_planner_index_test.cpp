@@ -1794,6 +1794,8 @@ TEST_F(QueryPlannerTest, PlansForWholeIndexScanWithSortAreGeneratedOverIdIndex) 
 // Tests for predicates management for whole index plans generated to satisfy sorting.
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownFilterOnSecondIndexKeyAndAvoidsFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1811,6 +1813,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownFilterOnSecondIndexKeyAn
 
 TEST_F(QueryPlannerTest,
        WholeIndexScanForSortPushesDownFilterOnSecondIndexKeyAndFetchesForProjection) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1826,6 +1830,8 @@ TEST_F(QueryPlannerTest,
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortFiltersOnFetchIfNotIndexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1846,6 +1852,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortFiltersOnFetchIfNotIndexed) {
 // $and combined predicates
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownAllIndexedANDPredicates) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -1862,6 +1870,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownAllIndexedANDPredicates)
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsAllUnindexedANDPredicatesInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1880,6 +1890,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsAllUnindexedANDPredicatesInFe
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSpreadsANDQueryPredicatesAmongFetchAndIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1899,6 +1911,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSpreadsANDQueryPredicatesAmongFetc
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsMultipleIndexedAndMultipleUnindexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -1922,6 +1936,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsMultipleIndexedAndMultipleUn
 // $or combined predicates tests.
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotOptimizeRootLevelOR) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -1943,6 +1959,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotOptimizeRootLevelOR) {
 // Nested combined predicates tests.
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsORInsideANDInFetchWhenNotAllChildrenIndexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -1965,6 +1983,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsORInsideANDInFetchWhenNotAllC
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsORWithAllUnindexedChildrenInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -1987,6 +2007,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsORWithAllUnindexedChildrenInF
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortFullyPushesORWithAllIndexedChildrenIntoIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1 << "d" << 1));
 
@@ -2007,6 +2029,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortFullyPushesORWithAllIndexedChildre
 
 TEST_F(QueryPlannerTest,
        WholeIndexScanForSortDoesSpreadNestedANDQueryPredicatesAmongFetchAndIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2028,6 +2052,8 @@ TEST_F(QueryPlannerTest,
 
 TEST_F(QueryPlannerTest,
        WholeIndexScanForSortDoesNotSpreadNestedNORQueryPredicatesAmongFetchAndIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2050,6 +2076,8 @@ TEST_F(QueryPlannerTest,
 // Negative predicates tests.
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNegativeFilterIfFullyIndexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2068,6 +2096,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNegativeFilterIfFullyInd
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsNOTOfUnindexedFieldInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2087,6 +2117,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsNOTOfUnindexedFieldInFetch) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNOTOnIndexedAndKeepsNOTOnUnindexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2108,6 +2140,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNOTOnIndexedAndKeepsNOTO
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortNORAtRootLevelWithAllIndexedStaysInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2130,6 +2164,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortNORAtRootLevelWithAllIndexedStaysI
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNinOnIndexedField) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2151,6 +2187,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesDownNinOnIndexedField) {
 
 TEST_F(QueryPlannerTest,
        WholeIndexScanForSortIsNotUsedWithPartialIndexesThatDoNotSupersetTheFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     auto filter = fromjson("{a: {$gt: 0}}");
     auto expr = parseMatchExpression(filter);
@@ -2178,6 +2216,8 @@ TEST_F(QueryPlannerTest,
 TEST_F(
     QueryPlannerTest,
     WholeIndexScanForSortPushesFilterDownAndAvoidsFetchWithPartialIndexThatSupersetsTheGivenFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     auto filter = fromjson("{b: {$gt: 0}}");
     auto expr = parseMatchExpression(filter);
@@ -2199,6 +2239,8 @@ TEST_F(
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithSparseIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1), false, true);
 
@@ -2222,6 +2264,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithSparseIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushPredicatesDownWithMultikeyIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1), true);
 
@@ -2309,6 +2353,8 @@ TEST_F(QueryPlannerTest, ColumnarIndexIsNotUsedToProvideSort) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::GEO_2D));
 
@@ -2332,6 +2378,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithEncryptedRangeIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::ENCRYPTED_RANGE));
 
@@ -2355,6 +2403,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithEncryptedRangeIndexes
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithHaystackIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::GEO_HAYSTACK));
 
@@ -2378,6 +2428,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithHaystackIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DSphereIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::GEO_2DSPHERE));
 
@@ -2401,6 +2453,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DSphereIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DSphereBucketIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::GEO_2DSPHERE_BUCKET));
 
@@ -2424,6 +2478,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWith2DSphereBucketIndexes
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithTextIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::TEXT));
 
@@ -2447,6 +2503,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithTextIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithHashedIndexes) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << IndexNames::HASHED));
 
@@ -2470,6 +2528,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortIsNotUsedWithHashedIndexes) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushfilterDownWithTimeseriesCollection) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     params.mainCollectionInfo.stats.isTimeseries = true;
     addIndex(BSON("a" << 1 << "b" << 1));
@@ -2490,6 +2550,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushfilterDownWithTimeserie
 
 TEST_F(QueryPlannerTest,
        WholeIndexScanForSortDoesNotPushFilterDownWithNonMatchingIndexAndQueryCollations) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     addIndex(BSON("a" << 1 << "b" << 1), &collator);
@@ -2514,6 +2576,8 @@ TEST_F(QueryPlannerTest,
 // existing.
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownExistsFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2533,6 +2597,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownExistsFilter) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownNegatedExistsFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2552,6 +2618,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownNegatedExistsFilter
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsNegativeFilterForFetchIfNotIndexed) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2571,6 +2639,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsNegativeFilterForFetchIfNotIn
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownTypeNullFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2591,6 +2661,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownTypeNullFilter) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownTypeNullFilterNegated) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2611,6 +2683,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesNotPushDownTypeNullFilterNegat
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesPushDownTypeStringFilter) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2628,6 +2702,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortDoesPushDownTypeStringFilter) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsExistsFromIndexedInAND) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2649,6 +2725,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsExistsFromIndexedInAND) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsTypeNullFromIndexedInAND) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2670,6 +2748,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsTypeNullFromIndexedInAND) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsNOTExistsFromIndexedInAND) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2691,6 +2771,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsNOTExistsFromIndexedInAND) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsNOTIndexedSafeAndNOTExists) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2712,6 +2794,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortSplitsNOTIndexedSafeAndNOTExists) 
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsBothExistsAndTypeNullInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1 << "c" << 1));
 
@@ -2732,6 +2816,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsBothExistsAndTypeNullInFetch)
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullEqualityToIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2749,6 +2835,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullEqualityToIxscan) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullIneEqualityToIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2766,6 +2854,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullIneEqualityToIxscan) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullInToIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2786,6 +2876,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortPushesNullInToIxscan) {
 
 // TODO. This one can be pushed down to the index.
 TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchValueOnIndexedFieldIsKeptInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2806,6 +2898,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchValueOnIndexedFieldIsKept
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchObjectOnIndexedFieldIsKeptInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b.x" << 1));
 
@@ -2826,6 +2920,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchObjectOnIndexedFieldIsKep
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchOnUnindexedField) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
     addIndex(BSON("a" << 1 << "b" << 1));
 
@@ -2844,6 +2940,8 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchOnUnindexedField) {
 }
 
 TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchObjectWithIndexedChildrenNotPushedToIxscan) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", true};
     // Regression test for the index13.js failure (Location17409): $elemMatch on 'a.b' with
     // index {a: 1, "a.b.x": 1, "a.b.y": 1}. Even though the $elemMatch's children reference
     // indexed fields (a.b.x, a.b.y), field 'a.b' itself is not in the index, so the
@@ -2861,6 +2959,28 @@ TEST_F(QueryPlannerTest, WholeIndexScanForSortElemMatchObjectWithIndexedChildren
         "   node: {ixscan: {"
         "       filter: null,"
         "       pattern: {a: 1, 'a.b.x': 1, 'a.b.y': 1}"
+        "   }}"
+        "}}");
+}
+
+TEST_F(QueryPlannerTest, WholeIndexScanForSortWithPushdownDisabledKeepsWholeFilterInFetch) {
+    QueryKnobGuardForTest pushdownFilterToIxscanForSort{
+        opCtx.get(), "internalQueryPlannerPushdownFilterToIxscanForSort", false};
+    params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
+    addIndex(BSON("a" << 1 << "b" << 1));
+
+    // With pushdown disabled, the entire filter stays in FETCH and the IXSCAN has no filter
+    runQueryAsCommand(
+        fromjson("{find: 'testns', filter: {b: 1}, projection: {'b': 1, _id: 0}, sort: {'a': 1}}"));
+    assertNumSolutions(1U);
+    assertSolutionExists(
+        "{proj: {spec: {'b': 1, _id: 0}, "
+        "   node: {fetch: {"
+        "       filter: {b: 1}, "
+        "       node: {ixscan: {"
+        "           filter: null, "
+        "           pattern: {a: 1, b: 1}"
+        "       }}"
         "   }}"
         "}}");
 }
