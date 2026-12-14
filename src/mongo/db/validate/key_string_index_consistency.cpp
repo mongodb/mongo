@@ -997,10 +997,8 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
         return;
     }
 
-    const bool shouldBeMultikey =
-        iam->shouldMarkIndexAsMultikey(documentKeySet->size(),
-                                       {multikeyMetadataKeys->begin(), multikeyMetadataKeys->end()},
-                                       *documentMultikeyPaths);
+    const bool shouldBeMultikey = iam->shouldMarkIndexAsMultikey(
+        documentKeySet->size(), *multikeyMetadataKeys, *documentMultikeyPaths);
 
     // Logs the offending document and each of its index keys. The errors added to 'results' below
     // deliberately omit per-document content (RecordId and _id) so that inconsistencies on the same
@@ -1024,12 +1022,16 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
         }
     };
 
-    if (!index.isMultikey(opCtx, coll) && shouldBeMultikey) {
+    IndexInfo& indexInfo = this->getIndexInfo(descriptor->indexName());
+    bool isMultikey = _isCatalogMultikey(opCtx, coll, indexInfo);
+
+    if (!isMultikey && shouldBeMultikey) {
         if (_validateState->getOptions().fixErrors()) {
             WriteUnitOfWork wuow(opCtx);
             coll->getIndexCatalog()->setMultikeyPaths(
                 opCtx, coll, &index, *multikeyMetadataKeys, *documentMultikeyPaths);
             wuow.commit();
+            isMultikey = true;
 
             LOGV2(4614700,
                   "Index set to multikey",
@@ -1054,9 +1056,9 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
     }
 
     // Documents contributing no index keys do not require their array paths in the catalog.
-    if (index.isMultikey(opCtx, coll) && !documentKeySet->empty()) {
-        const MultikeyPaths& indexPaths = index.getMultikeyPaths(opCtx, coll);
-        if (!MultikeyPathTracker::covers(indexPaths, *documentMultikeyPaths.get())) {
+    if (isMultikey && !documentKeySet->empty()) {
+        if (!MultikeyPathTracker::covers(_getCatalogMultikeyPaths(opCtx, coll, indexInfo),
+                                         *documentMultikeyPaths.get())) {
             if (_validateState->getOptions().fixErrors()) {
                 WriteUnitOfWork wuow(opCtx);
                 coll->getIndexCatalog()->setMultikeyPaths(
@@ -1084,7 +1086,6 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
         }
     }
 
-    IndexInfo& indexInfo = this->getIndexInfo(descriptor->indexName());
     if (shouldBeMultikey) {
         indexInfo.multikeyDocs = true;
     }
@@ -1163,6 +1164,35 @@ void KeyStringIndexConsistency::_foundInconsistency(OperationContext* opCtx,
 uint32_t KeyStringIndexConsistency::_hashKeyString(const key_string::Value& ks,
                                                    const uint32_t indexNameHash) const {
     return ks.hash(indexNameHash);
+}
+
+bool KeyStringIndexConsistency::_canCacheCatalogMultikey() const {
+    const auto& options = _validateState->getOptions();
+    return !options.isBackground() &&
+        options.repairMode == collection_validation::RepairMode::kNone &&
+        !_validateState->isConcurrentlyWritable();
+}
+
+bool KeyStringIndexConsistency::_isCatalogMultikey(OperationContext* opCtx,
+                                                   const CollectionPtr& coll,
+                                                   IndexInfo& indexInfo) const {
+    // Each call to isMultikey takes a mutex, to prevent mutex contention in multithreaded record
+    // store traversal, cache the index value once at the start of index traversal provided writes
+    // are not allowed based on the validation context.
+    if (indexInfo.catalogIsMultikey && _canCacheCatalogMultikey()) {
+        return *indexInfo.catalogIsMultikey;
+    }
+    indexInfo.catalogIsMultikey = indexInfo.getEntry().isMultikey(opCtx, coll);
+    return *indexInfo.catalogIsMultikey;
+}
+
+const MultikeyPaths& KeyStringIndexConsistency::_getCatalogMultikeyPaths(
+    OperationContext* opCtx, const CollectionPtr& coll, IndexInfo& indexInfo) const {
+    if (indexInfo.catalogMultikeyPaths && _canCacheCatalogMultikey()) {
+        return *indexInfo.catalogMultikeyPaths;
+    }
+    indexInfo.catalogMultikeyPaths = indexInfo.getEntry().getMultikeyPaths(opCtx, coll);
+    return *indexInfo.catalogMultikeyPaths;
 }
 
 bool KeyStringIndexConsistency::AlphabeticalByIndexNameComparator::operator()(

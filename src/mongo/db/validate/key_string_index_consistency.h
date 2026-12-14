@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <absl/container/flat_hash_set.h>
+#include <boost/optional/optional.hpp>
 
 namespace mongo {
 
@@ -56,6 +57,8 @@ public:
     absl::flat_hash_set<uint32_t> hashedMultikeyMetadataPaths;
     bool multikeyDocs = false;
     MultikeyPaths docMultikeyPaths;
+    boost::optional<bool> catalogIsMultikey;
+    boost::optional<MultikeyPaths> catalogMultikeyPaths;
 
 private:
     std::shared_ptr<const IndexCatalogEntry> _entry;
@@ -303,6 +306,24 @@ private:
      * Returns a hashed value from the given KeyString and index namespace.
      */
     uint32_t _hashKeyString(const key_string::Value& ks, uint32_t indexNameHash) const;
+
+    /**
+     * Whether the catalog's multikey state can be read once per index. Without concurrent writers
+     * or repairs it cannot change during validation, sparing a read under the index's multikey
+     * mutex for every record.
+     */
+    bool _canCacheCatalogMultikey() const;
+
+    /**
+     * Returns whether the catalog marks the index as multikey, and its multikey paths, reading the
+     * catalog only once per index when _canCacheCatalogMultikey().
+     */
+    bool _isCatalogMultikey(OperationContext* opCtx,
+                            const CollectionPtr& coll,
+                            IndexInfo& indexInfo) const;
+    const MultikeyPaths& _getCatalogMultikeyPaths(OperationContext* opCtx,
+                                                  const CollectionPtr& coll,
+                                                  IndexInfo& indexInfo) const;
 
 };  // KeyStringIndexConsistency
 }  // namespace mongo
