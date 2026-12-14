@@ -1245,6 +1245,16 @@ private:
                     return;
                 }
 
+                if (!shardingDesc.hasRoutingTable()) {
+                    // A tracked collection can have no routing table when this shard is not the
+                    // database primary and holds no chunks (kUnowned), because
+                    // checkShardVersionOrThrow accepts a router version with no chunks on this
+                    // shard; this occurs here as an artifact of the test router always targeting
+                    // kThisShard even when it owns zero chunks.
+                    invariant(!cri.getShardVersion(kThisShard).placementVersion().isSet());
+                    return;
+                }
+
                 cri.getChunkManager().forEachChunk([&](const auto& chunk) {
                     bool isOwnedByShard = chunk.getShardId() == kThisShard;
                     bool isInHistory = std::any_of(chunk.getHistory().begin(),
