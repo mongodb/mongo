@@ -494,18 +494,22 @@ ExpectedCollectionHash _expectedCollectionHash(OperationContext* opCtx,
  */
 void _compareCollectionHash(OperationContext* opCtx,
                             const ValidateState& validateState,
+                            CollectionHash accumulated,
                             ValidateResults& results) try {
     auto [comparison, expected] =
         _expectedCollectionHash(opCtx, validateState.nss(), validateState.uuid());
 
-    const boost::optional<CollectionHash> accumulated = results.getXxh3CollectionHash();
+    const auto finalComparison = expected
+        ? (accumulated == *expected ? ValidateResults::HashComparison::kMatched
+                                    : ValidateResults::HashComparison::kMismatched)
+        : comparison;
     LOGV2_INFO_OPTIONS(14087300,
                        logv2::LogOptions{LogComponent::kStorage},
                        "Collection hash computed",
                        logAttrs(validateState.uuid()),
                        "expectedHash"_attr = (expected ? expected->toString() : "missing"),
-                       "accumulatedHash"_attr =
-                           (accumulated ? accumulated->toString() : "missing"));
+                       "accumulatedHash"_attr = accumulated.toString(),
+                       "hashComparison"_attr = toString(finalComparison));
     if (!expected) {
         results.setHashComparison(comparison);
         // Collections written to by a prepared transaction, or written to while the per-document
@@ -533,8 +537,7 @@ void _compareCollectionHash(OperationContext* opCtx,
         return;
     }
 
-    invariant(accumulated.has_value());
-    if (!results.recordHashComparison(*accumulated, *expected)) {
+    if (!results.recordHashComparison(accumulated, *expected)) {
         LOGV2_IMPL(13397000,
                    gFeatureFlagPreparedTransactionsPreciseCheckpoints.isEnabled()
                        ? logv2::LogSeverity::Warning()
@@ -545,7 +548,7 @@ void _compareCollectionHash(OperationContext* opCtx,
                    logAttrs(validateState.uuid()),
                    "expectedHash"_attr = expected,
                    "accumulatedHash"_attr = accumulated,
-                   "hashDiff"_attr = (*accumulated ^ *expected).toString());
+                   "hashDiff"_attr = (accumulated ^ *expected).toString());
     }
 } catch (const DBException& e) {
     if (!opCtx->checkForInterruptNoAssert().isOK() || e.code() == ErrorCodes::Interrupted) {
@@ -1302,7 +1305,7 @@ Status validate(OperationContext* opCtx,
 
         // Compare the accumulated hash against the replicated metadata system's view of the
         // collection, unless a test intentionally leaves the replicated hash inconsistent.
-        if (results.getXxh3CollectionHash().has_value() &&
+        if (const auto accumulated = results.getXxh3CollectionHash(); accumulated &&
             rss::ReplicatedStorageService::get(opCtx)
                 .getPersistenceProvider()
                 .shouldUseContinuousInternodeValidation() &&
@@ -1310,7 +1313,7 @@ Status validate(OperationContext* opCtx,
             if (validateState.getOptions().readTimestamp) {
                 results.setHashComparison(ValidateResults::HashComparison::kPinnedReadTimestamp);
             } else {
-                _compareCollectionHash(opCtx, validateState, results);
+                _compareCollectionHash(opCtx, validateState, *accumulated, results);
             }
         }
 

@@ -2723,11 +2723,12 @@ TEST_F(CollectionHashComparisonTest, LogsTheExpectedAndAccumulatedHashWhenTheyMa
 
     ASSERT_TRUE(results.getHashComparison().has_value());
     EXPECT_EQ(toString(*results.getHashComparison()), "matched");
-    EXPECT_EQ(logs.countBSONContainingSubset(
-                  BSON("id" << 14087300 << "attr"
-                            << BSON("expectedHash" << hash.toString() << "accumulatedHash"
-                                                   << hash.toString()))),
-              1);
+    EXPECT_EQ(
+        logs.countBSONContainingSubset(
+            BSON("id" << 14087300 << "attr"
+                      << BSON("expectedHash" << hash.toString() << "accumulatedHash"
+                                             << hash.toString() << "hashComparison" << "matched"))),
+        1);
 }
 
 TEST_F(CollectionHashComparisonTest, LogsMissingWhenThereIsNoPersistedHash) {
@@ -2744,7 +2745,8 @@ TEST_F(CollectionHashComparisonTest, LogsMissingWhenThereIsNoPersistedHash) {
     EXPECT_EQ(logs.countBSONContainingSubset(
                   BSON("id" << 14087300 << "attr"
                             << BSON("expectedHash" << "missing" << "accumulatedHash"
-                                                   << xxh3Of(docs).toString()))),
+                                                   << xxh3Of(docs).toString() << "hashComparison"
+                                                   << "noPersistedEntry"))),
               1);
 }
 
@@ -2830,11 +2832,18 @@ TEST_F(CollectionHashComparisonTest, ReportsNoPersistedHashWhenTheEntryCarriesNo
                       /*writeBackingOplogEntry=*/true,
                       kIneligibleNss);
 
+    unittest::LogCaptureGuard logs;
     const auto results = hashValidate(kIneligibleNss);
+    logs.stop();
     ASSERT_TRUE(results.getHashComparison().has_value());
     EXPECT_EQ(toString(*results.getHashComparison()), "noPersistedHash");
     EXPECT_FALSE(results.getExpectedXxh3CollectionHash().has_value());
     EXPECT_TRUE(results.getWarnings().empty());
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr"
+                            << BSON("expectedHash" << "missing" << "hashComparison"
+                                                   << "noPersistedHash"))),
+              1);
 }
 
 TEST_F(CollectionHashComparisonTest, FoldsWritesAfterAHashSetOverAnAbsentHash) {
@@ -3015,6 +3024,9 @@ TEST_F(CollectionHashComparisonTest, ErrorsWhenThePersistedHashDisagrees) {
               "validation.");
     EXPECT_FALSE(results.isValid());
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13397000 << "s" << "E")), 1);
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr" << BSON("hashComparison" << "mismatched"))),
+              1);
 }
 
 TEST_F(CollectionHashComparisonTest, WarnsWhenTheHashDisagreesWithPreparedTransactionsEnabled) {
@@ -3192,6 +3204,11 @@ TEST_F(CollectionHashComparisonTest, WarnsWhenAnEligibleCollectionHasAnIncomplet
         logs.countBSONContainingSubset(BSON("id" << kMissingHashLogId << "attr"
                                                  << BSON("hashComparison" << "incompleteDelta"))),
         1);
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr"
+                            << BSON("expectedHash" << "missing" << "hashComparison"
+                                                   << "incompleteDelta"))),
+              1);
 }
 
 // The replicated metadata system does not track a local collection, so it is not compared.
@@ -3212,6 +3229,11 @@ TEST_F(CollectionHashComparisonTest, DoesNotWarnForAnUntrackedCollection) {
     EXPECT_EQ(toString(*results.getHashComparison()), "notTracked");
     EXPECT_TRUE(results.getWarnings().empty());
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << kMissingHashLogId)), 0);
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr"
+                            << BSON("expectedHash" << "missing" << "hashComparison"
+                                                   << "notTracked"))),
+              1);
 }
 
 // Size-based truncation tracks the oplog in the replicated metadata system, but its record ids are
