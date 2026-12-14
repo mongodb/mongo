@@ -9,6 +9,7 @@
 #include "mongo/db/op_observer/operation_logger_impl.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/repl/apply_ops_command_info.h"
+#include "mongo/db/repl/internode_validation_hash_utils.h"
 #include "mongo/db/repl/mock_repl_coord_server_fixture.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_interface_local.h"
@@ -511,6 +512,7 @@ protected:
         UUID uuid;
         int64_t sz;
         int64_t ct;
+        boost::optional<CollectionHash> h = boost::none;
     };
 
     /**
@@ -600,7 +602,7 @@ protected:
                                  const std::vector<MultiOpSizeMetadata>& expected) {
         std::vector<ExpectedSizeEntry> entries;
         for (const auto& e : expected) {
-            entries.push_back({e.getUuid(), e.getSz(), e.getCt()});
+            entries.push_back({e.getUuid(), e.getSz(), e.getCt(), e.getH()});
         }
         assertSizeMetadata(actual, entries);
     }
@@ -612,10 +614,11 @@ protected:
         for (const auto& entry : actual) {
             byUuid[entry.getUuid()] = &entry;
         }
-        for (const auto& [uuid, sz, ct] : expected) {
+        for (const auto& [uuid, sz, ct, h] : expected) {
             ASSERT_TRUE(byUuid.count(uuid));
             EXPECT_EQ(byUuid[uuid]->getSz(), sz);
             EXPECT_EQ(byUuid[uuid]->getCt(), ct);
+            EXPECT_EQ(byUuid[uuid]->getH(), h);
         }
     }
 
@@ -846,6 +849,113 @@ TEST_F(PreparedSizeMetadataTest, RestorePreciseCheckpointThrowsWhenCollectionMis
         restoreFromCheckpointAndGetSession(_opCtx, sessionId, txnNumber, std::move(recoveryRecord)),
         AssertionException,
         12615200);
+}
+
+TEST_F(PreparedSizeMetadataTest, PrepareAndCommitTransactionWriteHashToSizeMetadata) {
+    unittest::ServerParameterGuard flagReplicatedFastCount("featureFlagReplicatedFastCount", true);
+    unittest::ServerParameterGuard flagPerDocValidation(
+        "featureFlagContinuousInternodeValidationPerDocument", true);
+    unittest::ServerParameterGuard flagRecordIdsReplicated("featureFlagRecordIdsReplicated", true);
+
+    const auto hashNss1 =
+        NamespaceString::createNamespaceString_forTest("replicated_fast_count_test", "hash_coll1");
+    const auto hashNss2 =
+        NamespaceString::createNamespaceString_forTest("replicated_fast_count_test", "hash_coll2");
+    ASSERT_OK(createCollection(_opCtx, hashNss1.dbName(), BSON("create" << hashNss1.coll())));
+    ASSERT_OK(createCollection(_opCtx, hashNss2.dbName(), BSON("create" << hashNss2.coll())));
+    const auto hashUuid1 = acquireCollection(_opCtx,
+                                             CollectionAcquisitionRequest::fromOpCtx(
+                                                 _opCtx, hashNss1, AcquisitionPrerequisites::kRead),
+                                             LockMode::MODE_IS)
+                               .uuid();
+    const auto hashUuid2 = acquireCollection(_opCtx,
+                                             CollectionAcquisitionRequest::fromOpCtx(
+                                                 _opCtx, hashNss2, AcquisitionPrerequisites::kRead),
+                                             LockMode::MODE_IS)
+                               .uuid();
+
+    const BSONObj deletedDoc = BSON("_id" << 2 << "data" << "to_delete");
+    {
+        auto coll1 = acquireCollection(_opCtx,
+                                       CollectionAcquisitionRequest::fromOpCtx(
+                                           _opCtx, hashNss1, AcquisitionPrerequisites::kWrite),
+                                       MODE_IX);
+        WriteUnitOfWork wuow{_opCtx};
+        ASSERT_OK(Helpers::insert(_opCtx, coll1.getCollectionPtr(), deletedDoc));
+        wuow.commit();
+    }
+
+    auto sessionId = makeLogicalSessionIdForTest();
+    TxnNumber txnNumber(0);
+    BSONObj docAUpdated;
+
+    beginTxn(sessionId, txnNumber, [&](OperationContext* opCtx) {
+        {
+            auto coll1 = acquireCollection(opCtx,
+                                           CollectionAcquisitionRequest::fromOpCtx(
+                                               opCtx, hashNss1, AcquisitionPrerequisites::kWrite),
+                                           MODE_IX);
+            {
+                WriteUnitOfWork wuow{opCtx};
+                ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docA));
+                ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docB));
+                wuow.commit();
+            }
+            {
+                WriteUnitOfWork wuow{opCtx};
+                Helpers::update(
+                    opCtx, coll1, BSON("_id" << 0), BSON("$set" << BSON("data" << "updated")));
+                wuow.commit();
+            }
+            docAUpdated = Helpers::findOneForTesting(opCtx, coll1, BSON("_id" << 0)).getOwned();
+            const auto deletedRid = Helpers::findOne(opCtx, coll1, BSON("_id" << 2));
+            ASSERT_FALSE(deletedRid.isNull());
+            {
+                WriteUnitOfWork wuow{opCtx};
+                Helpers::deleteByRid(opCtx, coll1, deletedRid);
+                wuow.commit();
+            }
+        }
+        {
+            auto coll2 = acquireCollection(opCtx,
+                                           CollectionAcquisitionRequest::fromOpCtx(
+                                               opCtx, hashNss2, AcquisitionPrerequisites::kWrite),
+                                           MODE_IX);
+            WriteUnitOfWork wuow{opCtx};
+            ASSERT_OK(Helpers::insert(opCtx, coll2.getCollectionPtr(), docC));
+            wuow.commit();
+        }
+    });
+
+    const CollectionHash expectedHash1 = repl::computeDocValidationHash(docAUpdated) ^
+        repl::computeDocValidationHash(docB) ^ repl::computeDocValidationHash(deletedDoc);
+    const CollectionHash expectedHash2 = repl::computeDocValidationHash(docC);
+    const std::vector<ExpectedSizeEntry> expectedEntries{
+        {hashUuid1,
+         docAUpdated.objsize() + docB.objsize() - deletedDoc.objsize(),
+         1,
+         expectedHash1},
+        {hashUuid2, docC.objsize(), 1, expectedHash2},
+    };
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+
+    auto txnRecord = getTxnRecord(sessionId);
+    ASSERT_TRUE(txnRecord.getSizeMetadata().has_value());
+    assertSizeMetadata(*txnRecord.getSizeMetadata(), expectedEntries);
+
+    commitPreparedTxn(sessionId, txnNumber, prepareTs);
+
+    repl::OplogInterfaceLocal oplogInterface(_opCtx);
+    auto oplogIter = oplogInterface.makeIterator();
+    auto commitOplogObj = unittest::assertGet(oplogIter->next()).first;
+    auto commitEntry = unittest::assertGet(repl::OplogEntry::parse(commitOplogObj));
+
+    ASSERT_TRUE(commitEntry.getSizeMetadata().has_value());
+    const auto* multiOpMeta =
+        std::get_if<std::vector<MultiOpSizeMetadata>>(&commitEntry.getSizeMetadata().value());
+    ASSERT_NE(multiOpMeta, nullptr);
+    assertSizeMetadata(*multiOpMeta, expectedEntries);
 }
 
 }  // namespace

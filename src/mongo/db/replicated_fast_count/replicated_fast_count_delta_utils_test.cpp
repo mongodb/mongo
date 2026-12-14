@@ -2818,6 +2818,99 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, NoSessionPartialTxnOpenAtEn
     EXPECT_EQ(result.lastTimestamp, ts2);
 }
 
+TEST(AggregateMultiOpSizeMetadataTest, PopulatesHashAcrossOpsAndCollections) {
+    const auto nss1 = NamespaceString::createNamespaceString_forTest(
+        "replicated_fast_count_delta_utils_test", "coll1");
+    const auto nss2 = NamespaceString::createNamespaceString_forTest(
+        "replicated_fast_count_delta_utils_test", "coll2");
+    const UUID uuid1 = UUID::gen();
+    const UUID uuid2 = UUID::gen();
+
+    constexpr CollectionHash kHash1{0x1111222233334444ULL};
+    constexpr CollectionHash kHash2{0x0102030405060708ULL};
+    constexpr CollectionHash kHash3{0x5566778899aabbccULL};
+    constexpr CollectionHash kHash4{0x123456789abcdef0ULL};
+
+    std::vector<repl::OplogEntry> ops{
+        makeOplogEntryWithSizeMetadata(nss1, repl::OpTypeEnum::kInsert, 100, kHash1, uuid1),
+        makeOplogEntryWithSizeMetadata(nss2, repl::OpTypeEnum::kInsert, 200, kHash4, uuid2),
+        makeOplogEntryWithSizeMetadata(nss1, repl::OpTypeEnum::kUpdate, 25, kHash2, uuid1),
+        makeOplogEntryWithSizeMetadata(nss1, repl::OpTypeEnum::kDelete, -50, kHash3, uuid1),
+        makeOplogEntryWithSizeMetadata(nss2, repl::OpTypeEnum::kDelete, -200, kHash4, uuid2),
+    };
+
+    const auto result = aggregateMultiOpSizeMetadata(ops);
+    ASSERT_EQ(result.size(), 2u);
+    EXPECT_LT(result[0].getUuid(), result[1].getUuid());
+
+    absl::flat_hash_map<UUID, MultiOpSizeMetadata> byUuid;
+    for (const auto& meta : result) {
+        byUuid[meta.getUuid()] = meta;
+    }
+
+    ASSERT_TRUE(byUuid.contains(uuid1));
+    EXPECT_EQ(byUuid[uuid1].getSz(), 75);
+    EXPECT_EQ(byUuid[uuid1].getCt(), 0);
+    EXPECT_EQ(byUuid[uuid1].getH(), kHash1 ^ kHash2 ^ kHash3);
+
+    ASSERT_TRUE(byUuid.contains(uuid2));
+    EXPECT_EQ(byUuid[uuid2].getSz(), 0);
+    EXPECT_EQ(byUuid[uuid2].getCt(), 0);
+    EXPECT_EQ(byUuid[uuid2].getH(), kEmptyCollectionValidationHash);
+}
+
+TEST(AggregateMultiOpSizeMetadataTest, OpWithoutHashClearsHashOnlyForAffectedCollection) {
+    const auto nss1 = NamespaceString::createNamespaceString_forTest(
+        "replicated_fast_count_delta_utils_test", "coll1");
+    const auto nss2 = NamespaceString::createNamespaceString_forTest(
+        "replicated_fast_count_delta_utils_test", "coll2");
+    const auto nss3 = NamespaceString::createNamespaceString_forTest(
+        "replicated_fast_count_delta_utils_test", "coll3");
+    const UUID uuid1 = UUID::gen();
+    const UUID uuid2 = UUID::gen();
+    const UUID uuid3 = UUID::gen();
+
+    constexpr CollectionHash kHash1{0x1111222233334444ULL};
+    constexpr CollectionHash kHash2{0x0102030405060708ULL};
+    constexpr CollectionHash kHash3{0x5566778899aabbccULL};
+    constexpr CollectionHash kHash4{0x123456789abcdef0ULL};
+
+    std::vector<repl::OplogEntry> ops{
+        // [hash, none] operand order clears `h` on coll1.
+        makeOplogEntryWithSizeMetadata(nss1, repl::OpTypeEnum::kInsert, 100, kHash1, uuid1),
+        makeOplogEntryWithSizeMetadata(nss1, repl::OpTypeEnum::kInsert, 50, boost::none, uuid1),
+        // [hash, hash] operand order preserves `h` on coll2.
+        makeOplogEntryWithSizeMetadata(nss2, repl::OpTypeEnum::kInsert, 200, kHash2, uuid2),
+        makeOplogEntryWithSizeMetadata(nss2, repl::OpTypeEnum::kUpdate, 10, kHash3, uuid2),
+        // [none, hash] operand order also clears `h` on coll3.
+        makeOplogEntryWithSizeMetadata(nss3, repl::OpTypeEnum::kInsert, 30, boost::none, uuid3),
+        makeOplogEntryWithSizeMetadata(nss3, repl::OpTypeEnum::kInsert, 45, kHash4, uuid3),
+    };
+
+    const auto result = aggregateMultiOpSizeMetadata(ops);
+    ASSERT_EQ(result.size(), 3u);
+
+    absl::flat_hash_map<UUID, MultiOpSizeMetadata> byUuid;
+    for (const auto& meta : result) {
+        byUuid[meta.getUuid()] = meta;
+    }
+
+    ASSERT_TRUE(byUuid.contains(uuid1));
+    EXPECT_EQ(byUuid[uuid1].getSz(), 150);
+    EXPECT_EQ(byUuid[uuid1].getCt(), 2);
+    EXPECT_FALSE(byUuid[uuid1].getH().has_value());
+
+    ASSERT_TRUE(byUuid.contains(uuid2));
+    EXPECT_EQ(byUuid[uuid2].getSz(), 210);
+    EXPECT_EQ(byUuid[uuid2].getCt(), 1);
+    EXPECT_EQ(byUuid[uuid2].getH(), kHash2 ^ kHash3);
+
+    ASSERT_TRUE(byUuid.contains(uuid3));
+    EXPECT_EQ(byUuid[uuid3].getSz(), 75);
+    EXPECT_EQ(byUuid[uuid3].getCt(), 2);
+    EXPECT_FALSE(byUuid[uuid3].getH().has_value());
+}
+
 // Verifies that the local `isFastCountEligibleNonStore` helper agrees with the canonical
 // `isReplicatedFastCountEligible` for every namespace outside the fast-count-store. The fast-scan
 // cursor path uses the local helper to skip two redundant `NamespaceString` constructions per

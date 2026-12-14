@@ -381,6 +381,7 @@ std::vector<MultiOpSizeMetadata> aggregateMultiOpSizeMetadataImpl(const std::vec
         meta.setUuid(uuid);
         meta.setSz(sizeCountDelta.metadata.sizeCount.size);
         meta.setCt(sizeCountDelta.metadata.sizeCount.count);
+        meta.setH(sizeCountDelta.metadata.hash);
         result.push_back(std::move(meta));
     }
     // Stable UUID order for deterministic serialization and persistence of the result.
