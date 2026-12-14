@@ -13,8 +13,15 @@
 #include <boost/optional/optional.hpp>
 
 namespace mongo {
+class BSONObj;
+
 // TODO SERVER-115201: Break up the utils not to cross modules
 namespace [[MONGO_MOD_NEEDS_REPLACEMENT]] change_stream_pre_image_util {
+
+/**
+ * Returns true if 'preImageObj' has an 'operationTime' field of type BSON date.
+ */
+bool hasValidPreImageWallTime(const BSONObj& preImageObj);
 
 /**
  * Whether or not replicated truncates should be used for pre-images collection
@@ -58,12 +65,15 @@ void truncatePreImagesByTimestampExpirationApproximation(
  * Finds the next collection UUID in 'preImagesCollPtr' greater than
  * 'currentNsUUID'. Returns boost::none if the next collection is not found.
  * Stores the wall time of the first record in the next collection in
- * 'firstDocWallTime'.
+ * 'firstDocWallTime'. UUIDs in 'seenNsUUIDs' are skipped so malformed records sorting past the
+ * absolute max bound cannot cause the same nsUUID to be returned repeatedly.
  */
-boost::optional<UUID> findNextCollectionUUID(OperationContext* opCtx,
-                                             const CollectionAcquisition& preImagesColl,
-                                             boost::optional<UUID> currentNsUUID,
-                                             Date_t& firstDocWallTime);
+boost::optional<UUID> findNextCollectionUUID(
+    OperationContext* opCtx,
+    const CollectionAcquisition& preImagesColl,
+    boost::optional<UUID> currentNsUUID,
+    Date_t& firstDocWallTime,
+    const stdx::unordered_set<UUID, UUID::Hash>* seenNsUUIDs = nullptr);
 
 /**
  * Returns the set of nsUUID's captured in the 'preImagesCollection'.

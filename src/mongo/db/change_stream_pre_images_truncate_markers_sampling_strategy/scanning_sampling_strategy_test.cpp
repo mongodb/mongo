@@ -4,6 +4,7 @@
 
 #include "mongo/db/change_stream_pre_image_test_helpers.h"
 #include "mongo/db/change_stream_pre_images_truncate_markers.h"
+#include "mongo/db/pipeline/change_stream_preimage_gen.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/uuid.h"
@@ -79,6 +80,56 @@ TEST_F(ScanningSamplingStrategyTest, PopulateMapWithSinglePreImage) {
         ASSERT_TRUE(samplingStrategy.performSampling(opCtx, preImagesCollection, markersMap));
         assertPreImageIsTracked(kNsUUID, markersMap, kPreImage1);
     }
+}
+
+TEST_F(ScanningSamplingStrategyTest, IgnoresMalformedRecord) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+
+    MarkersMap markersMap;
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    ScanningSamplingStrategy samplingStrategy(bytes(kPreImage1) + 100);
+    ASSERT_TRUE(samplingStrategy.performSampling(opCtx, preImagesCollection, markersMap));
+
+    const auto mapSnapshot = markersMap.getUnderlyingSnapshot();
+    ASSERT_EQ(1, mapSnapshot->size());
+    ASSERT_TRUE(mapSnapshot->contains(kNsUUID));
+    ASSERT_TRUE(activelyTrackingPreImage(*mapSnapshot->at(kNsUUID), kPreImage1));
+}
+
+// A record with a valid RecordId but a non-date operationTime must not become a truncate marker or
+// influence the highest tracked wall time.
+TEST_F(ScanningSamplingStrategyTest, IgnoresMalformedOperationTime) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    const auto badOperationTimeDoc = BSON("operationTime" << Timestamp(1, 1));
+    const auto malformedWallTime = [&]() {
+        return BSON(ChangeStreamPreImage::kIdFieldName
+                    << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                            << kNsUUID << ChangeStreamPreImageId::kTsFieldName << Timestamp(2, 0)
+                            << ChangeStreamPreImageId::kApplyOpsIndexFieldName << 0)
+                    << ChangeStreamPreImage::kOperationTimeFieldName
+                    << badOperationTimeDoc.firstElement() << "preImage" << BSON("x" << 1));
+    }();
+    insertDirectlyToPreImagesCollection(opCtx, malformedWallTime);
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+
+    MarkersMap markersMap;
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    ScanningSamplingStrategy samplingStrategy(bytes(kPreImage1) + 100);
+    ASSERT_TRUE(samplingStrategy.performSampling(opCtx, preImagesCollection, markersMap));
+
+    const auto mapSnapshot = markersMap.getUnderlyingSnapshot();
+    ASSERT_EQ(1, mapSnapshot->size());
+    ASSERT_TRUE(mapSnapshot->contains(kNsUUID));
+    const auto [highestRecordId, highestWallTime] =
+        mapSnapshot->at(kNsUUID)->getHighestRecordMetrics_forTest();
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).id, highestRecordId);
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).wall, highestWallTime);
 }
 
 }  // namespace

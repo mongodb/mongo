@@ -4,6 +4,7 @@
 #include "mongo/db/change_stream_pre_images_truncate_manager.h"
 
 #include "mongo/db/change_stream_options_manager.h"
+#include "mongo/db/change_stream_pre_image_test_helpers.h"
 #include "mongo/db/change_stream_pre_images_collection_manager.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/namespace_string.h"
@@ -66,6 +67,12 @@ protected:
         const auto preImagesCollectionNss = NamespaceString::kChangeStreamPreImagesNamespace;
         const auto opCtx = operationContext();
         ChangeStreamPreImagesCollectionManager::get(opCtx).createPreImagesCollection(opCtx);
+    }
+
+    void insertMalformedPreImage(const UUID& nsUUID) {
+        change_stream_pre_image_test_helper::insertDirectlyToPreImagesCollection(
+            operationContext(),
+            change_stream_pre_image_test_helper::makeMalformedPreImageDoc(nsUUID));
     }
 
     void insertPreImages(const UUID& nsUUID, int64_t numPreImages, int64_t docPaddingBytes) {
@@ -501,6 +508,81 @@ TEST_F(PreImagesTruncateManagerTest, SamplingMultiplePassesStatsAreCumulative) {
         }
         prevMillis = millis;
     }
+}
+
+// A record whose _id.ts is a number rather than a Timestamp sorts below the minimum RecordId for
+// its nsUUID. Truncation must not pass an inverted [min, max] range to the record store.
+TEST_F(PreImagesTruncateManagerTest, MalformedPreImageRecordDoesNotAbortTruncate) {
+    unittest::ServerParameterGuard minBytesPerMarkerController{
+        "preImagesCollectionTruncateMarkersMinBytes", 1};
+
+    createPreImagesCollection();
+    insertMalformedPreImage(kNsUUID0);
+
+    auto options = change_stream_pre_image_test_helper::populateChangeStreamPreImageOptions(0);
+    change_stream_pre_image_test_helper::setChangeStreamOptionsToManager(operationContext(),
+                                                                         *options);
+
+    auto truncateMarkers = getInitializedTruncateMarkers();
+    ASSERT(truncateMarkers);
+
+    getTruncateManager().truncateExpiredPreImages(operationContext(),
+                                                  /*useReplicatedTruncates=*/false);
+}
+
+// A malformed record that sorts past the namespace's absolute max bound must not make the
+// remover rediscover the same nsUUID forever.
+TEST_F(PreImagesTruncateManagerTest, RecordPastNsUUIDMaxBoundDoesNotStallRemoval) {
+    unittest::ServerParameterGuard minBytesPerMarkerController{
+        "preImagesCollectionTruncateMarkersMinBytes", 1};
+
+    createPreImagesCollection();
+    change_stream_pre_image_test_helper::insertDirectlyToPreImagesCollection(
+        operationContext(),
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID0 << ChangeStreamPreImageId::kTsFieldName << Timestamp::max()
+                           << ChangeStreamPreImageId::kApplyOpsIndexFieldName
+                           << std::numeric_limits<int64_t>::max() << "extra" << int64_t(1))
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 1)));
+
+    auto options = change_stream_pre_image_test_helper::populateChangeStreamPreImageOptions(0);
+    change_stream_pre_image_test_helper::setChangeStreamOptionsToManager(operationContext(),
+                                                                         *options);
+
+    auto truncateMarkers = getInitializedTruncateMarkers();
+    ASSERT(truncateMarkers);
+
+    getTruncateManager().truncateExpiredPreImages(operationContext(),
+                                                  /*useReplicatedTruncates=*/false);
+}
+
+// Scanning marker creation must tolerate '_id' values with extra fields: the timestamp remains
+// decodable without type bits, and the remover relies on it when processing the resulting markers.
+TEST_F(PreImagesTruncateManagerTest, ScanningHandlesRecordIdWithExtraFields) {
+    unittest::ServerParameterGuard minBytesPerMarkerController{
+        "preImagesCollectionTruncateMarkersMinBytes", 1};
+
+    createPreImagesCollection();
+    change_stream_pre_image_test_helper::insertDirectlyToPreImagesCollection(
+        operationContext(),
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID0 << ChangeStreamPreImageId::kTsFieldName << Timestamp(1, 0)
+                           << ChangeStreamPreImageId::kApplyOpsIndexFieldName << int64_t(0) << "a"
+                           << int64_t(1) << "b" << int64_t(2) << "c" << int64_t(3) << "d"
+                           << int64_t(4))
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 1)));
+
+    auto options = change_stream_pre_image_test_helper::populateChangeStreamPreImageOptions(0);
+    change_stream_pre_image_test_helper::setChangeStreamOptionsToManager(operationContext(),
+                                                                         *options);
+
+    auto truncateMarkers = getInitializedTruncateMarkers();
+    ASSERT(truncateMarkers);
+
+    getTruncateManager().truncateExpiredPreImages(operationContext(),
+                                                  /*useReplicatedTruncates=*/false);
 }
 
 }  // namespace mongo

@@ -4,6 +4,7 @@
 #include "mongo/db/change_stream_pre_images_truncate_markers_sampling_strategy/random_sampling_strategy.h"
 
 #include "mongo/db/change_stream_pre_image_id_util.h"
+#include "mongo/db/change_stream_pre_image_util.h"
 #include "mongo/db/query/internal_plans.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 
@@ -11,23 +12,33 @@
 
 namespace mongo::pre_image_marker_initialization_internal {
 namespace {
-void appendSample(const BSONObj& preImageObj, const RecordId& rId, SamplesMap& samplesMap) {
-    const auto uuid = change_stream_pre_image_id_util::getPreImageNsUUID(preImageObj);
+bool appendSample(const BSONObj& preImageObj, const RecordId& rId, SamplesMap& samplesMap) {
+    const auto uuid = change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+
+    // Records with a malformed '_id' can be sampled outside of the range for their nsUUID. Such
+    // records must not become truncation markers.
+    if (!uuid || !change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(rId, *uuid) ||
+        !change_stream_pre_image_util::hasValidPreImageWallTime(preImageObj)) {
+        return false;
+    }
+
     const auto wallTime = PreImagesTruncateMarkersPerNsUUID::getWallTime(preImageObj);
     const auto ridAndWall = RecordIdAndWallTime{rId, wallTime};
 
-    if (auto it = samplesMap.find(uuid); it != samplesMap.end()) {
+    if (auto it = samplesMap.find(*uuid); it != samplesMap.end()) {
         it->second.push_back(std::move(ridAndWall));
     } else {
-        samplesMap.emplace(uuid, std::vector<RecordIdAndWallTime>{std::move(ridAndWall)});
+        samplesMap.emplace(*uuid, std::vector<RecordIdAndWallTime>{std::move(ridAndWall)});
     }
+    return true;
 }
 }  // namespace
 
 SamplesMap RandomSamplingStrategy::collectPreImageSamples(
     OperationContext* opCtx,
     const CollectionAcquisition& preImagesCollection,
-    int64_t targetNumSamples) {
+    int64_t targetNumSamples,
+    int64_t* malformedSamplesSkipped) {
     const auto nsUUIDLastRecords = sampleLastRecordPerNsUUID(opCtx, preImagesCollection);
 
     SamplesMap samples;
@@ -54,7 +65,9 @@ SamplesMap RandomSamplingStrategy::collectPreImageSamples(
             // really off on its collection size estimate.
             break;
         }
-        appendSample(preImageObj, rId, samples);
+        if (!appendSample(preImageObj, rId, samples) && malformedSamplesSkipped) {
+            *malformedSamplesSkipped += 1;
+        }
         if (samplingLogIntervalSeconds > 0 &&
             lastProgressTimer.elapsed() >= Seconds(samplingLogIntervalSeconds)) {
             LOGV2(7658600,
@@ -83,9 +96,47 @@ bool RandomSamplingStrategy::performSampling(OperationContext* opCtx,
                                              const CollectionAcquisition& preImagesCollection,
                                              MarkersMap& markersMap) {
     // Cached size of the pre-images collection. Not guaranteed to be accurate after server
-    // restart.
-    const auto numRecords = preImagesCollection.getCollectionPtr()->numRecords(opCtx);
-    const auto dataSize = preImagesCollection.getCollectionPtr()->dataSize(opCtx);
+    // restart. These totals include malformed records, which cannot become truncate markers.
+    int64_t numRecords = preImagesCollection.getCollectionPtr()->numRecords(opCtx);
+    int64_t dataSize = preImagesCollection.getCollectionPtr()->dataSize(opCtx);
+
+    // The reverse scan below only walks namespace boundaries and out-of-range records, so it can
+    // collect the malformed records' size without scanning the whole collection.
+    int64_t malformedRecordsCount = 0;
+    int64_t malformedBytes = 0;
+    const auto nsUUIDLastRecords = sampleLastRecordPerNsUUID(
+        opCtx, preImagesCollection, &malformedRecordsCount, &malformedBytes);
+    if (malformedRecordsCount > 0) {
+        numRecords -= malformedRecordsCount;
+        dataSize -= malformedBytes;
+        if (numRecords <= 0 || dataSize <= 0) {
+            if (nsUUIDLastRecords.empty()) {
+                LOGV2_INFO(14119801,
+                           "No valid pre-images found after excluding malformed records",
+                           "malformedRecords"_attr = malformedRecordsCount,
+                           "malformedBytes"_attr = malformedBytes,
+                           "preImagesCollectionUUID"_attr = preImagesCollection.uuid());
+                return true;
+            }
+            // Valid records exist, but the cached totals are too stale to estimate from. This is
+            // the pre-existing reason to fall back to scanning.
+            LOGV2_INFO(14119802,
+                       "Reverting to scanning for initial pre-images truncate markers. Malformed "
+                       "pre-image records account for the collection size estimates",
+                       "numRecords"_attr = numRecords,
+                       "dataSize"_attr = dataSize,
+                       "malformedRecords"_attr = malformedRecordsCount,
+                       "malformedBytes"_attr = malformedBytes,
+                       "preImagesCollectionUUID"_attr = preImagesCollection.uuid());
+            return false;
+        }
+        LOGV2_INFO(14119800,
+                   "Excluding malformed pre-image records from the collection size estimates used "
+                   "for truncate marker initialization",
+                   "malformedRecords"_attr = malformedRecordsCount,
+                   "malformedBytes"_attr = malformedBytes,
+                   "preImagesCollectionUUID"_attr = preImagesCollection.uuid());
+    }
 
     // The first method to try when populating the 'markersMap'. Note: sampling can fall back to
     // scanning if the cached collection sizes aren't accurate.
@@ -132,15 +183,19 @@ bool RandomSamplingStrategy::performSampling(OperationContext* opCtx,
     }
 
     // Gather ordered sample points across the 'nsUUIDs' captured in the pre-images collection.
-    const auto samples = collectPreImageSamples(opCtx, preImagesCollection, numSamples);
+    int64_t malformedSamplesSkipped = 0;
+    const auto samples =
+        collectPreImageSamples(opCtx, preImagesCollection, numSamples, &malformedSamplesSkipped);
+
     const auto totalSamples = countTotalSamples(samples);
-    if (totalSamples != (int64_t)numSamples) {
+    if (totalSamples + malformedSamplesSkipped != (int64_t)numSamples) {
         // Given the distribution of pre-images to 'nsUUID', the number of samples collected
         // cannot effectively represent the pre-images collection. Default to scanning instead.
         LOGV2(7658601,
               "Reverting to scanning for initial pre-images truncate markers. The number of "
               "samples collected does not match the desired number of samples",
               "samplesTaken"_attr = totalSamples,
+              "malformedSamplesSkipped"_attr = malformedSamplesSkipped,
               "samplesDesired"_attr = numSamples,
               "preImagesCollectionUUID"_attr = preImagesCollection.uuid());
         return false;

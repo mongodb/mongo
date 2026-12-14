@@ -3,6 +3,7 @@
 #include "mongo/db/change_stream_pre_images_truncate_markers_per_nsUUID.h"
 
 #include "mongo/db/change_stream_options_manager.h"
+#include "mongo/db/change_stream_pre_image_id_util.h"
 #include "mongo/db/change_stream_pre_image_test_helpers.h"
 #include "mongo/db/change_stream_pre_image_util.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
@@ -76,6 +77,23 @@ TEST_F(PreImageInitialSetOfMarkersScanningTest, InitialMarkersEmptyCollection) {
     const auto actualInitialMarkers =
         PreImagesTruncateMarkersPerNsUUID::createInitialMarkersScanning(
             opCtx, preImagesRAII, kNsUUID, minBytesPerMarker);
+
+    auto expectedInitialMarkers = PreImagesTruncateMarkersPerNsUUID::InitialSetOfMarkers{};
+    ASSERT_BSONOBJ_EQ(toBSON(expectedInitialMarkers), toBSON(actualInitialMarkers));
+}
+
+// A record with a numeric 'ts' sorts below the minimum valid RecordId for its nsUUID and must not
+// be picked up as the highest record during marker initialization.
+TEST_F(PreImageInitialSetOfMarkersScanningTest, InitialMarkersIgnoreMalformedRecord) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+
+    const auto preImagesRAII = acquirePreImagesCollectionForRead(opCtx);
+    const auto actualInitialMarkers =
+        PreImagesTruncateMarkersPerNsUUID::createInitialMarkersScanning(
+            opCtx, preImagesRAII, kNsUUID, /*minBytesPerMarker=*/1);
 
     auto expectedInitialMarkers = PreImagesTruncateMarkersPerNsUUID::InitialSetOfMarkers{};
     ASSERT_BSONOBJ_EQ(toBSON(expectedInitialMarkers), toBSON(actualInitialMarkers));
@@ -476,6 +494,39 @@ public:
         assertTracksSinglePreImage(opCtx, preImage, nsUUIDTruncateMarkers);
     }
 };
+
+// A malformed record below the minimum RecordId for its nsUUID must not become the highest tracked
+// record, but valid records must still be tracked normally.
+TEST_F(PreImagesPerNsUUIDRefreshHighestTrackedRecord, MalformedRecordBelowMinBoundIsIgnored) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+
+    {
+        auto nsUUIDTruncateMarkers = makeEmptyTruncateMarkers(kNsUUID, /*minBytesPerMarker=*/1);
+        const auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+        nsUUIDTruncateMarkers.refreshHighestTrackedRecord(opCtx, preImagesCollection);
+        assertNoHighestTrackedRecord(nsUUIDTruncateMarkers);
+    }
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    testRefreshOnEmptyTracksSingleRecord(opCtx, /*minBytesPerMarker=*/1, kPreImage1);
+}
+
+// A malformed record at the top of a namespace's history must not hide its valid older records.
+TEST_F(PreImagesPerNsUUIDRefreshHighestTrackedRecord, MalformedTopRecordWithBadApplyOpsIndex) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON("nsUUID" << kNsUUID << "ts" << Timestamp(2, 0)) << "operationTime"
+                   << Date_t() << "preImage" << BSON("x" << 1)));
+
+    testRefreshOnEmptyTracksSingleRecord(opCtx, /*minBytesPerMarker=*/1, kPreImage1);
+}
 
 TEST_F(PreImagesPerNsUUIDRefreshHighestTrackedRecord, InitiallyEmptyBasic) {
     auto opCtx = operationContext();

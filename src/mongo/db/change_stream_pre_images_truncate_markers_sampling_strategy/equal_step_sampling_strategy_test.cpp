@@ -4,6 +4,7 @@
 
 #include "mongo/db/change_stream_pre_image_test_helpers.h"
 #include "mongo/db/change_stream_pre_images_truncate_markers.h"
+#include "mongo/db/pipeline/change_stream_preimage_gen.h"
 #include "mongo/db/record_id_helpers.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
 #include "mongo/logv2/log.h"
@@ -422,6 +423,181 @@ TEST_F(EqualStepSamplingStrategyTest, SampleSizeTwentyDefinedByServerParameter) 
     const auto& markers = truncateMarkersForNsUUID->getMarkers_forTest();
     ASSERT_EQ(18, markers.size());
     ASSERT_EQ(32768, markers[0].records);
+}
+
+// The equal-step strategy is used with replicated truncates. A malformed record must not affect
+// the samples it produces.
+TEST_F(EqualStepSamplingStrategyTest, IgnoresMalformedRecord) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage2);
+
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagUseReplicatedTruncatesForDeletions", true);
+    unittest::ServerParameterGuard sampleSizeController{"changeStreamPreImagesSamplePointsPerUUID",
+                                                        1};
+
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    PreImagesTruncateMarkers truncateMarkers(opCtx, preImagesCollection);
+    const auto markersSnapshot = truncateMarkers.getMarkersMap_forTest().getUnderlyingSnapshot();
+
+    ASSERT_EQ(1, markersSnapshot->size());
+    ASSERT_TRUE(markersSnapshot->contains(kNsUUID));
+    const auto& markers = markersSnapshot->at(kNsUUID)->getMarkers_forTest();
+    ASSERT_EQ(1, markers.size());
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage2).id, markers.front().lastRecord);
+}
+
+// A record with a valid timestamp but no 'applyOpsIndex' sorts inside the namespace range, but
+// equal-step sampling cannot decode its RecordId. It must not break marker initialization.
+TEST_F(EqualStepSamplingStrategyTest, IgnoresRecordWithoutApplyOpsIndex) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID << ChangeStreamPreImageId::kTsFieldName << Timestamp(2, 0))
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 1)));
+
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagUseReplicatedTruncatesForDeletions", true);
+    unittest::ServerParameterGuard sampleSizeController{"changeStreamPreImagesSamplePointsPerUUID",
+                                                        2};
+
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    PreImagesTruncateMarkers truncateMarkers(opCtx, preImagesCollection);
+    const auto markersSnapshot = truncateMarkers.getMarkersMap_forTest().getUnderlyingSnapshot();
+
+    ASSERT_EQ(1, markersSnapshot->size());
+    ASSERT_TRUE(markersSnapshot->contains(kNsUUID));
+    const auto& markers = markersSnapshot->at(kNsUUID)->getMarkers_forTest();
+    ASSERT_EQ(1, markers.size());
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).id, markers.front().lastRecord);
+}
+
+// A negative 'applyOpsIndex' also sorts inside the namespace range, but trips an assertion when
+// decoded by equal-step sampling. It must not break marker initialization.
+TEST_F(EqualStepSamplingStrategyTest, IgnoresRecordWithNegativeApplyOpsIndex) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID << ChangeStreamPreImageId::kTsFieldName << Timestamp(2, 0)
+                           << ChangeStreamPreImageId::kApplyOpsIndexFieldName << -1)
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 1)));
+
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagUseReplicatedTruncatesForDeletions", true);
+    unittest::ServerParameterGuard sampleSizeController{"changeStreamPreImagesSamplePointsPerUUID",
+                                                        2};
+
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    PreImagesTruncateMarkers truncateMarkers(opCtx, preImagesCollection);
+    const auto markersSnapshot = truncateMarkers.getMarkersMap_forTest().getUnderlyingSnapshot();
+
+    ASSERT_EQ(1, markersSnapshot->size());
+    ASSERT_TRUE(markersSnapshot->contains(kNsUUID));
+    const auto& markers = markersSnapshot->at(kNsUUID)->getMarkers_forTest();
+    ASSERT_EQ(1, markers.size());
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).id, markers.front().lastRecord);
+}
+
+// A malformed record between two valid records can be returned while stepping through the range.
+// Equal-step sampling must skip it instead of decoding its RecordId.
+TEST_F(EqualStepSamplingStrategyTest, IgnoresMidRangeRecordWithoutApplyOpsIndex) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    const auto preImage2 =
+        ChangeStreamPreImage{ChangeStreamPreImageId{kNsUUID, Timestamp(2, 0), 0},
+                             dateFromISOString("2024-01-01T00:00:02.000Z").getValue(),
+                             BSON("x" << 2)};
+    const auto preImage4 =
+        ChangeStreamPreImage{ChangeStreamPreImageId{kNsUUID, Timestamp(4, 0), 0},
+                             dateFromISOString("2024-01-01T00:00:04.000Z").getValue(),
+                             BSON("x" << 4)};
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(opCtx, preImage2.toBSON());
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID << ChangeStreamPreImageId::kTsFieldName << Timestamp(3, 0))
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 3)));
+    insertDirectlyToPreImagesCollection(opCtx, preImage4.toBSON());
+
+    assertEqualRangeSampleForNsUUIDContainsExactPreimages(3, {kPreImage1, preImage4});
+}
+
+// The first record found when seeking to a namespace's minimum bound must also have a decodable
+// RecordId. Otherwise equal-step sampling tries to decode its missing 'applyOpsIndex'.
+TEST_F(EqualStepSamplingStrategyTest, IgnoresLowRecordWithoutApplyOpsIndex) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                           << kNsUUID << ChangeStreamPreImageId::kTsFieldName << Timestamp(0, 2))
+                   << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                   << BSON("x" << 1)));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagUseReplicatedTruncatesForDeletions", true);
+    unittest::ServerParameterGuard sampleSizeController{"changeStreamPreImagesSamplePointsPerUUID",
+                                                        2};
+
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    PreImagesTruncateMarkers truncateMarkers(opCtx, preImagesCollection);
+    const auto markersSnapshot = truncateMarkers.getMarkersMap_forTest().getUnderlyingSnapshot();
+
+    ASSERT_EQ(1, markersSnapshot->size());
+    ASSERT_TRUE(markersSnapshot->contains(kNsUUID));
+    const auto& markers = markersSnapshot->at(kNsUUID)->getMarkers_forTest();
+    ASSERT_EQ(1, markers.size());
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).id, markers.front().lastRecord);
+}
+
+// A record equal to the internal upper-bound sentinel has a valid int64 applyOpsIndex and must be
+// decoded without 32-bit truncation.
+TEST_F(EqualStepSamplingStrategyTest, HandlesRecordAtMaxSentinel) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+    const auto sentinelPreImage = ChangeStreamPreImage{
+        ChangeStreamPreImageId{kNsUUID, Timestamp::max(), std::numeric_limits<int64_t>::max()},
+        Date_t(),
+        BSON("x" << 1)};
+
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(opCtx, sentinelPreImage.toBSON());
+
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagUseReplicatedTruncatesForDeletions", true);
+    unittest::ServerParameterGuard sampleSizeController{"changeStreamPreImagesSamplePointsPerUUID",
+                                                        2};
+
+    auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    PreImagesTruncateMarkers truncateMarkers(opCtx, preImagesCollection);
+    const auto markersSnapshot = truncateMarkers.getMarkersMap_forTest().getUnderlyingSnapshot();
+
+    ASSERT_EQ(1, markersSnapshot->size());
+    ASSERT_TRUE(markersSnapshot->contains(kNsUUID));
+    const auto& markers = markersSnapshot->at(kNsUUID)->getMarkers_forTest();
+    ASSERT_EQ(2, markers.size());
+    ASSERT_EQ(extractRecordIdAndWallTime(kPreImage1).id, markers.front().lastRecord);
+    ASSERT_EQ(extractRecordIdAndWallTime(sentinelPreImage).id, markers.back().lastRecord);
 }
 
 }  // namespace

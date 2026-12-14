@@ -76,7 +76,14 @@ RecordIdBound getPreImageRecordIdForNsTimestampApplyOpsIndex(const UUID& nsUUID,
 RecordIdBound getAbsoluteMinPreImageRecordIdBoundForNs(const UUID& nsUUID);
 RecordIdBound getAbsoluteMaxPreImageRecordIdBoundForNs(const UUID& nsUUID);
 
+/**
+ * Returns true if 'rid' is within the inclusive range of valid RecordIds for 'nsUUID'. Records
+ * with a malformed '_id' can sort outside of this range and must not be used as truncate markers.
+ */
+bool isPreImageRecordIdInRangeForNs(const RecordId& rid, const UUID& nsUUID);
+
 UUID getPreImageNsUUID(const BSONObj& preImageObj);
+boost::optional<UUID> tryGetPreImageNsUUID(const BSONObj& preImageObj);
 
 /**
  * Truncate ranges must be consistent data - no record within a truncate range should be written

@@ -119,9 +119,21 @@ bool activelyTrackingPreImage(const PreImagesTruncateMarkersPerNsUUID& nsUUIDTru
 void insertDirectlyToPreImagesCollection(OperationContext* opCtx,
                                          const ChangeStreamPreImage& preImage);
 
+/**
+ * Performs a direct write of a raw document to the pre-images collection. Used to simulate
+ * malformed records that cannot be produced through ChangeStreamPreImage::toBSON().
+ */
+void insertDirectlyToPreImagesCollection(OperationContext* opCtx, const BSONObj& preImage);
+
 ChangeStreamPreImage makePreImage(const UUID& nsUUID,
                                   const Timestamp& timestamp,
                                   const Date_t& wallTime);
+
+/**
+ * Returns a document with a numeric '_id.ts', which sorts below the minimum valid RecordId for
+ * 'nsUUID'. Such a record cannot be produced through ChangeStreamPreImage::toBSON().
+ */
+BSONObj makeMalformedPreImageDoc(const UUID& nsUUID);
 
 CollectionTruncateMarkers::RecordIdAndWallTime extractRecordIdAndWallTime(
     const ChangeStreamPreImage& preImage);

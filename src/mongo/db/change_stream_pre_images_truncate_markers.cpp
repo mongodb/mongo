@@ -66,13 +66,21 @@ bool hasNoPreimages(OperationContext* opCtx,
         change_stream_pre_image_id_util::getAbsoluteMinPreImageRecordIdBoundForNs(uuid).recordId();
 
     auto seekedRecord = cursor->seek(start, SeekableRecordCursor::BoundInclusion::kInclude);
-    if (!seekedRecord) {
-        return true;
+    while (seekedRecord) {
+        auto preImageObj = seekedRecord->data.toBson();
+        auto seekedRecordUUID = change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+        if (!seekedRecordUUID || *seekedRecordUUID != uuid) {
+            return true;
+        }
+        if (!change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(seekedRecord->id,
+                                                                             uuid) ||
+            !change_stream_pre_image_util::hasValidPreImageWallTime(preImageObj)) {
+            seekedRecord = cursor->next();
+            continue;
+        }
+        return false;
     }
-
-    auto seekedRecordUUID =
-        change_stream_pre_image_id_util::getPreImageNsUUID(seekedRecord->data.toBson());
-    return seekedRecordUUID != uuid;
+    return true;
 }
 
 // Acquires the pre-images collection given 'nsOrUUID'. When provided a UUID, throws

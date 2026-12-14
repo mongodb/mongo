@@ -4,6 +4,7 @@
 #include "mongo/db/change_stream_pre_images_truncate_markers_sampling_strategy/equal_step_sampling_strategy.h"
 
 #include "mongo/db/change_stream_pre_image_id_util.h"
+#include "mongo/db/change_stream_pre_image_util.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
@@ -68,26 +69,48 @@ void sampleRangeEquallyWithCursor(SeekableRecordCursor& cursor,
             return;
         }
 
-        if (record->id == lastRidAndWall.id) {
-            // We have reached the maximum record for this 'nsUUID' already. The maximum
-            // record is added after the loop separately.
-            return;
+        boost::optional<BSONObj> preImageObj;
+        while (record) {
+            if (record->id == lastRidAndWall.id) {
+                // We have reached the maximum record for this 'nsUUID' already. The maximum
+                // record is added after the loop separately.
+                return;
+            }
+
+            auto obj = record->data.toBson();
+
+            const auto recordNsUUID = change_stream_pre_image_id_util::tryGetPreImageNsUUID(obj);
+            if (!recordNsUUID) {
+                record = cursor.next();
+                continue;
+            }
+            if (nsUUID != *recordNsUUID) {
+                // Record is already for a different 'nsUUID' value. Abort sampling.
+                // We should not get here, because the current record id compared different to the
+                // maximum record id we expect for the 'nsUUID' value. However, this is left as a
+                // safeguard so samples for an unexpected 'nsUUID' will never be considered.
+                dassert(false);
+                return;
+            }
+
+            if (!change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(record->id,
+                                                                                 nsUUID) ||
+                !change_stream_pre_image_util::hasValidPreImageWallTime(obj)) {
+                record = cursor.next();
+                continue;
+            }
+
+            preImageObj = obj;
+            break;
         }
 
-        const BSONObj preImageObj = record->data.toBson();
-
-        if (nsUUID != change_stream_pre_image_id_util::getPreImageNsUUID(preImageObj)) {
-            // Record is already for a different 'nsUUID' value. Abort sampling.
-            // We should not get here, because the current record id compared different to the
-            // maximum record id we expect for the 'nsUUID' value. However, this is left as a
-            // safeguard so samples for an unexpected 'nsUUID' will never be considered.
-            dassert(false);
+        if (!record) {
             return;
         }
 
         // Add sample.
         samples.emplace_back(record->id,
-                             PreImagesTruncateMarkersPerNsUUID::getWallTime(preImageObj));
+                             PreImagesTruncateMarkersPerNsUUID::getWallTime(*preImageObj));
 
         // Forward to next Timestamp value. If the timestamp part of the record just read is already
         // larger than the Timestamp for the next planned step, we can as well bump it up to what we
@@ -127,16 +150,32 @@ std::vector<RecordIdAndWallTime> EqualStepSamplingStrategy::sampleNSUUIDRangeEqu
 
         boost::optional<Record> record =
             cursor->seek(seekTo, SeekableRecordCursor::BoundInclusion::kInclude);
+        BSONObj preImageObj;
 
-        // Expect to see at least one record here for the 'nsUUID' value, as we previously have
-        // gotten an entry for this 'nsUUID' value.
+        // Skip malformed records at the start of the namespace range. Such records cannot be
+        // decoded by the equal-step arithmetic.
+        while (record) {
+            preImageObj = record->data.toBson();
+            const auto recordNsUUID =
+                change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+            if (!recordNsUUID || nsUUID != *recordNsUUID) {
+                return {};
+            }
+            if (!change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(record->id,
+                                                                                 nsUUID) ||
+                !change_stream_pre_image_util::hasValidPreImageWallTime(preImageObj)) {
+                record = cursor->next();
+                continue;
+            }
+            break;
+        }
+
+        // Expect to see at least one valid record here for the 'nsUUID' value, as we previously
+        // have gotten an entry for this 'nsUUID' value.
         tassert(13836213, "Expected at least one pre-image record for nsUUID", record.has_value());
-        const auto firstRidAndWall =
-            PreImagesTruncateMarkersPerNsUUID::getRecordIdAndWallTime(*record);
-        const BSONObj preImageObj = record->data.toBson();
-        tassert(13836214,
-                "Expected record to belong to the requested nsUUID",
-                nsUUID == change_stream_pre_image_id_util::getPreImageNsUUID(preImageObj));
+
+        const RecordIdAndWallTime firstRidAndWall{
+            record->id, PreImagesTruncateMarkersPerNsUUID::getWallTime(preImageObj)};
 
         if (firstRidAndWall.id != lastRidAndWall.id) {
             // The record we just read is not identical to the record with the highest Timestamp for

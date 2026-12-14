@@ -4,6 +4,7 @@
 #include "mongo/db/change_stream_pre_images_truncate_markers_sampling_strategy/sampling_strategy.h"
 
 #include "mongo/db/change_stream_pre_image_id_util.h"
+#include "mongo/db/change_stream_pre_image_util.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
@@ -31,7 +32,10 @@ int64_t countTotalSamples(const SamplesMap& samplesMap) {
 }
 
 stdx::unordered_map<UUID, RecordIdAndWallTime, UUID::Hash> sampleLastRecordPerNsUUID(
-    OperationContext* opCtx, const CollectionAcquisition& preImagesCollection) {
+    OperationContext* opCtx,
+    const CollectionAcquisition& preImagesCollection,
+    int64_t* malformedRecordsCount,
+    int64_t* malformedBytes) {
     stdx::unordered_map<UUID, RecordIdAndWallTime, UUID::Hash> lastRecords;
 
     const auto rs = preImagesCollection.getCollectionPtr()->getRecordStore();
@@ -41,26 +45,42 @@ stdx::unordered_map<UUID, RecordIdAndWallTime, UUID::Hash> sampleLastRecordPerNs
     boost::optional<Record> record = cursor->next();
 
     while (record) {
-        // As a reverse cursor, the first record we see for a namespace is the highest.
-        UUID currentNsUUID =
-            change_stream_pre_image_id_util::getPreImageNsUUID(record->data.toBson());
-        auto sample = PreImagesTruncateMarkersPerNsUUID::getRecordIdAndWallTime(*record);
-        lastRecords.insert({currentNsUUID, std::move(sample)});
+        const auto preImageObj = record->data.toBson();
+        const auto currentNsUUID =
+            change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+        const bool isValidRecordId = currentNsUUID &&
+            change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(record->id,
+                                                                            *currentNsUUID);
+        const bool isValidWallTime =
+            change_stream_pre_image_util::hasValidPreImageWallTime(preImageObj);
 
-        RecordId minRecordIdForCurrentNsUUID =
-            change_stream_pre_image_id_util::getAbsoluteMinPreImageRecordIdBoundForNs(currentNsUUID)
-                .recordId();
+        if (isValidRecordId && isValidWallTime) {
+            // As a reverse cursor, the first valid record we see for a namespace is the highest.
+            lastRecords.insert(
+                {*currentNsUUID,
+                 PreImagesTruncateMarkersPerNsUUID::getRecordIdAndWallTime(*record)});
 
-        // A reverse exclusive 'seek' will return the previous entry in the collection. This should
-        // ensure that the record's id is less than the 'minRecordIdForCurrentNsUUID', which
-        // positions it exactly at the highest record of the previous collection UUID.
-        record = cursor->seek(minRecordIdForCurrentNsUUID,
-                              SeekableRecordCursor::BoundInclusion::kExclude);
-        tassert(13836208,
-                "Record after exclusive reverse seek must not belong to the same nsUUID",
-                !record ||
-                    currentNsUUID !=
-                        change_stream_pre_image_id_util::getPreImageNsUUID(record->data.toBson()));
+            // A reverse exclusive 'seek' will return the previous entry in the collection. This
+            // ensures that the record's id is less than the minimum for this nsUUID, which
+            // positions it at the highest record of the previous collection UUID.
+            RecordId minRecordIdForCurrentNsUUID =
+                change_stream_pre_image_id_util::getAbsoluteMinPreImageRecordIdBoundForNs(
+                    *currentNsUUID)
+                    .recordId();
+            record = cursor->seek(minRecordIdForCurrentNsUUID,
+                                  SeekableRecordCursor::BoundInclusion::kExclude);
+        } else {
+            // Malformed records can sort outside the valid range for their nsUUID, and an invalid
+            // 'operationTime' must not influence expiration. Seeking from the record's own id
+            // makes progress past them.
+            if (malformedRecordsCount) {
+                *malformedRecordsCount += 1;
+            }
+            if (malformedBytes) {
+                *malformedBytes += record->data.size();
+            }
+            record = cursor->seek(record->id, SeekableRecordCursor::BoundInclusion::kExclude);
+        }
     }
     return lastRecords;
 }

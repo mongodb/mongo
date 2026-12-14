@@ -72,13 +72,36 @@ boost::optional<std::tuple<RecordId, Date_t, int>> getLastRecordInfo(
     // A reverse inclusive 'seek' will return the previous entry in the collection if the record
     // searched does not exist. This should ensure that the record's id is less than or equal to the
     // 'maxRecordIdForNsUUID'.
+    RecordId minRecordIdForNsUUID =
+        change_stream_pre_image_id_util::getAbsoluteMinPreImageRecordIdBoundForNs(nsUUID)
+            .recordId();
     RecordId maxRecordIdForNsUUID =
         change_stream_pre_image_id_util::getAbsoluteMaxPreImageRecordIdBoundForNs(nsUUID)
             .recordId();
     boost::optional<Record> lastRecord =
         cursor->seek(maxRecordIdForNsUUID, SeekableRecordCursor::BoundInclusion::kInclude);
-    if (!lastRecord ||
-        nsUUID != change_stream_pre_image_id_util::getPreImageNsUUID(lastRecord->data.toBson())) {
+
+    // The seek can land on a record with a malformed '_id' that sorts below the minimum RecordId
+    // for 'nsUUID', or on a record with a malformed 'operationTime'. Neither may become a truncate
+    // marker, so skip them while staying inside the namespace's range.
+    while (lastRecord) {
+        const auto preImageObj = lastRecord->data.toBson();
+        const auto recordNsUUID =
+            change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+        if (!recordNsUUID || *recordNsUUID != nsUUID || lastRecord->id < minRecordIdForNsUUID ||
+            lastRecord->id > maxRecordIdForNsUUID) {
+            return boost::none;
+        }
+
+        if (!change_stream_pre_image_id_util::isPreImageRecordIdInRangeForNs(lastRecord->id,
+                                                                             nsUUID) ||
+            !change_stream_pre_image_util::hasValidPreImageWallTime(preImageObj)) {
+            lastRecord = cursor->next();
+            continue;
+        }
+        break;
+    }
+    if (!lastRecord) {
         return boost::none;
     }
     auto [rid, wallTime] = PreImagesTruncateMarkersPerNsUUID::getRecordIdAndWallTime(*lastRecord);
@@ -128,7 +151,7 @@ PreImagesTruncateMarkersPerNsUUID::getRecordIdAndWallTime(const Record& record) 
 }
 
 Date_t PreImagesTruncateMarkersPerNsUUID::getWallTime(const BSONObj& preImageObj) {
-    return preImageObj[ChangeStreamPreImage::kOperationTimeFieldName].date();
+    return preImageObj[ChangeStreamPreImage::kOperationTimeFieldName].Date();
 }
 
 PreImagesTruncateMarkersPerNsUUID::InitialSetOfMarkers
@@ -216,6 +239,9 @@ PreImagesTruncateMarkersPerNsUUID::createInitialMarkersScanning(
     RecordId currentRecordId;
     Timer scanningTimer;
     while (exec->getNext(&currentPreImageDoc, &currentRecordId) == PlanExecutor::ADVANCED) {
+        if (!change_stream_pre_image_util::hasValidPreImageWallTime(currentPreImageDoc)) {
+            continue;
+        }
         currentRecords++;
         currentBytes += currentPreImageDoc.objsize();
         auto currWallTime = getWallTime(currentPreImageDoc);

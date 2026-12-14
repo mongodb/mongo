@@ -93,5 +93,78 @@ TEST_F(PrimaryWithFallbackSamplingStrategyTest, BothFail_ReturnsFalse) {
     ASSERT_TRUE(fallbackPtr->wasCalled());
 }
 
+// A record with a numeric 'ts' sorts below the minimum RecordId for its nsUUID. Sampling must not
+// consider it as the highest record for that nsUUID.
+class SampleLastRecordPerNsUUIDTest : public CatalogTestFixture,
+                                      public ChangeStreamPreImageTestConstants {};
+
+TEST_F(SampleLastRecordPerNsUUIDTest, IgnoresMalformedRecords) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage2);
+
+    const auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    const auto lastRecords = sampleLastRecordPerNsUUID(opCtx, preImagesCollection);
+
+    ASSERT_EQ(lastRecords.size(), 1);
+    const auto lastRecord = lastRecords.find(kNsUUID);
+    ASSERT(lastRecord != lastRecords.end());
+    ASSERT_EQ(lastRecord->second.id, extractRecordIdAndWallTime(kPreImage2).id);
+}
+
+// Verify that skipping malformed records does not change which record is considered highest for
+// each of several nsUUIDs.
+TEST_F(SampleLastRecordPerNsUUIDTest, MultipleNsUUIDsWithMalformedRecords) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage1);
+    insertDirectlyToPreImagesCollection(opCtx, kPreImage2);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUIDOther));
+    insertDirectlyToPreImagesCollection(opCtx, kPreImageOtherMin);
+    insertDirectlyToPreImagesCollection(opCtx, kPreImageOther);
+
+    const auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    const auto lastRecords = sampleLastRecordPerNsUUID(opCtx, preImagesCollection);
+
+    ASSERT_EQ(lastRecords.size(), 2);
+    ASSERT_EQ(lastRecords.find(kNsUUID)->second.id, extractRecordIdAndWallTime(kPreImage2).id);
+    ASSERT_EQ(lastRecords.find(kNsUUIDOther)->second.id,
+              extractRecordIdAndWallTime(kPreImageOther).id);
+}
+
+// A malformed record that is the only record for its nsUUID must not produce a sample at all.
+TEST_F(SampleLastRecordPerNsUUIDTest, OnlyMalformedRecordsProduceNoSamples) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUID));
+    insertDirectlyToPreImagesCollection(opCtx, makeMalformedPreImageDoc(kNsUUIDOther));
+
+    const auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    const auto lastRecords = sampleLastRecordPerNsUUID(opCtx, preImagesCollection);
+
+    ASSERT_EQ(lastRecords.size(), 0);
+}
+
+TEST_F(SampleLastRecordPerNsUUIDTest, IgnoresRecordWithoutNsUUID) {
+    auto opCtx = operationContext();
+    createPreImagesCollection(opCtx);
+
+    insertDirectlyToPreImagesCollection(
+        opCtx,
+        BSON("_id" << BSON("ts" << Timestamp(2, 0) << "applyOpsIndex" << 0) << "operationTime"
+                   << Date_t() << "preImage" << BSON("x" << 1)));
+
+    const auto preImagesCollection = acquirePreImagesCollectionForRead(opCtx);
+    const auto lastRecords = sampleLastRecordPerNsUUID(opCtx, preImagesCollection);
+    ASSERT_EQ(lastRecords.size(), 0);
+}
+
 }  // namespace
 }  // namespace mongo

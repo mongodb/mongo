@@ -41,7 +41,10 @@ using MarkersMap = ConcurrentSharedValuesMap<UUID, PreImagesTruncateMarkersPerNs
  * 'nsUUID' in the pre-images collection.
  */
 stdx::unordered_map<UUID, RecordIdAndWallTime, UUID::Hash> sampleLastRecordPerNsUUID(
-    OperationContext* opCtx, const CollectionAcquisition& preImagesCollection);
+    OperationContext* opCtx,
+    const CollectionAcquisition& preImagesCollection,
+    int64_t* malformedRecordsCount = nullptr,
+    int64_t* malformedBytes = nullptr);
 
 /**
  * Returns the total number of pre-image samples contained in 'samplesMap' by summing

@@ -10,6 +10,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/record_id.h"
+#include "mongo/db/record_id_helpers.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/service_context.h"
@@ -216,6 +217,68 @@ TEST_F(
         ErrorCodes::IllegalOperation);
 }
 
+TEST_F(
+    TruncateRangeFixture,
+    Given_PreimagesCollectionWithNumericMaxRecordId_When_truncateRange_ThrowsIllegalOperationException) {
+    auto* opCtx = operationContext();
+
+    auto preImagesCollection = acquirePreImagesCollectionForWrite(opCtx);
+    auto& collPtr = preImagesCollection.getCollectionPtr();
+
+    RecordId minRecordId(0);
+    RecordId maxRecordId(42);
+
+    ASSERT_THROWS_CODE(
+        collection_internal::truncateRange(
+            opCtx, collPtr, minRecordId, maxRecordId, /*bytesDeleted=*/0, /*docsDeleted=*/0),
+        DBException,
+        ErrorCodes::IllegalOperation);
+}
+
+TEST_F(
+    TruncateRangeFixture,
+    Given_PreimagesCollectionWithWrongTypeTsInMaxRecordId_When_truncateRange_ThrowsIllegalOperationException) {
+    auto* opCtx = operationContext();
+
+    auto preImagesCollection = acquirePreImagesCollectionForWrite(opCtx);
+    auto& collPtr = preImagesCollection.getCollectionPtr();
+
+    auto id = BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                   << UUID::gen() << ChangeStreamPreImageId::kTsFieldName << MAXKEY
+                   << ChangeStreamPreImageId::kApplyOpsIndexFieldName << int64_t(0));
+    RecordId maxRecordId = record_id_helpers::keyForElem(BSON("_id" << id).firstElement());
+    RecordId minRecordId(0);
+
+    ASSERT_THROWS_CODE(
+        collection_internal::truncateRange(
+            opCtx, collPtr, minRecordId, maxRecordId, /*bytesDeleted=*/0, /*docsDeleted=*/0),
+        DBException,
+        ErrorCodes::IllegalOperation);
+}
+
+TEST_F(
+    TruncateRangeFixture,
+    Given_PreimagesCollectionWithNumericMinRecordId_When_truncateRange_ThrowsIllegalOperationException) {
+    auto* opCtx = operationContext();
+
+    auto preImagesCollection = acquirePreImagesCollectionForWrite(opCtx);
+    const auto& collPtr = preImagesCollection.getCollectionPtr();
+
+    const auto maxTsEligible = change_stream_pre_image_id_util::getMaxTSEligibleForTruncate(opCtx);
+    const RecordId maxRecordId =
+        change_stream_pre_image_id_util::getPreImageRecordIdForNsTimestampApplyOpsIndex(
+            UUID::gen(), maxTsEligible, /*applyOpsIndex=*/std::numeric_limits<int64_t>::max())
+            .recordId();
+
+    RecordId minRecordId(0);
+
+    ASSERT_THROWS_CODE(
+        collection_internal::truncateRange(
+            opCtx, collPtr, minRecordId, maxRecordId, /*bytesDeleted=*/0, /*docsDeleted=*/0),
+        DBException,
+        ErrorCodes::IllegalOperation);
+}
+
 TEST_F(TruncateRangeFixture, Given_OplogCollectionWithoutIndexes_When_truncateRange_Succeeds) {
     auto* opCtx = operationContext();
 
@@ -266,6 +329,26 @@ TEST_F(TruncateRangeFixture,
     WriteUnitOfWork wuow(opCtx);
     ASSERT_NO_THROW(collection_internal::truncateRange(
         opCtx, collPtr, minRecordId, maxRecordId, /*bytesDeleted=*/0, /*docsDeleted=*/0));
+    wuow.commit();
+}
+
+TEST_F(TruncateRangeFixture,
+       Given_PreimagesCollectionWithNullMinRecordId_When_truncateRange_Succeeds) {
+    auto* opCtx = operationContext();
+
+    auto preImagesAcq = acquirePreImagesCollectionForWrite(opCtx);
+    const auto& collPtr = preImagesAcq.getCollectionPtr();
+
+    const Timestamp maxTsEligible =
+        change_stream_pre_image_id_util::getMaxTSEligibleForTruncate(opCtx);
+    const RecordId maxRecordId =
+        change_stream_pre_image_id_util::getPreImageRecordIdForNsTimestampApplyOpsIndex(
+            UUID::gen(), maxTsEligible, /*applyOpsIndex=*/std::numeric_limits<int64_t>::max())
+            .recordId();
+
+    WriteUnitOfWork wuow(opCtx);
+    ASSERT_NO_THROW(collection_internal::truncateRange(
+        opCtx, collPtr, RecordId(), maxRecordId, /*bytesDeleted=*/0, /*docsDeleted=*/0));
     wuow.commit();
 }
 

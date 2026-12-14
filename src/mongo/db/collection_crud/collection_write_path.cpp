@@ -1047,6 +1047,14 @@ repl::OpTime truncateRange(OperationContext* opCtx,
     // In case we are running truncate over preimages collection ensure the timestamp behind the
     // 'maxRecordId' is not larger than the max timestamp eligible for truncation.
     if (collection->ns().isChangeStreamPreImagesCollection() && shouldValidateRecordIdRange) {
+        const bool isNullMinRecordId =
+            minRecordId.withFormat([](RecordId::Null) { return true; },
+                                   [](int64_t) { return false; },
+                                   [](const char*, int) { return false; });
+        uassert(ErrorCodes::IllegalOperation,
+                "Cannot perform ranged truncate on pre-images collection with non-string "
+                "RecordId bounds",
+                (isNullMinRecordId || minRecordId.isStr()) && maxRecordId.isStr());
         auto tsBehindMaxRecordId =
             change_stream_pre_image_id_util::getPreImageTimestamp(maxRecordId);
         auto maxTSEligibleForTruncate =

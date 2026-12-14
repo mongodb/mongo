@@ -36,6 +36,10 @@ MONGO_FAIL_POINT_DEFINE(changeStreamPreImageRemoverCurrentTime);
 
 namespace change_stream_pre_image_util {
 
+bool hasValidPreImageWallTime(const BSONObj& preImageObj) {
+    return preImageObj[ChangeStreamPreImage::kOperationTimeFieldName].type() == BSONType::date;
+}
+
 namespace {
 // Get the 'expireAfterSeconds' from the 'ChangeStreamOptions' if not 'off', boost::none otherwise.
 boost::optional<std::int64_t> getExpireAfterSecondsFromChangeStreamOptions(
@@ -130,10 +134,12 @@ void truncatePreImagesByTimestampExpirationApproximation(
     }
 }
 
-boost::optional<UUID> findNextCollectionUUID(OperationContext* opCtx,
-                                             const CollectionAcquisition& preImagesColl,
-                                             boost::optional<UUID> currentNsUUID,
-                                             Date_t& firstDocWallTime) {
+boost::optional<UUID> findNextCollectionUUID(
+    OperationContext* opCtx,
+    const CollectionAcquisition& preImagesColl,
+    boost::optional<UUID> currentNsUUID,
+    Date_t& firstDocWallTime,
+    const stdx::unordered_set<UUID, UUID::Hash>* seenNsUUIDs) {
     BSONObj preImageObj;
 
     // Make the minRecordId for the next collection UUID the maximum RecordId for the current
@@ -150,12 +156,17 @@ boost::optional<UUID> findNextCollectionUUID(OperationContext* opCtx,
                                         InternalPlanner::Direction::FORWARD,
                                         /*resumeAfterRecordId=*/boost::none,
                                         std::move(minRecordId));
-    if (planExecutor->getNext(&preImageObj, nullptr) == PlanExecutor::IS_EOF) {
-        return boost::none;
+    while (planExecutor->getNext(&preImageObj, nullptr) != PlanExecutor::IS_EOF) {
+        const auto nsUUID = change_stream_pre_image_id_util::tryGetPreImageNsUUID(preImageObj);
+        if (!nsUUID || (seenNsUUIDs && seenNsUUIDs->contains(*nsUUID))) {
+            continue;
+        }
+        if (hasValidPreImageWallTime(preImageObj)) {
+            firstDocWallTime = preImageObj[ChangeStreamPreImage::kOperationTimeFieldName].Date();
+        }
+        return nsUUID;
     }
-
-    firstDocWallTime = preImageObj[ChangeStreamPreImage::kOperationTimeFieldName].date();
-    return change_stream_pre_image_id_util::getPreImageNsUUID(preImageObj);
+    return boost::none;
 }
 
 stdx::unordered_set<UUID, UUID::Hash> getNsUUIDs(OperationContext* opCtx,
@@ -164,7 +175,7 @@ stdx::unordered_set<UUID, UUID::Hash> getNsUUIDs(OperationContext* opCtx,
     boost::optional<UUID> currentCollectionUUID = boost::none;
     Date_t firstWallTime{};
     while ((currentCollectionUUID = change_stream_pre_image_util::findNextCollectionUUID(
-                opCtx, preImagesCollection, currentCollectionUUID, firstWallTime))) {
+                opCtx, preImagesCollection, currentCollectionUUID, firstWallTime, &nsUUIDs))) {
         nsUUIDs.emplace(*currentCollectionUUID);
     }
     return nsUUIDs;

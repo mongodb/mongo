@@ -30,6 +30,10 @@ void createPreImagesCollection(OperationContext* opCtx) {
 
 void insertDirectlyToPreImagesCollection(OperationContext* opCtx,
                                          const ChangeStreamPreImage& preImage) {
+    insertDirectlyToPreImagesCollection(opCtx, preImage.toBSON());
+}
+
+void insertDirectlyToPreImagesCollection(OperationContext* opCtx, const BSONObj& preImage) {
     const auto preImagesAcq = acquireCollection(
         opCtx,
         CollectionAcquisitionRequest(NamespaceString::kChangeStreamPreImagesNamespace,
@@ -39,7 +43,7 @@ void insertDirectlyToPreImagesCollection(OperationContext* opCtx,
         MODE_IX);
 
     WriteUnitOfWork wuow(opCtx);
-    uassertStatusOK(Helpers::insert(opCtx, preImagesAcq.getCollectionPtr(), preImage.toBSON()));
+    uassertStatusOK(Helpers::insert(opCtx, preImagesAcq.getCollectionPtr(), preImage));
     wuow.commit();
 }
 
@@ -48,6 +52,15 @@ ChangeStreamPreImage makePreImage(const UUID& nsUUID,
                                   const Date_t& wallTime) {
     ChangeStreamPreImageId preImageId(nsUUID, timestamp, 0);
     return ChangeStreamPreImage{std::move(preImageId), wallTime, BSON("randomField" << 'a')};
+}
+
+BSONObj makeMalformedPreImageDoc(const UUID& nsUUID) {
+    return BSON("_id" << BSON(ChangeStreamPreImageId::kNsUUIDFieldName
+                              << nsUUID << ChangeStreamPreImageId::kTsFieldName
+                              << 1  // A number instead of a Timestamp.
+                              << ChangeStreamPreImageId::kApplyOpsIndexFieldName << 0)
+                      << ChangeStreamPreImage::kOperationTimeFieldName << Date_t() << "preImage"
+                      << BSON("x" << 1));
 }
 
 CollectionTruncateMarkers::RecordIdAndWallTime extractRecordIdAndWallTime(

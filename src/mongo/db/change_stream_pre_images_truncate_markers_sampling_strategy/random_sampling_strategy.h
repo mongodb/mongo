@@ -51,7 +51,9 @@ public:
      */
     SamplesMap collectPreImageSamples(OperationContext* opCtx,
                                       const CollectionAcquisition& preImagesCollection,
-                                      int64_t targetNumSamples);
+                                      int64_t targetNumSamples,
+                                      int64_t* malformedSamplesSkipped = nullptr);
+
 
 private:
     uint64_t _numSamplesPerMarker;
