@@ -483,7 +483,8 @@ StatusWith<SSLX509Name> parseDN(std::string_view str);
 /**
  * These functions map short names for RDN components to numeric OID's and the other way around.
  *
- * The x509ShortNameToOid returns boost::none if no mapping exists for that oid.
+ * x509ShortNameToOid returns boost::none if the name has no known OID, has no OID at all (e.g.
+ * "KxRSA"), or its OID is too long to render. It never returns a truncated or empty OID.
  */
 std::string x509OidToShortName(const std::string& name);
 boost::optional<std::string> x509ShortNameToOid(const std::string& name);
