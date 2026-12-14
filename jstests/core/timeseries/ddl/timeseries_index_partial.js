@@ -20,9 +20,9 @@ import {
 import {isShardedTimeseries} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 import {
     getPlanStage,
-    getPlanStages,
-    getRejectedPlan,
+    getQueryPlanners,
     getRejectedPlans,
+    getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
 
 const coll = db[jsTestName()];
@@ -109,39 +109,45 @@ assert.commandFailedWithCode(coll.createIndex({a: 1}, {partialFilterExpression: 
 {
     let ixscanInWinningPlan = 0;
 
+    function findA1ScanInRejectedPlans(queryPlanner) {
+        const rejectedPlans = getRejectedPlans({queryPlanner});
+        if (rejectedPlans.length !== 2) {
+            return null;
+        }
+
+        // Both rejected plans must have an IXSCAN, and at least one must scan a_1.
+        const scans = rejectedPlans.map((plan) => getPlanStage(plan, "IXSCAN"));
+        if (scans.some((scan) => scan === null)) {
+            return null;
+        }
+        return scans.find((scan) => scan.indexName === "a_1");
+    }
+
     // Make sure the {a: 1} index was considered for this query.
     function checkPlan(predicate) {
         const explain = coll.find(predicate).explain();
-        let scan = getPlanStage(explain, "IXSCAN");
-        // If scan is not present, check rejected plans
-        if (scan === null) {
-            const rejectedPlans = getRejectedPlans(explain);
-            if (rejectedPlans.length === 2) {
-                let firstScan = getPlanStages(getRejectedPlan(rejectedPlans[0]), "IXSCAN");
-                let secondScan = getPlanStages(getRejectedPlan(rejectedPlans[1]), "IXSCAN");
-                // Both plans should have an "IXSCAN" stage and one stage should scan the index on
-                // the 'a' field.
-                if (firstScan.length === 1 && secondScan.length === 1) {
-                    scan = firstScan[0];
-                    if (secondScan[0]["indexName"] == "a_1") {
-                        scan = secondScan[0];
-                    }
-                }
-            }
-        } else {
-            ixscanInWinningPlan++;
-        }
+        const queryPlanners = getQueryPlanners(explain);
+        assert.gt(queryPlanners.length, 0, explain);
         const indexes = getTimeseriesCollForRawOps(coll).getIndexes(kRawOperationSpec);
-        assert(
-            scan,
-            "Expected an index scan for predicate: " +
-                tojson(predicate) +
-                " but got: " +
-                tojson(explain) +
-                "\nAvailable indexes were: " +
-                tojson(indexes),
-        );
-        assert.eq(scan.indexName, "a_1", scan);
+        for (const queryPlanner of queryPlanners) {
+            let scan = getPlanStage(getWinningPlanFromExplain(queryPlanner), "IXSCAN");
+            // If this shard's winning plan has no scan, check its rejected plans.
+            if (scan === null) {
+                scan = findA1ScanInRejectedPlans(queryPlanner);
+            } else {
+                ixscanInWinningPlan++;
+            }
+            assert(
+                scan,
+                "Expected an a_1 index scan for predicate: " +
+                    tojson(predicate) +
+                    " but got: " +
+                    tojson(queryPlanner) +
+                    "\nAvailable indexes were: " +
+                    tojson(indexes),
+            );
+            assert.eq(scan.indexName, "a_1", scan);
+        }
     }
     // Make sure the query results match a collection-scan plan.
     function checkResults(predicate) {
@@ -381,11 +387,15 @@ assert.sameMembers(
             cur.collation(collation);
         }
 
-        const plan = cur.explain();
-        const stage = getPlanStage(plan, stageName);
-        assert(stage, "Expected a " + stageName + " stage: " + tojson(plan));
-        if (indexName) {
-            assert.eq(stage.indexName, indexName, stage);
+        const explain = cur.explain();
+        const queryPlanners = getQueryPlanners(explain);
+        assert.gt(queryPlanners.length, 0, explain);
+        for (const queryPlanner of queryPlanners) {
+            const stage = getPlanStage(getWinningPlanFromExplain(queryPlanner), stageName);
+            assert(stage, "Expected a " + stageName + " stage: " + tojson(queryPlanner));
+            if (indexName) {
+                assert.eq(stage.indexName, indexName, stage);
+            }
         }
 
         const results = cur.toArray();
