@@ -2458,6 +2458,171 @@ TEST_F(UpdateObjectNodeTest, ApplyDoNotUseStoredMergedPositional) {
     ASSERT_EQUALS(getModifiedPaths(), "{a.0.b, a.1.c, a.1.d}");
 }
 
+TEST_F(UpdateObjectNodeTest, ApplyPositionalChildConflict) {
+    // Make sure that when a numeric field name conflicts with a positional, they are correctly
+    // detected as a conflict, even when there are other fields being set that sort before the
+    // positional.
+    auto setUpdate = fromjson("{$set: {'a.$': 10, 'a.2': 2, 'a.10': 20}}");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    std::map<std::string_view, std::unique_ptr<ExpressionWithPlaceholder>> arrayFilters;
+    std::set<std::string> foundIdentifiers;
+    UpdateObjectNode root;
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.$"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.2"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.10"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+
+    mutablebson::Document doc(fromjson("{}"));
+    setMatchedField("10");
+    addIndexedPath("a");
+    ASSERT_THROWS_CODE_AND_WHAT(root.apply(getApplyParams(doc.root()), getUpdateNodeApplyParams()),
+                                AssertionException,
+                                ErrorCodes::ConflictingUpdateOperators,
+                                "Update created a conflict at 'a.10'");
+}
+
+TEST_F(UpdateObjectNodeTest, ApplyPositionalChildMergeArray) {
+    // Make sure that when a numeric field name conflicts with a positional, they are correctly
+    // merged, even when there are other fields being set that sort before the positional.
+    auto setUpdate = fromjson("{$set: {'a.$.a': 10, 'a.2.a': 2, 'a.10.b': 20}}");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    std::map<std::string_view, std::unique_ptr<ExpressionWithPlaceholder>> arrayFilters;
+    std::set<std::string> foundIdentifiers;
+    UpdateObjectNode root;
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.$.a"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.2.a"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.10.b"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+
+    mutablebson::Document doc(fromjson("{a: []}"));
+    setMatchedField("10");
+    addIndexedPath("a");
+    // The update to a.2.a should be applied before the update to a.$.a, otherwise the update will
+    // fail
+    auto result = root.apply(getApplyParams(doc.root()), getUpdateNodeApplyParams());
+    ASSERT_FALSE(result.noop);
+    ASSERT_TRUE(getIndexAffectedFromLogEntry());
+    ASSERT_BSONOBJ_EQ(
+        fromjson(
+            "{a: [null, null, {a: 2}, null, null, null, null, null, null, null, {a: 10, b: 20}]}"),
+        doc.getObject());
+
+    assertOplogEntry(
+        fromjson("{ $v: 2, diff: { sa: { a: true, u2: { a: 2 }, u10: { a: 10, b: 20 } } } }"));
+    ASSERT_EQUALS(getModifiedPaths(), "{a}");
+}
+
+TEST_F(UpdateObjectNodeTest, ApplyPositionalChildMergeObject) {
+    // Make sure that when a numeric field name conflicts with a positional, they are correctly
+    // merged, even when there are other fields being set that sort before the positional.
+    // In this test, the positional sorts before the field it is merging with.
+    auto setUpdate = fromjson("{$set: {'a.$.a': 10, 'a.2.a': 2, 'a.10.b': 20}}");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    std::map<std::string_view, std::unique_ptr<ExpressionWithPlaceholder>> arrayFilters;
+    std::set<std::string> foundIdentifiers;
+    UpdateObjectNode root;
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.$.a"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.2.a"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.10.b"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+
+    mutablebson::Document doc(fromjson("{a: {}}"));
+    setMatchedField("10");
+    addIndexedPath("a");
+    auto result = root.apply(getApplyParams(doc.root()), getUpdateNodeApplyParams());
+    ASSERT_FALSE(result.noop);
+    ASSERT_TRUE(getIndexAffectedFromLogEntry());
+    ASSERT_BSONOBJ_EQ(fromjson("{a: {'2': {a: 2}, '10': {a: 10, b: 20}}}"), doc.getObject());
+
+    assertOplogEntry(
+        fromjson("{$v: 2, diff: { sa: { i: { '2': { a: 2 }, '10': { a: 10, b: 20 } }}}}"));
+    ASSERT_EQUALS(getModifiedPaths(), "{a.10.a, a.10.b, a.2.a}");
+}
+
+TEST_F(UpdateObjectNodeTest, ApplyPositionalChildMergeObjectDifferentOrder) {
+    // Make sure that when a numeric field name conflicts with a positional, they are correctly
+    // merged, even when there are other fields being set that sort before the positional.
+    // In this test, the positional sorts after the field it is merging with.
+    auto setUpdate = fromjson("{$set: {'a.$.z': 10, 'a.2.a': 2, 'a.10.b': 20}}");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    std::map<std::string_view, std::unique_ptr<ExpressionWithPlaceholder>> arrayFilters;
+    std::set<std::string> foundIdentifiers;
+    UpdateObjectNode root;
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.$.z"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.2.a"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+    ASSERT_OK(UpdateObjectNode::parseAndMerge(&root,
+                                              modifiertable::ModifierType::MOD_SET,
+                                              setUpdate["$set"]["a.10.b"],
+                                              expCtx,
+                                              arrayFilters,
+                                              foundIdentifiers));
+
+    mutablebson::Document doc(fromjson("{a: {}}"));
+    setMatchedField("10");
+    addIndexedPath("a");
+    auto result = root.apply(getApplyParams(doc.root()), getUpdateNodeApplyParams());
+    ASSERT_FALSE(result.noop);
+    ASSERT_TRUE(getIndexAffectedFromLogEntry());
+    ASSERT_BSONOBJ_EQ(fromjson("{a: {'2': {a: 2}, '10': {b: 20, z: 10}}}"), doc.getObject());
+
+    assertOplogEntry(
+        fromjson("{$v: 2, diff: { sa: { i: { '2': { a: 2 }, '10': { b: 20, z: 10 }}}}}"));
+    ASSERT_EQUALS(getModifiedPaths(), "{a.10.b, a.10.z, a.2.a}");
+}
+
+
 /**
  * The leading zero case is interesting, because if we try to look up an array element by the index
  * string, a leading zero will cause the lookup to fail. That is, even if 'element' is an array,

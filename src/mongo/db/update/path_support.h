@@ -35,7 +35,7 @@ struct cmpPathsAndArrayIndexes {
     // While there is a string to number parser in the codebase, we use this for performance
     // reasons. This code allows us to only look at the characters/digits that are relevant for our
     // comparisons.
-    bool operator()(const std::string& a, const std::string& b) const {
+    bool operator()(const std::string_view& a, const std::string_view& b) const {
         auto aLength = a.size();
         auto bLength = b.size();
         // If these are not numbers, do a normal string comparison. Treat zero padded numbers as
@@ -55,18 +55,16 @@ struct cmpPathsAndArrayIndexes {
         }
         // Find the larger number. Return immediately if a high order digit doesnt match, or we find
         // a non-number.
-        size_t aIndex = 0;
-        size_t bIndex = 0;
-        while (ctype::isDigit(a[aIndex]) && ctype::isDigit(b[bIndex]) && aIndex < aLength &&
-               bIndex < bLength) {
-            if (a[aIndex] == b[bIndex]) {
-                ++aIndex;
-                ++bIndex;
+        size_t strIndex = 0;
+        // At this point, we know aLength == bLength, so we only need to check against aLength.
+        while (strIndex < aLength && ctype::isDigit(a[strIndex]) && ctype::isDigit(b[strIndex])) {
+            if (a[strIndex] == b[strIndex]) {
+                ++strIndex;
                 continue;
             }
-            return a[aIndex] < b[bIndex];
+            return a[strIndex] < b[strIndex];
         }
-        // We found a non-number, perform normal string comparison.
+        // We found a non-number or ran out of strings, perform normal string comparison.
         return a < b;
     }
 };

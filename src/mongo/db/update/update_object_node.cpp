@@ -424,9 +424,11 @@ UpdateExecutor::ApplyResult UpdateObjectNode::apply(
             continue;
         }
 
-        // If 'matchedField' is alphabetically before the current child, we should apply the
-        // positional child now.
-        if (applyPositional && applyParams.matchedField < pair.first) {
+        // If 'matchedField' sorts before the current child, we should apply the
+        // positional child now.  Need to use the same sort method here as is used in the
+        // _children map.
+        if (applyPositional &&
+            pathsupport::cmpPathsAndArrayIndexes()(applyParams.matchedField, pair.first)) {
             applyChild(*_positionalChild.get(),
                        applyParams.matchedField,
                        &applyParams,
