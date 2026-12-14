@@ -27,7 +27,6 @@
 #include "mongo/db/stats/counters.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/util/duration.h"
-#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
 #include <algorithm>
@@ -58,8 +57,6 @@ using boost::intrusive_ptr;
 using std::pair;
 using std::string;
 using std::vector;
-
-MONGO_FAIL_POINT_DEFINE(failIfArrayLookupHelperNotConstructed);
 
 bool isSbeAccumulatorExpressionEnabled(ExpressionContext* const expCtx) {
     const auto& ifrContext = expCtx->getIfrContext();
@@ -568,6 +565,8 @@ const char* ExpressionAnyElementTrue::getOpName() const {
     return "$anyElementTrue";
 }
 
+/* ---------------------- ExpressionArray --------------------------- */
+
 Value Expression::foldConstant(bool retainResult) const {
     // Fold against a standalone tracker seeded with the per-expression fallback cap rather than the
     // operation-wide tracker. Constant folding can run before query settings are resolved (e.g.
@@ -598,8 +597,6 @@ Value Expression::foldConstant(bool retainResult) const {
     }
     return folded;
 }
-
-/* ---------------------- ExpressionArray --------------------------- */
 
 Value ExpressionArray::evaluate(const Document& root,
                                 Variables* variables,
@@ -2262,37 +2259,20 @@ intrusive_ptr<Expression> ExpressionIndexOfArray::optimize() {
     if (optimized.get() != this) {
         return optimized;
     }
-    // If the input array is an ExpressionConstant we can avoid linear search of the
-    // array for every execution by building a lookup helper with a sorted view over the array.
+    // If the input array is an ExpressionConstant we can optimize using a unordered_map instead of
+    // an array.
     if (auto constantArray = dynamic_cast<ExpressionConstant*>(_children[0].get())) {
         const Value valueArray = constantArray->getValue();
         if (valueArray.nullish()) {
             return ExpressionConstant::create(getExpressionContext(), Value(BSONNULL));
-        }
-        if (_lookupHelper) {
-            // We have already constructed a helper for this constant array.
-            return this;
         }
         uassert(50809,
                 str::stream() << "First operand of $indexOfArray must be an array. First "
                               << "argument is of type: " << typeName(valueArray.getType()),
                 valueArray.isArray());
 
-        auto helper = exec::expression::makeLookupHelper(
-            valueArray.getArray(),
-            getExpressionContext()->getValueComparator(),
-            getExpressionContext()->getExpressionFallbackTracker(),
-            getExpressionContext()->getOperationContext());
-        // If the helper would exceed the memory budget, makeLookupHelper returns nullptr and
-        // we fall back to a slower linear search at evaluation time. When the
-        // failIfArrayLookupHelperNotConstructed failpoint is active, throw instead of silently
-        // falling back, so tests can confirm memory limits are enforced.
-        if (helper) {
-            _lookupHelper = std::move(helper);
-        } else if (MONGO_unlikely(failIfArrayLookupHelperNotConstructed.shouldFail())) {
-            uasserted(ErrorCodes::FailPointEnabled,
-                      "ArrayLookupHelper was not constructed (memory budget exceeded)");
-        }
+        _parsedIndexMap = exec::expression::arrayToIndexMap(
+            valueArray, getExpressionContext()->getValueComparator());
     }
     return this;
 }
