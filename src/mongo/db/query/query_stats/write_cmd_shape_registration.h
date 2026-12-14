@@ -75,8 +75,8 @@ boost::optional<query_shape::DeferredQueryShape> computeAndStoreQueryShapeHash(
  * Computes the query shape of an update or delete command, records its hash in CurOp (for slow
  * query logs), and registers it with the query stats store.
  *
- * Skips computing the shape if query stats collection is unsupported for this command (ex feature
- * flag disabled, or encrypted fields present).
+ * Skips computing the shape if query stats collection is unsupported for this command (e.g. the
+ * feature flag is disabled, or encrypted fields are present).
  */
 template <WriteCmdTypes T>
 void computeShapeAndRegisterQueryStats(OperationContext* opCtx,
@@ -142,14 +142,27 @@ using FindAndModifyParsedWrite = std::variant<std::reference_wrapper<const Parse
                                               std::reference_wrapper<const ParsedDelete>>;
 
 /**
+ * Computes the findAndModify shape and records its query shape hash in CurOp without registering
+ * it with the query stats store. Used by explain, which reports the hash but must not create a
+ * query stats entry.
+ *
+ * Skips computing the shape if query stats collection is unsupported for this command (e.g. the
+ * feature flag is disabled, or encrypted fields are present).
+ */
+void computeFindAndModifyShapeAndStoreHash(OperationContext* opCtx,
+                                           const write_ops::FindAndModifyCommandRequest& wholeOp,
+                                           const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                           const FindAndModifyParsedWrite& parsed);
+
+/**
  * Computes the query shape of a findAndModify command, records its hash in CurOp (for slow query
  * logs), and registers it with the query stats store.
  *
  * findAndModify has no WriteCommandRequestBase, so it cannot use the WriteCmdTypes template; like
  * insert, it gets its own entry point.
  *
- * Skips computing the shape if query stats collection is unsupported for this command (ex feature
- * flag disabled, or encrypted fields present).
+ * Skips computing the shape if query stats collection is unsupported for this command (e.g. the
+ * feature flag is disabled, or encrypted fields are present).
  */
 void computeFindAndModifyShapeAndRegisterQueryStats(
     OperationContext* opCtx,

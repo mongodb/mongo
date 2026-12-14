@@ -273,6 +273,14 @@ boost::optional<query_shape::DeferredQueryShape> makeFindAndModifyShapeAndStoreH
     return deferredShape;
 }
 
+void computeFindAndModifyShapeAndStoreHash(OperationContext* opCtx,
+                                           const write_ops::FindAndModifyCommandRequest& wholeOp,
+                                           const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                           const FindAndModifyParsedWrite& parsed) {
+    // The helper records the shape hash in CurOp; explain needs no deferred shape afterward.
+    std::ignore = makeFindAndModifyShapeAndStoreHash(opCtx, wholeOp, expCtx, parsed);
+}
+
 void computeFindAndModifyShapeAndRegisterQueryStats(
     OperationContext* opCtx,
     const write_ops::FindAndModifyCommandRequest& wholeOp,

@@ -406,6 +406,35 @@ TEST_F(FindAndModifyCmdShapeTest, LetFindAndModifyShape) {
                      SerializationContext::stateDefault()));
 }
 
+TEST_F(FindAndModifyCmdShapeTest, ReshapesUnfoldableLetWithReferencedVariable) {
+    auto shape = makeOneShape(R"({
+        findAndModify: "testColl",
+        query: { $expr: { $gte: ["$x", "$$threshold"] } },
+        update: {$set: {item: "ABC"}},
+        let: {threshold: {$divide: [4, {$subtract: [3, 2]}]}},
+        $db: "testDB"
+    })"sv);
+
+    const auto debugShape = shape.toBson(_operationContext.get(),
+                                         SerializationOptions::kDebugQueryShapeSerializeOptions,
+                                         SerializationContext::stateDefault());
+    ASSERT_BSONOBJ_EQ_AUTO(R"({ $expr: { $gte: [ "$x", "$$threshold" ] } })",
+                           debugShape.getObjectField("query"));
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({ threshold: { $divide: [ "?number", { $subtract: [ "?number", "?number" ] } ] } })",
+        debugShape.getObjectField("let"));
+
+    const auto identifierShape =
+        shape.toBson(_operationContext.get(),
+                     SerializationOptions::kDebugShapeAndMarkIdentifiers_FOR_TEST,
+                     SerializationContext::stateDefault());
+    ASSERT_BSONOBJ_EQ_AUTO(R"({ $expr: { $gte: [ "$HASH<x>", "$$HASH<threshold>" ] } })",
+                           identifierShape.getObjectField("query"));
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({ "HASH<threshold>": { $divide: [ "?number", { $subtract: [ "?number", "?number" ] } ] } })",
+        identifierShape.getObjectField("let"));
+}
+
 // The debug and identifier-transformed shapes are computed by re-parsing the stored
 // representative shapes, so they must round-trip through the representative serialization.
 TEST_F(FindAndModifyCmdShapeTest, ReshapesFromRepresentativeComponents) {
@@ -434,6 +463,26 @@ TEST_F(FindAndModifyCmdShapeTest, ReshapesFromRepresentativeComponents) {
         shape.toBson(_operationContext.get(),
                      SerializationOptions::kDebugShapeAndMarkIdentifiers_FOR_TEST,
                      SerializationContext::stateDefault()));
+}
+
+// The slow path re-parses the stored representative shapes, so a 'let' variable referenced by the
+// command has to be defined for that re-parse. It must not be defined as a constant: a constant
+// variable reference is folded to its value, which changes the shape and throws for expressions
+// that reject the folded value (for example $range with a null bound).
+TEST_F(FindAndModifyCmdShapeTest, ReshapesLetVariableWithoutFoldingIt) {
+    auto shape = makeOneShape(R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: [{$set: {arr: {$range: ["$$n", 3]}}}],
+        let: {n: 2},
+        $db: "testDB"
+    })"sv);
+
+    const auto debugShape = shape.toBson(_operationContext.get(),
+                                         SerializationOptions::kDebugQueryShapeSerializeOptions,
+                                         SerializationContext::stateDefault());
+    ASSERT_BSONOBJ_EQ_AUTO(R"([ { $set: { arr: { $range: [ "$$n", "?number" ] } } } ])",
+                           debugShape.getObjectField("update"));
 }
 
 TEST_F(FindAndModifyCmdShapeTest, ShapeHashStabilityAndDifferentiation) {

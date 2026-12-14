@@ -134,12 +134,20 @@ write_ops::FindAndModifyCommandReply buildResponse(
  * batch write command paths do. Unlike those paths, the number of documents returned has already
  * been recorded by 'performUpdate'/'performDelete', so it must be preserved rather than reset.
  */
-void collectFindAndModifyQueryStats(OperationContext* opCtx) {
+void collectFindAndModifyQueryStats(OperationContext* opCtx,
+                                    const write_ops::FindAndModifyCommandRequest& request) {
     auto& curOp = *CurOp::get(opCtx);
     auto& queryStatsInfo = curOp.debug().getQueryStatsInfo();
     auto key = std::move(queryStatsInfo.key);
     if (key || queryStatsInfo.metricsRequested) {
         auto& metrics = curOp.debug().getAdditiveMetrics();
+        // The remove branch counts as one delete operation; otherwise it counts as one update
+        // operation.
+        if (request.getRemove().value_or(false)) {
+            metrics.nDeleteOps = 1;
+        } else {
+            metrics.nUpdateOps = 1;
+        }
         // 'performUpdate'/'performDelete' always record the number of documents returned for
         // findAndModify: both branches request the document (RETURN_OLD/RETURN_NEW for the update
         // branch, and 'setReturnDeleted(true)' for the remove branch).
@@ -400,8 +408,19 @@ void CmdFindAndModify::Invocation::explain(OperationContext* opCtx,
                                                                  &deleteRequest);
         }
 
-        auto canonicalDelete = uassertStatusOK(CanonicalDelete::makeFromRequest(
-            opCtx, collection.getCollectionPtr(), deleteRequest, isTimeseriesLogicalRequest));
+        auto [expCtx, parsedDelete] = uassertStatusOK(
+            CanonicalDelete::parseRequest(opCtx, collection.getCollectionPtr(), deleteRequest));
+        if (!isTimeseriesLogicalRequest) {
+            query_stats::computeFindAndModifyShapeAndStoreHash(
+                opCtx,
+                request,
+                expCtx,
+                query_stats::FindAndModifyParsedWrite{std::cref(parsedDelete)});
+        }
+        auto canonicalDelete = uassertStatusOK(CanonicalDelete::make(std::move(expCtx),
+                                                                     std::move(parsedDelete),
+                                                                     collection.getCollectionPtr(),
+                                                                     isTimeseriesLogicalRequest));
 
         const auto exec =
             uassertStatusOK(getExecutorDelete(opDebug, collection, canonicalDelete, verbosity));
@@ -445,6 +464,14 @@ void CmdFindAndModify::Invocation::explain(OperationContext* opCtx,
 
         auto parsedUpdate = uassertStatusOK(parsed_update_command::parse(
             expCtx, &updateRequest, makeExtensionsCallback<ExtensionsCallbackReal>(opCtx, &nss)));
+
+        if (!isTimeseriesLogicalRequest) {
+            query_stats::computeFindAndModifyShapeAndStoreHash(
+                opCtx,
+                request,
+                expCtx,
+                query_stats::FindAndModifyParsedWrite{std::cref(parsedUpdate)});
+        }
 
         auto canonicalUpdate = uassertStatusOK(CanonicalUpdate::make(expCtx,
                                                                      std::move(parsedUpdate),
@@ -586,7 +613,7 @@ write_ops::FindAndModifyCommandReply CmdFindAndModify::Invocation::typedRun(
                                           preConditions,
                                           isTimeseriesLogicalRequest,
                                           shapeObserver);
-            collectFindAndModifyQueryStats(opCtx);
+            collectFindAndModifyQueryStats(opCtx, req);
             recordStatsForTopCommand(opCtx);
             return buildResponse(boost::none, /*isRemove=*/true, docFound);
         } else {
@@ -628,7 +655,7 @@ write_ops::FindAndModifyCommandReply CmdFindAndModify::Invocation::typedRun(
                                                       preConditions,
                                                       isTimeseriesLogicalRequest,
                                                       shapeObserver);
-                    collectFindAndModifyQueryStats(opCtx);
+                    collectFindAndModifyQueryStats(opCtx, req);
                     recordStatsForTopCommand(opCtx);
                     return buildResponse(updateResult, req.getRemove().value_or(false), docFound);
 

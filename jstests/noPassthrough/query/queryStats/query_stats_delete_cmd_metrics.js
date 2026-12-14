@@ -250,21 +250,6 @@ describeWriteCmdQueryStatsReplicaSetTests(
                 );
             });
 
-            it("should not have queryShapeHash in explain for findAndModify with remove", function () {
-                const {testDB, coll} = ctxFn();
-                const explainResult = assert.commandWorked(
-                    coll.explain().findAndModify({
-                        query: {v: 1},
-                        remove: true,
-                    }),
-                );
-                assert(
-                    !explainResult.hasOwnProperty("queryShapeHash"),
-                    "Expected no queryShapeHash in explain for findAndModify with remove",
-                    {explainResult},
-                );
-            });
-
             it("should not record delete stats for bulkWrite delete op", function () {
                 const {testDB, coll, collName, conn} = ctxFn();
                 assert.commandWorked(

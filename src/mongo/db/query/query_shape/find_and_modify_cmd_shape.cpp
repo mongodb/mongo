@@ -11,6 +11,7 @@
 #include "mongo/crypto/sha256_block.h"
 #include "mongo/db/matcher/extensions_callback_noop.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
+#include "mongo/db/pipeline/variables.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
 #include "mongo/db/query/query_shape/shape_helpers.h"
 #include "mongo/db/query/query_shape/write_component_serialization.h"
@@ -258,14 +259,22 @@ void FindAndModifyCmdShape::appendCmdSpecificShapeComponents(
             "shapified and stored the representative query - we've lost the original literals",
             !opts.isKeepingLiteralsUnchanged());
 
-    auto expCtx = makeBlankExpressionContext(opCtx, nssOrUUID, _components.let.shapifiedLet);
+    auto expCtx = makeBlankExpressionContext(opCtx, nssOrUUID);
     if (opts == query_shape::SerializationOptions::kRepresentativeQueryShapeSerializeOptions) {
-        // We have this copy stored already!
+        // Fast path: we have this copy stored already.
         _components.appendTo(bob, opts, expCtx);
         return;
     }
 
     // Slow path: we need to re-parse from our representative shapes and re-shapify with 'opts'.
+    // Define the 'let' variables by name, without evaluating their expressions; the value is
+    // deliberately not constant, so references are preserved rather than folded.
+    for (auto&& elem : _components.let.shapifiedLet) {
+        if (!Variables::isBuiltin(elem.fieldName())) {
+            expCtx->variables.setValue(expCtx->variablesParseState.defineVariable(elem.fieldName()),
+                                       Value(BSONNULL));
+        }
+    }
     expCtx->setIsReparsingRepresentativeQueryShape(true);
 
     tassert(13742801,
