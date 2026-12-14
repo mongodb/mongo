@@ -3,10 +3,9 @@
 
 #include "mongo/db/query/query_latency_accumulator.h"
 
-#include "mongo/db/commands/server_status/histogram_server_status_metric.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
+#include "mongo/db/query/latency_histogram_metric.h"
 #include "mongo/db/query/query_lifespan.h"
-#include "mongo/db/stats/counters.h"
 #include "mongo/db/topology/cluster_role.h"
 
 #include <fmt/format.h>
@@ -16,51 +15,7 @@ namespace mongo {
 namespace {
 auto getQueryLatencyAccumulator = QueryLifespan::declareOpCtxDecoration<QueryLatencyAccumulator>();
 
-// Bucket edges for the per-strategy latency histograms: 64us, 128us, ... ~19.1h. Every edge is
-// also an opLatencies bucket edge, so the two metrics stay comparable. The 64us floor is well
-// below any achievable whole-query time.
-std::vector<uint64_t> queryLatencyBucketBounds() {
-    return HistogramServerStatusMetric::computeBounds<uint64_t>(31, 64, 2);
-}
-
-// The metrics published in serverStatus for one plan-selection strategy, as the single leaf
-// metrics.queryLatencies.<strategy>: {histogram: [{lowerBound, count}, ...], latency, totalCount}.
-// The 'histogram' gives the distribution and 'latency' the running sum. 'totalCount' is computed
-// at serialization time as the sum of the bucket counts just appended, so it is always consistent
-// with them. All three fields are appended by one appendTo call.
-class QueryLatencyMetrics {
-public:
-    QueryLatencyMetrics() : _histogram{queryLatencyBucketBounds()} {}
-
-    auto& value() {
-        return *this;
-    }
-
-    void record(Microseconds elapsed) {
-        _histogram.increment(static_cast<uint64_t>(durationCount<Microseconds>(elapsed)));
-        _latency.increment(elapsed);
-    }
-
-    void appendTo(BSONObjBuilder& b, std::string_view leafName) const {
-        BSONObjBuilder sub{b.subobjStart(leafName)};
-        long long totalCount = 0;
-        {
-            BSONArrayBuilder arr{sub.subarrayStart("histogram")};
-            for (auto&& [count, lower, upper] : _histogram.hist()) {
-                BSONObjBuilder{arr.subobjStart()}
-                    .append("lowerBound", static_cast<long long>(lower ? *lower : 0))
-                    .append("count", static_cast<long long>(count));
-                totalCount += count;
-            }
-        }
-        sub.append("latency", static_cast<long long>(_latency.get().count()));
-        sub.append("totalCount", totalCount);
-    }
-
-private:
-    HistogramServerStatusMetric _histogram;
-    DurationCounter64<Microseconds> _latency;
-};
+using QueryLatencyMetrics = LatencyHistogramMetric;
 
 QueryLatencyMetrics& makeQueryLatencyMetrics(std::string_view strategyName) {
     return *CustomMetricBuilder<QueryLatencyMetrics>{fmt::format("queryLatencies.{}", strategyName)}
