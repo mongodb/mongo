@@ -154,12 +154,16 @@ DocumentSourceUnionWith::DocumentSourceUnionWith(
     : DocumentSource(kStageName, newExpCtx),
       _sharedState(std::make_shared<UnionWithSharedState>(
           original._sharedState->_pipeline->clone(
-              newExpCtx
-                  ? makeCopyForSubPipelineFromExpressionContext(
-                        newExpCtx,
-                        newExpCtx->getResolvedNamespace(original._userNss).getResolvedNamespace(),
-                        newExpCtx->getResolvedNamespace(original._userNss).getCollUUID())
-                  : nullptr),
+              newExpCtx ? makeCopyForSubPipelineFromExpressionContext(
+                              newExpCtx,
+                              newExpCtx->hasResolvedNamespace(original._userNss)
+                                  ? newExpCtx->getResolvedNamespace(original._userNss)
+                                        .getResolvedNamespace()
+                                  : original._userNss,
+                              newExpCtx->hasResolvedNamespace(original._userNss)
+                                  ? newExpCtx->getResolvedNamespace(original._userNss).getCollUUID()
+                                  : boost::none)
+                        : nullptr),
           nullptr,
           UnionWithSharedState::ExecutionProgress::kIteratingSource)),
       _userNss(original._userNss),

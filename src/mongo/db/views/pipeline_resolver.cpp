@@ -390,7 +390,7 @@ bool resolveInvolvedNamespacesImpl(LiteParsedPipeline* lpp,
                     continue;
                 }
                 bound |= resolveInvolvedNamespacesImpl(
-                    &*sub, subNss, resolvedNamespaces, inProgress, bindOnly, 0);
+                    &*sub, subNss, resolvedNamespaces, inProgress, /*bindOnly=*/false, 0);
                 if (isRunningAgainstAView) {
                     inProgress.erase(cycleNss);
                 }

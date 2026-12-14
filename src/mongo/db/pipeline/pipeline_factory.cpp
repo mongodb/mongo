@@ -4,7 +4,6 @@
 #include "mongo/db/pipeline/pipeline_factory.h"
 
 #include "mongo/db/pipeline/aggregate_command_gen.h"
-#include "mongo/db/pipeline/document_source_hybrid_scoring_util.h"
 #include "mongo/db/pipeline/lite_parsed_desugarer.h"
 #include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/optimization/optimize.h"
@@ -23,7 +22,7 @@ namespace {
 
 LiteParsedPipeline makeLiteParsedPipeline(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                           const std::vector<BSONObj>& rawPipeline) {
-    return LiteParsedPipeline(
+    auto lpp = LiteParsedPipeline(
         expCtx->getNamespaceString(),
         rawPipeline,
         false,
@@ -31,6 +30,12 @@ LiteParsedPipeline makeLiteParsedPipeline(const boost::intrusive_ptr<ExpressionC
         // through LiteParserOptions.
         LiteParserOptions{.allowGenericForeignDbLookup = expCtx->getAllowGenericForeignDbLookup(),
                           .ifrContext = expCtx->getIfrContext()});
+    // Internal callers may leave the user nss unset; only engage the override when it was set,
+    // so desugaring can fall back to the original parse namespace otherwise.
+    if (!expCtx->getUserNss().isEmpty()) {
+        lpp.setUserParseNss(expCtx->getUserNss());
+    }
+    return lpp;
 }
 
 void addViewInvolvedNamespaces(const boost::intrusive_ptr<ExpressionContext>& subPipelineExpCtx,
@@ -179,21 +184,19 @@ std::unique_ptr<Pipeline> makePipelineFromViewDefinition(
     const MakePipelineOptions& opts,
     const NamespaceString& originalNs) {
 
-    // Update subpipeline's ExpressionContext with the resolved namespace.
-    subPipelineExpCtx->setNamespaceString(resolvedNs.getResolvedNamespace());
-
     // When the sub-pipeline targets a view, stages inside the view's definition must run under the
     // view's default collation, not the outer collection's.
     applyViewDefaultCollation(subPipelineExpCtx, resolvedNs);
 
+    const NamespaceString backingNss = resolvedNs.getResolvedNamespace();
+
     if (resolvedNs.getBsonPipeline().empty()) {
+        subPipelineExpCtx->setNamespaceString(backingNss);
         return makePipeline(currentPipeline, subPipelineExpCtx, opts);
     }
 
     const bool pipelineIsMongot = search_helper_bson_obj::isMongotPipeline(
         subPipelineExpCtx->getIfrContext(), currentPipeline);
-    const bool viewDefinitionIsMongot = search_helper_bson_obj::isMongotPipeline(
-        subPipelineExpCtx->getIfrContext(), resolvedNs.getBsonPipeline());
 
     if (pipelineIsMongot) {
         subPipelineExpCtx->setView(ResolvedNamespace::makeForView(
@@ -207,12 +210,9 @@ std::unique_ptr<Pipeline> makePipelineFromViewDefinition(
     // the helper keeps its transient LiteParsedPipeline local so it cannot outlive that move.
     addViewInvolvedNamespaces(subPipelineExpCtx, resolvedNs.getBsonPipeline());
 
-    const bool isHybrid = hybrid_scoring_util::isHybridSearchPipeline(currentPipeline);
-    const NamespaceString liteParseNss = ((pipelineIsMongot && !viewDefinitionIsMongot) || isHybrid)
-        ? originalNs
-        : subPipelineExpCtx->getNamespaceString();
+    // Lite-parse against the namespace the user wrote the pipeline against.
     LiteParsedPipeline userLiteParsedPipeline(
-        liteParseNss,
+        originalNs,
         currentPipeline,
         false,
         LiteParserOptions{.allowGenericForeignDbLookup =
@@ -220,7 +220,7 @@ std::unique_ptr<Pipeline> makePipelineFromViewDefinition(
                           .ifrContext = subPipelineExpCtx->getIfrContext()});
     desugarIfNecessary(userLiteParsedPipeline, opts, subPipelineExpCtx);
 
-    // Register the view in the namespace map and run the recursive resolver.
+    // Register the view in the namespace map and run the recursive resolver over the pipeline.
     {
         auto resolvedNamespaces = subPipelineExpCtx->getResolvedNamespaces();
         PipelineResolver::insertTopLevelViewEntry(resolvedNamespaces,
@@ -231,6 +231,10 @@ std::unique_ptr<Pipeline> makePipelineFromViewDefinition(
             &userLiteParsedPipeline, originalNs, resolvedNamespaces);
         subPipelineExpCtx->setResolvedNamespaces(std::move(resolvedNamespaces));
     }
+
+    // The user's stages execute against the resolved backing collection; retarget the context
+    // before building the DocumentSources.
+    subPipelineExpCtx->setNamespaceString(backingNss);
 
     // Parse from the modified LiteParsedPipeline. Skip desugar since we already did it above.
     auto optsWithoutDesugar = opts;

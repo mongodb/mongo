@@ -106,6 +106,7 @@ public:
         : _originalParseNss(other._originalParseNss),
           _isRunningAgainstView_ForHybridSearch(other._isRunningAgainstView_ForHybridSearch),
           _numPrependedViewStages(other._numPrependedViewStages),
+          _userParseNss(other._userParseNss),
           _hasChangeStream(&computeHasChangeStream),
           _involvedNamespaces(&computeInvolvedNamespaces) {
 
@@ -123,6 +124,7 @@ public:
         std::swap(_isRunningAgainstView_ForHybridSearch,
                   other._isRunningAgainstView_ForHybridSearch);
         std::swap(_numPrependedViewStages, other._numPrependedViewStages);
+        std::swap(_userParseNss, other._userParseNss);
         // _hasChangeStream and _involvedNamespaces are Deferred and will be recomputed on demand,
         // so we just reset them to point to our _stageSpecs.
         _hasChangeStream = Deferred<bool (*)(const StageSpecs&)>(&computeHasChangeStream);
@@ -160,6 +162,17 @@ public:
      */
     const NamespaceString& getOriginalParseNss() const {
         return _originalParseNss;
+    }
+
+    /**
+     * The namespace the user named for this pipeline.
+     */
+    const boost::optional<NamespaceString>& getUserParseNss() const {
+        return _userParseNss;
+    }
+
+    void setUserParseNss(NamespaceString nss) {
+        _userParseNss = std::move(nss);
     }
 
     /**
@@ -622,6 +635,8 @@ private:
     // by getUserFirstStageViewApplicationPolicy() and getNumPrependedViewStages().
     // TODO SERVER-120477 Remove this when legacy mongot is removed.
     size_t _numPrependedViewStages = 0;
+
+    boost::optional<NamespaceString> _userParseNss;
 
     /**
      * Prepend 'prefix' stages in front of this pipeline, taking ownership of prefix.
