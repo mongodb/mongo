@@ -43,6 +43,29 @@ TEST(RecordChangeStreamErrorTest, ChangeStreamHistoryLostIncrements) {
               before + 1);
 }
 
+TEST(RecordChangeStreamErrorTest, ChangeStreamEndOfTransactionEvictedIncrements) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    const auto fatalBefore =
+        readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorNonRetriableFatalError);
+    const auto before = readCounter(
+        capturer,
+        otel::metrics::MetricNames::kChangeStreamErrorNonRetriableEndOfTransactionEvicted);
+    triggerErrorCounter(ErrorCodes::ChangeStreamEndOfTransactionEvicted);
+    ASSERT_EQ(
+        readCounter(
+            capturer,
+            otel::metrics::MetricNames::kChangeStreamErrorNonRetriableEndOfTransactionEvicted),
+        before + 1);
+    // The distinct code must not also be counted in the generic fatal-error bucket.
+    ASSERT_EQ(
+        readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorNonRetriableFatalError),
+        fatalBefore);
+}
+
 TEST(RecordChangeStreamErrorTest, ChangeStreamFatalErrorIncrements) {
     otel::metrics::OtelMetricsCapturer capturer;
     if (!capturer.canReadMetrics()) {

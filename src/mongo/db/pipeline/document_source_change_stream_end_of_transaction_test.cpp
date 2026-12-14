@@ -2678,7 +2678,7 @@ TEST_F(EndOfTransactionStageEvictionTest, RequiredFailsTheStreamOnOverdueEntry) 
 
     // The error names the shard whose record never arrived.
     ASSERT_THROWS_WITH_CHECK(stage->getNext(), DBException, [](const DBException& ex) {
-        ASSERT_EQ(ex.code(), ErrorCodes::ChangeStreamFatalError);
+        ASSERT_EQ(ex.code(), ErrorCodes::ChangeStreamEndOfTransactionEvicted);
         ASSERT_STRING_CONTAINS(ex.reason(), "missing shards: shardB");
     });
     // The entry was removed before the failure, so the stage state stays consistent.
@@ -2773,7 +2773,8 @@ TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionBumpsEvictedCounterAnd
     const auto before = capturer.readInt64Counter(
         otel::metrics::MetricNames::
             kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries);
-    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    ASSERT_THROWS_CODE(
+        stage->getNext(), DBException, ErrorCodes::ChangeStreamEndOfTransactionEvicted);
     // Both entries removed by the sweep are counted even though the stream fails.
     ASSERT_EQ(capturer.readInt64Counter(
                   otel::metrics::MetricNames::
@@ -2797,7 +2798,8 @@ TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionLogsOnceWithTheOldestE
         return stage->numTrackedTransactions_forTest() == 2 ? Timestamp(701, 0) : Timestamp(100, 0);
     });
     unittest::LogCaptureGuard logs;
-    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    ASSERT_THROWS_CODE(
+        stage->getNext(), DBException, ErrorCodes::ChangeStreamEndOfTransactionEvicted);
     logs.stop();
     // One line for the whole sweep, naming the oldest entry and counting the rest.
     ASSERT_EQ(logs.countBSONContainingSubset(
@@ -3013,7 +3015,8 @@ TEST_F(EndOfTransactionStageEvictionTest, RequiredFailureDoesNotAdvanceTokenForC
               otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionEmitted)
         : 0;
 
-    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    ASSERT_THROWS_CODE(
+        stage->getNext(), DBException, ErrorCodes::ChangeStreamEndOfTransactionEvicted);
     ASSERT_EQ(pbrtAdvances, 0);
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
     if (capturer.canReadMetrics()) {

@@ -249,6 +249,22 @@ inline otel::metrics::Counter<int64_t>& errorNonRetriableFatalError() {
     return counter;
 }
 
+inline otel::metrics::Counter<int64_t>& errorNonRetriableEndOfTransactionEvicted() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.nonRetriable.endOfTransactionEvicted",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorNonRetriableEndOfTransactionEvicted,
+            "Number of change stream errors: non-retriable ChangeStreamEndOfTransactionEvicted.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
 inline otel::metrics::Counter<int64_t>& errorNonRetriableBsonObjectTooLarge() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
         otel::metrics::CounterOptions opts{};
@@ -332,6 +348,9 @@ inline void incrementChangeStreamErrorCounters(ErrorCodes::Error code) {
             return;
         case ErrorCodes::ChangeStreamFatalError:
             errorNonRetriableFatalError().add(1);
+            return;
+        case ErrorCodes::ChangeStreamEndOfTransactionEvicted:
+            errorNonRetriableEndOfTransactionEvicted().add(1);
             return;
         case ErrorCodes::BSONObjectTooLarge:
             errorNonRetriableBsonObjectTooLarge().add(1);

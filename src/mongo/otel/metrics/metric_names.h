@@ -419,6 +419,10 @@ public:
         "mongodb.serverStatus.metrics.changeStreams.error.nonRetriable.changeStreamHistoryLost");
     static constexpr MetricName kChangeStreamErrorNonRetriableFatalError = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.changeStreams.error.nonRetriable.changeStreamFatalError");
+    static constexpr MetricName kChangeStreamErrorNonRetriableEndOfTransactionEvicted =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.changeStreams.error.nonRetriable."
+            "endOfTransactionEvicted");
     static constexpr MetricName kChangeStreamErrorNonRetriableBsonObjectTooLarge =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.error.nonRetriable.bsonObjectTooLarge");

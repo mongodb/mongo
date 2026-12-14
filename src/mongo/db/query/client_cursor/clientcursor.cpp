@@ -64,6 +64,8 @@ auto& gCursorsOpenPinned = change_stream::createCursorsOpenPinned();
 auto& gErrorNonRetriableHistoryLost = change_stream::errorNonRetriableHistoryLost();
 auto& gErrorNonRetriableFatalError = change_stream::errorNonRetriableFatalError();
 auto& gErrorNonRetriableBsonObjectTooLarge = change_stream::errorNonRetriableBsonObjectTooLarge();
+auto& gErrorNonRetriableEndOfTransactionEvicted =
+    change_stream::errorNonRetriableEndOfTransactionEvicted();
 auto& gErrorNonRetriableOther = change_stream::errorNonRetriableOther();
 auto& gErrorRetriableInterruptedDueToReplStateChange =
     change_stream::errorRetriableInterruptedDueToReplStateChange();

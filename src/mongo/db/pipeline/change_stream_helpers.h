@@ -297,8 +297,10 @@ inline bool isConvertibleChangeStreamError(ErrorCodes::Error code) {
         return false;
     if (code == ErrorCodes::InternalError)
         return false;
-    // Within NonResumableChangeStreamError, only these two are truly unrecoverable:
+    // Within NonResumableChangeStreamError, only these are truly unrecoverable:
     if (code == ErrorCodes::ChangeStreamFatalError)
+        return false;
+    if (code == ErrorCodes::ChangeStreamEndOfTransactionEvicted)
         return false;
     if (code == ErrorCodes::ShardRemovedError)
         return false;

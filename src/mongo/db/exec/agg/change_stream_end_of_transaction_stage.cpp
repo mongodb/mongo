@@ -537,7 +537,7 @@ void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
         for (const auto& shardId : first.missingShards) {
             missingShardsText += (missingShardsText.empty() ? "" : ", ") + shardId.toString();
         }
-        uasserted(ErrorCodes::ChangeStreamFatalError,
+        uasserted(ErrorCodes::ChangeStreamEndOfTransactionEvicted,
                   str::stream() << "Change stream with 'showEndOfTransaction: required' could not "
                                    "observe every participant of transaction "
                                 << first.txnId.first.toBSON() << ":" << first.txnId.second

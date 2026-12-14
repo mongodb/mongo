@@ -7,7 +7,7 @@
  * coordinator's commit to the remote participant (shard1) is held, so shard0's accounting record
  * reaches the router while shard1's does not. Periodic noops keep advancing shard1's high water
  * mark, so the router's merge position moves past the transaction and the entry becomes overdue:
- *  - a 'required' stream fails with ChangeStreamFatalError;
+ *  - a 'required' stream fails with ChangeStreamEndOfTransactionEvicted;
  *  - a 'whenAvailable' stream drops the entry, never emits the event, and counts the eviction.
  *
  * A stream opened while such a commit is held is rebuilt for an end-of-transaction lookback. The
@@ -134,6 +134,16 @@ describe("end-of-transaction eviction on the router", function () {
         );
     }
 
+    function getEvictedErrorCount() {
+        const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
+        return ((cs.error || {}).nonRetriable || {}).endOfTransactionEvicted || 0;
+    }
+
+    function getFatalErrorCount() {
+        const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
+        return ((cs.error || {}).nonRetriable || {}).changeStreamFatalError || 0;
+    }
+
     // The router's current estimated bytes held by the synthesis stage's buffered transactions; 0
     // when nothing is buffered.
     function getTrackedBytes() {
@@ -219,6 +229,8 @@ describe("end-of-transaction eviction on the router", function () {
     itUsable("a required stream fails when a participant's record never arrives", function () {
         withChangeStreamTest(mongos.getDB(dbName), (cst) => {
             const evictedBefore = getEvictedCount();
+            const evictedErrorsBefore = getEvictedErrorCount();
+            const fatalErrorsBefore = getFatalErrorCount();
             const cursor = cst.startWatchingChanges({
                 pipeline: [{$changeStream: {showEndOfTransaction: "required"}}],
                 collection: collName,
@@ -228,7 +240,8 @@ describe("end-of-transaction eviction on the router", function () {
                     db: mongos.getDB(dbName),
                     cursorId: cursor.id,
                     collName,
-                    expectedError: (res) => res.code === ErrorCodes.ChangeStreamFatalError,
+                    expectedError: (res) =>
+                        res.code === ErrorCodes.ChangeStreamEndOfTransactionEvicted,
                     msg: "timed out waiting for the stream to fail on the evicted transaction",
                 });
                 assert(
@@ -242,6 +255,17 @@ describe("end-of-transaction eviction on the router", function () {
                     getEvictedCount(),
                     evictedBefore + 1,
                     "a required stream's eviction must be counted",
+                );
+                // The failure is counted under its own error counter, not the generic fatal one.
+                assert.eq(
+                    getEvictedErrorCount(),
+                    evictedErrorsBefore + 1,
+                    "the eviction error must be counted under nonRetriable.endOfTransactionEvicted",
+                );
+                assert.eq(
+                    getFatalErrorCount(),
+                    fatalErrorsBefore,
+                    "the eviction error must not be counted as a generic ChangeStreamFatalError",
                 );
                 // The router logs the eviction, naming the shard whose record never arrived.
                 checkLog.containsJson(mongos, 13963503, {

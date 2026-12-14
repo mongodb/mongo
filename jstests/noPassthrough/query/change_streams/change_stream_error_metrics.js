@@ -59,6 +59,11 @@ describe("change stream error counters are present in mongoS serverStatus", func
             "missing nonRetriable.changeStreamFatalError",
         );
         assert.gte(
+            err.nonRetriable.endOfTransactionEvicted,
+            0,
+            "missing nonRetriable.endOfTransactionEvicted",
+        );
+        assert.gte(
             err.nonRetriable.bsonObjectTooLarge,
             0,
             "missing nonRetriable.bsonObjectTooLarge",

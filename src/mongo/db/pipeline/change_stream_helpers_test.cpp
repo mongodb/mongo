@@ -350,6 +350,7 @@ TEST_F(ChangeStreamHelpersTest, IsConvertible) {
                       ErrorCodes::MaxTimeMSExpired,
                       ErrorCodes::QueryPlanKilled,
                       ErrorCodes::ChangeStreamFatalError,
+                      ErrorCodes::ChangeStreamEndOfTransactionEvicted,
                       ErrorCodes::ShardRemovedError,
                       ErrorCodes::RetryChangeStream,
                       ErrorCodes::ChangeStreamInvalidated,
@@ -413,11 +414,12 @@ TEST_F(ChangeStreamHelpersTest, TransientErrorsAreNotConvertible) {
 
 // No infrastructure/transient error code may be converted into an error event.
 TEST_F(ChangeStreamHelpersTest, NoInfrastructureOrTransientErrorIsConvertible) {
-    const std::array<ErrorCodes::Error, 83> nonConvertible = {
+    const std::array<ErrorCodes::Error, 84> nonConvertible = {
         ErrorCodes::AuthenticationAbandoned,
         ErrorCodes::BackupCursorOpenConflictWithCheckpoint,
         ErrorCodes::CallbackCanceled,
         ErrorCodes::CappedPositionLost,
+        ErrorCodes::ChangeStreamEndOfTransactionEvicted,
         ErrorCodes::ChangeStreamFatalError,
         ErrorCodes::ChangeStreamInvalidated,
         ErrorCodes::ChangeStreamStartAfterInvalidate,

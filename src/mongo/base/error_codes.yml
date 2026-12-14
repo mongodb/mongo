@@ -1446,5 +1446,14 @@ error_codes:
       categories: [StreamProcessorUserError],
     }
 
+  # Raised on the router when a change stream opened with 'showEndOfTransaction: "required"' evicts
+  # a tracked transaction because a participant's record never arrived. Fatal to the stream, like
+  # ChangeStreamFatalError, but reported under its own code so that it can be monitored separately.
+  - {
+      code: 543,
+      name: ChangeStreamEndOfTransactionEvicted,
+      categories: [NonResumableChangeStreamError],
+    }
+
   # ^^^^
   # Add new codes, sequentially numbered, above.
