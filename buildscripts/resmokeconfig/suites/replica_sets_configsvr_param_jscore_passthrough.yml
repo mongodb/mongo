@@ -97,7 +97,6 @@ selector:
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -115,7 +114,6 @@ executor:
           sessionOptions:
             retryWrites: true
   hooks:
-    - class: RunDBCheckInBackground
     # The CheckReplDBHash hook waits until all operations have replicated to and have been applied
     # on the secondaries, so we run the ValidateCollections hook after it to ensure we're
     # validating the entire contents of the collection.

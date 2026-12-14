@@ -9,7 +9,6 @@
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -38,7 +37,6 @@ executor:
       skip_tags:
         - inspects_command_opcounters
         - known_query_shape_computation_problem
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplOplogs

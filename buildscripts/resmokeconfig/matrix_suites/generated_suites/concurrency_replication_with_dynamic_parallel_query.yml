@@ -13,7 +13,6 @@ description:
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -36,7 +35,6 @@ executor:
         roleGraphInvalidationIsFatal: 1
     num_nodes: 3
   hooks:
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplDBHash

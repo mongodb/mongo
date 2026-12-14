@@ -9,7 +9,6 @@
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -37,7 +36,6 @@ executor:
           TestData:
             WTWriteConflictExceptionChance: 0.001
             WTWriteConflictExceptionForReadsChance: 0
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplDBHash

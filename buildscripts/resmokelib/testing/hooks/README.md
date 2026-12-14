@@ -100,12 +100,6 @@ Specify any of the following as the `hooks` in your
 - [`RunChangeStreamsInBackground`](./change_streams.py) - Run in the background full cluster change
   streams while a test is running. Open and close the change stream every `1..10` tests (random
   using `config.RANDOM_SEED`).
-- [`RunDBCheckInBackground`](./dbcheck_background.py) - A hook for running `dbCheck` on a replica
-  set while a test is running.
-  - This includes dbhashes for all non-local databases and non-replicated system collections that
-    match on the primary and secondaries.
-  - It also will check the performance results against any thresholds that are set for each
-    benchmark. If no thresholds are set for a test, this hook should always pass.
 - [`RunQueryStats`](./run_query_stats.py) - Runs `$queryStats` after every test, and clears the
   query stats store before every test.
 - [`SimulateCrash`](./simulate_crash.py) - A hook to simulate crashes.

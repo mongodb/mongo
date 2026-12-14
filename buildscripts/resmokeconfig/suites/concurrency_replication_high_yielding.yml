@@ -18,7 +18,6 @@ selector:
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -31,7 +30,6 @@ executor:
     # validating the entire contents of the collection.
     #
     # TODO SERVER-26466: Add CheckReplOplogs hook to the concurrency suite.
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplDBHash

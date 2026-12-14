@@ -5,7 +5,6 @@
       hooks:
         # CheckSystemBucketsMetrics must run before ValidateCollections
         - class: CheckSystemBucketsMetrics
-        - class: RunDBCheckInBackground
         - class: CheckReplDBHashInBackground
         - class: ValidateCollectionsInBackground
         - class: CheckReplOplogs

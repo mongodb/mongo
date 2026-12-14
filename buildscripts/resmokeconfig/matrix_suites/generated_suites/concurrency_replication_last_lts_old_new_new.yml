@@ -9,7 +9,6 @@
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -33,7 +32,6 @@ executor:
     num_nodes: 3
     old_bin_version: last_lts
   hooks:
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplDBHash

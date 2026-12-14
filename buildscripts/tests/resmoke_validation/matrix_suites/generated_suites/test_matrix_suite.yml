@@ -1,0 +1,14 @@
+##########################################################
+# THIS IS A GENERATED FILE -- DO NOT MODIFY.
+# IF YOU WISH TO MODIFY THIS SUITE, MODIFY THE CORRESPONDING MATRIX SUITE MAPPING FILE
+# AND REGENERATE THE MATRIX SUITES.
+#
+# matrix suite mapping file: buildscripts/tests/resmoke_validation/matrix_suites/mappings/test_matrix_suite.yml
+# regenerate matrix suites: buildscripts/resmoke.py generate-matrix-suites
+##########################################################
+executor: {}
+matrix_suite: true
+selector:
+  roots:
+    - buildscripts/tests/resmoke_validation/tests/*.py
+test_kind: py_test

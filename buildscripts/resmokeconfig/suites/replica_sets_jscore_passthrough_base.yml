@@ -52,7 +52,6 @@ selector:
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -71,7 +70,6 @@ executor:
         # Running $queryStats will increment these counters which can screw up some test assertions.
         - inspects_command_opcounters
         - known_query_shape_computation_problem
-    - class: RunDBCheckInBackground
     # The CheckReplDBHash hook waits until all operations have replicated to and have been applied
     # on the secondaries, so we run the ValidateCollections hook after it to ensure we're
     # validating the entire contents of the collection.

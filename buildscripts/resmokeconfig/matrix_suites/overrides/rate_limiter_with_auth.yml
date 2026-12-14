@@ -238,7 +238,6 @@
             - inspects_command_opcounters
             - known_query_shape_computation_problem
           shell_options: *hookShellOpts
-        - {class: RunDBCheckInBackground, shell_options: *hookShellOpts}
         - {class: CheckReplDBHashInBackground, shell_options: *hookShellOpts}
         - {
             class: ValidateCollectionsInBackground,

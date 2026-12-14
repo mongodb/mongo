@@ -40,7 +40,6 @@ selector:
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -53,7 +52,6 @@ executor:
         globalThis.testingReplication = true;
         await import("jstests/libs/override_methods/index_builds/create_v1_index.js");
   hooks:
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplOplogs

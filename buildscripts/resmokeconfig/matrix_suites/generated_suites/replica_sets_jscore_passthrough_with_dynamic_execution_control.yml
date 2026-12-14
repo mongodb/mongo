@@ -9,7 +9,6 @@
 executor:
   archive:
     hooks:
-      - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - ValidateCollectionsInBackground
       - CheckReplDBHash
@@ -32,7 +31,6 @@ executor:
         internalQueryStatsWriteCmdSampleRate: 1.0
     num_nodes: 2
   hooks:
-    - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: ValidateCollectionsInBackground
     - class: CheckReplOplogs

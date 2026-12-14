@@ -40,8 +40,6 @@ selector:
 executor:
   archive:
     hooks:
-      # TODO (SERVER-63855): remove 'RunDBCheckInBackground' or put it back.
-      # - RunDBCheckInBackground
       - CheckReplDBHashInBackground
       - CheckReplDBHash
       - CheckMetadataConsistencyInBackground
@@ -60,8 +58,6 @@ executor:
     # TODO SERVER-120162: Re-enable once all the false positive have been addressed and the test is stable.
     # - class: CheckIdleCursors
     - class: CheckShardFilteringMetadata
-    # TODO (SERVER-63855): remove 'RunDBCheckInBackground' or put it back.
-    # - class: RunDBCheckInBackground
     - class: CheckReplDBHashInBackground
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground
