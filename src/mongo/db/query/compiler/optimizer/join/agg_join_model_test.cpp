@@ -15,9 +15,12 @@
 #include "mongo/db/query/compiler/optimizer/join/agg_join_model_fixture.h"
 #include "mongo/db/query/compiler/optimizer/join/predicate_inferer.h"
 #include "mongo/db/query/compiler/parsers/matcher/parsed_match_expression_for_test.h"
+#include "mongo/db/service_context.h"
 #include "mongo/unittest/golden_test.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/tick_source_mock.h"
 
+#include <memory>
 #include <string_view>
 
 namespace mongo::join_ordering {
@@ -67,6 +70,104 @@ std::vector<std::string> sortedAndChildStrings(const MatchExpression* expr) {
     }
     std::sort(out.begin(), out.end());
     return out;
+}
+
+class JoinTypeInferenceMetricsTest : public AggJoinModelFixture {
+public:
+    std::unique_ptr<ScopedGlobalServiceContextForTest> makeScopedServiceContext() override {
+        auto tickSource = std::make_unique<TickSourceMock<Microseconds>>();
+        tickSource->setAdvanceOnRead(Microseconds{1});
+        return std::make_unique<ScopedGlobalServiceContextForTest>(
+            ServiceContext::make(nullptr, nullptr, std::move(tickSource)),
+            shouldSetupTransportLayer());
+    }
+
+private:
+    unittest::ServerParameterGuard _typeInferenceGuard{"featureFlagQueryTypeInference", true};
+};
+
+TEST_F(JoinTypeInferenceMetricsTest, RecordsTypeInferenceMetricsOnSuccess) {
+    auto pipeline = makePipeline(R"([
+        {$match: {a: {$not: {$type: 'array'}}}},
+        {$lookup: {from: 'B', localField: 'a', foreignField: 'b', as: 'fromB', pipeline: [
+            {$match: {b: {$not: {$type: 'array'}}}}
+        ]}},
+        {$unwind: '$fromB'}
+    ])",
+                                 {"B"});
+    markFieldsAsScalar(*pipeline, {}, {{"B", {"b"sv}}});
+
+    auto model =
+        AggJoinModel::constructJoinModel(*pipeline, defaultBuildParams, getFreshJoinOptMetrics());
+
+    ASSERT_OK(model);
+    ASSERT_TRUE(getJoinOptMetrics().joinOptimizable);
+    ASSERT_EQ(getJoinOptMetrics().typeInferenceTimeMicros, 1);
+    ASSERT_EQ(getJoinOptMetrics().numTypeInferenceRequests, 1);
+    ASSERT_EQ(getJoinOptMetrics().numNonArrayTypeInferenceRequests, 1);
+}
+
+TEST_F(JoinTypeInferenceMetricsTest, RecordsTypeInferenceMetricsOnFallback) {
+    auto pipeline = makePipeline(R"([
+        {$match: {a: {$not: {$type: 'array'}}}},
+        {$lookup: {from: 'B', localField: 'a', foreignField: 'b', as: 'fromB', pipeline: [
+            {$match: {b: {$not: {$type: 'array'}}}}
+        ]}},
+        {$unwind: '$fromB'},
+        {$lookup: {from: 'C', as: 'fromC', pipeline: [{$match: {c: 1}}]}},
+        {$unwind: '$fromC'}
+    ])",
+                                 {"B", "C"});
+    markFieldsAsScalar(*pipeline, {}, {{"B", {"b"sv}}});
+
+    auto model =
+        AggJoinModel::constructJoinModel(*pipeline, defaultBuildParams, getFreshJoinOptMetrics());
+
+    ASSERT_NOT_OK(model);
+    ASSERT_FALSE(getJoinOptMetrics().joinOptimizable);
+    ASSERT_TRUE(getJoinOptMetrics().fallbackReason.has_value());
+    ASSERT_EQ(toStringData(*getJoinOptMetrics().fallbackReason),
+              toStringData(JoinFallbackReason::kGraphDisconnected));
+    ASSERT_EQ(getJoinOptMetrics().typeInferenceTimeMicros, 1);
+    ASSERT_EQ(getJoinOptMetrics().numTypeInferenceRequests, 1);
+    ASSERT_EQ(getJoinOptMetrics().numNonArrayTypeInferenceRequests, 1);
+}
+
+TEST_F(JoinTypeInferenceMetricsTest, RecordsIneffectiveNonArrayTypeInference) {
+    auto pipeline = makePipeline(R"([
+        {$match: {a: {$type: 'number'}}},
+        {$lookup: {from: 'B', localField: 'a', foreignField: 'b', as: 'fromB'}},
+        {$unwind: '$fromB'}
+    ])",
+                                 {"B"});
+    markFieldsAsScalar(*pipeline, {}, {{"B", {"b"sv}}});
+
+    auto model =
+        AggJoinModel::constructJoinModel(*pipeline, defaultBuildParams, getFreshJoinOptMetrics());
+
+    ASSERT_NOT_OK(model);
+    ASSERT_EQ(getJoinOptMetrics().fallbackReason, JoinFallbackReason::kPredicateFieldCouldBeArray);
+    ASSERT_EQ(getJoinOptMetrics().typeInferenceTimeMicros, 1);
+    ASSERT_EQ(getJoinOptMetrics().numTypeInferenceRequests, 1);
+    ASSERT_EQ(getJoinOptMetrics().numNonArrayTypeInferenceRequests, 0);
+}
+
+TEST_F(JoinTypeInferenceMetricsTest, ScalarMetadataNeedsNoTypeInference) {
+    auto pipeline = makePipeline(R"([
+        {$match: {a: {$not: {$type: 'array'}}}},
+        {$lookup: {from: 'B', localField: 'a', foreignField: 'b', as: 'fromB'}},
+        {$unwind: '$fromB'}
+    ])",
+                                 {"B"});
+    markFieldsAsScalar(*pipeline, {"a"sv}, {{"B", {"b"sv}}});
+
+    auto model =
+        AggJoinModel::constructJoinModel(*pipeline, defaultBuildParams, getFreshJoinOptMetrics());
+
+    ASSERT_OK(model);
+    ASSERT_EQ(getJoinOptMetrics().typeInferenceTimeMicros, 0);
+    ASSERT_EQ(getJoinOptMetrics().numTypeInferenceRequests, 0);
+    ASSERT_EQ(getJoinOptMetrics().numNonArrayTypeInferenceRequests, 0);
 }
 
 TEST_F(PipelineAnalyzerTest, InferSingleTablePredicateOnSameField) {

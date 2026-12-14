@@ -151,6 +151,8 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
     m1.numSyntacticEqJoinPredicates = 2;
     m1.numInferredEqJoinPredicates = 1;
     m1.numInferredSingleTablePredicates = 1;
+    m1.numTypeInferenceRequests = 3;
+    m1.numNonArrayTypeInferenceRequests = 2;
     // 4 nodes and 4 edges: there is a cycle, but the graph is not complete, a star or a path.
     m1.isClique = false;
     m1.isStar = false;
@@ -204,6 +206,9 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
                 "isCycle": {"true": 1, "false": 0},
                 "isChain": {"true": 0, "false": 1},
                 "joinModelingTimeMicros": {"sum": 100, "max": 100, "min": 100, "sumOfSquares": {"$numberDecimal":"10000"}},
+                "typeInferenceTimeMicros": {"sum": 0, "max": 0, "min": 0, "sumOfSquares": {"$numberDecimal":"0"}},
+                "numTypeInferenceRequests": {"sum": 3, "max": 3, "min": 3, "sumOfSquares": {"$numberDecimal":"9"}},
+                "numNonArrayTypeInferenceRequests": {"sum": 2, "max": 2, "min": 2, "sumOfSquares": {"$numberDecimal":"4"}},
                 "sbeLoweringTimeMicros": {"sum": 200, "max": 200, "min": 200, "sumOfSquares": {"$numberDecimal":"40000"}},
                 "numPlanEnumerations": 1,
                 "numPlansEnumerated": {"sum": 6, "max": 6, "min": 6, "sumOfSquares": {"$numberDecimal":"36"}},
@@ -243,6 +248,8 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
     m2.numSyntacticEqJoinPredicates = 1;
     m2.numInferredEqJoinPredicates = 1;
     m2.numInferredSingleTablePredicates = 0;
+    m2.numTypeInferenceRequests = 1;
+    m2.numNonArrayTypeInferenceRequests = 0;
     // 2 nodes joined by a single edge is a clique, a star and a chain all at once.
     m2.isClique = true;
     m2.isStar = true;
@@ -279,6 +286,9 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
                 "isCycle": {"true": 1, "false": 1},
                 "isChain": {"true": 1, "false": 1},
                 "joinModelingTimeMicros": {"sum": 150, "max": 100, "min": 50, "sumOfSquares": {"$numberDecimal":"12500"}},
+                "typeInferenceTimeMicros": {"sum": 0, "max": 0, "min": 0, "sumOfSquares": {"$numberDecimal":"0"}},
+                "numTypeInferenceRequests": {"sum": 4, "max": 3, "min": 1, "sumOfSquares": {"$numberDecimal":"10"}},
+                "numNonArrayTypeInferenceRequests": {"sum": 2, "max": 2, "min": 0, "sumOfSquares": {"$numberDecimal":"4"}},
                 "sbeLoweringTimeMicros": {"sum": 220, "max": 200, "min": 20, "sumOfSquares": {"$numberDecimal":"40400"}},
                 "numPlanEnumerations": 1,
                 "numPlansEnumerated": {"sum": 6, "max": 6, "min": 6, "sumOfSquares": {"$numberDecimal":"36"}},

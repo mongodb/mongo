@@ -346,6 +346,7 @@ const kRunVaryingExplainFields = new Set([
     "needYield",
     // Join optimization phase timings, in queryPlanner.joinOptimizer.metrics.
     "joinModelingTimeMicros",
+    "typeInferenceTimeMicros",
     "sbeLoweringTimeMicros",
     "samplingTimeMicros",
     "cbrPlanningTimeMicros",

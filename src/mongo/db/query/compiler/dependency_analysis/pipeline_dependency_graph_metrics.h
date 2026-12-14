@@ -21,6 +21,40 @@ struct Metrics {
         : tickSource(&tickSource) {}
 
     /**
+     * Returns all the time tracked for type inference.
+     */
+    uint64_t getTypeTimeMicros() const {
+        // TODO(SERVER-139315): Also report time spent on type inference for computed expressions.
+        return typeNarrowingTimeMicros;
+    }
+
+    /**
+     * Returns the number of type inference requests, whether or not they produced a narrower type.
+     */
+    uint64_t getNumTypeRequests() const {
+        // TODO(SERVER-139315): Also count computed expressions.
+        return numTypeNarrowingRequests;
+    }
+
+    /**
+     * Returns the number of type inference requests that produced a narrower result. This is a
+     * subset of getNumTypeRequests().
+     */
+    uint64_t getNumEffectiveTypeRequests() const {
+        // TODO(SERVER-139315): Also count computed expressions.
+        return numEffectiveTypeNarrowingRequests;
+    }
+
+    /**
+     * Returns the number of type inference requests that produced a narrower result which
+     * specifically excluded arrays. This is a subset of getNumEffectiveTypeRequests().
+     */
+    uint64_t getNumEffectiveNonArrayTypeRequests() const {
+        // TODO(SERVER-139315): Also count computed expressions.
+        return numEffectiveNonArrayTypeNarrowingRequests;
+    }
+
+    /**
      * The cumulative time spent doing type inference from $match stages.
      */
     uint64_t typeNarrowingTimeMicros{0};

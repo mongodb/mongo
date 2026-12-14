@@ -492,6 +492,12 @@ public:
 
         // Time taken to extract a join model from the query.
         int64_t joinModelingTimeMicros = 0;
+        // Time spent in pipeline type inference.
+        int64_t typeInferenceTimeMicros = 0;
+        // Type inference requests for the pipeline.
+        int64_t numTypeInferenceRequests = 0;
+        // Type inference requests that removed arrays from the possible types.
+        int64_t numNonArrayTypeInferenceRequests = 0;
         // Time taken to lower the chosen QSN to SBE.
         int64_t sbeLoweringTimeMicros = 0;
 

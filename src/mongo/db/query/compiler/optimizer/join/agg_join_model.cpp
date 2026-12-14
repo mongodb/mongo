@@ -28,6 +28,7 @@
 #include "mongo/db/query/compiler/optimizer/join/predicate_inferer.h"
 #include "mongo/db/query/compiler/optimizer/join/server_status_metrics.h"
 #include "mongo/db/query/compiler/parsers/matcher/expression_parser.h"
+#include "mongo/db/service_context.h"
 #include "mongo/s/query/exec/document_source_merge_cursors.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/fail_point.h"
@@ -454,10 +455,18 @@ StatusWith<AggJoinModel> AggJoinModel::constructJoinModel(
     absl::flat_hash_set<NamespaceString> uniqueNamespaces;
 
     Timer joinModelingTimer;
-    // Ensure that we update the join modeling timing metric on any exit path, even if model
-    // construction fails, so that the cost of an unsuccessful join-optimization attempt is
+    auto typeInferenceMetrics = std::make_shared<pipeline::dependency_graph::Metrics>(
+        *expCtx->getOperationContext()->getServiceContext()->getTickSource());
+    // Ensure that we update the join modeling and type inference metrics on any exit path, even if
+    // model construction fails, so that the cost of an unsuccessful join-optimization attempt is
     // visible.
-    ON_BLOCK_EXIT([&]() { metrics.joinModelingTimeMicros = joinModelingTimer.micros(); });
+    ON_BLOCK_EXIT([&]() {
+        metrics.joinModelingTimeMicros = joinModelingTimer.micros();
+        metrics.typeInferenceTimeMicros = typeInferenceMetrics->getTypeTimeMicros();
+        metrics.numTypeInferenceRequests = typeInferenceMetrics->getNumTypeRequests();
+        metrics.numNonArrayTypeInferenceRequests =
+            typeInferenceMetrics->getNumEffectiveNonArrayTypeRequests();
+    });
     sleepWhileBuildingJoinModel.execute(
         [](const BSONObj& data) { sleepmillis(data["ms"].numberInt()); });
 
@@ -486,7 +495,8 @@ StatusWith<AggJoinModel> AggJoinModel::constructJoinModel(
     pipeline::dependency_graph::DependencyGraph mainCollDeps(
         suffix->getSources(),
         nss,
-        pipeline::dependency_graph::CollectionMetadataAccessor{*clonedExpCtx});
+        pipeline::dependency_graph::CollectionMetadataAccessor{*clonedExpCtx},
+        typeInferenceMetrics);
 
     auto swCQ = createCQForJoinPipeline(expCtx, *suffix, metrics.fallbackReason);
     if (!swCQ.isOK()) {

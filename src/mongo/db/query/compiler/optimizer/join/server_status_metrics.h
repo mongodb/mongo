@@ -96,6 +96,10 @@ struct JoinOptimizationServerStatusMetrics {
         *MetricBuilder<Counter64>{"query.joinOptimization.numSuffixSourcesPushedToSbe"};
     Counter64& numResidualClassicSources =
         *MetricBuilder<Counter64>{"query.joinOptimization.numResidualClassicSources"};
+    Counter64& numTypeInferenceRequests =
+        *MetricBuilder<Counter64>{"query.joinOptimization.numTypeInferenceRequests"};
+    Counter64& numNonArrayTypeInferenceRequests =
+        *MetricBuilder<Counter64>{"query.joinOptimization.numNonArrayTypeInferenceRequests"};
 
     // The histograms below track metrics pertaining to the join graph and join plan enumeration
     // across all queries participating in join optimization.
@@ -121,6 +125,10 @@ struct JoinOptimizationServerStatusMetrics {
     HistogramServerStatusMetric& joinModelingTimeMicros =
         *MetricBuilder<HistogramServerStatusMetric>{
             "query.joinOptimization.histograms.joinModelingTimeMicros"}
+             .bind(kMicrosBounds);
+    HistogramServerStatusMetric& typeInferenceTimeMicros =
+        *MetricBuilder<HistogramServerStatusMetric>{
+            "query.joinOptimization.histograms.typeInferenceTimeMicros"}
              .bind(kMicrosBounds);
     HistogramServerStatusMetric& sbeLoweringTimeMicros =
         *MetricBuilder<HistogramServerStatusMetric>{

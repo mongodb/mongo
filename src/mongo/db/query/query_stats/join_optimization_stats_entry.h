@@ -34,6 +34,9 @@ public:
           numInferredEqJoinPredicates(metrics.numInferredEqJoinPredicates),
           numInferredSingleTablePredicates(metrics.numInferredSingleTablePredicates),
           joinModelingTimeMicros(metrics.joinModelingTimeMicros),
+          typeInferenceTimeMicros(metrics.typeInferenceTimeMicros),
+          numTypeInferenceRequests(metrics.numTypeInferenceRequests),
+          numNonArrayTypeInferenceRequests(metrics.numNonArrayTypeInferenceRequests),
           sbeLoweringTimeMicros(metrics.sbeLoweringTimeMicros) {
         joinOptimizable.aggregate(metrics.joinOptimizable);
         isClique.aggregate(metrics.isClique);
@@ -116,6 +119,10 @@ public:
     // Timing metrics for the phases that run on every join-optimized query. The phases that only
     // run on a join plan cache miss live in 'PlanEnumerationMetrics' below.
     AggregatedMetric<int64_t> joinModelingTimeMicros;
+    // Aggregated pipeline type inference time.
+    AggregatedMetric<int64_t> typeInferenceTimeMicros;
+    AggregatedMetric<int64_t> numTypeInferenceRequests;
+    AggregatedMetric<int64_t> numNonArrayTypeInferenceRequests;
     AggregatedMetric<int64_t> sbeLoweringTimeMicros;
 
     struct PlanEnumerationMetrics {

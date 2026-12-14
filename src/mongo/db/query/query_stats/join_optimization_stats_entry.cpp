@@ -73,6 +73,10 @@ void JoinOptimizationStatsEntry::appendTo(BSONObjBuilder& builder) const {
     isCycle.appendTo(metricsEntryBuilder, "isCycle");
     isChain.appendTo(metricsEntryBuilder, "isChain");
     joinModelingTimeMicros.appendTo(metricsEntryBuilder, "joinModelingTimeMicros");
+    typeInferenceTimeMicros.appendTo(metricsEntryBuilder, "typeInferenceTimeMicros");
+    numTypeInferenceRequests.appendTo(metricsEntryBuilder, "numTypeInferenceRequests");
+    numNonArrayTypeInferenceRequests.appendTo(metricsEntryBuilder,
+                                              "numNonArrayTypeInferenceRequests");
     sbeLoweringTimeMicros.appendTo(metricsEntryBuilder, "sbeLoweringTimeMicros");
     if (planEnumerationMetrics) {
         metricsEntryBuilder.append(
@@ -139,6 +143,9 @@ void JoinOptimizationStatsEntry::updateStats(const SupplementalStatsEntry* other
     numInferredEqJoinPredicates.combine(updateVal->numInferredEqJoinPredicates);
     numInferredSingleTablePredicates.combine(updateVal->numInferredSingleTablePredicates);
     joinModelingTimeMicros.combine(updateVal->joinModelingTimeMicros);
+    typeInferenceTimeMicros.combine(updateVal->typeInferenceTimeMicros);
+    numTypeInferenceRequests.combine(updateVal->numTypeInferenceRequests);
+    numNonArrayTypeInferenceRequests.combine(updateVal->numNonArrayTypeInferenceRequests);
     sbeLoweringTimeMicros.combine(updateVal->sbeLoweringTimeMicros);
     if (updateVal->planEnumerationMetrics) {
         const auto& other = *updateVal->planEnumerationMetrics;

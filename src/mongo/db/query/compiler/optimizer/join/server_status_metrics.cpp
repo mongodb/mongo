@@ -22,6 +22,10 @@ void recordJoinOptimizationMetrics(const OpDebug::JoinOptimizationMetrics& metri
     joinOptMetrics.numResidualClassicSources.increment(metrics.numResidualClassicSources);
     joinOptMetrics.numJoinGraphNodes.increment(metrics.numJoinGraphNodes);
     joinOptMetrics.joinModelingTimeMicros.increment(metrics.joinModelingTimeMicros);
+    joinOptMetrics.typeInferenceTimeMicros.increment(metrics.typeInferenceTimeMicros);
+    joinOptMetrics.numTypeInferenceRequests.increment(metrics.numTypeInferenceRequests);
+    joinOptMetrics.numNonArrayTypeInferenceRequests.increment(
+        metrics.numNonArrayTypeInferenceRequests);
     joinOptMetrics.sbeLoweringTimeMicros.increment(metrics.sbeLoweringTimeMicros);
 
     if (const auto& pe = metrics.planEnumerationMetrics) {

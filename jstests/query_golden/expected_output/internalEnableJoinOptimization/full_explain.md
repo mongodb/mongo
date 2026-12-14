@@ -318,6 +318,9 @@ Explain values that change between runs or are covered by other tests are replac
 		"numRejectedPlans" : 1,
 		"metrics" : {
 			"joinModelingTimeMicros" : "<normalized>",
+			"typeInferenceTimeMicros" : "<normalized>",
+			"numTypeInferenceRequests" : 0,
+			"numNonArrayTypeInferenceRequests" : 0,
 			"sbeLoweringTimeMicros" : "<normalized>",
 			"samplingTimeMicros" : "<normalized>",
 			"cbrPlanningTimeMicros" : "<normalized>",

@@ -146,6 +146,14 @@ void appendQueryPlannerCommonInfo(PlanExecutor* exec,
             BSONObjBuilder metricsBob(joinOptimizerBob.subobjStart("metrics"));
             metricsBob.appendNumber("joinModelingTimeMicros",
                                     static_cast<long long>(joinMetrics->joinModelingTimeMicros));
+            metricsBob.appendNumber("typeInferenceTimeMicros",
+                                    static_cast<long long>(joinMetrics->typeInferenceTimeMicros));
+            const long long numTypeInferenceRequests = joinMetrics->numTypeInferenceRequests;
+            const long long numNonArrayTypeInferenceRequests =
+                joinMetrics->numNonArrayTypeInferenceRequests;
+            metricsBob.appendNumber("numTypeInferenceRequests", numTypeInferenceRequests);
+            metricsBob.appendNumber("numNonArrayTypeInferenceRequests",
+                                    numNonArrayTypeInferenceRequests);
             metricsBob.appendNumber("sbeLoweringTimeMicros",
                                     static_cast<long long>(joinMetrics->sbeLoweringTimeMicros));
             if (const auto& pe = joinMetrics->planEnumerationMetrics) {

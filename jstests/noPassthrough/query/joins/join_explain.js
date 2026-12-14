@@ -161,14 +161,26 @@ function assertJoinOptimizerMetrics(queryPlanner) {
     const joinMetrics = queryPlanner.joinOptimizer.metrics;
     assert(joinMetrics, "metrics missing from queryPlanner.joinOptimizer", {queryPlanner});
 
-    // The outer phase timers are always populated when join optimization ran.
-    for (const field of ["joinModelingTimeMicros", "sbeLoweringTimeMicros"]) {
+    // The outer phase metrics are always populated when join optimization ran.
+    for (const field of [
+        "joinModelingTimeMicros",
+        "typeInferenceTimeMicros",
+        "sbeLoweringTimeMicros",
+        "numTypeInferenceRequests",
+        "numNonArrayTypeInferenceRequests",
+    ]) {
         assert(joinMetrics.hasOwnProperty(field), field + " missing from joinOptimizer.metrics", {
             field,
             joinMetrics,
         });
         assert.gte(joinMetrics[field], 0, field + " must be >= 0", {field, joinMetrics});
     }
+    assert.lte(
+        joinMetrics.numNonArrayTypeInferenceRequests,
+        joinMetrics.numTypeInferenceRequests,
+        "non-array type inference requests must be a subset of type inference requests",
+        {joinMetrics},
+    );
 
     // The plan enumeration metrics are present because explain never consults the join plan cache,
     // so join optimization always runs plan enumeration on an explain.

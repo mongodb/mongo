@@ -29,6 +29,8 @@ describe("join optimization serverStatus metrics", function () {
         "numSuffixSourcesPushedToSbe",
         "numResidualClassicSources",
         "numJoinOptRetries",
+        "numTypeInferenceRequests",
+        "numNonArrayTypeInferenceRequests",
     ];
 
     const kHistograms = [
@@ -37,6 +39,7 @@ describe("join optimization serverStatus metrics", function () {
         "numMemoizedNodes",
         "numJoinNodesRejectedByCost",
         "joinModelingTimeMicros",
+        "typeInferenceTimeMicros",
         "planEnumerationTimeMicros",
         "sbeLoweringTimeMicros",
         "cbrPlanningTimeMicros",
@@ -275,6 +278,36 @@ describe("join optimization serverStatus metrics", function () {
             assert.eq(histogramDelta(before, after, name), 1, `histogram '${name}'`, attr);
         }
         assert.docEq({}, fallbackReasonDelta(before, after), "query was fully optimized", attr);
+    });
+
+    it("records type inference requests", function () {
+        const orders = this.db.ordersWithoutScalarMetadata;
+        assert.commandWorked(orders.insert({_id: 0, a: 1}));
+        const pipeline = [
+            {$match: {a: {$not: {$type: "array"}}}},
+            {
+                $lookup: {
+                    from: this.customers.getName(),
+                    localField: "a",
+                    foreignField: "a",
+                    as: "customer",
+                },
+            },
+            {$unwind: "$customer"},
+        ];
+
+        const before = this.metrics();
+        const count = orders.aggregate(pipeline).itcount();
+        const after = this.metrics();
+        assert(orders.drop(), "failed to drop type inference test collection");
+
+        const attr = {before, after};
+        assert.eq(count, 1, "joined document count", attr);
+        assert.eq(counterDelta(before, after, "joinOptimizedTrue"), 1, "optimized", attr);
+        const requests = counterDelta(before, after, "numTypeInferenceRequests");
+        const nonArray = counterDelta(before, after, "numNonArrayTypeInferenceRequests");
+        assert.eq(requests, 1, "type inference requests", attr);
+        assert.eq(nonArray, 1, "non-array type inference requests", attr);
     });
 
     it("does not count collections whose approximate leaf page count is available", function () {
