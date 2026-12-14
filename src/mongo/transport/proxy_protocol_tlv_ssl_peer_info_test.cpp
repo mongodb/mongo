@@ -32,7 +32,7 @@ const unsigned char kSingleRoleDer[] = {0x31, 0x1a, 0x30, 0x18, 0x0c, 0x09, 0x72
                                         0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x0c, 0x0b, 0x54, 0x68, 0x69,
                                         0x72, 0x64, 0x20, 0x66, 0x69, 0x65, 0x6c, 0x64};
 
-// Uses applyProxyProtocolTlvs() from proxy_protocol_tlv_extraction.h — the same
+// Uses applyProxyProtocolSSLPeerInfo() from proxy_protocol_tlv_extraction.h — the same
 // function that asio_session_impl.cpp calls in production.
 
 class ProxyProtocolTlvSSLPeerInfoTest : public unittest::Test {
@@ -58,7 +58,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIExtractedFromTopLevelAuthority) {
     ParserResults results;
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "my.mongodb.com"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -75,7 +75,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, DNExtractedFromSSLSubTLV) {
     results.sslTlvs->subTLVs.push_back(
         {kProxyProtocolSSLTlvDN, "CN=server,OU=Kernel,O=MongoDB,L=New York City,ST=New York,C=US"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -94,7 +94,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, RolesWithoutDNShouldFail) {
     results.sslTlvs->subTLVs.push_back({kProxyProtocolSSLTlvPeerRoles, singleRoleDerString()});
 
     ASSERT_THROWS_CODE(
-        applyProxyProtocolTlvs(results, session()), DBException, ErrorCodes::BadValue);
+        applyProxyProtocolSSLPeerInfo(results, session()), DBException, ErrorCodes::BadValue);
 }
 
 TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIAndDNAndRolesAllPresent) {
@@ -106,7 +106,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIAndDNAndRolesAllPresent) {
     results.sslTlvs->subTLVs.push_back({kProxyProtocolSSLTlvDN, "CN=client,O=MongoDB"});
     results.sslTlvs->subTLVs.push_back({kProxyProtocolSSLTlvPeerRoles, singleRoleDerString()});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -138,7 +138,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIFromTopLevelNotSSLSubTLV) {
     results.sslTlvs = ProxiedSSLData{};
     results.sslTlvs->subTLVs.push_back({kProxyProtocolSSLTlvDN, "CN=cn.example.com"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -149,7 +149,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIFromTopLevelNotSSLSubTLV) {
 TEST_F(ProxyProtocolTlvSSLPeerInfoTest, NoSSLPeerInfoWhenNoTLVs) {
     ParserResults results;
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_FALSE(sslPeerInfo);
@@ -161,7 +161,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SSLTLVsWithoutRelevantSubTLVsAndNoSNI) {
     ParserResults results;
     results.sslTlvs = ProxiedSSLData{};
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_FALSE(sslPeerInfo);
@@ -173,7 +173,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, SNIOnlyWithoutSSLTLVs) {
     ParserResults results;
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "standalone-sni.com"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -189,7 +189,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, MultipleTopLevelTLVsFirstAuthorityWins) 
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "first.mongodb.com"});
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "second.mongodb.com"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -204,7 +204,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, IsTLSFlagNotSetForProxyProtocol) {
     ParserResults results;
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "tls-flag-check.com"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);
@@ -218,7 +218,7 @@ TEST_F(ProxyProtocolTlvSSLPeerInfoTest, DNWithMultipleRDNs) {
         {kProxyProtocolSSLTlvDN,
          "CN=client.mongodb.com,OU=Kernel,O=MongoDB,L=New York City,ST=New York,C=US"});
 
-    applyProxyProtocolTlvs(results, session());
+    applyProxyProtocolSSLPeerInfo(results, session());
 
     auto sslPeerInfo = SSLPeerInfo::forSession(session());
     ASSERT_TRUE(sslPeerInfo);

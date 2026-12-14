@@ -594,7 +594,7 @@ void CommonAsioSession::applyProxyParseResults(const ParserResults& results) {
 
     // Extract the SNI, DN and optional roles from the proxy protocol header TLVs if present and
     // apply them to the session's tags. This is used to populate the SSLPeerInfo for the session.
-    applyProxyProtocolTlvs(results, shared_from_this());
+    applyProxyProtocolSSLPeerInfo(results, shared_from_this());
 }
 
 size_t CommonAsioSession::proxyProtocolMaxHeaderSize() const {

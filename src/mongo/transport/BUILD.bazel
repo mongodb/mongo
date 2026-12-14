@@ -432,6 +432,7 @@ mongo_cc_unit_test(
         "mock_reactor_test.cpp",
         "mock_transport_layer_with_mock_reactor_test.cpp",
         "proxy_protocol_header_parser_test.cpp",
+        "proxy_protocol_tlv_socket_addrs_test.cpp",
         "proxy_protocol_tlv_ssl_peer_info_test.cpp",
         "service_executor_test.cpp",
         "session_manager_test.cpp",

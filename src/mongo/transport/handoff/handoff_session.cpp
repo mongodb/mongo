@@ -741,7 +741,7 @@ void HandoffSession::prelude() {
             .endpoint = toHostAndPort(sourceAddress),
         };
     }
-    applyProxyProtocolTlvs(proxyHeader, shared_from_this());
+    applyProxyProtocolSSLPeerInfo(proxyHeader, shared_from_this());
     MessageHooks::onConnectionEstablished(*this);
 }
 

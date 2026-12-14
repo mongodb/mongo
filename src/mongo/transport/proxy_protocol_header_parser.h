@@ -114,6 +114,21 @@ constexpr uint8_t kProxyProtocolSSLTlvDN = 0xE0;
 constexpr uint8_t kProxyProtocolSSLTlvPeerRoles = 0xE1;
 
 /**
+ * Top-level TLV carrying the real peer and listener addresses of the socket for the downstream
+ * client connection. The addresses can differ from the address block, which a load balancer
+ * may set. See parseSocketAddrsTlv in proxy_protocol_tlv_extraction.h.
+ *
+ * The value uses the same layout as the PROXY v2 address block, preceded by the address family
+ * byte: family | peer_ip | listener_ip | peer_port | listener_port. The peer takes the source
+ * position and the listener takes the destination position. Ports are in network byte order.
+ *
+ * For IPv6, the scope ids follow, each a big-endian uint32: peer_scope_id | listener_scope_id.
+ * The scope ids of a link-local address are carried, because such an address is ambiguous without
+ * them. The flow info is not carried, because it is not needed.
+ */
+constexpr uint8_t kProxyProtocolTypeSocketAddrs = 0xE2;
+
+/**
  * Represents the true endpoints that a proxy using the Proxy Protocol is proxying for us.
  */
 struct ProxiedEndpoints {
@@ -217,6 +232,12 @@ static constexpr size_t kIPv4AddressBlockSize = 12;
 static constexpr size_t kIPv6AddressBlockSize = 36;
 MONGO_STATIC_ASSERT(2 * (sizeof(in_addr) + sizeof(uint16_t)) == kIPv4AddressBlockSize);
 MONGO_STATIC_ASSERT(2 * (sizeof(in6_addr) + sizeof(uint16_t)) == kIPv6AddressBlockSize);
+
+// The PROXY v2 family bytes: the address family in the high nibble and the transport protocol in
+// the low one. These are the values the protocol defines for the address block, and the
+// kProxyProtocolTypeSocketAddrs value begins with one of them.
+static constexpr uint8_t kTcpOverIpv4 = 0x11;
+static constexpr uint8_t kTcpOverIpv6 = 0x21;
 
 /**
  * Reads an IPv4 or IPv6 address block into `src` and `dst`, advancing `buffer` past it. The

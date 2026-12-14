@@ -4,6 +4,7 @@
 
 #include "mongo/config.h"
 #include "mongo/logv2/log.h"
+#include "mongo/platform/endian.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/net/ssl_peer_info.h"
 
@@ -11,13 +12,22 @@
 #include "mongo/util/net/ssl_manager.h"
 #endif
 
+#include <cstdint>
+#include <string_view>
+
 #include <boost/optional.hpp>
+#include <fmt/format.h>
+
+#ifndef _WIN32
+#include <netinet/in.h>
+#endif
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kNetwork
 
 namespace mongo::transport {
 
-void applyProxyProtocolTlvs(const ParserResults& results, const std::shared_ptr<Session>& session) {
+void applyProxyProtocolSSLPeerInfo(const ParserResults& results,
+                                   const std::shared_ptr<Session>& session) {
     // Extract SNI from top-level TLVs.
     boost::optional<std::string> sni;
     for (const auto& tlv : results.tlvs) {
@@ -68,5 +78,66 @@ void applyProxyProtocolTlvs(const ParserResults& results, const std::shared_ptr<
 #endif
 }
 
-}  // namespace mongo::transport
+boost::optional<SocketAddrs> parseSocketAddrsTlv(const ParserResults& results) {
+    const ProxiedSupplementaryDataEntry* entry = nullptr;
+    for (const auto& tlv : results.tlvs) {
+        if (tlv.type != kProxyProtocolTypeSocketAddrs) {
+            continue;
+        }
+        uassert(ErrorCodes::FailedToParse,
+                "Proxy Protocol Version 2 header has more than one socket addresses TLV",
+                !entry);
+        entry = &tlv;
+    }
+    if (!entry) {
+        return boost::none;
+    }
 
+    std::string_view value = entry->data;
+    uassert(ErrorCodes::FailedToParse,
+            "Proxy Protocol Version 2 socket addresses TLV is empty",
+            !value.empty());
+    const auto family = proxy_protocol_details::extract<uint8_t>(value);
+
+    const auto checkSize = [&](size_t expected) {
+        uassert(ErrorCodes::FailedToParse,
+                fmt::format("Proxy Protocol Version 2 socket addresses TLV has the wrong length "
+                            "for its address family. Expected {} but got {}",
+                            expected,
+                            value.size()),
+                value.size() == expected);
+    };
+
+    switch (family) {
+        case proxy_protocol_details::kTcpOverIpv4: {
+            checkSize(proxy_protocol_details::kIPv4AddressBlockSize);
+            sockaddr_in peer{};
+            sockaddr_in listener{};
+            proxy_protocol_details::parseIpAddressBlock(value, peer, listener);
+            return SocketAddrs{SockAddr(reinterpret_cast<sockaddr*>(&peer), sizeof(peer)),
+                               SockAddr(reinterpret_cast<sockaddr*>(&listener), sizeof(listener))};
+        }
+        case proxy_protocol_details::kTcpOverIpv6: {
+            // The value is the address block followed by the peer and listener scope ids, each a
+            // uint32_t.
+            checkSize(proxy_protocol_details::kIPv6AddressBlockSize + 2 * sizeof(uint32_t));
+            sockaddr_in6 peer{};
+            sockaddr_in6 listener{};
+            proxy_protocol_details::parseIpAddressBlock(value, peer, listener);
+            // The scope ids are big-endian. sockaddr_in6 stores them in host order, so they are
+            // converted.
+            peer.sin6_scope_id =
+                endian::bigToNative(proxy_protocol_details::extract<uint32_t>(value));
+            listener.sin6_scope_id =
+                endian::bigToNative(proxy_protocol_details::extract<uint32_t>(value));
+            return SocketAddrs{SockAddr(reinterpret_cast<sockaddr*>(&peer), sizeof(peer)),
+                               SockAddr(reinterpret_cast<sockaddr*>(&listener), sizeof(listener))};
+        }
+    }
+    uasserted(ErrorCodes::FailedToParse,
+              fmt::format("Proxy Protocol Version 2 socket addresses TLV has an unsupported "
+                          "address family: 0x{:02x}",
+                          family));
+}
+
+}  // namespace mongo::transport

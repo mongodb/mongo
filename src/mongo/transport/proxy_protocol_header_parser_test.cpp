@@ -4,6 +4,7 @@
 #include "mongo/transport/proxy_protocol_header_parser.h"
 
 #include "mongo/transport/proxy_protocol_test_util.h"
+#include "mongo/transport/proxy_protocol_tlv_extraction.h"
 
 #include <cstring>
 #include <string>
@@ -1086,6 +1087,56 @@ TEST(ProxyProtocolDetailsParseIpAddressBlock, ThrowsWhenBufferIsShorterThanBlock
     std::string_view ipv6Buffer = ipv6OneShort;
     ASSERT_THROWS(proxy_protocol_details::parseIpAddressBlock(ipv6Buffer, src6, dst6),
                   std::out_of_range);
+}
+
+/**
+ * A full PROXY v2 header with an IPv4 socket addresses TLV yields the addresses that the TLV
+ * carries.
+ */
+TEST(ProxyProtocolHeaderParser, SocketAddrsTlvInFullIpv4Header) {
+    using namespace std::string_literals;
+
+    // The TLV has type 0xE2 and a 13-byte value: family (1) + addresses (4 + 4) + ports (2 + 2).
+    const std::string socketAddrsTlv = "\xE2\x00\x0D"s + "\x11"s +
+        "\xac\x10\x00\x07"s +       // peer 172.16.0.7
+        "\x0a\x01\x02\x03"s +       // listener 10.1.2.3
+        "\x9c\x40"s + "\x69\x8a"s;  // ports 40000 and 27018
+    const auto bytes = buildValidPP2Header(AddressFamily::TCP4, socketAddrsTlv).toString();
+
+    const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
+    ASSERT_TRUE(results);
+    const auto addrs = parseSocketAddrsTlv(*results);
+    ASSERT_TRUE(addrs);
+    ASSERT_EQ(addrs->peer.getAddr(), "172.16.0.7");
+    ASSERT_EQ(addrs->peer.getPort(), 40000u);
+    ASSERT_EQ(addrs->listener.getAddr(), "10.1.2.3");
+    ASSERT_EQ(addrs->listener.getPort(), 27018u);
+}
+
+/**
+ * A full PROXY v2 header with an IPv6 socket addresses TLV yields the addresses that the TLV
+ * carries, including the scope ids that follow the ports.
+ */
+TEST(ProxyProtocolHeaderParser, SocketAddrsTlvInFullIpv6Header) {
+    using namespace std::string_literals;
+
+    // The TLV has type 0xE2 and a 45-byte value: family (1) + addresses (16 + 16) + ports (2 + 2) +
+    // scope ids (4 + 4).
+    const std::string socketAddrsTlv = "\xE2\x00\x2D"s + "\x21"s + "\x20\x01\x0d\xb8"s +
+        std::string(11, '\0') + "\x07"s +            // peer 2001:db8::7
+        "\xfd"s + std::string(14, '\0') + "\x03"s +  // listener fd00::3
+        "\x9c\x40"s + "\x69\x8a"s +                  // ports 40000 and 27018
+        std::string(8, '\0');                        // scope ids 0 and 0
+    const auto bytes = buildValidPP2Header(AddressFamily::TCP6, socketAddrsTlv).toString();
+
+    const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
+    ASSERT_TRUE(results);
+    const auto addrs = parseSocketAddrsTlv(*results);
+    ASSERT_TRUE(addrs);
+    ASSERT_EQ(addrs->peer.getAddr(), "2001:db8::7");
+    ASSERT_EQ(addrs->peer.getPort(), 40000u);
+    ASSERT_EQ(addrs->listener.getAddr(), "fd00::3");
+    ASSERT_EQ(addrs->listener.getPort(), 27018u);
 }
 
 }  // namespace
