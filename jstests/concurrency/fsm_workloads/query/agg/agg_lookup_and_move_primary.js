@@ -100,12 +100,15 @@ export const $config = (function () {
 
             const toShard = this.shards[Random.randInt(this.shards.length)];
 
-            // When running in add/remove shard suites, we may encounter ShardNotFound errors if
-            // the shard chosen above is removed or ConflictingOperationInProgress errors if the
-            // add/removeShard hook runs a concurrent movePrimary operation.
-            const acceptedErrorCodes = TestData.hasRandomShardsAddedRemoved
-                ? [ErrorCodes.ShardNotFound, ErrorCodes.ConflictingOperationInProgress]
-                : [];
+            const acceptedErrorCodes = [];
+            if (TestData.hasRandomShardsAddedRemoved) {
+                acceptedErrorCodes.push(ErrorCodes.ShardNotFound);
+            }
+            // Both config shard transitions and random shard removals can run a concurrent
+            // movePrimary while draining a shard.
+            if (TestData.shardsAddedRemoved || TestData.hasRandomShardsAddedRemoved) {
+                acceptedErrorCodes.push(ErrorCodes.ConflictingOperationInProgress);
+            }
 
             jsTestLog("Executing movePrimary to shard: " + toShard);
             retryOnRetryableError(
