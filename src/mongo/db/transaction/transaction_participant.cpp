@@ -69,7 +69,6 @@
 #include "mongo/db/topology/vector_clock/vector_clock_mutable.h"
 #include "mongo/db/transaction/retryable_writes_stats.h"
 #include "mongo/db/transaction/server_transactions_metrics.h"
-#include "mongo/db/transaction/session_table_feature_flag_gen.h"
 #include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/transaction/transaction_history_iterator.h"
 #include "mongo/db/transaction/transaction_participant_gen.h"
@@ -474,7 +473,7 @@ void updateSessionEntry(OperationContext* opCtx, const SessionTxnRecord& session
 
     const CollectionPtr& collectionPtr = collection.getCollectionPtr();
 
-    if (feature_flags::gFeatureFlagAsyncSessionTablePersistence.isEnabled()) {
+    if (SessionTableManager::isEnabled()) {
         shard_role_details::getRecoveryUnit(opCtx)->onCommit(
             [sessionTxnRecord = sessionTxnRecord](OperationContext* opCtx,
                                                   boost::optional<Timestamp>) mutable {

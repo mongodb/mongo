@@ -11,6 +11,7 @@
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_or_grouped_inserts.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/transaction/session_record_update.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -63,6 +64,8 @@ void deriveOpsAndFillWriterVectors(
  * checkpointValidator - if provided, each entry past options.beginApplyingOpTime is preprocessed
  *                       for continuous internode checkpoint validation. Callers are responsible
  *                       for gating on the application mode and the enabling server parameter.
+ * recordUpdates - if provided, receives the session record of each derived config.transactions
+ *                 write, in the order the writes are derived.
  */
 void fillWriterVectors(const OplogApplier::Options& options,
                        bool disableTransactionUpdateCoalescing,
@@ -70,7 +73,8 @@ void fillWriterVectors(const OplogApplier::Options& options,
                        std::vector<OplogEntry>* ops,
                        std::vector<std::vector<ApplierOperation>>* writerVectors,
                        std::vector<std::vector<OplogEntry>>* derivedOps,
-                       replicated_fast_count::SizeCountCheckpointValidator* checkpointValidator);
+                       replicated_fast_count::SizeCountCheckpointValidator* checkpointValidator,
+                       std::vector<SessionRecordUpdate>* recordUpdates = nullptr);
 
 }  // namespace repl
 }  // namespace mongo

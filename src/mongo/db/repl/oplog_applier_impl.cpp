@@ -47,6 +47,7 @@
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/topology/cluster_role.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/validate/validate_state.h"
 #include "mongo/logv2/attribute_storage.h"
 #include "mongo/logv2/log.h"
@@ -557,6 +558,11 @@ StatusWith<OpTime> OplogApplierImpl::_applyOplogBatch(OperationContext* opCtx,
 
     boost::optional<replicated_fast_count::ValidatorBuffers> validatorBuffers =
         _initValidatorBuffers(opCtx, nWorkers);
+
+    // The session records of this batch's config.transactions writes, installed in the in-memory
+    // session table once the batch is applied, before lastApplied moves past it.
+    const bool maintainSessionTable = SessionTableManager::isEnabled();
+    std::vector<SessionRecordUpdate> recordUpdates;
     {
         // Each node records cumulative batch application stats for itself using this timer.
         Timer timer;
@@ -588,7 +594,11 @@ StatusWith<OpTime> OplogApplierImpl::_applyOplogBatch(OperationContext* opCtx,
         std::vector<std::vector<OplogEntry>> derivedOps;
 
         std::vector<std::vector<ApplierOperation>> writerVectors(nWorkers);
-        _fillWriterVectors(opCtx, &ops, &writerVectors, &derivedOps);
+        _fillWriterVectors(opCtx,
+                           &ops,
+                           &writerVectors,
+                           &derivedOps,
+                           maintainSessionTable ? &recordUpdates : nullptr);
 
         // Wait for oplog writes to finish.
         if (writtenOplog) {
@@ -695,6 +705,11 @@ StatusWith<OpTime> OplogApplierImpl::_applyOplogBatch(OperationContext* opCtx,
                 splitSessManager->releaseSplitSessions(*op.getSessionId(), *op.getTxnNumber());
             }
         }
+
+        if (!recordUpdates.empty()) {
+            SessionTableManager::get(opCtx->getServiceContext())
+                ->installRecordUpdates(std::move(recordUpdates));
+        }
     }
 
     pauseBatchApplicationBeforeCompletionAndLastAppliedAdvancement(this);
@@ -718,7 +733,8 @@ void OplogApplierImpl::_fillWriterVectors(
     OperationContext* opCtx,
     std::vector<OplogEntry>* ops,
     std::vector<std::vector<ApplierOperation>>* writerVectors,
-    std::vector<std::vector<OplogEntry>>* derivedOps) noexcept {
+    std::vector<std::vector<OplogEntry>>* derivedOps,
+    std::vector<SessionRecordUpdate>* recordUpdates) noexcept {
     const bool validateCheckpoints = getOptions().mode == OplogApplication::Mode::kSecondary &&
         isContinuousInternodeValidationPerCollectionEnabled(opCtx);
     fillWriterVectors(getOptions(),
@@ -727,7 +743,8 @@ void OplogApplierImpl::_fillWriterVectors(
                       ops,
                       writerVectors,
                       derivedOps,
-                      validateCheckpoints ? &_checkpointValidator : nullptr);
+                      validateCheckpoints ? &_checkpointValidator : nullptr,
+                      recordUpdates);
 }
 
 boost::optional<replicated_fast_count::ValidatorBuffers> OplogApplierImpl::_initValidatorBuffers(
@@ -745,7 +762,7 @@ void OplogApplierImpl::fillWriterVectors_forTest(
     std::vector<OplogEntry>* ops,
     std::vector<std::vector<ApplierOperation>>* writerVectors,
     std::vector<std::vector<OplogEntry>>* derivedOps) noexcept {
-    _fillWriterVectors(opCtx, ops, writerVectors, derivedOps);
+    _fillWriterVectors(opCtx, ops, writerVectors, derivedOps, nullptr);
 }
 
 void incrementReplApplyOps(int64_t n) {

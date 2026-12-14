@@ -7,6 +7,7 @@
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/replicated_fast_count/durable_size_metadata_gen.h"
 #include "mongo/db/session/logical_session_id.h"
+#include "mongo/db/transaction/session_record_update.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -32,12 +33,19 @@ struct PreparedTxnDerivedFields {
  * provides functions to create oplog entries that would contain the writes to update
  * config.transactions.
  *
+ * If 'recordUpdates' is non-null, each config.transactions write the tracker builds also appends
+ * the session's record, built from the same SessionTxnRecord as the write's document, in the order
+ * the writes are built. These feed the in-memory session table. A prepare written as a delta, to
+ * keep the row's startOpTime, yields a record without startOpTime.
+ *
  * Assumption: it is not allowed to do transactions/retryable writes against config.transactions.
  */
 class SessionUpdateTracker {
 public:
-    explicit SessionUpdateTracker(bool disableTransactionUpdateCoalescing = false)
-        : _disableTransactionUpdateCoalescing(disableTransactionUpdateCoalescing) {}
+    explicit SessionUpdateTracker(bool disableTransactionUpdateCoalescing = false,
+                                  std::vector<SessionRecordUpdate>* recordUpdates = nullptr)
+        : _disableTransactionUpdateCoalescing(disableTransactionUpdateCoalescing),
+          _recordUpdates(recordUpdates) {}
 
     /**
      * Converts all stored transaction infos to oplog writes to config.transactions.
@@ -104,6 +112,8 @@ private:
     LogicalSessionIdMap<OplogEntry> _sessionsToUpdate;
 
     bool _disableTransactionUpdateCoalescing = false;
+
+    std::vector<SessionRecordUpdate>* _recordUpdates = nullptr;
 };
 
 }  // namespace repl

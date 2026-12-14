@@ -72,10 +72,10 @@ OplogEntry createOplogEntryForTransactionTableUpdate(repl::OpTime opTime,
  * oplog entry will contain the operation needed to replicate the transaction table.
  *
  * Returns boost::none if the given oplog doesn't have any transaction state or does not support
- * update to the transaction table.
+ * update to the transaction table. Appends the session's record to 'recordUpdates' if non-null.
  */
 boost::optional<repl::OplogEntry> createMatchingTransactionTableUpdate(
-    const repl::OplogEntry& entry) {
+    const repl::OplogEntry& entry, std::vector<SessionRecordUpdate>* recordUpdates) {
     auto sessionInfo = entry.getOperationSessionInfo();
     if (!sessionInfo.getTxnNumber()) {
         return boost::none;
@@ -83,8 +83,8 @@ boost::optional<repl::OplogEntry> createMatchingTransactionTableUpdate(
 
     invariant(sessionInfo.getSessionId());
 
+    SessionTxnRecord newTxnRecord;
     const auto updateBSON = [&] {
-        SessionTxnRecord newTxnRecord;
         const auto lsid = *sessionInfo.getSessionId();
         newTxnRecord.setSessionId(lsid);
         if (isInternalSessionForRetryableWrite(lsid)) {
@@ -98,11 +98,15 @@ boost::optional<repl::OplogEntry> createMatchingTransactionTableUpdate(
         return newTxnRecord.toBSON();
     }();
 
-    return createOplogEntryForTransactionTableUpdate(
+    auto update = createOplogEntryForTransactionTableUpdate(
         entry.getOpTime(),
         updateBSON,
         BSON(SessionTxnRecord::kSessionIdFieldName << sessionInfo.getSessionId()->toBSON()),
         entry.getWallClockTime());
+    if (recordUpdates) {
+        recordUpdates->push_back(SessionRecordReplace{std::move(newTxnRecord)});
+    }
+    return update;
 }
 
 }  // namespace
@@ -178,7 +182,7 @@ boost::optional<std::vector<OplogEntry>> SessionUpdateTracker::_updateSessionInf
     }
 
     if (_disableTransactionUpdateCoalescing) {
-        auto updateOplog = createMatchingTransactionTableUpdate(entry);
+        auto updateOplog = createMatchingTransactionTableUpdate(entry, _recordUpdates);
         invariant(updateOplog);
         return std::vector<OplogEntry>{std::move(*updateOplog)};
     }
@@ -198,7 +202,7 @@ boost::optional<std::vector<OplogEntry>> SessionUpdateTracker::_updateSessionInf
 
     if (*sessionInfo.getTxnNumber() > existingTxnNumber) {
         // Do not coalesce updates across txn numbers. For more details, see SERVER-55305.
-        auto updateOplog = createMatchingTransactionTableUpdate(iter->second);
+        auto updateOplog = createMatchingTransactionTableUpdate(iter->second, _recordUpdates);
         invariant(updateOplog);
         iter->second = entry;
         return std::vector<OplogEntry>{std::move(*updateOplog)};
@@ -246,7 +250,7 @@ std::vector<OplogEntry> SessionUpdateTracker::flushAll() {
     std::vector<OplogEntry> opList;
 
     for (auto&& entry : _sessionsToUpdate) {
-        auto newUpdate = createMatchingTransactionTableUpdate(entry.second);
+        auto newUpdate = createMatchingTransactionTableUpdate(entry.second, _recordUpdates);
         invariant(newUpdate);
         opList.push_back(std::move(*newUpdate));
     }
@@ -266,7 +270,7 @@ std::vector<OplogEntry> SessionUpdateTracker::_flushForQueryPredicate(
     }
 
     std::vector<OplogEntry> opList;
-    auto updateOplog = createMatchingTransactionTableUpdate(iter->second);
+    auto updateOplog = createMatchingTransactionTableUpdate(iter->second, _recordUpdates);
     invariant(updateOplog);
     opList.push_back(std::move(*updateOplog));
     _sessionsToUpdate.erase(iter);
@@ -285,8 +289,8 @@ boost::optional<OplogEntry> SessionUpdateTracker::_createTransactionTableUpdateF
     }
     invariant(sessionInfo.getSessionId());
 
+    SessionTxnRecord newTxnRecord;
     const auto updateBSON = [&] {
-        SessionTxnRecord newTxnRecord;
         const auto lsid = *sessionInfo.getSessionId();
         newTxnRecord.setSessionId(lsid);
         if (isInternalSessionForRetryableWrite(lsid)) {
@@ -346,11 +350,15 @@ boost::optional<OplogEntry> SessionUpdateTracker::_createTransactionTableUpdateF
         return newTxnRecord.toBSON();
     }();
 
-    return createOplogEntryForTransactionTableUpdate(
+    auto update = createOplogEntryForTransactionTableUpdate(
         entry.getOpTime(),
         updateBSON,
         BSON(SessionTxnRecord::kSessionIdFieldName << sessionInfo.getSessionId()->toBSON()),
         entry.getWallClockTime());
+    if (_recordUpdates) {
+        _recordUpdates->push_back(SessionRecordReplace{std::move(newTxnRecord)});
+    }
+    return update;
 }
 
 }  // namespace repl

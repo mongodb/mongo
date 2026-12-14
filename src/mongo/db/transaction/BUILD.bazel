@@ -142,6 +142,15 @@ mongo_cc_library(
     ],
 )
 
+mongo_cc_library(
+    name = "session_record_update",
+    hdrs = ["session_record_update.h"],
+    deps = [
+        "//src/mongo/db:server_base",
+        "//src/mongo/db/session:session_txn_record",
+    ],
+)
+
 idl_generator(
     name = "session_table_gen",
     src = "session_table.idl",
@@ -190,7 +199,9 @@ mongo_cc_library(
         "session_table_manager.h",
     ],
     deps = [
+        ":session_record_update",
         ":session_table",
+        ":session_table_feature_flag",
         "//src/mongo/db:server_base",
         "//src/mongo/db:service_context",
         "//src/mongo/db/repl:replica_set_aware_service",
@@ -208,12 +219,15 @@ mongo_cc_unit_test(
         "server-storage-engine-integration",
     ],
     deps = [
+        ":session_record_update",
+        ":session_table",
         ":session_table_manager",
         "//src/mongo/db:service_context_d_test_fixture",
         "//src/mongo/db/session:logical_session_id_helpers",
         "//src/mongo/db/shard_role",
         "//src/mongo/db/storage:storage_control",
         "//src/mongo/db/storage:storage_engine_common",
+        "//src/mongo/unittest:server_parameter_guard",
     ],
 )
 

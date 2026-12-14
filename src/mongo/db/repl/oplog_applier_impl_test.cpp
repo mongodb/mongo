@@ -36,6 +36,7 @@
 #include "mongo/db/repl/member_state.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_applier.h"
+#include "mongo/db/repl/oplog_applier_batcher_test_fixture.h"
 #include "mongo/db/repl/oplog_applier_impl_test_fixture.h"
 #include "mongo/db/repl/oplog_applier_utils.h"
 #include "mongo/db/repl/oplog_buffer.h"
@@ -47,7 +48,9 @@
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/rss/attached_storage/attached_persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/service_context.h"
@@ -70,9 +73,13 @@
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/tenant_id.h"
+#include "mongo/db/transaction/session_table.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/update/document_diff_serialization.h"
 #include "mongo/db/update/update_oplog_entry_serialization.h"
+#include "mongo/executor/network_interface_mock.h"
 #include "mongo/executor/task_executor.h"
+#include "mongo/executor/thread_pool_task_executor.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/unittest/death_test.h"
@@ -83,6 +90,7 @@
 #include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/decorable.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
@@ -6702,6 +6710,464 @@ TEST_F(OplogApplierImplTxnTableTest, NonMigrateNoOpEntriesShouldNotUpdateTxnTabl
         _opCtx.get(),
         NamespaceString::kSessionTransactionsTableNamespace,
         BSON(SessionTxnRecord::kSessionIdFieldName << sessionInfo.getSessionId()->toBSON())));
+}
+
+/**
+ * Applier whose workers apply nothing and return 'workerStatus'.
+ */
+class FailingWorkerApplier : public OplogApplierImpl {
+public:
+    using OplogApplierImpl::OplogApplierImpl;
+
+    Status applyOplogBatchPerWorker(OperationContext* opCtx,
+                                    std::vector<ApplierOperation>& ops,
+                                    WorkerMultikeyPathInfo& workerMultikeyPathInfo,
+                                    bool isDataConsistent) override {
+        return {ErrorCodes::InternalError, "fail the batch"};
+    }
+};
+
+class SessionTableApplyTest : public OplogApplierImplTxnTableTest {
+public:
+    void setUp() override {
+        OplogApplierImplTxnTableTest::setUp();
+        setServerParameter("featureFlagAsyncSessionTablePersistence", true);
+        _uuid = acquireCollForRead(_opCtx.get(), nss()).uuid();
+    }
+
+    static OplogApplier::Options makeOptions(OplogApplication::Mode mode) {
+        return mode == OplogApplication::Mode::kSecondary
+            ? OplogApplier::Options(mode, /*skipWritesToOplog=*/false)
+            : OplogApplier::Options(mode);
+    }
+
+    StatusWith<OpTime> apply(OplogApplication::Mode mode, std::vector<OplogEntry> ops) {
+        auto workerPool = makeReplWorkerPool();
+        NoopOplogApplierObserver observer;
+        OplogApplierImpl oplogApplier(nullptr,  // executor
+                                      nullptr,  // oplogBuffer
+                                      &observer,
+                                      ReplicationCoordinator::get(_opCtx.get()),
+                                      getConsistencyMarkers(),
+                                      getStorageInterface(),
+                                      makeOptions(mode),
+                                      workerPool.get());
+        return oplogApplier.applyOplogBatch(_opCtx.get(), std::move(ops));
+    }
+
+    OplogEntry retryableInsert(OpTime opTime, const LogicalSessionId& lsid, TxnNumber txnNum) {
+        return makeInsertDocumentOplogEntryWithSessionInfoAndStmtIds(
+            opTime, nss(), _uuid, BSON("_id" << _nextId++), lsid, txnNum, {StmtId(0)});
+    }
+
+    BSONObj insertOp() {
+        return BSON("op" << "i"
+                         << "ns" << nss().ns_forTest() << "ui" << _uuid << "o"
+                         << BSON("_id" << _nextId++));
+    }
+
+    OplogEntry singleEntryTransaction(OpTime opTime,
+                                      const LogicalSessionId& lsid,
+                                      TxnNumber txnNum) {
+        return makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            opTime,
+            kAdminCmdNss,
+            BSON("applyOps" << BSON_ARRAY(insertOp())),
+            lsid,
+            txnNum,
+            {StmtId(0)},
+            OpTime());
+    }
+
+    /**
+     * An unprepared transaction of two entries: a partialTxn applyOps and the terminal applyOps.
+     */
+    std::vector<OplogEntry> transaction(OpTime first,
+                                        OpTime terminal,
+                                        const LogicalSessionId& lsid,
+                                        TxnNumber txnNum) {
+        auto partialOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            first,
+            kAdminCmdNss,
+            BSON("applyOps" << BSON_ARRAY(insertOp()) << "partialTxn" << true),
+            lsid,
+            txnNum,
+            {StmtId(0)},
+            OpTime());
+        auto terminalOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            terminal,
+            kAdminCmdNss,
+            BSON("applyOps" << BSON_ARRAY(insertOp())),
+            lsid,
+            txnNum,
+            {StmtId(1)},
+            first);
+        return {partialOp, terminalOp};
+    }
+
+    /**
+     * A retryable write batched atomically into two applyOps entries.
+     */
+    std::vector<OplogEntry> atomicBatch(OpTime first,
+                                        OpTime terminal,
+                                        const LogicalSessionId& lsid,
+                                        TxnNumber txnNum) {
+        auto partialOp =
+            addMultiOpType(makeCommandOplogEntryWithSessionInfoAndStmtIds(
+                               first,
+                               kAdminCmdNss,
+                               BSON("applyOps" << BSON_ARRAY(insertOp()) << "partialTxn" << true),
+                               lsid,
+                               txnNum,
+                               {StmtId(0)},
+                               OpTime()),
+                           MultiOplogEntryType::kApplyOpsAppliedAtomically);
+        auto terminalOp =
+            addMultiOpType(makeCommandOplogEntryWithSessionInfoAndStmtIds(
+                               terminal,
+                               kAdminCmdNss,
+                               BSON("applyOps" << BSON_ARRAY(insertOp()) << "count" << 2LL),
+                               lsid,
+                               txnNum,
+                               {},
+                               first),
+                           MultiOplogEntryType::kApplyOpsAppliedAtomically);
+        return {partialOp, terminalOp};
+    }
+
+    const SessionTable& table_forTest() {
+        return SessionTableManager::get(_opCtx->getServiceContext())->table();
+    }
+
+    // The session's entry, which must exist.
+    SessionTable::Record entry(const LogicalSessionId& lsid) {
+        auto record = table_forTest().get(lsid);
+        ASSERT_TRUE(record) << lsid.toBSON();
+        return record;
+    }
+
+    /**
+     * Asserts that the session table holds exactly the config.transactions rows. A row written as
+     * a delta keeps its old field order, so fields are compared unordered.
+     */
+    void assertTableMatchesTransactionsCollection() {
+        DBDirectClient client(_opCtx.get());
+        auto cursor =
+            client.find(FindCommandRequest{NamespaceString::kSessionTransactionsTableNamespace});
+        int64_t rows = 0;
+        while (cursor->more()) {
+            const auto row = cursor->next().getOwned();
+            ++rows;
+            const auto lsid =
+                SessionTxnRecord::parse(row, IDLParserContext("SessionTableApplyTest"))
+                    .getSessionId();
+            const auto entry = table_forTest().get(lsid);
+            ASSERT_TRUE(entry) << row.toString();
+            ASSERT_BSONOBJ_EQ_UNORDERED(row, entry->toBSON());
+        }
+        ASSERT_EQ(rows, table_forTest().getNumEntries());
+    }
+
+    /**
+     * Applies, in one batch, retryable writes on A (txnNumber 3, then 4) and B, an atomically
+     * batched retryable write on C, and a two-entry unprepared transaction on D.
+     */
+    void applyWritesAndTransactionAndCheck() {
+        const auto lsidA = makeLogicalSessionIdForTest();
+        const auto lsidB = makeLogicalSessionIdForTest();
+        const auto lsidC = makeLogicalSessionIdForTest();
+        const auto lsidD = makeLogicalSessionIdForTest();
+
+        std::vector<OplogEntry> ops{retryableInsert({Timestamp(1, 1), 1}, lsidA, 3),
+                                    retryableInsert({Timestamp(2, 1), 1}, lsidB, 5),
+                                    retryableInsert({Timestamp(3, 1), 1}, lsidA, 4)};
+        for (auto&& op : atomicBatch({Timestamp(4, 1), 1}, {Timestamp(5, 1), 1}, lsidC, 6)) {
+            ops.push_back(op);
+        }
+        for (auto&& op : transaction({Timestamp(6, 1), 1}, {Timestamp(7, 1), 1}, lsidD, 7)) {
+            ops.push_back(op);
+        }
+
+        ASSERT_OK(apply(OplogApplication::Mode::kSecondary, std::move(ops)));
+
+        ASSERT_EQ(4, table_forTest().getNumEntries());
+        ASSERT_EQ(4, entry(lsidA)->getTxnNum());
+        ASSERT_EQ(OpTime(Timestamp(3, 1), 1), entry(lsidA)->getLastWriteOpTime());
+        ASSERT_EQ(5, entry(lsidB)->getTxnNum());
+        ASSERT_EQ(OpTime(Timestamp(5, 1), 1), entry(lsidC)->getLastWriteOpTime());
+        ASSERT_FALSE(entry(lsidC)->getState());
+        ASSERT_EQ(OpTime(Timestamp(7, 1), 1), entry(lsidD)->getLastWriteOpTime());
+        ASSERT_TRUE(entry(lsidD)->getState() == DurableTxnStateEnum::kCommitted);
+        assertTableMatchesTransactionsCollection();
+    }
+
+    /**
+     * Applies a prepared transaction in three batches, the first entry, the prepare (not the
+     * first entry), then the commit, and checks the entry and the rows after each.
+     */
+    void applyPreparedChainAndCheck() {
+        const auto lsid = makeLogicalSessionIdForTest();
+        const OpTime firstOpTime(Timestamp(1, 1), 1);
+        const OpTime prepareOpTime(Timestamp(2, 1), 1);
+        const OpTime resolveOpTime(Timestamp(3, 1), 1);
+        const TxnNumber txnNum = 5;
+        auto firstOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            firstOpTime,
+            kAdminCmdNss,
+            BSON("applyOps" << BSON_ARRAY(insertOp()) << "partialTxn" << true),
+            lsid,
+            txnNum,
+            {StmtId(0)},
+            OpTime());
+        auto prepareOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            prepareOpTime,
+            kAdminCmdNss,
+            BSON("applyOps" << BSON_ARRAY(insertOp()) << "prepare" << true),
+            lsid,
+            txnNum,
+            {StmtId(1)},
+            firstOpTime);
+        auto resolveOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            resolveOpTime,
+            kAdminCmdNss,
+            BSON("commitTransaction" << 1 << "commitTimestamp" << resolveOpTime.getTimestamp()),
+            lsid,
+            txnNum,
+            {StmtId(2)},
+            prepareOpTime);
+
+        // The prepare and the commit read the earlier entries from the oplog.
+        getStorageInterface()->oplogDiskLocRegister(_opCtx.get(), firstOpTime.getTimestamp(), true);
+        ASSERT_OK(apply(OplogApplication::Mode::kSecondary, {firstOp}));
+        ASSERT_TRUE(entry(lsid)->getState() == DurableTxnStateEnum::kInProgress);
+        assertTableMatchesTransactionsCollection();
+
+        getStorageInterface()->oplogDiskLocRegister(
+            _opCtx.get(), prepareOpTime.getTimestamp(), true);
+        ASSERT_OK(apply(OplogApplication::Mode::kSecondary, {prepareOp}));
+        const auto prepared = entry(lsid);
+        ASSERT_TRUE(prepared->getState() == DurableTxnStateEnum::kPrepared);
+        ASSERT_EQ(prepareOpTime, prepared->getLastWriteOpTime());
+        ASSERT_EQ(firstOpTime, prepared->getStartOpTime());
+        ASSERT_TRUE(prepared->getAffectedNamespaces());
+        ASSERT_EQ(1U, prepared->getAffectedNamespaces()->size());
+        ASSERT_TRUE(nss() == prepared->getAffectedNamespaces()->front());
+        ASSERT_EQ(1U, table_forTest().getOpenTransactions().size());
+        assertTableMatchesTransactionsCollection();
+
+        getStorageInterface()->oplogDiskLocRegister(
+            _opCtx.get(), resolveOpTime.getTimestamp(), true);
+        ASSERT_OK(apply(OplogApplication::Mode::kSecondary, {resolveOp}));
+        const auto resolved = entry(lsid);
+        ASSERT_TRUE(resolved->getState() == DurableTxnStateEnum::kCommitted);
+        ASSERT_EQ(resolveOpTime, resolved->getLastWriteOpTime());
+        ASSERT_FALSE(resolved->getStartOpTime());
+        ASSERT_TRUE(table_forTest().getOpenTransactions().empty());
+        assertTableMatchesTransactionsCollection();
+    }
+
+    const NamespaceString kAdminCmdNss =
+        NamespaceString::createNamespaceString_forTest("admin", "$cmd");
+
+private:
+    UUID _uuid = UUID::gen();
+    int _nextId = 0;
+};
+
+/**
+ * Supports the precise checkpoints that make a secondary's prepare record its affected namespaces.
+ */
+class PreciseCheckpointPersistenceProvider : public rss::AttachedPersistenceProvider {
+public:
+    bool supportsPreservingPreparedTxnInPreciseCheckpoints() const override {
+        return true;
+    }
+};
+
+class SessionTablePreparedApplyTest : public SessionTableApplyTest {
+protected:
+    Options makeServiceContextOptions() override {
+        return SessionTableApplyTest::makeServiceContextOptions().setPersistenceProvider(
+            std::make_unique<PreciseCheckpointPersistenceProvider>());
+    }
+};
+
+TEST_F(SessionTableApplyTest, SecondaryInstallsRetryableWritesAndTransactions) {
+    applyWritesAndTransactionAndCheck();
+}
+
+TEST_F(SessionTablePreparedApplyTest, SecondaryInstallsPreparedChainAcrossBatches) {
+    applyPreparedChainAndCheck();
+}
+
+TEST_F(SessionTableApplyTest, FailedBatchInstallsNothing) {
+    auto workerPool = makeReplWorkerPool();
+    NoopOplogApplierObserver observer;
+    FailingWorkerApplier oplogApplier(nullptr,  // executor
+                                      nullptr,  // oplogBuffer
+                                      &observer,
+                                      ReplicationCoordinator::get(_opCtx.get()),
+                                      getConsistencyMarkers(),
+                                      getStorageInterface(),
+                                      makeOptions(OplogApplication::Mode::kSecondary),
+                                      workerPool.get());
+
+    const auto status =
+        oplogApplier
+            .applyOplogBatch(
+                _opCtx.get(),
+                {retryableInsert({Timestamp(1, 1), 1}, makeLogicalSessionIdForTest(), 3),
+                 retryableInsert({Timestamp(2, 1), 1}, makeLogicalSessionIdForTest(), 3)})
+            .getStatus();
+    ASSERT_EQ(ErrorCodes::InternalError, status);
+    ASSERT_EQ(0, table_forTest().getNumEntries());
+}
+
+TEST_F(SessionTableApplyTest, FlagOffInstallsNothing) {
+    unittest::ServerParameterGuard flag("featureFlagAsyncSessionTablePersistence", false);
+    const auto lsid = makeLogicalSessionIdForTest();
+
+    ASSERT_OK(apply(OplogApplication::Mode::kSecondary,
+                    {retryableInsert({Timestamp(1, 1), 1}, lsid, 3)}));
+
+    ASSERT_EQ(0, table_forTest().getNumEntries());
+    ASSERT_TRUE(docExists(_opCtx.get(),
+                          NamespaceString::kSessionTransactionsTableNamespace,
+                          BSON(SessionTxnRecord::kSessionIdFieldName << lsid.toBSON())));
+}
+
+/**
+ * Calls 'onAdvance' with the new lastApplied before advancing it.
+ */
+class AdvanceObservingReplCoord : public ReplicationCoordinatorMock {
+public:
+    using ReplicationCoordinatorMock::ReplicationCoordinatorMock;
+
+    void setMyLastAppliedOpTimeAndWallTimeForward(
+        const OpTimeAndWallTime& opTimeAndWallTime) override {
+        if (onAdvance) {
+            onAdvance(opTimeAndWallTime.opTime);
+        }
+        ReplicationCoordinatorMock::setMyLastAppliedOpTimeAndWallTimeForward(opTimeAndWallTime);
+    }
+
+    std::function<void(const OpTime&)> onAdvance;
+};
+
+/**
+ * Drives the steady-state run loop, one entry per batch, and snapshots the watched sessions'
+ * entries each time lastApplied advances.
+ */
+class SessionTableRunLoopTest : public SessionTableApplyTest {
+protected:
+    struct Advance {
+        OpTime opTime;
+        std::vector<SessionTable::Record> entries;
+    };
+
+    std::unique_ptr<ReplicationCoordinator> makeReplCoord(ServiceContext* service) override {
+        auto replCoord = std::make_unique<AdvanceObservingReplCoord>(service);
+        _replCoord = replCoord.get();
+        return replCoord;
+    }
+
+    void setUp() override {
+        SessionTableApplyTest::setUp();
+        // Synthetic optimes bypass the oplog writer, so allDurable can move backwards.
+        _replCoord->setUpdateCommittedSnapshot(false);
+        setServerParameter("replBatchLimitOperations", 1);
+
+        ThreadPool::Options options;
+        options.poolName = "SessionTableRunLoopTest";
+        options.maxThreads = 1;
+        options.onCreateThread = [](const std::string& threadName) {
+            Client::initThread(threadName, getGlobalServiceContext()->getService());
+        };
+        _executor = executor::ThreadPoolTaskExecutor::create(
+            std::make_unique<ThreadPool>(options),
+            std::make_unique<executor::NetworkInterfaceMock>());
+        _executor->startup();
+        _buffer.startup(_opCtx.get());
+    }
+
+    void tearDown() override {
+        _executor->shutdown();
+        _executor->join();
+        SessionTableApplyTest::tearDown();
+    }
+
+    // Runs the loop over 'ops' until the buffer is drained, and returns every advance.
+    std::vector<Advance> runLoop(const std::vector<OplogEntry>& ops,
+                                 const std::vector<LogicalSessionId>& watched) {
+        std::vector<Advance> advances;
+        _replCoord->onAdvance = [&](const OpTime& opTime) {
+            Advance advance{opTime, {}};
+            for (const auto& lsid : watched) {
+                advance.entries.push_back(table_forTest().get(lsid));
+            }
+            advances.push_back(std::move(advance));
+        };
+        ON_BLOCK_EXIT([&] { _replCoord->onAdvance = nullptr; });
+
+        std::vector<BSONObj> docs;
+        for (const auto& op : ops) {
+            docs.push_back(op.getEntry().toBSON());
+        }
+        _buffer.push(_opCtx.get(), docs.begin(), docs.end());
+
+        auto workerPool = makeReplWorkerPool();
+        NoopOplogApplierObserver observer;
+        OplogApplierImpl oplogApplier(_executor.get(),
+                                      &_buffer,
+                                      &observer,
+                                      _replCoord,
+                                      getConsistencyMarkers(),
+                                      getStorageInterface(),
+                                      makeOptions(OplogApplication::Mode::kSecondary),
+                                      workerPool.get());
+        auto finished = oplogApplier.startup();
+        // The batcher drains the buffer before it stops the loop.
+        oplogApplier.shutdown();
+        finished.get();
+        ASSERT_TRUE(_buffer.isEmpty());
+        return advances;
+    }
+
+    AdvanceObservingReplCoord* _replCoord = nullptr;
+    std::shared_ptr<executor::ThreadPoolTaskExecutor> _executor;
+    OplogBufferMock _buffer;
+};
+
+TEST_F(SessionTableRunLoopTest, InstallsEachBatchBeforeLastAppliedAdvances) {
+    const auto lsidA = makeLogicalSessionIdForTest();
+    const auto lsidB = makeLogicalSessionIdForTest();
+    const std::vector<OplogEntry> ops{retryableInsert({Timestamp(1, 1), 1}, lsidA, 1),
+                                      retryableInsert({Timestamp(2, 1), 1}, lsidA, 2),
+                                      singleEntryTransaction({Timestamp(3, 1), 1}, lsidB, 1)};
+
+    const auto advances = runLoop(ops, {lsidA, lsidB});
+
+    ASSERT_EQ(3U, advances.size());
+    for (size_t i = 0; i < advances.size(); ++i) {
+        ASSERT_EQ(ops[i].getOpTime(), advances[i].opTime);
+    }
+    // At each advance to T, the entry written at T is already installed.
+    ASSERT_TRUE(advances[0].entries[0]);
+    ASSERT_EQ(1, advances[0].entries[0]->getTxnNum());
+    ASSERT_EQ(ops[0].getOpTime(), advances[0].entries[0]->getLastWriteOpTime());
+    ASSERT_FALSE(advances[0].entries[1]);
+
+    ASSERT_TRUE(advances[1].entries[0]);
+    ASSERT_EQ(2, advances[1].entries[0]->getTxnNum());
+    ASSERT_EQ(ops[1].getOpTime(), advances[1].entries[0]->getLastWriteOpTime());
+    ASSERT_FALSE(advances[1].entries[1]);
+
+    ASSERT_TRUE(advances[2].entries[0]);
+    ASSERT_EQ(ops[1].getOpTime(), advances[2].entries[0]->getLastWriteOpTime());
+    ASSERT_TRUE(advances[2].entries[1]);
+    ASSERT_EQ(ops[2].getOpTime(), advances[2].entries[1]->getLastWriteOpTime());
+    ASSERT_TRUE(advances[2].entries[1]->getState() == DurableTxnStateEnum::kCommitted);
+    assertTableMatchesTransactionsCollection();
 }
 
 TEST_F(IdempotencyTest, UpdateTwoFields) {

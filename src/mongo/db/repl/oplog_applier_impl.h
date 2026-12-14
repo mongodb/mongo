@@ -20,6 +20,7 @@
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/replication_state_transition_lock_guard.h"
+#include "mongo/db/transaction/session_record_update.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/functional.h"
@@ -93,7 +94,8 @@ private:
     void _fillWriterVectors(OperationContext* opCtx,
                             std::vector<OplogEntry>* ops,
                             std::vector<std::vector<ApplierOperation>>* writerVectors,
-                            std::vector<std::vector<OplogEntry>>* derivedOps) noexcept;
+                            std::vector<std::vector<OplogEntry>>* derivedOps,
+                            std::vector<SessionRecordUpdate>* recordUpdates) noexcept;
 
     /**
      * Allocates the buffers where replicated metadata deltas are accumulated by worker threads

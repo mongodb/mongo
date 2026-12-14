@@ -573,8 +573,9 @@ void fillWriterVectors(const OplogApplier::Options& options,
                        std::vector<OplogEntry>* ops,
                        std::vector<std::vector<ApplierOperation>>* writerVectors,
                        std::vector<std::vector<OplogEntry>>* derivedOps,
-                       replicated_fast_count::SizeCountCheckpointValidator* checkpointValidator) {
-    SessionUpdateTracker sessionUpdateTracker(disableTransactionUpdateCoalescing);
+                       replicated_fast_count::SizeCountCheckpointValidator* checkpointValidator,
+                       std::vector<SessionRecordUpdate>* recordUpdates) {
+    SessionUpdateTracker sessionUpdateTracker(disableTransactionUpdateCoalescing, recordUpdates);
     deriveOpsAndFillWriterVectors(
         options, opCtx, ops, writerVectors, derivedOps, &sessionUpdateTracker, checkpointValidator);
 
