@@ -348,8 +348,12 @@ Status LogicalSessionCacheImpl::_refresh(Client* client) {
         }
     };
     ScopeGuard activeSessionsBackSwapper([&] { backSwap(_activeSessions, activeSessions); });
-    auto explicitlyEndingBackSwapper =
-        ScopeGuard([&] { backSwap(_endingSessions, explicitlyEndingSessions); });
+    auto explicitlyEndingBackSwapper = ScopeGuard([&] {
+        std::lock_guard<std::mutex> lk(_mutex);
+        using std::swap;
+        swap(_endingSessions, explicitlyEndingSessions);
+        _addToEndingSessionsIfNotFull(lk, explicitlyEndingSessions);
+    });
 
     // remove all explicitlyEndingSessions from activeSessions
     for (const auto& lsid : explicitlyEndingSessions) {
@@ -475,7 +479,7 @@ void LogicalSessionCacheImpl::endSessions(const LogicalSessionIdSet& sessions) {
                 isParentSessionId(lsid));
     }
     std::lock_guard<std::mutex> lk(_mutex);
-    _endingSessions.insert(begin(sessions), end(sessions));
+    _addToEndingSessionsIfNotFull(lk, sessions);
 }
 
 LogicalSessionCacheStats LogicalSessionCacheImpl::getStats() {
@@ -507,6 +511,26 @@ Status LogicalSessionCacheImpl::_addToCacheIfNotFull(WithLock, LogicalSessionRec
     _activeSessions.insert(std::make_pair(record.getId(), std::move(record)));
 
     return Status::OK();
+}
+
+void LogicalSessionCacheImpl::_addToEndingSessionsIfNotFull(WithLock,
+                                                            const LogicalSessionIdSet& sessions) {
+    const auto limit = size_t(maxSessions);
+    for (const auto& lsid : sessions) {
+        if (_endingSessions.size() < limit) {
+            _endingSessions.insert(lsid);
+        } else if (!_endingSessions.contains(lsid)) {
+            static auto& bumpedSeverity = *new logv2::SeveritySuppressor{
+                Seconds{1}, logv2::LogSeverity::Info(), logv2::LogSeverity::Debug(2)};
+            LOGV2_DEBUG(13757100,
+                        bumpedSeverity().toInt(),
+                        "Unable to end some sessions before they expire, too many sessions are "
+                        "already waiting to be ended",
+                        "endingSessionCount"_attr = _endingSessions.size(),
+                        "maxSessions"_attr = maxSessions);
+            return;
+        }
+    }
 }
 
 std::vector<LogicalSessionId> LogicalSessionCacheImpl::listIds() const {
