@@ -34,6 +34,7 @@ TestData.skipEnforceFastCountOnValidate = true;
 
 import {PrepareHelpers} from "jstests/core/txns/libs/prepare_helpers.js";
 import {arrayEq} from "jstests/aggregation/extras/utils.js";
+import {isDisagg} from "jstests/libs/oplog_truncation_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 function incTs(ts) {
@@ -96,11 +97,13 @@ assert.commandWorked(coll.remove({_id: 4}));
 // a) if recordIdsReplicated:true, replaying the prepare oplog entry will give the previously
 // inserted document the same RID it had then - RID: 2 - as this info is present in the oplog entry.
 // b) if recordIdsReplicated:false, determine that RID 4 is not visible and insert at RID 5.
-let preparedRecordId = primary.getDB("test").getCollectionInfos({name: "foo"})[0].info
-    .recordIdsReplicated
-    ? NumberLong(2)
-    : NumberLong(5);
-replTest.restart(primary);
+const isDsc = isDisagg(primary);
+// DSC replicates RecordIds for this collection but omits the flag from listCollections.info.
+const recordIdsReplicated =
+    isDsc || primary.getDB("test").getCollectionInfos({name: "foo"})[0].info.recordIdsReplicated;
+const preparedRecordId = recordIdsReplicated ? NumberLong(2) : NumberLong(5);
+// TODO(SERVER-124385): Restore validation once DSC graceful stepdown releases prepared transaction locks.
+replTest.restart(primary, {skipValidation: isDsc});
 primary = replTest.getPrimary();
 replTest.awaitLastOpCommitted();
 
@@ -136,10 +139,7 @@ assert.commandWorked(s2.commitTransaction_forTesting());
 
 coll = primary.getDB("test")["foo"];
 assert.commandWorked(coll.insert({_id: 6})); // Should not re-use any RecordIds
-const newestRecordId = primary.getDB("test").getCollectionInfos({name: "foo"})[0].info
-    .recordIdsReplicated
-    ? NumberLong(5)
-    : NumberLong(6);
+const newestRecordId = recordIdsReplicated ? NumberLong(5) : NumberLong(6);
 docs = sessionDb["foo"].find().showRecordId().toArray();
 assert(
     arrayEq(docs, [

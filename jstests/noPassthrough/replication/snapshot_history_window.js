@@ -1,6 +1,6 @@
 /**
- * Test setting minSnapshotHistoryWindowInSeconds at runtime and that server keeps history for up to
- * minSnapshotHistoryWindowInSeconds.
+ * Test setting minSnapshotHistoryWindowInSeconds and that server keeps history for up to
+ * minSnapshotHistoryWindowInSeconds. The parameter can be set at startup for DSC or at runtime for ASC.
  *
  * @tags: [
  *   requires_majority_read_concern,
@@ -10,12 +10,20 @@
  */
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
+const historyWindowSecs = 10;
+const isDsc = TestData.disaggregatedStorageOverride;
+
+// Increase log verbosity for storage so we can see how the oldest_timestamp is set.
+const startupParameters = {logComponentVerbosity: tojson({storage: 2})};
+if (isDsc) {
+    startupParameters.disaggregatedStorageConfig = {
+        minSnapshotHistoryWindowInSeconds: historyWindowSecs,
+    };
+}
+
 const replSet = new ReplSetTest({
     nodes: 1,
-    nodeOptions: {
-        // Increase log verbosity for storage so we can see how the oldest_timestamp is set.
-        setParameter: {logComponentVerbosity: tojson({storage: 2})},
-    },
+    nodeOptions: {setParameter: startupParameters},
 });
 
 replSet.startSet();
@@ -25,10 +33,14 @@ const collName = "coll";
 const primary = replSet.getPrimary();
 const primaryDB = primary.getDB("test");
 
-const historyWindowSecs = 10;
-assert.commandWorked(
-    primaryDB.adminCommand({setParameter: 1, minSnapshotHistoryWindowInSeconds: historyWindowSecs}),
-);
+if (!isDsc) {
+    assert.commandWorked(
+        primaryDB.adminCommand({
+            setParameter: 1,
+            minSnapshotHistoryWindowInSeconds: historyWindowSecs,
+        }),
+    );
+}
 
 const insertTimestamp = assert.commandWorked(
     primaryDB.runCommand({insert: collName, documents: [{_id: 0}]}),
