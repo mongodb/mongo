@@ -119,22 +119,39 @@ void ElemMatchValueMatchExpression::appendSerializedRightHandSide(
             // would naively serialize as {$eq:1, $eq:2}. The naive
             // serialization is not re-parseable. Here we re-sugar the
             // expression into a $all.
-            std::vector<BSONElement> rhsSet;
+            std::vector<Value> rhsSet;
             if (auto&& andExpr = dynamic_cast<const AndMatchExpression*>(child.get())) {
                 const auto& children = andExpr->getChildren();
                 for (auto&& child : children) {
                     if (child->matchType() == EQ && child->path().empty()) {
-                        rhsSet.push_back(
-                            checked_cast<const EqualityMatchExpression*>(child.get())->getData());
+                        rhsSet.push_back(opts.serializeLiteral(
+                            checked_cast<const EqualityMatchExpression*>(child.get())->getData()));
+                    } else if (child->matchType() == REGEX && child->path().empty()) {
+                        // The pathless regex child serializes to a regex element with an empty
+                        // field name.
+                        BSONObjBuilder regexBob;
+                        checked_cast<const RegexMatchExpression*>(child.get())
+                            ->serializeToBSONTypeRegex(&regexBob);
+                        rhsSet.push_back(opts.serializeLiteral(regexBob.obj().firstElement()));
+                    } else if ((child->matchType() == ELEM_MATCH_OBJECT ||
+                                child->matchType() == ELEM_MATCH_VALUE) &&
+                               child->path().empty()) {
+                        // A pathless $elemMatch child serializes to a single {$elemMatch: ...}
+                        // object, which is exactly the element form 'parseAll' accepts inside
+                        // $all.
+                        BSONObjBuilder elemMatchBob;
+                        child->serialize(&elemMatchBob, opts, false);
+                        rhsSet.push_back(Value(elemMatchBob.obj()));
                     } else {
                         break;
                     }
                 }
                 if (children.size() > 0 && rhsSet.size() == children.size()) {
-                    // All elements in the $and were $eq. Serialize as $all.
+                    // All elements in the $and were pathless $eq, $regex or $elemMatch.
+                    // Serialize as $all.
                     BSONArrayBuilder allBob = emBob.subarrayStart("$all");
                     for (auto&& rhs : rhsSet) {
-                        allBob.append(rhs);
+                        allBob << rhs;
                     }
                     allBob.doneFast();
                     // Break from the default serialization logic.

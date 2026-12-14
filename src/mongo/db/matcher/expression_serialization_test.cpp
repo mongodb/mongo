@@ -876,8 +876,183 @@ TEST(SerializeBasic, SerializesElemMatchAllAsAll) {
     ASSERT_OK(objMatch.getStatus());
     query_shape::SerializationOptions opts;
     opts.literalPolicy = query_shape::LiteralSerializationPolicy::kToDebugTypeString;
-    ASSERT_BSONOBJ_EQ_AUTO(R"({"a":{"$elemMatch":{"$all":[1,2,3,3]}}})",
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({"a":{"$elemMatch":{"$all":["?number","?number","?number","?number"]}}})",
+        objMatch.getValue()->serialize(opts));
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllWithRegexAsAll) {
+    auto query = fromjson(R"({a: {$elemMatch: {$all: [/^a/, /b$/]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        {"$regularExpression": {"pattern": "^a", "options": ""}},
+                        {"$regularExpression": {"pattern": "b$", "options": ""}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
+
+    // Confirm that round trip serialization (reparsing) works correctly for query stats.
+    auto serialized = objMatch.getValue()->serialize(opts);
+    auto roundTrip = MatchExpressionParser::parse(serialized, expCtx).getValue()->serialize(opts);
+    ASSERT_BSONOBJ_EQ(roundTrip, serialized);
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllOfElemMatchValueAsAll) {
+    auto query =
+        fromjson(R"({a: {$elemMatch: {$all: [{$elemMatch: {$gt: 5}}, {$elemMatch: {$lt: 0}}]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        {"$elemMatch": {"$gt": 5}},
+                        {"$elemMatch": {"$lt": 0}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
+
+    // Confirm that round trip serialization (reparsing) works correctly for query stats.
+    auto serialized = objMatch.getValue()->serialize(opts);
+    auto roundTrip = MatchExpressionParser::parse(serialized, expCtx).getValue()->serialize(opts);
+    ASSERT_BSONOBJ_EQ(roundTrip, serialized);
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllOfElemMatchObjectAsAll) {
+    auto query = fromjson(
+        R"({a: {$elemMatch: {$all: [{$elemMatch: {b: 1}}, {$elemMatch: {c: 2}}, {$elemMatch: {$gt: 5}}]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        {"$elemMatch": {"b": {"$eq": 1}}},
+                        {"$elemMatch": {"c": {"$eq": 2}}},
+                        {"$elemMatch": {"$gt": 5}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
+
+    // Confirm that round trip serialization (reparsing) works correctly for query stats.
+    auto serialized = objMatch.getValue()->serialize(opts);
+    auto roundTrip = MatchExpressionParser::parse(serialized, expCtx).getValue()->serialize(opts);
+    ASSERT_BSONOBJ_EQ(roundTrip, serialized);
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllOfElemMatchRedacted) {
+    auto query = fromjson(
+        R"({a: {$elemMatch: {$all: [{$elemMatch: {b: 1}}, {$elemMatch: {c: "secret"}}]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    opts.literalPolicy = query_shape::LiteralSerializationPolicy::kToDebugTypeString;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        {"$elemMatch": {"b": {"$eq": "?number"}}},
+                        {"$elemMatch": {"c": {"$eq": "?string"}}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllOfElemMatchEmptyBodyAsAll) {
+    auto query = fromjson(R"({a: {$elemMatch: {$all: [{$elemMatch: {}}]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    ASSERT_BSONOBJ_EQ_AUTO(R"({"a":{"$elemMatch":{"$all":[{"$elemMatch":{}}]}}})",
                            objMatch.getValue()->serialize(opts));
+
+    // Confirm that round trip serialization (reparsing) works correctly for query stats.
+    auto serialized = objMatch.getValue()->serialize(opts);
+    auto roundTrip = MatchExpressionParser::parse(serialized, expCtx).getValue()->serialize(opts);
+    ASSERT_BSONOBJ_EQ(roundTrip, serialized);
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllOfElemMatchNestedAllAsAll) {
+    auto query =
+        fromjson(R"({a: {$elemMatch: {$all: [{$elemMatch: {$all: [{$elemMatch: {$gt: 5}}]}}]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        {"$elemMatch": {"$all": [{"$elemMatch": {"$gt": 5}}]}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
+
+    // Confirm that round trip serialization (reparsing) works correctly for query stats.
+    auto serialized = objMatch.getValue()->serialize(opts);
+    auto roundTrip = MatchExpressionParser::parse(serialized, expCtx).getValue()->serialize(opts);
+    ASSERT_BSONOBJ_EQ(roundTrip, serialized);
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllWithRegexRedacted) {
+    auto query = fromjson(R"({a: {$elemMatch: {$all: [/^a/, /b$/]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    opts.literalPolicy = query_shape::LiteralSerializationPolicy::kToDebugTypeString;
+    ASSERT_BSONOBJ_EQ_AUTO(R"({"a":{"$elemMatch":{"$all":["?regex","?regex"]}}})",
+                           objMatch.getValue()->serialize(opts));
+}
+
+TEST(SerializeBasic, SerializesElemMatchAllWithRepresentativeValues) {
+    // The mixed-type array literal collapses to the one canonical mixed array representative.
+    auto query = fromjson(R"({a: {$elemMatch: {$all: [[1, "x"], "private", /b$/]}}})");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto objMatch = MatchExpressionParser::parse(query, expCtx);
+    ASSERT_OK(objMatch.getStatus());
+    query_shape::SerializationOptions opts;
+    opts.literalPolicy = query_shape::LiteralSerializationPolicy::kToRepresentativeParseableValue;
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "a": {
+                "$elemMatch": {
+                    "$all": [
+                        [2, "or more types"],
+                        "?",
+                        {"$regularExpression": {"pattern": "/?/", "options": ""}}
+                    ]
+                }
+            }
+        })",
+        objMatch.getValue()->serialize(opts));
 }
 
 TEST(SerializeBasic, SerializesElemMatchAndWithPathIsNotAll) {

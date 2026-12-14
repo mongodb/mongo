@@ -74,7 +74,7 @@ last-patch:
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
-      ticket: SERVER-98935
+      ticket: SERVER-138695
     - test_file: jstests/core/query/group_sbe_accumulator_limit.js
       ticket: SERVER-118700
     - test_file: jstests/core/query/partialFilterExpression_with_geoIntersects.js
@@ -271,7 +271,7 @@ last-continuous:
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
-      ticket: SERVER-98935
+      ticket: SERVER-138695
     - test_file: jstests/core/query/partialFilterExpression_with_geoIntersects.js
       ticket: SERVER-136983
     - test_file: jstests/core/query/query_settings/query_settings_raw_data.js
@@ -526,7 +526,7 @@ last-lts:
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
-      ticket: SERVER-98935
+      ticket: SERVER-138695
     - test_file: jstests/core/query/partialFilterExpression_with_geoIntersects.js
       ticket: SERVER-136983
     - test_file: jstests/core/query/query_settings/query_settings_raw_data.js
