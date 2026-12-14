@@ -234,6 +234,19 @@ TEST_F(MetricTreeTest, ExcludePaths) {
     }
 }
 
+TEST_F(MetricTreeTest, ExcludePathsLeaveValidBSONOnException) {
+    // We pass an exclude path with an unexpected type, which will cause a uassert to fire.
+    addCounter("d.a");
+    BSONObjBuilder b;
+    ASSERT_THROWS_CODE(trees()[ClusterRole{}].appendTo(b, mJson("{d: {a: {}}}")),
+                       DBException,
+                       ErrorCodes::InvalidBSONType);
+
+    // `b` must be left in a valid state with readable BSON. We don't necessarily guarantee
+    // exactly what's in it, but it must be valid.
+    ASSERT(b.asTempObj().storageValidEmbedded().isOK());
+}
+
 TEST_F(MetricTreeTest, MergedTreeView) {
     for (auto&& testCase : std::vector<std::vector<std::string>>{
              // Empties

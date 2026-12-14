@@ -113,6 +113,16 @@ class AppendMergedTreesInvocation {
     };
 
 public:
+    ~AppendMergedTreesInvocation() {
+        // Elements in _stack own BSONObjBuilders that have to be destroyed in LIFO order.
+        // Otherwise, they leave the reply builder with corrupt BSON, which the server
+        // may try to read in order to handle the exception. So, we have to destroy the
+        // elements of the stack in the right order.
+        while (!_stack.empty()) {
+            _stack.pop_back();
+        }
+    }
+
     void operator()(std::vector<const MetricTree*> trees,
                     BSONObjBuilder& b,
                     const BSONObj& excludePaths) {
