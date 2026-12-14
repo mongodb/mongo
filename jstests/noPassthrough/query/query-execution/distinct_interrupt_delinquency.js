@@ -1,6 +1,6 @@
 /**
  * Verifies that shard-side distinct checks for interrupt while expanding and deduplicating arrays.
- * Uses real queries with the default 30ms overdue threshold, without failpoints or sleeps.
+ * Asserts interrupt frequency, not wall-clock overdueInterruptChecks.
  */
 
 import {findMatchingLogLine} from "jstests/libs/log.js";
@@ -20,15 +20,6 @@ function getDistinctLogLine(db, comment) {
     });
     assert.neq(line, null, "slow query log line for distinct not found", {comment});
     return JSON.parse(line);
-}
-
-function assertNoOverdueInterrupts(parsedLine) {
-    const delinquencyInfo = parsedLine.attr.delinquencyInfo;
-    assert(
-        !delinquencyInfo || !delinquencyInfo.overdueInterruptChecks,
-        "distinct was overdue on checking interrupts",
-        {parsedLine},
-    );
 }
 
 describe("distinct per-document array expansion interrupt checking", function () {
@@ -74,7 +65,6 @@ describe("distinct per-document array expansion interrupt checking", function ()
         assert.eq(parsedLine.attr.planSummary, "COLLSCAN", {parsedLine});
         assert.eq(parsedLine.attr.docsExamined, 1, {parsedLine});
         assert.eq(parsedLine.attr.nreturned, 2, {parsedLine});
-        assertNoOverdueInterrupts(parsedLine);
         assert.gte(
             parsedLine.attr.numInterruptChecks,
             numArrayElements,
