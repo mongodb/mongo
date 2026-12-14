@@ -20,8 +20,25 @@ const testDB = conn.getDB(dbName);
 const timeFieldName = "time";
 const metaFieldName = "host";
 const expireAfterSeconds = 5;
-// Default maximum range of time for a bucket.
-const defaultBucketMaxRange = 3600;
+// Explicit fixed bucketing: bucket boundaries are aligned to bucketMaxSpanSeconds intervals. Set
+// explicitly so the test doesn't depend on the default bucketing behavior.
+const bucketMaxSpanSeconds = 3600;
+
+// With fixed bucketing a bucket's _id is aligned down to a bucketMaxSpanSeconds boundary, and the
+// TTL monitor deletes buckets whose _id is older than now - expireAfterSeconds -
+// bucketMaxSpanSeconds. A measurement exactly bucketMaxSpanSeconds old can sit just after a
+// boundary, leaving its bucket _id within expireAfterSeconds of that cutoff and so not yet
+// expired. Make "older than the bucket span" measurements old enough that their bucket is always
+// expired, regardless of when the test runs.
+const olderThanSpanMs = 1000 * (bucketMaxSpanSeconds + 2 * expireAfterSeconds);
+
+// Bucket boundaries are aligned to bucketMaxSpanSeconds-second intervals. Compute minTime so that
+// it falls in the same aligned bucket as maxTime, while staying as far back as 5 minutes.
+function computeMinTime(maxTimeMs) {
+    const bucketRoundingMs = bucketMaxSpanSeconds * 1000;
+    const bucketStartMs = Math.floor(maxTimeMs / bucketRoundingMs) * bucketRoundingMs;
+    return new Date(Math.max(maxTimeMs - 5 * 60 * 1000, bucketStartMs + 1000));
+}
 
 const testCase = (testFn) => {
     const coll = testDB.getCollection("ts");
@@ -30,6 +47,8 @@ const testCase = (testFn) => {
             timeseries: {
                 timeField: timeFieldName,
                 metaField: metaFieldName,
+                bucketMaxSpanSeconds: bucketMaxSpanSeconds,
+                bucketRoundingSeconds: bucketMaxSpanSeconds,
             },
             expireAfterSeconds: expireAfterSeconds,
         }),
@@ -40,11 +59,11 @@ const testCase = (testFn) => {
 };
 
 testCase((coll) => {
-    // Insert two measurements that end up in the same bucket, but where the minimum is 5 minutes
-    // earlier. Expect that the TTL monitor does not delete the data even though the bucket minimum
+    // Insert two measurements that end up in the same bucket, but where the minimum is earlier.
+    // Expect that the TTL monitor does not delete the data even though the bucket minimum
     // is past the expiry.
     const maxTime = new Date();
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    const minTime = computeMinTime(maxTime.getTime());
     assert.commandWorked(coll.insert({[timeFieldName]: minTime, [metaFieldName]: "localhost"}));
     assert.commandWorked(coll.insert({[timeFieldName]: maxTime, [metaFieldName]: "localhost"}));
     assert.eq(2, coll.find().itcount());
@@ -56,12 +75,23 @@ testCase((coll) => {
 });
 
 testCase((coll) => {
-    // Insert two measurements 5 minutes apart that end up in the same bucket and both are older
-    // than the TTL expiry. Expect that the TTL monitor does not delete the data even though the
-    // bucket minimum is past the expiry because it is waiting for the maximum bucket range to
-    // elapse.
-    const maxTime = new Date(new Date().getTime() - 1000 * expireAfterSeconds);
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    // Insert two measurements that end up in the same bucket and both are older than the TTL
+    // expiry. Expect that the TTL monitor does not delete the data even though the bucket minimum
+    // is past the expiry because it is waiting for the maximum bucket range to elapse.
+    //
+    // Anchor the measurements to the start of the current aligned bucket to keep the test
+    // deterministic.
+    const bucketSpanMs = bucketMaxSpanSeconds * 1000;
+    const minOffsetMs = 1000 * (expireAfterSeconds + 3);
+    // Both measurements must be older than expireAfterSeconds, i.e. at least minOffsetMs into the
+    // current bucket. Right after a boundary this takes a few seconds; no other wait is needed.
+    assert.soon(
+        () => Date.now() % bucketSpanMs > minOffsetMs,
+        "Timed out waiting past bucket start",
+    );
+    const bucketStartMs = Math.floor(Date.now() / bucketSpanMs) * bucketSpanMs;
+    const minTime = new Date(bucketStartMs + 1000);
+    const maxTime = new Date(bucketStartMs + 2000);
     assert.commandWorked(coll.insert({[timeFieldName]: minTime, [metaFieldName]: "localhost"}));
     assert.commandWorked(coll.insert({[timeFieldName]: maxTime, [metaFieldName]: "localhost"}));
     assert.eq(2, coll.find().itcount());
@@ -73,11 +103,11 @@ testCase((coll) => {
 });
 
 testCase((coll) => {
-    // Insert two measurements 5 minutes apart that end up in the same bucket and both are older
-    // than the TTL expiry and the maximum bucket range. Expect that the TTL monitor deletes the
-    // data because the bucket minimum is past the expiry plus the maximum bucket range.
-    const maxTime = new Date(new Date().getTime() - 1000 * defaultBucketMaxRange);
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    // Insert two measurements that end up in the same bucket and both are older than the TTL
+    // expiry and the maximum bucket range. Expect that the TTL monitor deletes the data because
+    // the bucket minimum is past the expiry plus the maximum bucket range.
+    const maxTime = new Date(new Date().getTime() - olderThanSpanMs);
+    const minTime = computeMinTime(maxTime.getTime());
     assert.commandWorked(coll.insert({[timeFieldName]: minTime, [metaFieldName]: "localhost"}));
     assert.commandWorked(coll.insert({[timeFieldName]: maxTime, [metaFieldName]: "localhost"}));
 
@@ -88,10 +118,10 @@ testCase((coll) => {
 
 testCase((coll) => {
     // Insert two measurements using insertMany that end up in the same bucket, but where the
-    // minimum is 5 minutes earlier. Expect that the TTL monitor does not delete the data even
-    // though the bucket minimum is past the expiry.
+    // minimum is earlier. Expect that the TTL monitor does not delete the data even though the
+    // bucket minimum is past the expiry.
     const maxTime = new Date();
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    const minTime = computeMinTime(maxTime.getTime());
     assert.commandWorked(
         coll.insertMany([
             {[timeFieldName]: minTime, [metaFieldName]: "localhost"},
@@ -108,11 +138,11 @@ testCase((coll) => {
 });
 
 testCase((coll) => {
-    // Insert two measurements with insertMany 5 minutes apart that end up in the same bucket and
-    // both are older than the TTL expiry and the maximum bucket range. Expect that the TTL monitor
-    // deletes the data because the bucket minimum is past the expiry plus the maximum bucket range.
-    const maxTime = new Date(new Date().getTime() - 1000 * defaultBucketMaxRange);
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    // Insert two measurements with insertMany that end up in the same bucket and both are older
+    // than the TTL expiry and the maximum bucket range. Expect that the TTL monitor deletes the
+    // data because the bucket minimum is past the expiry plus the maximum bucket range.
+    const maxTime = new Date(new Date().getTime() - olderThanSpanMs);
+    const minTime = computeMinTime(maxTime.getTime());
     assert.commandWorked(
         coll.insertMany([
             {[timeFieldName]: minTime, [metaFieldName]: "localhost"},
@@ -140,16 +170,17 @@ testCase((coll) => {
             {[timeFieldName]: new ISODate("2038-01-19T03:15:00"), [metaFieldName]: "localhost"},
             // This date is sorted at the end of the _id index but is NOT eligible for TTL deletion
             {[timeFieldName]: new ISODate("2106-02-07T06:29:00"), [metaFieldName]: "localhost"},
-            // Insert a date 5 minutes prior to now, this is will not be deleted as the max bucket span
-            // prevents it even if the bucket minimum is past the expiry.
+            // Insert at the current time. Its bucket _id is at most one span old, so it is never
+            // older than the TTL cutoff (now - expireAfterSeconds - bucketMaxSpanSeconds) and
+            // survives.
             {
-                [timeFieldName]: new Date(nowTime.getTime() - 1000 * 5 * 60),
+                [timeFieldName]: nowTime,
                 [metaFieldName]: "localhost",
             },
             // Insert earlier than the bucket span. This is eligible for deletion.
             {
                 [timeFieldName]: new Date(
-                    nowTime.getTime() - 1000 * defaultBucketMaxRange - 1000 * 5 * 60,
+                    nowTime.getTime() - 1000 * bucketMaxSpanSeconds - 1000 * 5 * 60,
                 ),
                 [metaFieldName]: "localhost",
             },
@@ -169,14 +200,16 @@ testCase((coll) => {
             timeseries: {
                 timeField: timeFieldName,
                 metaField: metaFieldName,
+                bucketMaxSpanSeconds: bucketMaxSpanSeconds,
+                bucketRoundingSeconds: bucketMaxSpanSeconds,
             },
         }),
     );
 
-    // Insert two measurements 5 minutes apart that end up in the same bucket and both are older
-    // than the TTL expiry and the maximum bucket range.
-    const maxTime = new Date(new Date().getTime() - 1000 * defaultBucketMaxRange);
-    const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
+    // Insert two measurements that end up in the same bucket and both are older than the TTL
+    // expiry and the maximum bucket range.
+    const maxTime = new Date(new Date().getTime() - olderThanSpanMs);
+    const minTime = computeMinTime(maxTime.getTime());
     assert.commandWorked(coll.insert({[timeFieldName]: minTime, [metaFieldName]: "localhost"}));
     assert.commandWorked(coll.insert({[timeFieldName]: maxTime, [metaFieldName]: "localhost"}));
 

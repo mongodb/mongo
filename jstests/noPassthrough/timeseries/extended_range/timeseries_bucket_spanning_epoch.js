@@ -19,6 +19,19 @@ const conn = MongoRunner.runMongod();
 const dbName = jsTestName();
 const db = conn.getDB(dbName);
 
+// Explicitly use the legacy bucketing layout: 'hours' granularity rounds bucket start times down to
+// the hour while allowing a bucket to span up to 30 days (2592000s). Passing the default span
+// alongside 'granularity' keeps this layout regardless of the server's default. This test relies on
+// it: e.g. 1969-12-31T23:00Z and 1970-01-01T01:00Z share a bucket only because buckets start at the
+// first measurement's hour. With fixed bucketing (rounding == span, aligned to 30-day boundaries),
+// measurements straddling the epoch would be split into different buckets.
+const kTimeseriesLegacyOverlappingOptions = {
+    timeField: "t",
+    metaField: "m",
+    granularity: "hours",
+    bucketMaxSpanSeconds: 2592000,
+};
+
 // Test that measurements spanning the Unix Epoch end up in the same bucket.
 (function testUnixEpoch() {
     let coll = db[jsTestName()];
@@ -26,7 +39,7 @@ const db = conn.getDB(dbName);
 
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: "t", metaField: "m", granularity: "hours"},
+            timeseries: kTimeseriesLegacyOverlappingOptions,
         }),
     );
 
@@ -43,7 +56,7 @@ const db = conn.getDB(dbName);
 
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: "t", metaField: "m", granularity: "hours"},
+            timeseries: kTimeseriesLegacyOverlappingOptions,
         }),
     );
 
@@ -69,7 +82,7 @@ const db = conn.getDB(dbName);
 
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: "t", metaField: "m", granularity: "hours"},
+            timeseries: kTimeseriesLegacyOverlappingOptions,
         }),
     );
 
@@ -87,7 +100,7 @@ const db = conn.getDB(dbName);
 
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: "t", metaField: "m", granularity: "hours"},
+            timeseries: kTimeseriesLegacyOverlappingOptions,
         }),
     );
 

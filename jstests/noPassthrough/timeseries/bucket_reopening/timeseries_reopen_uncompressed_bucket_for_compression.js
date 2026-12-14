@@ -35,16 +35,23 @@ const runTest = function (isCorrupted = false) {
     const coll = db[collName];
 
     assert.commandWorked(
-        db.createCollection(coll.getName(), {timeseries: {timeField: "t", metaField: "m"}}),
+        db.createCollection(coll.getName(), {
+            timeseries: {
+                timeField: "t",
+                metaField: "m",
+                bucketMaxSpanSeconds: 3600,
+                bucketRoundingSeconds: 3600,
+            },
+        }),
     );
 
     const uncompressedBucket = {
-        _id: ObjectId("65a6eb806ffc9fa4280ecac4"),
+        _id: ObjectId("65a6e0406ffc9fa4280ecac4"),
         control: {
             version: 1,
             min: {
                 _id: ObjectId("65a6eba7e6d2e848e08c3750"),
-                [timeField]: ISODate("2024-01-16T20:48:00.000Z"),
+                [timeField]: ISODate("2024-01-16T20:00:00.000Z"),
                 a: 0,
             },
             max: {
@@ -134,7 +141,7 @@ const runTest = function (isCorrupted = false) {
         );
         assert.commandWorked(
             getTimeseriesCollForRawOps(db, coll).remove(
-                {_id: ObjectId("65a6eb806ffc9fa4280ecac4")},
+                {_id: ObjectId("65a6e0406ffc9fa4280ecac4")},
                 getRawOperationSpec(db),
             ),
         );

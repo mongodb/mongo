@@ -101,8 +101,8 @@ TimeseriesTest.run((insert) => {
     };
 
     const roundDown = (date) => {
-        // Round down to nearest minute.
-        return new Date(date - (date % 60000));
+        // Round down to nearest hour.
+        return new Date(date - (date % 3600000));
     };
 
     /**
@@ -143,7 +143,12 @@ TimeseriesTest.run((insert) => {
 
         assert.commandWorked(
             db.createCollection(coll.getName(), {
-                timeseries: {timeField: timeFieldName, metaField: metaFieldName},
+                timeseries: {
+                    timeField: timeFieldName,
+                    metaField: metaFieldName,
+                    bucketMaxSpanSeconds: 3600,
+                    bucketRoundingSeconds: 3600,
+                },
             }),
         );
 
@@ -479,7 +484,12 @@ TimeseriesTest.run((insert) => {
 
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: timeFieldName, metaField: metaFieldName},
+            timeseries: {
+                timeField: timeFieldName,
+                metaField: metaFieldName,
+                bucketMaxSpanSeconds: 3600,
+                bucketRoundingSeconds: 3600,
+            },
         }),
     );
     assert.commandWorked(insert(coll, doc), "failed to insert doc: " + tojson(doc));

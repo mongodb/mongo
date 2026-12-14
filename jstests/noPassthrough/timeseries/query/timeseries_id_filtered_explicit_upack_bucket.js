@@ -13,8 +13,18 @@ const testDB = conn.getDB(jsTestName());
 assert.commandWorked(testDB.dropDatabase());
 
 const tsColl = testDB.getCollection("tsColl");
+// Use the old (minute-rounded) bucketing format. The _id bounds below rely on each bucket having a
+// distinct, minute-granularity _id timestamp; with fixed hourly bucketing, buckets starting in the
+// same hour would share one.
 assert.commandWorked(
-    testDB.createCollection(tsColl.getName(), {timeseries: {timeField: "start", metaField: "m"}}),
+    testDB.createCollection(tsColl.getName(), {
+        timeseries: {
+            timeField: "start",
+            metaField: "m",
+            granularity: "seconds",
+            bucketMaxSpanSeconds: 3600,
+        },
+    }),
 );
 
 const bulk = tsColl.initializeUnorderedBulkOp();

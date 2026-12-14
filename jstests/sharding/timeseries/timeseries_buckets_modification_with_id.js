@@ -32,12 +32,12 @@ const metaFieldName = "tag";
 //     }
 // };
 const compressedBucketDoc = {
-    "_id": ObjectId("66fdde800c625dc44b9004d2"),
+    "_id": ObjectId("66e4d2000c625dc44b9004d2"),
     "control": {
         "version": 2,
         "min": {
             "_id": ObjectId("66feda942c8fee9e3a54f3a1"),
-            "time": ISODate("2024-10-03T00:00:00Z"),
+            "time": ISODate("2024-09-14T00:00:00Z"),
         },
         "max": {
             "_id": ObjectId("66feda942c8fee9e3a54f3a1"),
@@ -54,7 +54,12 @@ function runTest(cmd, validateFn) {
     coll.drop();
     assert.commandWorked(
         testDB.createCollection(coll.getName(), {
-            timeseries: {timeField: timeFieldName, metaField: metaFieldName, granularity: "hours"},
+            timeseries: {
+                timeField: timeFieldName,
+                metaField: metaFieldName,
+                bucketMaxSpanSeconds: 2592000,
+                bucketRoundingSeconds: 2592000,
+            },
         }),
     );
 
@@ -103,7 +108,7 @@ function updateValidateFn(coll) {
 runTest(
     {
         delete: getTimeseriesCollForRawOps(testDB, collName),
-        deletes: [{q: {_id: ObjectId("66fdde800c625dc44b9004d2")}, limit: 1}],
+        deletes: [{q: {_id: ObjectId("66e4d2000c625dc44b9004d2")}, limit: 1}],
         ...getRawOperationSpec(testDB),
     },
     removeValidateFn,
@@ -114,7 +119,7 @@ runTest(
         update: getTimeseriesCollForRawOps(testDB, collName),
         updates: [
             {
-                q: {_id: ObjectId("66fdde800c625dc44b9004d2")},
+                q: {_id: ObjectId("66e4d2000c625dc44b9004d2")},
                 u: {$set: {"control.closed": true}},
                 multi: false,
             },

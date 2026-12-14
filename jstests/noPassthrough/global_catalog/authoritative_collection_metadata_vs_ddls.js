@@ -93,9 +93,9 @@ describe("Authoritative collection metadata vs DDLs", function () {
             );
         }
         if (expectedTimeseriesFields) {
-            assert.eq(
-                tojson(expectedTimeseriesFields),
-                tojson(meta.timeseriesFields),
+            assert.docEq(
+                expectedTimeseriesFields,
+                meta.timeseriesFields,
                 `${label}: time-series fields mismatch`,
             );
         }
@@ -783,7 +783,12 @@ describe("Authoritative collection metadata vs DDLs", function () {
 
             assert.commandWorked(
                 db.createCollection(collName, {
-                    timeseries: {timeField: "time", metaField: "tag", granularity: "seconds"},
+                    timeseries: {
+                        timeField: "time",
+                        metaField: "tag",
+                        bucketMaxSpanSeconds: 3600,
+                        bucketRoundingSeconds: 3600,
+                    },
                 }),
             );
             assert.commandWorked(db.adminCommand({shardCollection: ns, key: {tag: 1}}));
@@ -819,7 +824,15 @@ describe("Authoritative collection metadata vs DDLs", function () {
 
             const globalMeta = getGlobalCatalogCollMetadata(ddlNs);
             assert.neq(null, globalMeta, `${ddlNs}: missing global catalog metadata after collMod`);
+            assert.eq(86400, globalMeta.timeseriesFields.bucketMaxSpanSeconds);
             assert.eq("minutes", globalMeta.timeseriesFields.granularity);
+            // TODO SERVER-139736: The collection started with bucketMaxSpanSeconds ==
+            // bucketRoundingSeconds, so after the collMod they should stay equal (86400) and
+            // fixedBucketing should be reset to false since the bucketing parameters changed.
+            // collMod with a granularity currently clears bucketRoundingSeconds. Enable these
+            // assertions once collMod preserves the non-overlapping bucketing format.
+            // assert.eq(86400, globalMeta.timeseriesFields.bucketRoundingSeconds);
+            // assert.eq(false, globalMeta.timeseriesFields.fixedBucketing);
 
             const allGlobalChunks = getAllGlobalCatalogChunks(globalMeta.uuid);
             assert.eq(2, allGlobalChunks.length, `${ddlNs}: expected two chunks after collMod`);

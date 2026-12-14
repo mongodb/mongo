@@ -19,8 +19,8 @@ const timeFieldName = "time";
 const metaFieldName = "tag";
 const times = [
     ISODate("2021-01-01T01:00:00Z"),
-    ISODate("2021-01-01T01:10:00Z"),
-    ISODate("2021-01-01T01:20:00Z"),
+    ISODate("2021-01-01T02:00:00Z"),
+    ISODate("2021-01-01T03:00:00Z"),
 ];
 let docs = [
     {_id: 0, [timeFieldName]: times[0], [metaFieldName]: "A", f: 0},
@@ -33,7 +33,12 @@ coll.drop();
 
 assert.commandWorked(
     testDB.createCollection(coll.getName(), {
-        timeseries: {timeField: timeFieldName, metaField: metaFieldName},
+        timeseries: {
+            timeField: timeFieldName,
+            metaField: metaFieldName,
+            bucketMaxSpanSeconds: 3600,
+            bucketRoundingSeconds: 3600,
+        },
     }),
 );
 

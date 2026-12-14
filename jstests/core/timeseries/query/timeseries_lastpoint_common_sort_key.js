@@ -61,8 +61,19 @@ let lpa2 = undefined; // lastpoint value of a for m = 1
 
 (function setupCollection() {
     coll.drop();
+    // Use the old (overlapping) bucketing format. This test must have overlapping buckets: the
+    // bucket with the latest max time is not the most recently opened one, and the lastpoint
+    // optimization has to pick the right bucket out of that overlap. Fixed bucketing can't produce
+    // overlapping buckets.
     assert.commandWorked(
-        db.createCollection(coll.getName(), {timeseries: {timeField: "t", metaField: "m"}}),
+        db.createCollection(coll.getName(), {
+            timeseries: {
+                timeField: "t",
+                metaField: "m",
+                granularity: "seconds",
+                bucketMaxSpanSeconds: 3600,
+            },
+        }),
     );
 
     coll.insert({t: timestamps.t2, m: 1, x: 2, a: 12}); // create bucket #3

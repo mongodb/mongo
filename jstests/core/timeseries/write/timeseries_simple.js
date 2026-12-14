@@ -22,7 +22,11 @@ TimeseriesTest.run((insert) => {
     const timeFieldName = "time";
     assert.commandWorked(
         db.createCollection(coll.getName(), {
-            timeseries: {timeField: timeFieldName},
+            timeseries: {
+                timeField: timeFieldName,
+                bucketMaxSpanSeconds: 3600,
+                bucketRoundingSeconds: 3600,
+            },
         }),
     );
     TimeseriesTest.createTimeFieldIndexToAllowBucketsReopening(coll);
@@ -38,8 +42,7 @@ TimeseriesTest.run((insert) => {
     function updateControlDoc(controlDoc, key, newVal) {
         if (!controlDoc.min.hasOwnProperty(key)) {
             if (key === timeFieldName) {
-                // Time field must be rounded down to nearest minute.
-                controlDoc.min[key] = new Date(newVal - (newVal % 60000));
+                controlDoc.min[key] = new Date(newVal - (newVal % 3600000));
             } else {
                 controlDoc.min[key] = newVal;
             }
@@ -64,12 +67,18 @@ TimeseriesTest.run((insert) => {
         data: {},
     };
 
+    // Fixed bucketing aligns buckets to the hour, so measurements stamped with the wall clock would
+    // split across two buckets if the test ran across an hour boundary. Stamp the measurements
+    // 1 second apart, starting at the middle of the previous hour, so they always share a bucket.
+    const bucketSpanMs = 3600 * 1000;
+    const firstTimeMs = Math.floor(Date.now() / bucketSpanMs) * bucketSpanMs - bucketSpanMs / 2;
+
     for (let i = 0; i < numDocs; i++) {
         const host = TimeseriesTest.getRandomElem(hosts);
         TimeseriesTest.updateUsages(host.fields);
 
         // Ignore host.tags because we did not provide 'metaField' during collection creation.
-        const t = ISODate();
+        const t = new Date(firstTimeMs + i * 1000);
         const doc = Object.assign({_id: i, [timeFieldName]: t}, host.fields);
 
         jsTestLog("Inserting doc into time-series collection: " + i + ": " + tojson(doc));

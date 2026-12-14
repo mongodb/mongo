@@ -43,9 +43,15 @@ describe("rawData update can change control.min.t on a time-series bucket", func
         const testDB = this.rst.getPrimary().getDB(jsTestName());
         const coll = testDB["ts"];
 
+        // Explicitly use the legacy bucketing layout
         assert.commandWorked(
             testDB.createCollection(coll.getName(), {
-                timeseries: {timeField: "t", metaField: "m", granularity: "seconds"},
+                timeseries: {
+                    timeField: "t",
+                    metaField: "m",
+                    granularity: "seconds",
+                    bucketMaxSpanSeconds: 3600,
+                },
             }),
         );
 

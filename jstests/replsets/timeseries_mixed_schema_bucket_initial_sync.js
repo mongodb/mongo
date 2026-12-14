@@ -15,12 +15,12 @@ const db = primary.getDB(jsTestName());
 const coll = db.coll;
 
 const bucket = {
-    _id: ObjectId("65a6eb806ffc9fa4280ecac4"),
+    _id: ObjectId("65a6e0406ffc9fa4280ecac4"),
     control: {
         version: NumberInt(1),
         min: {
             _id: ObjectId("65a6eba7e6d2e848e08c3750"),
-            t: ISODate("2024-01-16T20:48:00Z"),
+            t: ISODate("2024-01-16T20:00:00Z"),
             a: 1,
         },
         max: {
@@ -47,7 +47,14 @@ const bucket = {
 };
 
 assert.commandWorked(
-    db.createCollection(coll.getName(), {timeseries: {timeField: "t", metaField: "m"}}),
+    db.createCollection(coll.getName(), {
+        timeseries: {
+            timeField: "t",
+            metaField: "m",
+            bucketMaxSpanSeconds: 3600,
+            bucketRoundingSeconds: 3600,
+        },
+    }),
 );
 assert.commandWorked(
     db.runCommand({collMod: coll.getName(), timeseriesBucketsMayHaveMixedSchemaData: true}),

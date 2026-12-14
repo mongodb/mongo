@@ -858,27 +858,55 @@ if (FeatureFlagUtil.isPresentAndEnabled(st.s, "CheckRangeDeletionsWithMissingSha
         mongos.adminCommand({enableSharding: db.getName(), primaryShard: primaryShard.shardName}),
     );
 
-    // Create a timeseries sharded collection.
+    const nonOverlappingDefaults = FeatureFlagUtil.isPresentAndEnabled(
+        primaryShard,
+        "FixedBucketingDefault",
+    );
+
     assert.commandWorked(
         db.adminCommand({
             shardCollection: kNss,
             key: {time: 1},
-            timeseries: {timeField: "time", metaField: "meta", granularity: "minutes"},
+            timeseries: {
+                timeField: "time",
+                metaField: "meta",
+                granularity: "minutes",
+            },
         }),
     );
     assertNoInconsistencies();
-    const localTimeseries = db.getCollectionInfos({name: kSourceCollName})[0].options.timeseries;
-    assert.eq("minutes", localTimeseries.granularity);
 
-    // Update the granularity on the sharding catalog only and catch the inconsistency.
+    const localTimeseries = db.getCollectionInfos({name: kSourceCollName})[0].options.timeseries;
+    assert.eq(86400, localTimeseries.bucketMaxSpanSeconds);
+
+    if (nonOverlappingDefaults) {
+        assert.eq(undefined, localTimeseries.granularity);
+        assert.eq(86400, localTimeseries.bucketRoundingSeconds);
+    } else {
+        assert.eq("minutes", localTimeseries.granularity);
+        assert.eq(undefined, localTimeseries.bucketRoundingSeconds);
+    }
+
+    // Corrupt the catalog using fields appropriate to the active format.
+    const changedOptions = nonOverlappingDefaults
+        ? {bucketMaxSpanSeconds: 3600, bucketRoundingSeconds: 3600}
+        : {granularity: "seconds"};
+
+    const configTimeseries = Object.assign({}, localTimeseries, changedOptions);
+
     assert.commandWorked(
         configDB.collections.update(
             {_id: getTimeseriesCollForDDLOps(db, db[kSourceCollName]).getFullName()},
-            {$set: {"timeseriesFields.granularity": "seconds"}},
+            {
+                $set: Object.fromEntries(
+                    Object.entries(changedOptions).map(([field, value]) => [
+                        `timeseriesFields.${field}`,
+                        value,
+                    ]),
+                ),
+            },
         ),
     );
-    let configTimeseries = Object.assign({}, localTimeseries);
-    configTimeseries.granularity = "seconds";
 
     const inconsistencies = checkMetadataConsistency(db);
     assert.eq(1, inconsistencies.length);

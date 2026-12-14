@@ -84,8 +84,16 @@ let lpx1 = undefined; // lastpoint value of x for m = 1
 let lpx2 = undefined; // lastpoint value of x for m = 2
 (function setupCollection() {
     coll.drop();
+    // Use the old (overlapping) bucketing format, this test explicitly test behavior for overlapping buckets.
     assert.commandWorked(
-        db.createCollection(coll.getName(), {timeseries: {timeField: "t", metaField: "m"}}),
+        db.createCollection(coll.getName(), {
+            timeseries: {
+                timeField: "t",
+                metaField: "m",
+                granularity: "seconds",
+                bucketMaxSpanSeconds: 3600,
+            },
+        }),
     );
 
     coll.insert({t: timestamps.t2, m: 1, x: 2}); // create bucket #3

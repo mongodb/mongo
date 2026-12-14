@@ -28,10 +28,11 @@ const recipientShardNames = reshardingTest.recipientShardNames;
 const timeseriesInfo = {
     timeField: "ts",
     metaField: "metaTest",
+    bucketMaxSpanSeconds: 3600,
+    bucketRoundingSeconds: 3600,
 };
 const expireAfterSeconds = 5;
-// Default maximum range of time for a bucket.
-const defaultBucketMaxRange = 3600;
+const bucketMaxSpanSeconds = 3600;
 const st = reshardingTest._st;
 reshardingTest.createUnshardedCollection({
     ns: ns,
@@ -69,9 +70,13 @@ function assertNumOfDocs(expected) {
 }
 
 function insertDocsToBeDeleted() {
-    // Insert two documents in the same bucket that both are older than the TTL expiry
-    // and the maximum bucket range. Expect that the TTL monitor deletes these docs.
-    const maxTime = new Date(new Date().getTime() - 1000 * defaultBucketMaxRange);
+    // Insert two documents in the same, already expired bucket. Expect the TTL monitor to delete
+    // them. Buckets are aligned to the hour, so place both docs mid-bucket in the hour containing
+    // "2 hours ago". They can't straddle a bucket boundary, and the bucket is always expired.
+    const nowMs = new Date().getTime();
+    const bucketMs = bucketMaxSpanSeconds * 1000;
+    const bucketStart = Math.floor((nowMs - 2 * bucketMs) / bucketMs) * bucketMs;
+    const maxTime = new Date(bucketStart + bucketMs / 2);
     const minTime = new Date(maxTime.getTime() - 1000 * 5 * 60);
     assert.commandWorked(
         coll.insert([
@@ -81,11 +86,15 @@ function insertDocsToBeDeleted() {
     );
 }
 
-// Insert initial documents.
+// Insert initial documents that must survive for the whole test. Bucket _ids are aligned to the
+// hour and a bucket expires shortly after its aligned hour plus the bucket span has passed, so a
+// document timestamped "now" could expire mid-test if the test starts just before an hour boundary.
+// Use a timestamp in the future so that its bucket cannot expire regardless of when the test runs.
+const survivorTime = new Date(Date.now() + 24 * 3600 * 1000);
 assert.commandWorked(
     coll.insert([
-        {data: 1, ts: new Date(), metaTest: {x: -1, y: 1}},
-        {data: 2, ts: new Date(), metaTest: {x: 1, y: -1}},
+        {data: 1, ts: survivorTime, metaTest: {x: -1, y: 1}},
+        {data: 2, ts: survivorTime, metaTest: {x: 1, y: -1}},
     ]),
 );
 assertNumOfDocs(2);

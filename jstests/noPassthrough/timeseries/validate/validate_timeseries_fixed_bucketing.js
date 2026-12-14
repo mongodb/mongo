@@ -1,16 +1,17 @@
 /**
  * Tests that the validate command checks data consistencies of the fixedBucketing field.
  *
- * Three scenarios, each tested for two bucketing configurations:
+ * Two scenarios, each tested for two bucketing configurations. `fixedBucketing` is always set
+ * explicitly on the collection so the test does not depend on its default value:
  *
- * 1. Feature flag off OR fixedBucketing: false — validate passes regardless of bucket alignment.
- * 2. Feature flag on, default collection (fixedBucketing: true) — correct bucket passes, misaligned bucket fails.
+ * 1. fixedBucketing: false — validate passes regardless of bucket alignment.
+ * 2. fixedBucketing: true — correct bucket passes, misaligned bucket fails.
  *
  * Raw bucket inserts are used throughout so the test does not depend on collMod or any failpoint
  * to create the inconsistent state.
  *
  * @tags: [
- * requires_fcv_90
+ *   featureFlagFixedBucketingCatalog,
  * ]
  */
 
@@ -23,9 +24,6 @@ import {getRawOperationSpec, getTimeseriesCollForRawOps} from "jstests/libs/raw_
 // affect the validate() command itself.
 const conn = MongoRunner.runMongod({setParameter: {timeseriesLessStrictBucketValidator: true}});
 const db = conn.getDB(jsTestName());
-
-// TODO(SERVER-127534): Remove once featureFlagFixedBucketingCatalog is on by default.
-const fixedBucketingEnabled = FeatureFlagUtil.isPresentAndEnabled(db, "FixedBucketingCatalog");
 
 let testCount = 0;
 
@@ -69,47 +67,45 @@ function insertRawBucket(coll, bucket) {
 // Runs the test scenarios for a given bucketing configuration.
 // `consistentMin` rounds to itself under `bucketingParams`.
 // `inconsistentMin` does not round to itself under `bucketingParams`.
-function runScenarios(bucketingParams, consistentMin, inconsistentMin) {
+// `alignmentChecked` is false when `bucketingParams` yields a layout whose alignment validate()
+// cannot check even with fixedBucketing: true (bucketMaxSpanSeconds != bucketRoundingSeconds).
+function runScenarios(bucketingParams, consistentMin, inconsistentMin, alignmentChecked = true) {
     const baseParams = {timeField: "timestamp", metaField: "metadata", ...bucketingParams};
 
-    // Helper function asserting that validate passes for both a consistent and an inconsistent bucket.
-    // Used when fixedBucketing is off (flag absent or explicitly false), i.e., when no alignment check is performed.
-    function assertBothPass(collParams) {
-        const coll1 = createColl(makeCollName(), collParams);
+    // fixedBucketing: false — no alignment check is performed, so both buckets pass.
+    jsTest.log.info("fixedBucketing:false — both buckets expected to pass.");
+    {
+        const paramsOff = {...baseParams, fixedBucketing: false};
+        const coll1 = createColl(makeCollName(), paramsOff);
         insertRawBucket(coll1, makeBucketDoc(consistentMin));
         assert(coll1.validate().valid, "consistent bucket failed validate unexpectedly");
 
-        const coll2 = createColl(makeCollName(), collParams);
+        const coll2 = createColl(makeCollName(), paramsOff);
         insertRawBucket(coll2, makeBucketDoc(inconsistentMin));
         assert(coll2.validate().valid, "inconsistent bucket failed validate unexpectedly");
     }
 
-    if (!fixedBucketingEnabled) {
-        // Flag off: fixedBucketing is not stored, so validate never checks alignment.
-        jsTest.log.info("Flag off — both buckets expected to pass.");
-        assertBothPass(baseParams);
+    if (!alignmentChecked) {
         return;
     }
 
-    // Flag on, fixedBucketing: false — explicitly disabled, same outcome as flag off.
-    jsTest.log.info("Flag on, fixedBucketing:false — both buckets expected to pass.");
-    assertBothPass({...baseParams, fixedBucketing: false});
+    // fixedBucketing: true — correct bucket passes, misaligned bucket fails.
+    const paramsOn = {...baseParams, fixedBucketing: true};
 
-    // Flag on, default collection (fixedBucketing: true):
-    // correct bucket passes, misaligned bucket fails.
-    jsTest.log.info("Flag on, default collection: consistent bucket — expect valid.");
+    jsTest.log.info("fixedBucketing:true: consistent bucket — expect valid.");
     {
-        const coll = createColl(makeCollName(), baseParams);
+        const coll = createColl(makeCollName(), paramsOn);
         insertRawBucket(coll, makeBucketDoc(consistentMin));
-        assert(coll.validate().valid, tojson(coll.validate()));
+        const res = coll.validate();
+        assert(res.valid, "consistent bucket failed validate unexpectedly", {res});
     }
 
-    jsTest.log.info("Flag on, default collection: misaligned bucket — expect validate error.");
+    jsTest.log.info("fixedBucketing:true: misaligned bucket — expect validate error.");
     {
-        const coll = createColl(makeCollName(), baseParams);
+        const coll = createColl(makeCollName(), paramsOn);
         insertRawBucket(coll, makeBucketDoc(inconsistentMin));
         const res = coll.validate();
-        assert(!res.valid, tojson(res));
+        assert(!res.valid, "misaligned bucket passed validate unexpectedly", {res});
         assert.contains(
             "A time series bucketing parameter was changed in this collection but fixedBucketing is true. " +
                 "For more info, see logs with log id 9175400.",
@@ -118,13 +114,15 @@ function runScenarios(bucketingParams, consistentMin, inconsistentMin) {
     }
 }
 
-// Seconds granularity rounds to the minute boundary (60s).
-// 13:25:00Z is consistent; 13:25:30Z rounds to 13:25:00Z so it is inconsistent.
+// With featureFlagFixedBucketingDefault on, granularity-only collections use the non-overlapping
+// layout (span == rounding == 3600s for "seconds"), so validate() checks alignment to the hour.
+// With it off they use the legacy layout (no bucketRoundingSeconds), where it cannot.
 jsTest.log.info("Testing fixedBucketing consistency check for granularity bucketing parameter.");
 runScenarios(
-    {granularity: "seconds"},
-    ISODate("2024-04-01T13:25:00.000Z"),
-    ISODate("2024-04-01T13:25:30.000Z"),
+    /* bucketingParams= */ {granularity: "seconds"},
+    /* consistentMin= */ ISODate("2024-04-01T13:00:00.000Z"),
+    /* inconsistentMin= */ ISODate("2024-04-01T13:25:30.000Z"),
+    /* alignmentChecked= */ FeatureFlagUtil.isPresentAndEnabled(db, "FixedBucketingDefault"),
 );
 
 // 240s (4-minute) rounding. 13:24:00Z is consistent; 13:25:30Z rounds to 13:24:00Z.
@@ -133,9 +131,9 @@ jsTest.log.info(
         "bucketMaxSpanSeconds bucketing parameters.",
 );
 runScenarios(
-    {bucketMaxSpanSeconds: 240, bucketRoundingSeconds: 240},
-    ISODate("2024-04-01T13:24:00.000Z"),
-    ISODate("2024-04-01T13:25:30.000Z"),
+    /* bucketingParams= */ {bucketMaxSpanSeconds: 240, bucketRoundingSeconds: 240},
+    /* consistentMin= */ ISODate("2024-04-01T13:24:00.000Z"),
+    /* inconsistentMin= */ ISODate("2024-04-01T13:25:30.000Z"),
 );
 
 MongoRunner.stopMongod(conn, null, {skipValidation: true});

@@ -4,6 +4,10 @@
  * @tags: [
  *   # This test invokes db.setProfilingLevel()
  *   requires_profiling,
+ *   featureFlagFixedBucketingCatalog,
+ *   # featureFlagFixedBucketingCatalog is fcv_gated; this tag prevents the test from running
+ *   # in FCV-downgrade passthroughs where the feature would be disabled mid-suite.
+ *   requires_fcv_90,
  * ]
  */
 import {documentEq} from "jstests/aggregation/extras/utils.js";
@@ -60,10 +64,20 @@ function defineChunks() {
 
 function setUpTestColl(generateAdditionalData) {
     assert(testColl.drop());
+    // Explicitly use fixed bucketing with hour-sized buckets. The chunk split points in
+    // defineChunks() assume buckets whose control.min.time is aligned to the hour. (A 30-day fixed
+    // bucket would align control.min.time to 2021-05-03T00:00Z, before every split point, so all
+    // buckets would land on the primary shard.)
     assert.commandWorked(
         testDB.adminCommand({
             shardCollection: testColl.getFullName(),
-            timeseries: {timeField: "time", metaField: "location", granularity: "hours"},
+            timeseries: {
+                timeField: "time",
+                metaField: "location",
+                bucketMaxSpanSeconds: 3600,
+                bucketRoundingSeconds: 3600,
+                fixedBucketing: true,
+            },
             key: {"location.city": 1, time: 1},
         }),
     );

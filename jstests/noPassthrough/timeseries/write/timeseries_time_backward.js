@@ -15,9 +15,18 @@ const db = conn.getDB("test");
 const timeFieldName = "t";
 const metaFieldName = "m";
 
+// Use the old (overlapping) bucketing format. This test must have overlapping buckets: each
+// measurement older than the open bucket's control.min is a time-backward insert that archives the
+// bucket and opens a new one. With fixed bucketing, earlier times within the same hour fit in the
+// open bucket, so no time-backward events would occur.
 assert.commandWorked(
     db.createCollection(jsTestName(), {
-        timeseries: {timeField: timeFieldName, metaField: metaFieldName},
+        timeseries: {
+            timeField: timeFieldName,
+            metaField: metaFieldName,
+            granularity: "seconds",
+            bucketMaxSpanSeconds: 3600,
+        },
     }),
 );
 

@@ -18,18 +18,25 @@ const collName = jsTestName();
 const coll = testDB[collName];
 coll.drop();
 assert.commandWorked(
-    testDB.createCollection(collName, {timeseries: {timeField: "t", metaField: "m"}}),
+    testDB.createCollection(collName, {
+        timeseries: {
+            timeField: "t",
+            metaField: "m",
+            bucketMaxSpanSeconds: 3600,
+            bucketRoundingSeconds: 3600,
+        },
+    }),
 );
 
 // BSON values are ordered by (normalized type) and then value.
 // Since the array type is greater than numeric types [2,3] will be the max and 4 will be the min.
 const bucket = {
-    _id: ObjectId("65a6eb806ffc9fa4280ecac4"),
+    _id: ObjectId("65a6e0406ffc9fa4280ecac4"),
     control: {
         version: NumberInt(1),
         min: {
             _id: ObjectId("65a6eba7e6d2e848e08c3750"),
-            t: ISODate("2024-01-16T20:48:00Z"),
+            t: ISODate("2024-01-16T20:00:00Z"),
             a: 4,
         },
         max: {
