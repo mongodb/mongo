@@ -2,22 +2,12 @@
  * Test the queryStats related serverStatus metrics.
  * @tags: [requires_fcv_72]
  */
-"use strict";
+import {after, before, describe, it} from "jstests/libs/mochalite.js";
 
-function runTestWithMongodOptions(mongodOptions, test, testOptions) {
-    const conn = MongoRunner.runMongod(mongodOptions);
-    const testDB = conn.getDB("test");
-    const coll = testDB[jsTestName()];
-
-    test(conn, testDB, coll, testOptions);
-
-    MongoRunner.stopMongod(conn);
-}
-
-// Helper to round up to the next highest power of 2 for our estimation.
-function align(number) {
-    return Math.pow(2, Math.ceil(Math.log2(number)));
-}
+const noRateLimit = {
+    internalQueryStatsSampleRate: 1,
+    internalQueryStatsWriteCmdSampleRate: 1,
+};
 
 /**
  * Returns the number of cores on this machine if it is known. Otherwise return 'undefined.'
@@ -31,55 +21,49 @@ function numberOfCores(db) {
     return hostinfo.system.numCores;
 }
 
+/** Measures the per-entry size from the store's own accounting with a single warmup query. */
+function measureEntrySizeBytes(testDB, coll) {
+    const metricsBefore = testDB.serverStatus().metrics.queryStats;
+
+    // A single entry cannot collide across cache partitions and evict on many-core hosts.
+    const kFirstFieldNumber = 1000;
+    const cmdRes = assert.commandWorked(
+        testDB.runCommand({find: coll.getName(), filter: {["foo" + kFirstFieldNumber]: "bar"}}),
+    );
+    new DBCommandCursor(testDB, cmdRes).itcount();
+
+    const metricsAfter = testDB.serverStatus().metrics.queryStats;
+    const numNewEntries = metricsAfter.numEntries - metricsBefore.numEntries;
+    const sizeGrowthBytes =
+        metricsAfter.queryStatsStoreSizeEstimateBytes -
+        metricsBefore.queryStatsStoreSizeEstimateBytes;
+    // A stalled entry or byte counter would make the caller's loop count zero or infinite.
+    assert.gt(numNewEntries, 0, {before: metricsBefore, after: metricsAfter});
+    assert.gt(sizeGrowthBytes, 0, {before: metricsBefore, after: metricsAfter});
+
+    // The measurement window must be eviction-free.
+    assert.eq(metricsAfter.numEvicted, metricsBefore.numEvicted, {
+        before: metricsBefore,
+        after: metricsAfter,
+    });
+
+    // Entries budget a few KB; a measurement above 64KB means the accounting is broken.
+    const entrySizeBytes = sizeGrowthBytes / numNewEntries;
+    assert.lt(entrySizeBytes, 64 * 1024, {before: metricsBefore, after: metricsAfter});
+
+    return {entrySizeBytes, nextFieldNumber: kFirstFieldNumber + 1};
+}
+
+/** Adds ~2MB of data, sizing the insert loop from the per-entry size measured during warmup. */
 function addApprox2MBOfStatsData(testDB, coll) {
     const k2MB = 2 * 1024 * 1024;
+    const {entrySizeBytes, nextFieldNumber} = measureEntrySizeBytes(testDB, coll);
 
-    const cmdObjTemplate = {
-        find: coll.getName(),
-        filter: {foo123: {$eq: "?"}},
-    };
-
-    const kEstimatedEntrySizeBytes = (() => {
-        // Metrics stored per shape.
-        const kNumCountersAndDates =
-            4 /* top-level */ + 4 * 15; /* those with sum, min, max, sumOfSquares */
-
-        // Just a sample, will change based on where the test is run - shouldn't be off by too much
-        // though.
-        const kClientMetadataEst = {
-            client: {application: {name: "MongoDB Shell"}},
-            driver: {name: "MongoDB Internal Client", version: "7.1.0-alpha"},
-            os: {type: "Linux", name: "Ubuntu", architecture: "aarch64", version: "22.04"},
-        };
-
-        const kCmdNsObj = {cmdNs: {db: testDB.getName(), coll: coll.getName()}};
-
-        // Rough estimate of space needed for just the query stats 'Key' class members assuming
-        // everything is 8 bytes.
-        const kCxxOverhead = 1100;
-
-        // 'QErrorHistograms' is held by value in every 'QueryStatsEntry' - one histogram per
-        // metric, each a fixed array of bucket counts of uint64_t - so it counts against the
-        // store's budget for an entry whether or not the feature is enabled. See
-        // 'q_error_histogram.h'.
-        const kQErrorHistogramOverhead = 5 /* metrics */ * 11 /* buckets */ * 8; /* uint64_t */
-
-        // This is likely not to be exact - we are probably forgetting something. But we don't need
-        // to be exact, just "good enough."
-        return align(
-            kNumCountersAndDates * 8 +
-                Object.bsonsize(cmdObjTemplate) +
-                Object.bsonsize(kClientMetadataEst) +
-                Object.bsonsize(kCmdNsObj) +
-                kCxxOverhead +
-                kQErrorHistogramOverhead,
-        );
-    })();
-    const nIterations = k2MB / kEstimatedEntrySizeBytes;
-    for (let i = 0; i <= nIterations; i++) {
-        let newQuery = {["foo" + i]: "bar"};
+    const cmdObjTemplate = {find: coll.getName()};
+    const nIterations = Math.ceil(k2MB / entrySizeBytes);
+    for (let i = nextFieldNumber; i < nextFieldNumber + nIterations; i++) {
         const cmdObj = cmdObjTemplate;
-        cmdObj.filter = newQuery;
+        cmdObj.filter = {["foo" + i]: "bar"};
         const cmdRes = assert.commandWorked(testDB.runCommand(cmdObj));
         new DBCommandCursor(testDB, cmdRes).itcount();
     }
@@ -97,45 +81,14 @@ function addApprox2MBOfStatsData(testDB, coll) {
  * Tests that when the query stats store is reset to a size of 0, then the metrics should also go
  * back to 0.
  */
-function assertCountersAreZeroAfterReset(conn, testDB) {
+function assertCountersAreZeroAfterReset(testDB) {
     assert.commandWorked(
         testDB.adminCommand({setParameter: 1, internalQueryStatsCacheSize: "0MB"}),
     );
     const metricSnapshot = testDB.serverStatus().metrics.queryStats;
     assert.eq(0, metricSnapshot.numEntries, metricSnapshot);
     assert.eq(0, metricSnapshot.queryStatsStoreSizeEstimateBytes, metricSnapshot);
-    assert.eq(0, metricSnapshot.maxSizeBytes, 0);
-}
-
-/**
- * Test serverStatus metric which counts the number of evicted entries.
- *
- * testOptions must include `resetCacheSize` bool field; e.g., { resetCacheSize : true }
- */
-function evictionTest(conn, testDB, coll, testOptions) {
-    const beforeMetrics = testDB.serverStatus().metrics.queryStats;
-    assert.eq(beforeMetrics.numEvicted, 0);
-    addApprox2MBOfStatsData(testDB, coll);
-    if (!testOptions.resetCacheSize) {
-        const afterMetrics = testDB.serverStatus().metrics.queryStats;
-        const evictedAfter = afterMetrics.numEvicted;
-        assert.gt(evictedAfter, 0, afterMetrics);
-        return;
-    }
-    // Make sure number of evicted entries increases when the cache size is reset, which forces out
-    // least recently used entries to meet the new, smaller size requirement.
-    const midMetrics = testDB.serverStatus().metrics.queryStats;
-    assert.eq(midMetrics.numEvicted, 0);
-    assert.gt(midMetrics.numEntries, 0);
-    assert.commandWorked(
-        testDB.adminCommand({setParameter: 1, internalQueryStatsCacheSize: "1MB"}),
-    );
-    const endMetrics = testDB.serverStatus().metrics.queryStats;
-    assert.eq(endMetrics.maxSizeBytes, 1 * 1024 * 1024, endMetrics);
-    assert.gt(endMetrics.numEvicted, 0, endMetrics);
-    // Eviction should shrink the number of entries in the store.
-    assert.gt(midMetrics.numEntries, endMetrics.numEntries, {mid: midMetrics, end: endMetrics});
-    assertCountersAreZeroAfterReset(conn, testDB);
+    assert.eq(0, metricSnapshot.maxSizeBytes, metricSnapshot);
 }
 
 /**
@@ -143,9 +96,9 @@ function evictionTest(conn, testDB, coll, testOptions) {
  * collected due to rate-limiting.
  *
  * testOptions must include `samplingRate` and `numRequests` number fields;
- *  e.g., { samplingRate: -1, numRequests: 20 }
+ *  e.g., { samplingRate : -1, numRequests : 20 }
  */
-function countRateLimitedRequestsTest(conn, testDB, coll, testOptions) {
+function countRateLimitedRequestsTest(testDB, coll, testOptions) {
     const numRateLimitedRequestsBefore =
         testDB.serverStatus().metrics.queryStats.numRateLimitedRequests;
     assert.eq(numRateLimitedRequestsBefore, 0);
@@ -174,7 +127,7 @@ function countRateLimitedRequestsTest(conn, testDB, coll, testOptions) {
     }
 }
 
-function queryStatsStoreSizeEstimateTest(conn, testDB, coll, testOptions) {
+function queryStatsStoreSizeEstimateTest(testDB, coll) {
     const startingSize = testDB.serverStatus().metrics.queryStats.queryStatsStoreSizeEstimateBytes;
     let halfWayPointSize;
     // Only using three digit numbers (eg 100, 101) means the string length will be the same for all
@@ -201,7 +154,7 @@ function queryStatsStoreSizeEstimateTest(conn, testDB, coll, testOptions) {
     );
 }
 
-function queryStatsStoreWriteErrorsTest(conn, testDB, coll, testOptions) {
+function queryStatsStoreWriteErrorsTest(testDB, coll) {
     const debugBuild = testDB.adminCommand("buildInfo").debug;
     if (debugBuild) {
         jsTestLog("Skipping queryStats store write errors test because debug build will tassert.");
@@ -227,7 +180,7 @@ function queryStatsStoreWriteErrorsTest(conn, testDB, coll, testOptions) {
  * Test that running the $queryStats aggregation stage correctly does or does not impact
  * serverStatus counters (whichever is applicable).
  */
-function queryStatsAggregationStageTest(conn, testDB, coll) {
+function queryStatsAggregationStageTest(testDB, coll) {
     assert.gte(testDB.serverStatus().metrics.queryStats.queryStatsStoreSizeEstimateBytes, 0);
     assert.eq(testDB.serverStatus().metrics.queryStats.numEvicted, 0);
 
@@ -278,124 +231,275 @@ function queryStatsAggregationStageTest(conn, testDB, coll) {
 /**
  * Test the 'maxSizeBytes' and 'numPartitions' metrics.
  */
-(function testMemorySizeAndNumPartitions() {
-    let numPartitions = 0;
-    runTestWithMongodOptions(
-        {setParameter: {internalQueryStatsCacheSize: "2MB"}},
-        (conn, testDB, coll) => {
-            const metrics = testDB.serverStatus().metrics.queryStats;
+describe("maxSizeBytes and numPartitions metrics", function () {
+    let smallCacheConn;
+    let smallCacheTestDB;
+    let smallCacheNumPartitions;
+
+    // Shared so the partition-count comparison below is self-sufficient when run through a filter.
+    before(function () {
+        smallCacheConn = MongoRunner.runMongod({
+            setParameter: {internalQueryStatsCacheSize: "2MB"},
+        });
+        smallCacheTestDB = smallCacheConn.getDB("test");
+        smallCacheNumPartitions = smallCacheTestDB.serverStatus().metrics.queryStats.numPartitions;
+    });
+
+    after(function () {
+        if (smallCacheConn) {
+            MongoRunner.stopMongod(smallCacheConn);
+        }
+    });
+
+    describe("when configured with a small cache", function () {
+        it("reports maxSizeBytes matching the configured cache size", function () {
+            const metrics = smallCacheTestDB.serverStatus().metrics.queryStats;
             assert.eq(2 * 1024 * 1024, metrics.maxSizeBytes, metrics);
-            numPartitions = metrics.numPartitions;
-            assert.gt(numPartitions, 0, metrics);
-        },
-    );
+            assert.gt(smallCacheNumPartitions, 0, metrics);
+        });
+    });
+
     // Then increase the cache size to something much larger which should result in a greater number
     // of partitions. Since the number of partitions is in part based on the number of cores on the
     // machine, we will be somewhat relaxed with the assertion here.
-    runTestWithMongodOptions(
-        {setParameter: {internalQueryStatsCacheSize: "1GB"}},
-        (conn, testDB, coll) => {
-            const metrics = testDB.serverStatus().metrics.queryStats;
+    describe("when configured with a much larger cache", function () {
+        before(function () {
+            this.conn = MongoRunner.runMongod({setParameter: {internalQueryStatsCacheSize: "1GB"}});
+            this.testDB = this.conn.getDB("test");
+        });
+
+        after(function () {
+            if (this.conn) {
+                MongoRunner.stopMongod(this.conn);
+            }
+        });
+
+        it("reports a greater number of partitions", function () {
+            const metrics = this.testDB.serverStatus().metrics.queryStats;
             assert.eq(1 * 1024 * 1024 * 1024, metrics.maxSizeBytes, metrics);
             // We cap each partition at 16MB, so 1GB/16MB = 62.5 (rounded to 63) is the new expected
             // number of partitions. This is expected to be greater than what we started with.
-            if (friendlyEqual(metrics.numPartitions, numPartitions)) {
+            if (friendlyEqual(metrics.numPartitions, smallCacheNumPartitions)) {
                 // What we started with was probably just equal to minimum number of partitions: the
                 // number of cores on this machine. If for example this machine had 100 cores, both
                 // cases would hit this minimum and we'd end up in this special case where they are
                 // equal:
-                assert.eq(numPartitions, numberOfCores(testDB));
+                assert.eq(smallCacheNumPartitions, numberOfCores(this.testDB));
             } else {
-                assert.gt(metrics.numPartitions, numPartitions, metrics);
+                assert.gt(metrics.numPartitions, smallCacheNumPartitions, metrics);
             }
+        });
+
+        it("reflects a runtime cache size change in maxSizeBytes but not numPartitions", function () {
+            const metrics = this.testDB.serverStatus().metrics.queryStats;
 
             // Test that you can change it at runtime and have it reflected.
-
             assert.commandWorked(
-                conn
+                this.conn
                     .getDB("admin")
                     .runCommand({setParameter: 1, internalQueryStatsCacheSize: "8MB"}),
             );
-            const metricsPostGrowth = testDB.serverStatus().metrics.queryStats;
+            const metricsPostGrowth = this.testDB.serverStatus().metrics.queryStats;
             const debugInfo = {original: metrics, postGrowth: metricsPostGrowth};
             assert.eq(8 * 1024 * 1024, metricsPostGrowth.maxSizeBytes, debugInfo);
             // You might expect the number of partitions to change based on that adjustment.
             // This won't happen until restart, since doing so at runtime would be a correctness and
             // performance challenge while the data structure is being accessed concurrently.
             assert.eq(metricsPostGrowth.numPartitions, metrics.numPartitions, debugInfo);
-        },
-    );
-})();
+        });
+    });
+});
 
-const noRateLimit = {
-    internalQueryStatsSampleRate: 1,
-    internalQueryStatsWriteCmdSampleRate: 1,
-};
 /**
  * In this configuration, we insert enough entries into the queryStats store to trigger LRU
  * eviction.
  */
-runTestWithMongodOptions(
-    {setParameter: {...noRateLimit, internalQueryStatsCacheSize: "1MB"}},
-    evictionTest,
-    {
-        resetCacheSize: false,
-    },
-);
+describe("query stats eviction with a 1MB cache", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({
+            setParameter: {...noRateLimit, internalQueryStatsCacheSize: "1MB"},
+        });
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("evicts least recently used entries once the store outgrows the cache", function () {
+        const beforeMetrics = this.testDB.serverStatus().metrics.queryStats;
+        assert.eq(beforeMetrics.numEvicted, 0);
+        addApprox2MBOfStatsData(this.testDB, this.coll);
+        const afterMetrics = this.testDB.serverStatus().metrics.queryStats;
+        assert.gt(afterMetrics.numEvicted, 0, afterMetrics);
+    });
+});
+
 /**
  * In this configuration, eviction is triggered only when the queryStats store size is reset.
  *
- * Use an 8MB upper limit since our estimated size of the query stats entry is pretty rough and
- * meant to give us some wiggle room so we don't have to keep adjusting this test as we tweak it.
+ * The store must stay comfortably larger than the ~2MB of data 'addApprox2MBOfStatsData' inserts,
+ * so filling it does not evict anything on its own.
  */
-runTestWithMongodOptions(
-    {setParameter: {...noRateLimit, internalQueryStatsCacheSize: "8MB"}},
-    evictionTest,
-    {
-        resetCacheSize: true,
-    },
-);
+describe("query stats eviction with an 8MB cache", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({
+            setParameter: {...noRateLimit, internalQueryStatsCacheSize: "8MB"},
+        });
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("does not evict while the data fits, then evicts once the cache size is reset", function () {
+        const beforeMetrics = this.testDB.serverStatus().metrics.queryStats;
+        assert.eq(beforeMetrics.numEvicted, 0);
+        addApprox2MBOfStatsData(this.testDB, this.coll);
+
+        // The inserted data fits well within the cache, so no entry has been evicted yet.
+        const midMetrics = this.testDB.serverStatus().metrics.queryStats;
+        assert.eq(midMetrics.numEvicted, 0);
+        assert.gt(midMetrics.numEntries, 0);
+
+        // Make sure number of evicted entries increases when the cache size is reset, which forces
+        // out least recently used entries to meet the new, smaller size requirement.
+        assert.commandWorked(
+            this.conn
+                .getDB("admin")
+                .runCommand({setParameter: 1, internalQueryStatsCacheSize: "1MB"}),
+        );
+        const endMetrics = this.testDB.serverStatus().metrics.queryStats;
+        assert.eq(endMetrics.maxSizeBytes, 1 * 1024 * 1024, endMetrics);
+        assert.gt(endMetrics.numEvicted, 0, endMetrics);
+        // Eviction should shrink the number of entries in the store.
+        assert.gt(midMetrics.numEntries, endMetrics.numEntries, {mid: midMetrics, end: endMetrics});
+
+        assertCountersAreZeroAfterReset(this.testDB);
+    });
+});
 
 /**
  * In this configuration, every query is sampled, so no requests should be rate-limited.
  */
-runTestWithMongodOptions({setParameter: noRateLimit}, countRateLimitedRequestsTest, {
-    samplingRate: 2147483647,
-    numRequests: 20,
+describe("rate-limited request counting with every query sampled", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({setParameter: noRateLimit});
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("does not rate-limit any requests", function () {
+        countRateLimitedRequestsTest(this.testDB, this.coll, {
+            samplingRate: 2147483647,
+            numRequests: 20,
+        });
+    });
 });
 
 /**
  * In this configuration, the sampling rate is set so that some but not all requests are
  * rate-limited.
  */
-runTestWithMongodOptions(
-    {setParameter: {internalQueryStatsRateLimit: 10, internalQueryStatsSampleRate: 0}},
-    countRateLimitedRequestsTest,
-    {
-        samplingRate: 10,
-        numRequests: 20,
-    },
-);
+describe("rate-limited request counting with a limited sampling rate", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({
+            setParameter: {internalQueryStatsRateLimit: 10, internalQueryStatsSampleRate: 0},
+        });
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("rate-limits some but not all requests", function () {
+        countRateLimitedRequestsTest(this.testDB, this.coll, {samplingRate: 10, numRequests: 20});
+    });
+});
 
 /**
  * Sample all queries and assert that the size of queryStats store is equal to num entries * entry
  * size
  */
-runTestWithMongodOptions({setParameter: noRateLimit}, queryStatsStoreSizeEstimateTest);
+describe("query stats store size estimate", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({setParameter: noRateLimit});
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("grows linearly with the number of uniformly sized entries", function () {
+        queryStatsStoreSizeEstimateTest(this.testDB, this.coll);
+    });
+});
 
 /**
  * Use a very small queryStats store size and assert that errors in writing to the queryStats store
  * are tracked.
  */
-runTestWithMongodOptions(
-    {setParameter: {...noRateLimit, internalQueryStatsCacheSize: "0.00001MB"}},
-    queryStatsStoreWriteErrorsTest,
-);
+describe("query stats store write errors", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({
+            setParameter: {...noRateLimit, internalQueryStatsCacheSize: "0.00001MB"},
+        });
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("are tracked for each failed run", function () {
+        queryStatsStoreWriteErrorsTest(this.testDB, this.coll);
+    });
+});
 
 /**
- * Tests that $queryStats has expected effects (or no effect) on counters.
+ * Tests that running the $queryStats aggregation stage correctly does or does not impact
+ * serverStatus counters (whichever is applicable).
  */
-runTestWithMongodOptions(
-    {setParameter: {...noRateLimit, internalQueryStatsCacheSize: "2MB"}},
-    queryStatsAggregationStageTest,
-);
+describe("$queryStats aggregation stage", function () {
+    before(function () {
+        this.conn = MongoRunner.runMongod({
+            setParameter: {...noRateLimit, internalQueryStatsCacheSize: "2MB"},
+        });
+        this.testDB = this.conn.getDB("test");
+        this.coll = this.testDB[jsTestName()];
+    });
+
+    after(function () {
+        if (this.conn) {
+            MongoRunner.stopMongod(this.conn);
+        }
+    });
+
+    it("does not impact the query stats store counters when read-only", function () {
+        queryStatsAggregationStageTest(this.testDB, this.coll);
+    });
+});
