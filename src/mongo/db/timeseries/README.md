@@ -118,7 +118,8 @@ Compressed bucket (version 2 and version 3):
         closed: <bool>, // Optional, signals the database that this document will not receive any
                         // additional measurements.
         count: <int>    // The number of measurements contained in this bucket. Only present in
-                        // compressed buckets.
+                        // compressed buckets (V2/V3). The server never writes it on V1 buckets,
+                        // and a V1 bucket carrying 'control.count' is rejected as invalid.
     },
     meta: <meta-data field (if specified at creation) value common to all measurements in this bucket>,
     data: {

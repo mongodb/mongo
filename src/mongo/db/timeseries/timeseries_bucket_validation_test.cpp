@@ -9,6 +9,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
 
+#include <limits>
 #include <string_view>
 
 namespace mongo::timeseries {
@@ -18,9 +19,15 @@ using namespace std::literals::string_view_literals;
 class TimeseriesBucketValidationTest : public unittest::Test {
 protected:
     BucketConsistencyViolation validate(const BSONObj& data, const BSONObj& max) {
+        return validateWithControl(BSONObj(), data, max);
+    }
+
+    BucketConsistencyViolation validateWithControl(const BSONObj& control,
+                                                   const BSONObj& data,
+                                                   const BSONObj& max,
+                                                   bool criticalValidationOnly = false) {
         TimeseriesOptions options;
         options.setTimeField("time"sv);
-        const auto control = BSON("count" << 3);
         const auto min = fromjson(R"({"time": {"$date": "1970-01-01T00:01:00Z"}, "temp": 1})");
         return validateBucketData(options,
                                   /*collator=*/nullptr,
@@ -29,7 +36,7 @@ protected:
                                   min,
                                   max,
                                   data,
-                                  /*criticalValidationOnly=*/false);
+                                  criticalValidationOnly);
     }
 
     static BSONObj makeData(std::string_view tempIdx0,
@@ -61,6 +68,40 @@ TEST_F(TimeseriesBucketValidationTest, RejectsIndexGreaterThanMeasurementCount) 
 
 TEST_F(TimeseriesBucketValidationTest, RejectsNegativeIndex) {
     ASSERT_EQ(validate(makeData("-1", "1", "2"), max), BucketConsistencyViolation::kIndexBadValue);
+}
+
+TEST_F(TimeseriesBucketValidationTest, V1AcceptsAbsentControlCount) {
+    ASSERT_EQ(validateWithControl(BSONObj(), makeData("0", "1", "2"), max),
+              BucketConsistencyViolation::kNone);
+}
+
+TEST_F(TimeseriesBucketValidationTest, V1RejectsAnyControlCount) {
+    // Even a count that matches the real measurement count is rejected.
+    for (const auto& control : {BSON("count" << 3),
+                                BSON("count" << 4),
+                                BSON("count" << 0),
+                                BSON("count" << -3),
+                                BSON("count" << 3.0),
+                                BSON("count" << 2.5),
+                                BSON("count" << 1125899906842624LL),
+                                BSON("count" << "3"),
+                                BSON("count" << std::numeric_limits<double>::quiet_NaN()),
+                                BSON("count" << std::numeric_limits<double>::infinity())}) {
+        ASSERT_EQ(validateWithControl(control, makeData("0", "1", "2"), max),
+                  BucketConsistencyViolation::kBadControlCount)
+            << control;
+    }
+}
+
+TEST_F(TimeseriesBucketValidationTest, V1CriticalOnlyStillRejectsControlCount) {
+    for (const auto& control : {BSON("count" << 3), BSON("count" << 4), BSON("count" << "3")}) {
+        ASSERT_EQ(validateWithControl(control,
+                                      makeData("0", "1", "2"),
+                                      max,
+                                      /*criticalValidationOnly=*/true),
+                  BucketConsistencyViolation::kBadControlCount)
+            << control;
+    }
 }
 
 }  // namespace
