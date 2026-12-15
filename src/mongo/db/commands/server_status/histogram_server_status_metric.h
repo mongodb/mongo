@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -24,12 +25,16 @@ namespace [[MONGO_MOD_PUBLIC]] mongo {
  *
  * Like all ServerStatusMetric counters, instances of this class should
  * be static duration objects at namespace scope.
+ *
+ * `T` must be integral (bounds are published as `NumberLong`) or a floating type such as `double`
+ * (bounds are published as `NumberDouble`).
  */
-class HistogramServerStatusMetric {
+template <typename T>
+class BasicHistogramServerStatusMetric {
 public:
-    explicit HistogramServerStatusMetric(std::vector<uint64_t> bounds) : _hist{std::move(bounds)} {}
+    explicit BasicHistogramServerStatusMetric(std::vector<T> bounds) : _hist{std::move(bounds)} {}
 
-    void increment(uint64_t value) {
+    void increment(T value) {
         _hist.increment(value);
     }
 
@@ -38,28 +43,35 @@ public:
      * and increase by a ratio of `rate` between successive elements.
      * This is used to make a `bounds` argument for the constructor.
      */
-    template <typename T>
-    static std::vector<T> computeBounds(size_t sz, T base, int rate) {
-        std::vector<T> v;
+    template <typename U>
+    static std::vector<U> computeBounds(size_t sz, U base, int rate) {
+        std::vector<U> v;
         v.reserve(sz);
         for (; sz--; base *= rate)
             v.push_back(base);
         return v;
     }
 
-    const Histogram<uint64_t>& hist() const {
+    const Histogram<T>& hist() const {
         return _hist;
     }
 
 private:
-    Histogram<uint64_t> _hist;
+    Histogram<T> _hist;
 };
 
-template <>
-struct ServerStatusMetricPolicySelection<HistogramServerStatusMetric> {
+using HistogramServerStatusMetric = BasicHistogramServerStatusMetric<uint64_t>;
+
+/**
+ * Publishes any histogram-shaped metric in serverStatus as [{lowerBound, count}, ...]. Integral
+ * bounds keep the cast to `long long` because BSON has no uint64_t representation; floating bounds
+ * are appended as-is.
+ */
+template <typename T>
+struct ServerStatusMetricPolicySelection<BasicHistogramServerStatusMetric<T>> {
     class Policy {
     public:
-        explicit Policy(std::vector<uint64_t> bounds) : _v{std::move(bounds)} {}
+        explicit Policy(std::vector<T> bounds) : _v{std::move(bounds)} {}
 
         auto& value() {
             return _v;
@@ -67,14 +79,19 @@ struct ServerStatusMetricPolicySelection<HistogramServerStatusMetric> {
 
         void appendTo(BSONObjBuilder& bob, std::string_view leafName) const {
             BSONArrayBuilder arr{bob.subarrayStart(leafName)};
-            for (auto&& [count, lower, upper] : _v.hist())
-                BSONObjBuilder{arr.subobjStart()}
-                    .append("lowerBound", static_cast<long long>(lower ? *lower : 0))
-                    .append("count", count);
+            for (auto&& [count, lower, upper] : _v.hist()) {
+                BSONObjBuilder sub{arr.subobjStart()};
+                if constexpr (std::is_integral_v<T>) {
+                    sub.append("lowerBound", static_cast<long long>(lower ? *lower : 0));
+                } else {
+                    sub.append("lowerBound", lower ? *lower : T{0});
+                }
+                sub.append("count", count);
+            }
         }
 
     private:
-        HistogramServerStatusMetric _v;
+        BasicHistogramServerStatusMetric<T> _v;
     };
     using type = Policy;
 };
