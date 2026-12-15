@@ -145,6 +145,14 @@ Timestamp CursorManagerMock::getTimestampFromCurrentHighWaterMark() const {
     return *_highWaterMarkTimestamp;
 }
 
+Timestamp CursorManagerMock::getTimestampFromClientHighWaterMark() const {
+    return _clientHighWaterMarkTimestamp;
+}
+
+void CursorManagerMock::setTimestampForClientHighWaterMark(Timestamp ts) {
+    _clientHighWaterMarkTimestamp = ts;
+}
+
 bool CursorManagerMock::undoGetNextCalled() const {
     return _undoGetNextCalled;
 }

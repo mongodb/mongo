@@ -2958,31 +2958,241 @@ TEST_F(EndOfTransactionStageEvictionTest, LookbackRebuildAgesEntriesFromTheResum
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
 }
 
-TEST_F(EndOfTransactionStageEvictionTest, IgnoreRemovedShardsModeNeverEvicts) {
-    // Eviction is disabled in 'ignoreRemovedShards' mode, even for a 'required' stream whose merge
-    // position is far past the delay, and the merge position is not even read.
-    auto spec = getExpCtx()->getChangeStreamSpec();
-    ASSERT_TRUE(spec);
-    spec->setIgnoreRemovedShards(true);
-    getExpCtx()->setChangeStreamSpec(spec);
+// A stream in 'ignoreRemovedShards' mode whose shard availability and progress are driven by the
+// test.
+class EndOfTransactionStageIgnoreRemovedShardsTest : public EndOfTransactionStageEvictionTest {
+protected:
+    boost::intrusive_ptr<ChangeStreamEndOfTransactionStage> makeIrsStage(
+        ShowEndOfTransactionModeEnum mode) {
+        auto spec = getExpCtx()->getChangeStreamSpec();
+        ASSERT_TRUE(spec);
+        spec->setIgnoreRemovedShards(true);
+        getExpCtx()->setChangeStreamSpec(spec);
+        auto stage = makeEvictionStage(mode, &progress);
+        stage->setIsShardAvailableFn_forTest([this](const ShardId& shard) {
+            ++availabilityReads;
+            return available.contains(shard);
+        });
+        return stage;
+    }
 
-    int reads = 0;
-    setShowEndOfTransaction(getExpCtx(), ShowEndOfTransactionModeEnum::kRequired);
-    auto stage = makeStage(getExpCtx());
-    disablePbrtAdvancer(stage);
-    stage->setMergePositionProvider_forTest([&reads] {
-        ++reads;
-        return Timestamp(1000000, 0);
-    });
+    // A record from 'shard' for a transaction whose participants are shardA, shardB and shardC.
+    static GetNextResult threeShardRecord(std::string_view shard, Timestamp ts) {
+        return GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForShards(
+            testLsid().toBSON(), shard, ts, {"shardA", "shardB", "shardC"}));
+    }
+
+    // Reads the router-wide counters that these tests check, as deltas from construction.
+    struct CounterDeltas {
+        otel::metrics::OtelMetricsCapturer capturer;
+        int64_t evictedBefore = 0;
+        int64_t removedBefore = 0;
+        int64_t emittedBefore = 0;
+
+        bool canRead() {
+            return capturer.canReadMetrics();
+        }
+        void reset() {
+            if (!canRead()) {
+                return;
+            }
+            evictedBefore = capturer.readInt64Counter(
+                otel::metrics::MetricNames::
+                    kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries);
+            removedBefore = capturer.readInt64Counter(
+                otel::metrics::MetricNames::
+                    kChangeStreamEndOfTransactionCompletedWithRemovedShards);
+            emittedBefore = capturer.readInt64Counter(
+                otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionEmitted);
+        }
+        int64_t emitted() {
+            return capturer.readInt64Counter(
+                       otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionEmitted) -
+                emittedBefore;
+        }
+        int64_t evicted() {
+            return capturer.readInt64Counter(
+                       otel::metrics::MetricNames::
+                           kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries) -
+                evictedBefore;
+        }
+        int64_t completedWithRemoved() {
+            return capturer.readInt64Counter(
+                       otel::metrics::MetricNames::
+                           kChangeStreamEndOfTransactionCompletedWithRemovedShards) -
+                removedBefore;
+        }
+    };
+
+    Timestamp progress{100, 0};
+    std::set<ShardId> available{ShardId("shardA"), ShardId("shardB"), ShardId("shardC")};
+    int availabilityReads = 0;
+};
+
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest, EvictsUnavailableButNotRemovedParticipant) {
+    // Eviction is enabled in this mode: shardB is still a cluster member but never reports.
+    CounterDeltas counters;
+    counters.reset();
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kRequired);
 
     std::deque<GetNextResult> inputs;
     inputs.push_back(partialRecord(7, Timestamp(100, 1)));
     inputs.push_back(GetNextResult::makeEOF());
     auto mock = setSource(std::move(inputs), getExpCtx(), stage);
 
+    progress = Timestamp(701, 0);
+    ASSERT_THROWS_WITH_CHECK(stage->getNext(), DBException, [](const DBException& ex) {
+        ASSERT_EQ(ex.code(), ErrorCodes::ChangeStreamEndOfTransactionEvicted);
+        ASSERT_STRING_CONTAINS(ex.reason(), "missing shards: shardB");
+    });
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    if (counters.canRead()) {
+        ASSERT_EQ(counters.evicted(), 1);
+        ASSERT_EQ(counters.completedWithRemoved(), 0);
+    }
+}
+
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest, RemovedParticipantCompletesBestEffort) {
+    // shardB was removed before the record arrives, so shardA's record completes the transaction.
+    available = {ShardId("shardA")};
+    CounterDeltas counters;
+    counters.reset();
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kRequired);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+
+    // Never evicted, however far the stream advances.
+    progress = Timestamp(100000, 0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    if (counters.canRead()) {
+        ASSERT_EQ(counters.completedWithRemoved(), 1);
+        ASSERT_EQ(counters.evicted(), 0);
+        ASSERT_EQ(counters.emitted(), 1);
+    }
+}
+
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest,
+       RemovalLearnedMidTransactionCompletesAtLaterRecord) {
+    // shardB is removed after shardA's record was tracked but before shardC's arrives: shardC's
+    // record completes the transaction without shardB.
+    CounterDeltas counters;
+    counters.reset();
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kRequired);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(threeShardRecord("shardA", Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
     ASSERT_TRUE(stage->getNext().isEOF());
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
-    ASSERT_EQ(reads, 0);
+
+    available = {ShardId("shardA"), ShardId("shardC")};
+    mock->push_back(threeShardRecord("shardC", Timestamp(100, 2)));
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    if (counters.canRead()) {
+        ASSERT_EQ(counters.completedWithRemoved(), 1);
+        ASSERT_EQ(counters.emitted(), 1);
+        ASSERT_EQ(counters.evicted(), 0);
+    }
+}
+
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest,
+       AvailabilityIsConsultedOnlyForUnseenParticipants) {
+    // A transaction whose participants all report never needs the availability; one that is still
+    // waiting for a participant consults it once per record that leaves it incomplete.
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kRequired);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(testLsid().toBSON(), "shardB", Timestamp(100, 2), 7)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isAdvanced());
+    // Only shardA's record, which left shardB unseen, consulted it.
+    ASSERT_EQ(availabilityReads, 1);
+    ASSERT_TRUE(stage->getNext().isEOF());
+}
+
+// The tests below pin the behaviour for a participant that is removed while its transaction is
+// already pending and no further record of that transaction arrives. The transaction is not
+// re-evaluated when the removal is learned; it falls back to eviction.
+// TODO SERVER-141617: re-evaluate pending transactions when a participant is removed, and update
+// these tests.
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest,
+       WhenAvailableEvictsPendingTransactionWhoseParticipantIsRemovedLater) {
+    CounterDeltas counters;
+    counters.reset();
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kWhenAvailable);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+
+    // shardB is removed. The next input passes through and the transaction keeps waiting.
+    available = {ShardId("shardA")};
+    mock->push_back(GetNextResult(Document(BSON("operationType" << "insert"))));
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(), "insert");
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+
+    // Once overdue it is evicted: the event is never emitted.
+    progress = Timestamp(701, 0);
+    mock->push_back(GetNextResult::makeEOF());
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    if (counters.canRead()) {
+        ASSERT_EQ(counters.evicted(), 1);
+        ASSERT_EQ(counters.completedWithRemoved(), 0);
+        ASSERT_EQ(counters.emitted(), 0);
+    }
+}
+
+TEST_F(EndOfTransactionStageIgnoreRemovedShardsTest,
+       RequiredFailsOnPendingTransactionWhoseParticipantIsRemovedLater) {
+    CounterDeltas counters;
+    counters.reset();
+    auto stage = makeIrsStage(ShowEndOfTransactionModeEnum::kRequired);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+    ASSERT_TRUE(stage->getNext().isEOF());
+
+    available = {ShardId("shardA")};
+    mock->push_back(GetNextResult::makeEOF());
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+
+    progress = Timestamp(701, 0);
+    mock->push_back(GetNextResult::makeEOF());
+    ASSERT_THROWS_CODE(
+        stage->getNext(), DBException, ErrorCodes::ChangeStreamEndOfTransactionEvicted);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    if (counters.canRead()) {
+        ASSERT_EQ(counters.evicted(), 1);
+        ASSERT_EQ(counters.completedWithRemoved(), 0);
+        ASSERT_EQ(counters.emitted(), 0);
+    }
 }
 
 TEST_F(EndOfTransactionStageEvictionTest, RequiredFailureDoesNotAdvanceTokenForCompletedEvent) {

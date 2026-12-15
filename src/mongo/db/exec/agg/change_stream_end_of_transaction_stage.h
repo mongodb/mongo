@@ -136,7 +136,17 @@ struct EvictedTransaction {
 struct CompletedEndOfTransaction {
     EndOfTransactionControlEvent record;
     Value sortKey;
+    // Expected participants whose record was never observed because the shard is no longer a
+    // cluster member (ignoreRemovedShards mode). Empty when every participant was observed.
+    std::set<ShardId> removedShards;
 };
+
+/**
+ * A function that returns whether a shard is still a member of the cluster. Used in
+ * ignoreRemovedShards mode, where a participant that was removed can never deliver its accounting
+ * record and must not hold the transaction back.
+ */
+using EndOfTransactionIsShardAvailableFn = std::function<bool(const ShardId&)>;
 
 /**
  * Accumulates the per-shard accounting control events observed by a single change stream, keyed by
@@ -162,6 +172,17 @@ public:
      */
     boost::optional<CompletedEndOfTransaction> tryCompleteTransaction(
         const EndOfTransactionControlEvent& controlEvent, const Value& sortKey);
+
+    /**
+     * Sets the function that the completion predicate calls to tell whether a participant is still
+     * a cluster member: a transaction is complete once every expected participant was observed or
+     * is unavailable (removed from the cluster). Must be set before any record is tracked. It is
+     * called only while a record of the transaction is processed: a pending transaction is not
+     * re-evaluated when availability changes later. Without it, every shard is available.
+     */
+    void setIsShardAvailableFn(EndOfTransactionIsShardAvailableFn isShardAvailableFn) {
+        _isShardAvailableFn = std::move(isShardAvailableFn);
+    }
 
     /**
      * Returns whether the record's 'scopes' come from a write participant of the watched scope.
@@ -227,6 +248,10 @@ private:
     using EntryMap =
         stdx::unordered_map<EndOfTransactionTxnId, PendingTransaction, EndOfTransactionTxnIdHash>;
 
+    // Returns whether every expected participant of 'entry' was observed or is unavailable,
+    // collecting the unavailable ones that were not observed in 'removed'.
+    bool _isComplete(const PendingTransaction& entry, std::set<ShardId>& removed) const;
+
     // Removes an entry from both containers and updates the tracked gauge. Every removal path
     // must go through here so that '_entries' and '_byMaxTs' never diverge.
     void _eraseEntry(EntryMap::iterator it);
@@ -248,6 +273,11 @@ private:
     // oldest entries can be found without scanning. A multimap: two transactions can share a
     // timestamp. Invariant: '_byMaxTs.size() == _entries.size()'.
     std::multimap<Timestamp, EndOfTransactionTxnId> _byMaxTs;
+
+    // See 'setIsShardAvailableFn()'. Strict mode keeps the default: every shard is available.
+    EndOfTransactionIsShardAvailableFn _isShardAvailableFn = [](const ShardId&) {
+        return true;
+    };
 
     // See 'setAgeFloor()'.
     Timestamp _ageFloor;
@@ -290,6 +320,12 @@ public:
      * tests can observe the events that would be forwarded to the topology-change stage.
      */
     void setPbrtAdvancer_forTest(EndOfTransactionPbrtAdvancer advancer);
+
+    /**
+     * Replaces the shard availability that 'ignoreRemovedShards' streams use to decide which
+     * participants were removed.
+     */
+    void setIsShardAvailableFn_forTest(EndOfTransactionIsShardAvailableFn isShardAvailableFn);
 
     /**
      * Replaces the provider of the merge position that the eviction sweep compares against.
@@ -391,8 +427,10 @@ private:
     void _forwardPbrtToTopologyStage(const Document& event);
 
     /**
-     * Reads the merge position from the preceding 'ChangeStreamHandleTopologyChangeV2' stage. This
-     * is the production implementation of '_mergePositionProvider'.
+     * Reads the eviction progress (see
+     * 'ChangeStreamHandleTopologyChangeV2Stage::getEvictionProgress()') from the preceding
+     * 'ChangeStreamHandleTopologyChangeV2' stage. This is the production implementation of
+     * '_mergePositionProvider'.
      */
     Timestamp _readMergePositionFromTopologyStage();
 
@@ -400,8 +438,7 @@ private:
      * Evicts every tracked transaction whose largest timestamp is at least the configured delay
      * behind the merge position. A 'required' stream fails; a 'whenAvailable' stream drops the
      * entry (its event is never emitted), logs, and counts the eviction. A no-op, without reading
-     * the merge position, when nothing is tracked or the stream reads in 'ignoreRemovedShards'
-     * mode (see '_ignoreRemovedShards').
+     * the merge position, when nothing is tracked, and when no progress is known yet.
      */
     void _evictStaleTransactions();
 
@@ -434,12 +471,8 @@ private:
     // an incomplete transaction means: failing the stream versus omitting the event.
     const bool _endOfTransactionRequired;
 
-    // Whether the stream was opened with 'ignoreRemovedShards: true'. Eviction is disabled in that
-    // mode for now: the stream is read in bounded segments, and the merge position can run past a
-    // segment's end before the next segment's records are read, so sweeping at it could evict a
-    // pending transaction (or fail a 'required' stream) prematurely. Entries whose participants
-    // include a removed shard also never complete there. Both are handled together by
-    // SERVER-139636, which needs a segment-aware progress timestamp.
+    // Whether the stream was opened with 'ignoreRemovedShards: true'. Only then do removed
+    // participants complete a transaction best-effort instead of failing the stream.
     const bool _ignoreRemovedShards;
 
     // The stream's resume point T0; only a commit entry at or after it is live.

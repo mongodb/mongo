@@ -376,6 +376,13 @@ public:
         }
     }
 
+    Timestamp getTimestampFromClientHighWaterMark() const override {
+        // Empty until the results merger has established a client-visible high water mark.
+        BSONObj highWaterMark = _mergeCursors->getHighWaterMarkForClient();
+        return highWaterMark.isEmpty() ? Timestamp()
+                                       : ResumeToken::extractClusterTime(highWaterMark);
+    }
+
     Timestamp getTimestampFromCurrentHighWaterMark() const override {
         // The high water mark returned by the 'AsyncResultsMerger' has the format
         // {"_data":"..."}, so we can parse it directly.
@@ -999,9 +1006,17 @@ void ChangeStreamHandleTopologyChangeV2Stage::advancePostBatchResumeToken(const 
     getSourceStage()->setHighWaterMark(event.metadata().getSortKey().getDocument().toBson());
 }
 
-Timestamp ChangeStreamHandleTopologyChangeV2Stage::getMergePosition() const {
-    return _params->cursorManager->getTimestampFromCurrentHighWaterMark();
+Timestamp ChangeStreamHandleTopologyChangeV2Stage::getEvictionProgress() const {
+    const Timestamp progress = _params->cursorManager->getTimestampFromClientHighWaterMark();
+    if (_segmentEndTimestamp && !progress.isNull() && progress >= *_segmentEndTimestamp) {
+        // Defensive: the client mark cannot pass the end of a bounded segment, but the invariant
+        // is cheap to enforce locally. 'Timestamp' orders by (secs, inc), so subtracting one from
+        // its 64-bit form yields the immediately preceding timestamp.
+        return Timestamp(_segmentEndTimestamp->asULL() - 1);
+    }
+    return progress;
 }
+
 
 boost::optional<DocumentSource::GetNextResult>
 ChangeStreamHandleTopologyChangeV2Stage::runGetNextStateMachine_forTest() {
@@ -1180,6 +1195,11 @@ void ChangeStreamHandleTopologyChangeV2Stage::_setState(
     }
 
     _state = newState;
+}
+
+const stdx::unordered_set<ShardId>& ChangeStreamHandleTopologyChangeV2Stage::getTargetedDataShards()
+    const {
+    return _params->cursorManager->getCurrentlyTargetedDataShards();
 }
 
 void ChangeStreamHandleTopologyChangeV2Stage::_recordStateEntry(State newState) const {

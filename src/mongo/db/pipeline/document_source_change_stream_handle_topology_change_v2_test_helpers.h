@@ -98,6 +98,10 @@ public:
 
     Timestamp getTimestampFromCurrentHighWaterMark() const override;
 
+    Timestamp getTimestampFromClientHighWaterMark() const override;
+
+    void setTimestampForClientHighWaterMark(Timestamp ts);
+
     bool undoGetNextCalled() const;
 
     boost::optional<bool> getUndoNextMode() const;
@@ -180,6 +184,9 @@ private:
     boost::optional<ResumeToken> _resumeToken;
 
     boost::optional<Timestamp> _highWaterMarkTimestamp;
+
+    // The client-visible high water mark; null (no progress) unless a test sets it.
+    Timestamp _clientHighWaterMarkTimestamp;
 
     // Calls to enable/disable undo mode will be recorded here.
     boost::optional<bool> _undoNextMode;

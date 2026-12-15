@@ -1310,6 +1310,66 @@ DEATH_TEST_REGEX_F(DSV2StateFetchingNormalAndDegradedTestDeathTest,
     ASSERT_THROWS_CODE(docSource->runGetNextStateMachine_forTest(), AssertionException, 10922904);
 }
 
+// The eviction progress is the client-visible high water mark, not the internal one: the internal
+// mark can run ahead on shard promises in a bounded segment and is rewound at segment boundaries.
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, EvictionProgressFollowsClientHighWaterMark) {
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(Timestamp(23, 0), ChangeStreamReadMode::kIgnoreRemovedShards));
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>();
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+
+    // No client high water mark yet: no progress.
+    ASSERT_TRUE(docSource->getEvictionProgress().isNull());
+
+    // The internal mark is far ahead, e.g. from promises; it must not be used.
+    getCursorManagerMock(params)->setTimestampForCurrentHighWaterMark(Timestamp(500, 0));
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(30, 1));
+    ASSERT_EQ(Timestamp(30, 1), docSource->getEvictionProgress());
+
+    // The client mark only moves forward, and so does the progress.
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(31, 0));
+    ASSERT_EQ(Timestamp(31, 0), docSource->getEvictionProgress());
+}
+
+// While a bounded segment is active, the progress never reaches the segment end.
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, EvictionProgressIsClampedBelowSegmentEnd) {
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(Timestamp(23, 0), ChangeStreamReadMode::kIgnoreRemovedShards));
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>();
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+    docSource->setState_forTest(V2Stage::State::kFetchingDegradedGettingChangeEvent,
+                                /*validateStateTransition=*/false);
+    docSource->setSegmentStartTimestamp_forTest(Timestamp(23, 0));
+    docSource->setSegmentEndTimestamp_forTest(Timestamp(40, 5));
+
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(39, 9));
+    ASSERT_EQ(Timestamp(39, 9), docSource->getEvictionProgress());
+
+    // Exactly one below the segment end is the highest unclamped value.
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(40, 4));
+    ASSERT_EQ(Timestamp(40, 4), docSource->getEvictionProgress());
+
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(40, 5));
+    ASSERT_EQ(Timestamp(40, 4), docSource->getEvictionProgress());
+
+    getCursorManagerMock(params)->setTimestampForClientHighWaterMark(Timestamp(90, 0));
+    ASSERT_EQ(Timestamp(40, 4), docSource->getEvictionProgress());
+}
+
 // Tests state machine for input state kDowngrading. The change stream is expected to fail with an
 // error in this case.
 TEST_F(DSV2StateFetchingNormalAndDegradedTest, StateDowngrading) {
@@ -1339,6 +1399,37 @@ TEST_F(DSV2StateFetchingNormalAndDegradedTest, StateDowngrading) {
 
     // Calling 'getNext()' again should return the same error.
     ASSERT_THROWS_CODE(docSource->getNext(), AssertionException, ErrorCodes::RetryChangeStream);
+}
+
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, TargetedDataShardsFollowsTheOpenCursors) {
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(Timestamp(23, 0), ChangeStreamReadMode::kIgnoreRemovedShards));
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext*, const ChangeStream&) {
+            return std::make_unique<ChangeStreamShardTargeterMock>();
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+    auto source = MockWithUndoStage::createForTest({}, getExpCtx());
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+
+    ASSERT_TRUE(docSource->getTargetedDataShards().empty());
+
+    getCursorManagerMock(params)->openCursorsOnDataShards(
+        getExpCtx(), getOpCtx(), Timestamp(23, 0), {ShardId{"shardA"}, ShardId{"shardB"}});
+    ASSERT_EQ(docSource->getTargetedDataShards(),
+              (stdx::unordered_set<ShardId>{ShardId("shardA"), ShardId("shardB")}));
+
+    getCursorManagerMock(params)->closeCursorsOnDataShards({ShardId{"shardB"}});
+    ASSERT_EQ(docSource->getTargetedDataShards(),
+              (stdx::unordered_set<ShardId>{ShardId("shardA")}));
 }
 
 }  // namespace

@@ -325,16 +325,33 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
     _updateEntrySizeMetric(entry, _estimateEntrySizeInBytes(entry));
 
     // The transaction is complete for the watched scope once every expected participant has been
-    // observed. Membership is set-based, so a re-observed record for the same shard is idempotent.
-    if (!std::includes(
-            entry.seen.begin(), entry.seen.end(), entry.expected.begin(), entry.expected.end())) {
+    // observed or is no longer a cluster member. Membership is set-based, so a re-observed record
+    // for the same shard is idempotent.
+    std::set<ShardId> removed;
+    if (!_isComplete(entry, removed)) {
         return boost::none;
     }
 
-    CompletedEndOfTransaction result{std::move(entry.completingRecord),
-                                     std::move(entry.completingSortKey)};
+    CompletedEndOfTransaction result{
+        std::move(entry.completingRecord), std::move(entry.completingSortKey), std::move(removed)};
     _eraseEntry(it);
     return result;
+}
+
+bool EndOfTransactionAggregator::_isComplete(const PendingTransaction& entry,
+                                             std::set<ShardId>& removed) const {
+    for (const ShardId& shard : entry.expected) {
+        if (entry.seen.contains(shard)) {
+            continue;
+        }
+        if (!_isShardAvailableFn(shard)) {
+            // A removed shard's events are lost by design; do not wait for its record.
+            removed.insert(shard);
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 size_t EndOfTransactionAggregator::_estimateEntrySizeInBytes(const PendingTransaction& entry) {
@@ -466,6 +483,27 @@ ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
         ? *spec->getBackfillingStartAtOperationTime()
         : _resumePoint;
 
+    if (_ignoreRemovedShards) {
+        // Membership comes from the topology stage, not the live shard registry: the registry
+        // refreshes independently of the stream, so a removal it observes early would discard
+        // records that are still being delivered. The topology stage has handled everything up to
+        // the record being processed, so its targeted set is the membership at that record.
+        //
+        // Availability is only consulted while a record of the transaction is processed. A
+        // transaction that is already waiting only for a participant when that participant is
+        // removed is not re-evaluated: no further record of it arrives, so it stays pending until
+        // it is evicted.
+        // TODO SERVER-141617: re-evaluate pending transactions when a participant is removed.
+        _aggregator.setIsShardAvailableFn([this](const ShardId& shard) {
+            auto* topologyStage = dynamic_cast<ChangeStreamHandleTopologyChangeV2Stage*>(pSource);
+            tassert(
+                13963601,
+                "expected the end-of-transaction stage's source to be the topology-change stage",
+                topologyStage);
+            return topologyStage->getTargetedDataShards().contains(shard);
+        });
+    }
+
     // A lookback rebuild resumes from the client's token, so the results merger's high water mark
     // is seeded at the resume point while the records in [_scannedFrom, _resumePoint) are still
     // being delivered, and the mark only moves past the seed once every shard has really passed it.
@@ -484,6 +522,11 @@ void ChangeStreamEndOfTransactionStage::setPbrtAdvancer_forTest(
     _pbrtAdvancer = std::move(advancer);
 }
 
+void ChangeStreamEndOfTransactionStage::setIsShardAvailableFn_forTest(
+    EndOfTransactionIsShardAvailableFn isShardAvailableFn) {
+    _aggregator.setIsShardAvailableFn(std::move(isShardAvailableFn));
+}
+
 void ChangeStreamEndOfTransactionStage::setMergePositionProvider_forTest(
     EndOfTransactionMergePositionProvider provider) {
     _mergePositionProvider = std::move(provider);
@@ -494,19 +537,21 @@ Timestamp ChangeStreamEndOfTransactionStage::_readMergePositionFromTopologyStage
     tassert(13963502,
             "expected the end-of-transaction stage's source to be the topology-change stage",
             topologyStage);
-    return topologyStage->getMergePosition();
+    return topologyStage->getEvictionProgress();
 }
 
 void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
-    // TODO SERVER-139636: enable eviction in 'ignoreRemovedShards' mode once the merge position is
-    // segment-aware and removed participants are handled by the completion predicate.
-    if (_ignoreRemovedShards || _aggregator.size() == 0) {
+    if (_aggregator.size() == 0) {
         return;
     }
 
     const auto delay = Seconds(
         pExpCtx->getQueryKnobConfiguration().getChangeStreamEndOfTransactionEvictionDelaySeconds());
     const auto mergePosition = _mergePositionProvider();
+    if (mergePosition.isNull()) {
+        // No progress is known yet, so nothing can be overdue.
+        return;
+    }
     auto evicted = _aggregator.evictOlderThan(mergePosition, delay);
     if (evicted.empty()) {
         return;
@@ -805,6 +850,16 @@ boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingCo
     // post-batch resume token to the event's token and count the emitted event.
     _pbrtAdvancer(*userResult);
     change_stream::eventEndOfTransactionEmitted().add(1);
+    if (!synthesized->removedShards.empty()) {
+        change_stream::endOfTransactionCompletedWithRemovedShards().add(1);
+        LOGV2_DEBUG(13963602,
+                    1,
+                    "Emitting endOfTransaction event without the records of removed shards",
+                    "lsid"_attr = synthesized->record.lsid.toBSON(),
+                    "txnNumber"_attr = synthesized->record.txnNumber,
+                    "maxTs"_attr = synthesized->record.clusterTime,
+                    "removedShards"_attr = synthesized->removedShards);
+    }
     return userResult;
 }
 

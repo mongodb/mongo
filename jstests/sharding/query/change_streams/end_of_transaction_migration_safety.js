@@ -36,7 +36,7 @@
 
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {withFailPoint} from "jstests/libs/fail_point_util.js";
-import {after, before, beforeEach, describe} from "jstests/libs/mochalite.js";
+import {after, afterEach, before, beforeEach, describe} from "jstests/libs/mochalite.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {
@@ -47,6 +47,7 @@ import {
     withChangeStreamTest,
     withSession,
 } from "jstests/libs/query/change_stream_util.js";
+import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runCommitThroughMongosInParallelThread} from "jstests/sharding/libs/txn_two_phase_commit_util.js";
 
@@ -93,7 +94,16 @@ describe("endOfTransaction migration safety", function () {
         this.st.stop();
     });
 
+    // The router's count of transactions completed without the records of a removed participant.
+    // A missing leaf reads as 0 (not yet reported).
+    function getCompletedWithRemovedShards(mongos) {
+        const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
+        return (cs.endOfTransaction || {}).completedWithRemovedShards || 0;
+    }
+
     beforeEach(function () {
+        this.completedWithRemovedShardsBefore = getCompletedWithRemovedShards(this.st.s);
+
         // Start each case from a clean database and a known chunk placement.
         assert.commandWorked(this.db.dropDatabase());
         const dbName = this.db.getName();
@@ -134,6 +144,19 @@ describe("endOfTransaction migration safety", function () {
                 find: {_id: MinKey},
                 to: this.st.shard1.shardName,
             }),
+        );
+    });
+
+    afterEach(function () {
+        // Migrations add shard1 to and remove it from the watched collection's target set, but no
+        // shard ever leaves the cluster. A stream in ignoreRemovedShards mode (forced by the
+        // 'sharding_change_streams_ignore_removed_shards' suite) must therefore never treat a
+        // participant that is merely not targeted as removed and complete its transaction without
+        // it. Outside that mode the counter does not move at all.
+        assert.eq(
+            getCompletedWithRemovedShards(this.st.s),
+            this.completedWithRemovedShardsBefore,
+            "a transaction was completed as if a participant shard had been removed",
         );
     });
 

@@ -164,6 +164,14 @@ public:
         virtual Timestamp getTimestampFromCurrentHighWaterMark() const = 0;
 
         /**
+         * Returns the timestamp of the client-visible high water mark, or a null timestamp if the
+         * results merger has not established one yet. Unlike the internal high water mark above,
+         * this one is never rolled back and, while promise-based advancement is disabled (bounded
+         * segments in ignore-removed-shards mode), advances only with events actually returned.
+         */
+        virtual Timestamp getTimestampFromClientHighWaterMark() const = 0;
+
+        /**
          * Enables the undo-buffering in the underlying results merger of the mergeCursors stage.
          */
         virtual void enableUndoNextMode() = 0;
@@ -259,11 +267,24 @@ public:
     void advancePostBatchResumeToken(const Document& event);
 
     /**
-     * Returns the cluster time of the results merger's current high water mark: the minimum
-     * promised cluster time across the merged shard cursors, so every record at or below it has
-     * already been delivered from every shard.
+     * Returns the cluster time up to which this stream has finished reading, used as the clock for
+     * evicting overdue end-of-transaction entries; a null timestamp means no progress is known yet.
+     * It is derived from the client-visible high water mark rather than the internal one: eviction
+     * is irreversible, and the internal mark can run past the end of a bounded segment on shard
+     * promises and is explicitly rewound at segment boundaries, whereas the client mark is never
+     * rolled back and does not advance on promises while a bounded segment is read. While a
+     * bounded segment is active the result is additionally clamped below the segment end.
      */
-    Timestamp getMergePosition() const;
+    Timestamp getEvictionProgress() const;
+
+    /**
+     * Returns the data shards this stage currently reads from. Unlike the shard registry, the set
+     * changes only when the stage handles a topology event, so it reflects cluster membership at
+     * the stream's position: a shard leaves the set exactly when its cursor is closed, which
+     * discards its buffered results coherently, and a registry refresh that is merely observed
+     * earlier cannot remove a shard whose records are still being delivered.
+     */
+    const stdx::unordered_set<ShardId>& getTargetedDataShards() const;
 
     /**
      * Extracts the cluster timestamp from the input document, via the '_id' field.

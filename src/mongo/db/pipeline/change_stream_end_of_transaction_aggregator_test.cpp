@@ -178,5 +178,30 @@ TEST_F(EndOfTransactionAggregatorEvictionTest, AgeFloorDoesNotAffectEntriesAfter
     ASSERT_EQ(aggregator.evictOlderThan(Timestamp(3601, 0), Seconds(600)).size(), 1UL);
 }
 
+TEST_F(EndOfTransactionAggregatorEvictionTest, RemovedParticipantCompletesTransaction) {
+    EndOfTransactionAggregator aggregator(getExpCtx());
+    aggregator.setIsShardAvailableFn(
+        [](const ShardId& shard) { return shard != ShardId("shardB"); });
+
+    // shardB was removed, so shardA's record alone completes the transaction.
+    auto completed = track(aggregator, makeRecord("shardA", Timestamp(100, 1)));
+    ASSERT_TRUE(completed);
+    ASSERT_EQ(completed->removedShards, std::set<ShardId>{ShardId("shardB")});
+    ASSERT_EQ(aggregator.size(), 0UL);
+    assertIndexConsistent(aggregator);
+}
+
+TEST_F(EndOfTransactionAggregatorEvictionTest, AvailableParticipantStillHoldsTransactionBack) {
+    EndOfTransactionAggregator aggregator(getExpCtx());
+    aggregator.setIsShardAvailableFn([](const ShardId&) { return true; });
+
+    ASSERT_FALSE(track(aggregator, makeRecord("shardA", Timestamp(100, 1))));
+    ASSERT_EQ(aggregator.size(), 1UL);
+
+    auto completed = track(aggregator, makeRecord("shardB", Timestamp(100, 2)));
+    ASSERT_TRUE(completed);
+    ASSERT_TRUE(completed->removedShards.empty());
+}
+
 }  // namespace
 }  // namespace mongo
