@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/query/compiler/ce/persistence/psame_task.h"
+#include "mongo/db/service_context.h"
 #include "mongo/util/interruptible.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/producer_consumer_queue.h"
@@ -12,8 +13,6 @@
 #include <memory>
 
 namespace mongo {
-
-class ServiceContext;
 
 /**
  * Bounded, in-memory task queue to schedule PSAME related tasks.
@@ -25,7 +24,7 @@ public:
     static constexpr size_t kServiceQueueCapacity = 100;
 
     /**
-     * The PSAME queue.
+     * Returns the service context's PSAME queue.
      */
     static PSAMEQueue& get(ServiceContext* serviceContext);
 

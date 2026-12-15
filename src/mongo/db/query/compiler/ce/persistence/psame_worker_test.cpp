@@ -7,6 +7,7 @@
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/compiler/ce/sampling/sampling_test_utils.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/unittest/tassert_guard.h"
@@ -49,7 +50,7 @@ protected:
         ServiceContextTest::setUp();
         auto executor = std::make_unique<StrictMock<MockTaskExecutor>>();
         _executor = executor.get();
-        _worker = std::make_unique<PSAMEWorker>(getService(), _queue, std::move(executor));
+        _worker = std::make_unique<PSAMEWorker>(getService(), *_queue, std::move(executor));
     }
 
     void tearDown() override {
@@ -59,7 +60,7 @@ protected:
     }
 
     void enqueue(std::string_view name = "Task") {
-        ASSERT_TRUE(_queue.tryPush(std::make_unique<TestTask>(name)));
+        ASSERT_TRUE(_queue->tryPush(std::make_unique<TestTask>(name)));
     }
 
     void wait(std::future<void>& future) {
@@ -118,7 +119,8 @@ protected:
         FAIL("Worker did not stop");
     }
 
-    PSAMEQueue _queue{10};
+    ce::ScopedEnablePSAME _psameEnabled;
+    std::unique_ptr<PSAMEQueue> _queue = std::make_unique<PSAMEQueue>(10);
     StrictMock<MockTaskExecutor>* _executor = nullptr;
     std::unique_ptr<PSAMEWorker> _worker;
 };
@@ -305,7 +307,7 @@ TEST_F(PSAMEWorkerTest, ShutdownInterruptsActiveTaskAndDiscardsPendingWork) {
     wait(future);
     _worker->shutdown();
     _worker->join();
-    ASSERT_FALSE(_queue.tryPush(std::make_unique<PSAMETask>()));
+    ASSERT_FALSE(_queue->tryPush(std::make_unique<PSAMETask>()));
 }
 
 TEST_F(PSAMEWorkerTest, ShutdownAndJoinAreIdempotentWithNoTasks) {
@@ -337,7 +339,7 @@ TEST_F(PSAMEWorkerTest, CancellationWakesDequeueAndWorkerAcceptsNewWork) {
 }
 
 TEST_F(PSAMEWorkerTest, ClosedQueueStopsWorker) {
-    _queue.close();
+    _queue->close();
     _worker->start();
     _worker->join();
 }
@@ -351,6 +353,13 @@ TEST_F(PSAMEWorkerTest, CanShutDownWithoutStarting) {
 TEST_F(PSAMEWorkerTest, DestructorCancelsAndJoins) {
     _worker->start();
     _worker.reset();
+}
+
+TEST_F(PSAMEWorkerTest, DestructorClosesBorrowedQueue) {
+    _worker->start();
+    waitUntilIdle();
+    _worker.reset();
+    ASSERT_FALSE(_queue->tryPush(std::make_unique<PSAMETask>()));
 }
 
 TEST_F(PSAMEWorkerTest, RejectsStartingTwice) {

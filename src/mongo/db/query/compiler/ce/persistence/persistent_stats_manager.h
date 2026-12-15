@@ -4,6 +4,8 @@
 #pragma once
 
 #include "mongo/base/status_with.h"
+#include "mongo/db/operation_context.h"
+#include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/psame_parameters_gen.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
@@ -15,9 +17,6 @@
 #include <boost/optional/optional.hpp>
 
 namespace mongo {
-
-class MultipleCollectionAccessor;
-class OperationContext;
 
 /**
  * Returns whether PSAME and persistent statistics are enabled for this operation and PSAME is

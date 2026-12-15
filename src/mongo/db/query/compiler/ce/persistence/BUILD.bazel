@@ -132,10 +132,38 @@ mongo_cc_library(
         "psame_worker.h",
     ],
     deps = [
+        ":persistent_stats_manager",
         ":psame_queue",
         ":psame_task_executor",
         "//src/mongo/db:service_context",
         "//src/mongo/db/admission/execution_control:execution_admission_context",
+    ],
+)
+
+mongo_cc_library(
+    name = "psame_service",
+    srcs = ["psame_service.cpp"],
+    hdrs = ["psame_service.h"],
+    deps = [
+        ":psame_worker",
+        "//src/mongo/db:query_exec",
+        "//src/mongo/db:server_feature_flags",
+        "//src/mongo/db/repl:repl_coordinator_interface",
+        "//src/mongo/db/repl:replica_set_aware_service",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "psame_service_test",
+    srcs = ["psame_service_test.cpp"],
+    tags = ["mongo_unittest_first_group"],
+    deps = [
+        ":psame_service",
+        "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/db/query/compiler/ce/sampling:sampling_test_utils",
+        "//src/mongo/db/repl:replmocks",
+        "//src/mongo/unittest",
+        "//src/mongo/unittest:server_parameter_guard",
     ],
 )
 
@@ -149,6 +177,7 @@ mongo_cc_unit_test(
         ":psame_worker",
         "//src/mongo/db:service_context_test_fixture",
         "//src/mongo/db/admission/execution_control:execution_admission_context",
+        "//src/mongo/db/query/compiler/ce/sampling:sampling_test_utils",
         "//src/mongo/unittest",
     ],
 )

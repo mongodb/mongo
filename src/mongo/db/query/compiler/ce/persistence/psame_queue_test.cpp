@@ -200,7 +200,7 @@ TEST_F(PSAMEQueueInterruptTest, PopObservesInterruption) {
 using PSAMEServiceQueueTest = ServiceContextTest;
 
 TEST_F(PSAMEServiceQueueTest, EveryLookupReturnsTheSameQueue) {
-    PSAMEQueue& queue = PSAMEQueue::get(getServiceContext());
+    auto& queue = PSAMEQueue::get(getServiceContext());
     ASSERT_EQ(&PSAMEQueue::get(getServiceContext()), &queue);
 
     // A task pushed through one lookup is popped through another.

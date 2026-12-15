@@ -6,11 +6,18 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/ce/persistence/refresh_collection_stats_task.h"
 #include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
+#include "mongo/db/query/compiler/ce/sampling/sample_manager.h"
 #include "mongo/util/assert_util.h"
 
 #include <utility>
 
 namespace mongo {
+
+std::unique_ptr<PSAMETaskExecutor> PSAMETaskExecutor::make(PSAMEQueue& queue) {
+    // TODO SERVER-140996: Determine the yield policy needed for consistent background sampling.
+    return std::make_unique<PSAMETaskExecutor>(std::make_unique<ce::SampleManager>(
+        PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr, queue));
+}
 
 PSAMETaskExecutor::PSAMETaskExecutor(
     std::unique_ptr<ce::SamplePersistentStatsManager> sampleManager)

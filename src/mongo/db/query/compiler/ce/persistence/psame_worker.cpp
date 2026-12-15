@@ -7,6 +7,7 @@
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_manager.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/fail_point.h"
@@ -19,12 +20,15 @@
 namespace mongo {
 namespace {
 MONGO_FAIL_POINT_DEFINE(hangPSAMEWorkerBeforeDispatch);
+MONGO_FAIL_POINT_DEFINE(psameWorkerWaitingForRunnable);
+MONGO_FAIL_POINT_DEFINE(psameWorkerSkippedDisabledTask);
 }  // namespace
 
 PSAMEWorker::PSAMEWorker(Service* service,
                          PSAMEQueue& queue,
-                         std::unique_ptr<PSAMETaskExecutor> executor)
-    : _service(service), _queue(queue), _executor(std::move(executor)) {
+                         std::unique_ptr<PSAMETaskExecutor> executor,
+                         bool runnable)
+    : _service(service), _queue(queue), _executor(std::move(executor)), _runnable(runnable) {
     tassert(13542005, "PSAMEWorker requires a service", _service);
     tassert(13542006, "PSAMEWorker requires an executor", _executor);
 }
@@ -53,11 +57,21 @@ void PSAMEWorker::_cancelCurrentTask(WithLock) {
     }
 }
 
+void PSAMEWorker::setRunnable(bool runnable) {
+    std::lock_guard lk(_mutex);
+    _runnable = runnable;
+    if (!runnable) {
+        _cancelCurrentTask(lk);
+    }
+    _runnabilityStateChanged.notify_all();
+}
+
 void PSAMEWorker::shutdown() {
     std::lock_guard lk(_mutex);
     _shutdown = true;
     _queue.close();
     _cancelCurrentTask(lk);
+    _runnabilityStateChanged.notify_all();
 }
 
 void PSAMEWorker::join() {
@@ -74,13 +88,6 @@ void PSAMEWorker::_run() {
         auto opCtx = client->makeOperationContext();
         ExecutionAdmissionContext::get(opCtx.get())
             .setTaskType(opCtx.get(), ExecutionAdmissionContext::TaskType::Background);
-        {
-            std::lock_guard lk(_mutex);
-            if (_shutdown) {
-                return;
-            }
-            _opCtx = opCtx.get();
-        }
         // Clear the published pointer before 'opCtx' is destroyed, even on errors, so cancellation
         // cannot access freed memory.
         ScopeGuard clearOpCtx([&] {
@@ -98,11 +105,31 @@ void PSAMEWorker::_run() {
         });
 
         try {
+            {
+                std::unique_lock lk(_mutex);
+                if (_shutdown) {
+                    return;
+                }
+                _opCtx = opCtx.get();
+                if (!_runnable) {
+                    psameWorkerWaitingForRunnable.shouldFail();
+                }
+                // 'lk' is released while we wait.
+                opCtx->waitForConditionOrInterrupt(
+                    _runnabilityStateChanged, lk, [&] { return _shutdown || _runnable; });
+                if (_shutdown) {
+                    return;
+                }
+            }
             auto task = _queue.pop(opCtx.get());
             hangPSAMEWorkerBeforeDispatch.pauseWhileSet();
             // Cancellation or shutdown may interrupt opCtx after dequeue; check before executing
             // the task.
             opCtx->checkForInterrupt();
+            if (!isPSAMEEnabled(opCtx.get())) {
+                psameWorkerSkippedDisabledTask.shouldFail();
+                continue;
+            }
             iassert(_executor->run(opCtx.get(), std::move(task)));
         } catch (const DBException& ex) {
             // TODO SERVER-135432: Record metrics for interrupted and failed PSAME operations.

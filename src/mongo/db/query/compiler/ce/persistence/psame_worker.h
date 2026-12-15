@@ -7,6 +7,7 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 #include "mongo/db/query/compiler/ce/persistence/psame_task_executor.h"
 #include "mongo/db/service_context.h"
+#include "mongo/stdx/condition_variable.h"
 #include "mongo/stdx/thread.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/modules.h"
@@ -22,7 +23,11 @@ namespace mongo {
  */
 class [[MONGO_MOD_PUBLIC]] PSAMEWorker {
 public:
-    PSAMEWorker(Service* service, PSAMEQueue& queue, std::unique_ptr<PSAMETaskExecutor> executor);
+    // 'queue' must outlive the worker, including its destructor.
+    PSAMEWorker(Service* service,
+                PSAMEQueue& queue,
+                std::unique_ptr<PSAMETaskExecutor> executor,
+                bool runnable = true);
     ~PSAMEWorker();
 
     // Starts once, before shutdown. The owner serializes lifecycle calls;
@@ -31,6 +36,10 @@ public:
 
     // Interrupts the current task (or dequeue wait), without stopping future tasks.
     void cancelCurrentTask();
+
+    // Pausing interrupts current work; resuming permits subsequent tasks without reopening the
+    // queue.
+    void setRunnable(bool runnable);
 
     // Idempotently closes the queue and interrupts active work.
     void shutdown();
@@ -49,6 +58,8 @@ private:
     std::mutex _mutex;
     bool _started = false;
     bool _shutdown = false;
+    bool _runnable;
+    stdx::condition_variable _runnabilityStateChanged;
     // Published only while the operation context is alive; protected by '_mutex'.
     OperationContext* _opCtx = nullptr;
     stdx::thread _thread;
