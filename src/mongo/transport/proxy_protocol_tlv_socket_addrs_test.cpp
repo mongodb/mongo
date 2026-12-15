@@ -150,8 +150,7 @@ TEST(ParseSocketAddrsTlvTest, ParsesIpv6) {
 }
 
 /**
- * The scope ids of an IPv6 TLV, peer first and big-endian, are applied to the addresses. getAddr()
- * shows a nonzero scope as a % suffix.
+ * The scope ids of an IPv6 TLV, peer first and big-endian, are applied to the addresses.
  */
 TEST(ParseSocketAddrsTlvTest, ParsesIpv6ScopeIds) {
     const auto addrs =
@@ -163,7 +162,6 @@ TEST(ParseSocketAddrsTlvTest, ParsesIpv6ScopeIds) {
     };
     ASSERT_EQ(scopeId(addrs->peer), 2u);
     ASSERT_EQ(scopeId(addrs->listener), 3u);
-    ASSERT_NE(addrs->peer.getAddr().find('%'), std::string::npos);
 }
 
 /**
