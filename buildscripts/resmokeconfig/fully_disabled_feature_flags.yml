@@ -48,3 +48,5 @@
 - featureFlagFixedBucketingDefault
 # TODO SERVER-139758: Remove once the meta-sorted timeseries bucket format is ready for testing.
 - featureFlagTimeseriesMetaSortedBuckets
+# TODO SERVER-141656: Remove once development of concurrent resharding resumes.
+- featureFlagConcurrentResharding
