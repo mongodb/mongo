@@ -24,6 +24,7 @@ import {setParametersOnAllNonConfigNodes} from "jstests/noPassthrough/libs/serve
 import {
     assertTxnEvents,
     openEndOfTransactionStreams,
+    runAbortedTxnAndAssertNoEvents,
     runTxnAndDrain,
 } from "jstests/libs/query/change_stream_end_of_transaction_util.js";
 
@@ -320,6 +321,21 @@ describe("change events of DML commands inside a transaction", function () {
                 assert.commandWorked(sessionColl.deleteOne({_id: 70}));
             },
             expectedOps: [op("update"), op("insert", otherCollName), op("delete")],
+        });
+    });
+
+    it("emits no events for a transaction that is aborted after writing", function () {
+        runAbortedTxnAndAssertNoEvents({
+            cst,
+            db: testDb,
+            collName,
+            streams,
+            session,
+            label: "abortAfterWrite",
+            txnFn: () => {
+                assert.commandWorked(sessionColl.insert({_id: 80}));
+                assert.commandWorked(sessionOtherColl.insert({_id: 81}));
+            },
         });
     });
 });
