@@ -25,6 +25,7 @@ bazel_evergreen_shutils::gather_failed_tests() {
 cygpath() { echo "$2"; }
 python=fake_python
 fake_python() {
+    [[ "$1" == */unit_test_selection.py ]] && return 0 # Skip test selection
     touch planned
     if [[ "$CAPTURE_PLAN_STATUS" != 0 ]]; then
         return "$CAPTURE_PLAN_STATUS"

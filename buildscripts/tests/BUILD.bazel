@@ -386,6 +386,12 @@ py_test(
 )
 
 py_test(
+    name = "test_unit_test_selection",
+    srcs = ["test_unit_test_selection.py"],
+    deps = ["//buildscripts:unit_test_selection"],
+)
+
+py_test(
     name = "test_create_bazel_test_report",
     srcs = ["test_create_bazel_test_report.py"],
     visibility = ["//visibility:public"],

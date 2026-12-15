@@ -5,15 +5,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from buildscripts.bazel_test_groups import partition_tests
+from buildscripts.bazel_test_groups import built_tests, partition_tests
 
 
 class BazelTestGroupsTest(unittest.TestCase):
-    def partition(self, events: list[dict]) -> tuple[list[str], list[str]]:
+    def partition(
+        self, events: list[dict], keep: set[str] | None = None
+    ) -> tuple[list[str], list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "build_events.json"
             path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-            return partition_tests(path)
+            return partition_tests(path, keep)
 
     @staticmethod
     def configured(label: str, tags: list[str]) -> dict:
@@ -74,6 +76,32 @@ class BazelTestGroupsTest(unittest.TestCase):
 
     def test_empty_build_has_no_tests(self):
         self.assertEqual(([], []), self.partition([]))
+
+    def test_keep_narrows_both_groups(self):
+        events = [
+            self.configured("//tests:a_test", []),
+            self.configured("//tests:b_test", []),
+            self.configured("//tests:s_test", ["windows_timing_sensitive"]),
+            self.completed("//tests:a_test"),
+            self.completed("//tests:b_test"),
+            self.completed("//tests:s_test"),
+        ]
+        self.assertEqual(
+            (["//tests:b_test"], []), self.partition(events, {"//tests:b_test", "//tests:other"})
+        )
+
+    def test_built_tests_lists_successfully_built_tests_in_order(self):
+        events = [
+            self.configured("//tests:z_test", []),
+            self.configured("//tests:a_test", []),
+            self.configured("//tests:failed_test", []),
+            self.completed("//tests:z_test"),
+            self.completed("//tests:a_test"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "build_events.json"
+            path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+            self.assertEqual(["//tests:a_test", "//tests:z_test"], list(built_tests(path)))
 
     def test_invalid_build_events_fail_instead_of_silently_skipping_tests(self):
         with tempfile.TemporaryDirectory() as directory:

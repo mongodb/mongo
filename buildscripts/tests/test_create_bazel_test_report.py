@@ -35,7 +35,7 @@ class TestCreateBazelTestReport(unittest.TestCase):
         (testlog_dir / "test.log").write_text(test_log, encoding="utf-8")
         return testlog_dir
 
-    def _run_main(self, tmpdir: str):
+    def _run_main(self, tmpdir: str, skipped: str | None = None):
         original_cwd = os.getcwd()
         try:
             os.chdir(tmpdir)
@@ -43,7 +43,7 @@ class TestCreateBazelTestReport(unittest.TestCase):
                 patch.object(under_test, "get_expansion", return_value="true"),
                 patch.object(under_test.time, "time", return_value=1000.0),
             ):
-                under_test.main("bazel-testlogs/")
+                under_test.main("bazel-testlogs/", skipped=skipped)
         finally:
             os.chdir(original_cwd)
 
@@ -88,6 +88,24 @@ class TestCreateBazelTestReport(unittest.TestCase):
             self._run_main(tmpdir)
 
             self.assertFalse(Path(tmpdir, "report.json").exists())
+
+    def test_reports_tests_excluded_by_test_selection_as_skipped(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._write_testlogs(tmpdir, TEST_LOG_ASCII)
+            Path(tmpdir, "skipped.txt").write_text(
+                "src/mongo/db/a_test\nsrc/mongo/util/c_test\n", encoding="utf-8"
+            )
+
+            self._run_main(tmpdir, skipped="skipped.txt")
+
+            report = json.loads(Path(tmpdir, "report.json").read_text(encoding="utf-8"))
+            results = {result["test_file"]: result for result in report["results"]}
+            self.assertEqual(
+                "pass", results["mongo/db/index_builds/index_builds_test.exe"]["status"]
+            )
+            for name in ("src/mongo/db/a_test", "src/mongo/util/c_test"):
+                self.assertEqual("skip", results[name]["status"])
+                self.assertEqual(results[name]["start"], results[name]["end"])
 
     def test_skips_when_expansion_unset(self):
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -69,9 +69,9 @@ if bazel_evergreen_shutils::is_windows && [[ "${task_name:-}" == unit_tests ]]; 
 fi
 
 # A task group reuses its working directory, and the test phase, which writes build_events.json,
-# only runs when the build succeeds. Drop the BEPs of whatever ran here before, so that only this
+# only runs when the build succeeds. Drop the BEPs and skip list of whatever ran here before, so that only this
 # task's invocations are priced and only its failed tests are gathered.
-rm -f build_events.json build_events.build.json
+rm -f build_events.json build_events.build.json bazel-test-targets.skipped.txt
 
 # to capture exit codes
 set +o errexit
@@ -99,16 +99,37 @@ RET=$?
 
 if [[ "$RET" == "0" ]]; then
     export RETRY_ON_FAIL=0
+
+    # Ask Evergreen test selection which of the  tests to run, so that quarantined unit tests
+    # are skipped.
+    SELECTED_TARGETS=bazel-test-targets.selected.txt
+    rm -f "$SELECTED_TARGETS"
+    "$python" buildscripts/unit_test_selection.py \
+        --build-events build_events.build.json --output "$SELECTED_TARGETS" \
+        --skipped-output bazel-test-targets.skipped.txt ||
+        rm -f "$SELECTED_TARGETS" bazel-test-targets.skipped.txt
+    TEST_TARGETS="${targets}"
+    KEEP_ARGS=()
+    if [[ -f "$SELECTED_TARGETS" ]]; then
+        TEST_TARGETS="--target_pattern_file=${SELECTED_TARGETS}"
+        KEEP_ARGS=(--keep "$SELECTED_TARGETS")
+    fi
+
     if $SPLIT_WINDOWS_TESTS; then
         # Use the build's selected tests: adding a positive tag to test_tag_filters
         # would OR it with the task's existing tags and could widen test coverage.
         "$python" buildscripts/bazel_test_groups.py build_events.build.json \
-            bazel-test-targets.normal.txt bazel-test-targets.timing_sensitive.txt
+            bazel-test-targets.normal.txt bazel-test-targets.timing_sensitive.txt ${KEEP_ARGS[@]+"${KEEP_ARGS[@]}"}
         RET=$?
     fi
 
     if [[ "$RET" == 0 ]]; then
-        if $SPLIT_WINDOWS_TESTS && [[ -s bazel-test-targets.timing_sensitive.txt ]]; then
+        if [[ -f "$SELECTED_TARGETS" && ! -s "$SELECTED_TARGETS" ]]; then
+            echo "Test selection excluded every test; skipping the test phase."
+            # No tests ran, so don't let the report pick up logs an earlier task left in a reused
+            # workspace.
+            rm -f bazel-testlogs
+        elif $SPLIT_WINDOWS_TESTS && [[ -s bazel-test-targets.timing_sensitive.txt ]]; then
             : >build_events.json
             for group in normal timing_sensitive; do
                 if [[ ! -s "bazel-test-targets.${group}.txt" ]]; then
@@ -138,7 +159,7 @@ if [[ "$RET" == "0" ]]; then
             done
         else
             bazel_evergreen_shutils::retry_bazel_cmd 3 "$BAZEL_BINARY" \
-                test ${ALL_FLAGS} --build_event_json_file=build_events.json ${targets}
+                test ${ALL_FLAGS} --build_event_json_file=build_events.json ${TEST_TARGETS}
             RET=$?
         fi
     fi

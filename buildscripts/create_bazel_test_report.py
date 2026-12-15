@@ -2,6 +2,7 @@ import json
 import time
 from glob import glob
 from pathlib import Path
+from typing import Annotated, Optional
 
 import typer
 from typing_extensions import TypedDict
@@ -26,7 +27,15 @@ class Report(TypedDict):
     results: list[Result]
 
 
-def main(testlog_dir: str):
+def main(
+    testlog_dir: str,
+    skipped: Annotated[
+        Optional[str],
+        typer.Option(
+            help="File listing tests that test selection excluded, one per line, to report as skipped."
+        ),
+    ] = None,
+):
     """Create an report.json for Evergreen from bazel test logs."""
 
     if not get_expansion("create_bazel_test_report"):
@@ -71,6 +80,22 @@ def main(testlog_dir: str):
                 }
             )
         )
+
+    if skipped and Path(skipped).is_file():
+        now = time.time()
+        for test_file in Path(skipped).read_text(encoding="utf-8").splitlines():
+            if test_file:
+                report["results"].append(
+                    Result(
+                        {
+                            "test_file": test_file,
+                            "status": "skip",
+                            "start": now,
+                            "end": now,
+                            "log_raw": "Excluded by Evergreen test selection (e.g. quarantined).",
+                        }
+                    )
+                )
 
     if report["results"]:
         with open("report.json", "wt") as fh:

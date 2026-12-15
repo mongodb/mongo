@@ -408,6 +408,17 @@ py_library(
     visibility = ["//visibility:public"],
 )
 
+py_library(
+    name = "unit_test_selection",
+    srcs = ["unit_test_selection.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":bazel_test_groups",
+        "//buildscripts/resmokelib",
+        "//buildscripts/util",
+    ],
+)
+
 py_binary(
     name = "create_bazel_test_report",
     srcs = ["create_bazel_test_report.py"],
