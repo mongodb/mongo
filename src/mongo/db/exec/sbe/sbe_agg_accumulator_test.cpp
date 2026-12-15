@@ -25,11 +25,24 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace mongo::sbe {
+
+namespace value {
+// Formats a sequence as "[a, b, c]" for failure messages.
+static std::ostream& operator<<(std::ostream& os, const std::vector<TagValueOwned>& inputs) {
+    os << "[";
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        os << (i ? ", " : "") << inputs[i].view();
+    }
+    return os << "]";
+}
+}  // namespace value
+
 namespace {
 
 using value::TagValueOwned;
@@ -81,13 +94,24 @@ Sequence edgeValues() {
     return values;
 }
 
+TagValueOwned bigString() {
+    return TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x')));
+}
+
 std::vector<Sequence> sequences() {
     std::vector<Sequence> result(1);
     auto edges = edgeValues();
-    for (const auto& first : edges) {
-        result.push_back(sequence({first.view()}));
-        for (const auto& second : edges) {
-            result.push_back(sequence({first.view(), second.view()}));
+    // Each edge value, each permutation of 2 edge values, and each permutation of 3 edge values
+    // (repeats allowed but order ignored).
+    for (size_t i = 0; i < edges.size(); ++i) {
+        result.push_back(sequence({edges[i].view()}));
+        for (size_t j = 0; j < edges.size(); ++j) {
+            result.push_back(sequence({edges[i].view(), edges[j].view()}));
+        }
+        for (size_t j = i; j < edges.size(); ++j) {
+            for (size_t k = j; k < edges.size(); ++k) {
+                result.push_back(sequence({edges[i].view(), edges[j].view(), edges[k].view()}));
+            }
         }
     }
     result.push_back(sequence({TagValueView::numberDouble(std::numeric_limits<double>::max()),
@@ -99,6 +123,28 @@ std::vector<Sequence> sequences() {
     result.emplace_back();
     for (int i = 0; i < 10; ++i) {
         result.back().push_back(TagValueOwned::numberDouble(0.1));
+    }
+
+    // Values that compare equal but differ in type, so which one a merge keeps is visible.
+    auto ties = sequence({TagValueView::numberInt32(1),
+                          TagValueView::numberInt64(1),
+                          TagValueView::numberDouble(1.0),
+                          decimal("1").view(),
+                          TagValueView::numberInt32(0),
+                          TagValueView::numberDouble(0.0),
+                          TagValueView::numberDouble(-0.0)});
+    for (const auto& first : ties) {
+        for (const auto& second : ties) {
+            result.push_back(sequence({first.view(), second.view()}));
+        }
+    }
+
+    auto heapValues = sequence(
+        {bigString().view(), array({TagValueView::numberInt32(1), TagValueView::null()}).view()});
+    for (const auto& first : heapValues) {
+        for (const auto& second : heapValues) {
+            result.push_back(sequence({first.view(), second.view()}));
+        }
     }
     return result;
 }
@@ -128,6 +174,10 @@ bool identical(TagValueView lhs, TagValueView rhs) {
             auto [tag, val] = value::compareValue(lhs.tag, lhs.value, rhs.tag, rhs.value);
             return tag == value::TypeTags::NumberInt32 && value::bitcastTo<int32_t>(val) == 0;
     }
+}
+
+MATCHER_P(IdenticalTo, expected, "") {
+    return identical(arg, expected);
 }
 
 BSONObj toBson(TagValueView view) {
@@ -252,19 +302,25 @@ protected:
         return {_outSlot, makeVariable(_inSlot), _collatorSlot};
     }
 
-    static TagValueOwned bigString() {
-        return TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x')));
+    // For each sequence in sequences(), compares the accumulator's output to expectedFn(sequence).
+    template <class MakeAccumulator, class ExpectedFn>
+    void checkMatchesExpected(MakeAccumulator makeAccumulator,
+                              ExpectedFn expectedFn,
+                              bool skipEmpty = false) {
+        for (const auto& inputs : sequences()) {
+            if (skipEmpty && inputs.empty()) {
+                continue;
+            }
+            auto accumulator = makeAccumulator();
+            auto expected = expectedFn(inputs);
+            auto actual = run(accumulator, inputs);
+            ASSERT_THAT(actual.view(), IdenticalTo(expected.view())) << "inputs: " << inputs;
+        }
     }
 
     template <class Accumulator>
     void checkMatchesExpected(TagValueOwned (*expectedFn)(const Sequence&)) {
-        for (const auto& inputs : sequences()) {
-            auto accumulator = inputAccumulator<Accumulator>();
-            auto expected = expectedFn(inputs);
-            auto actual = run(accumulator, inputs);
-            ASSERT_TRUE(identical(expected.view(), actual.view()))
-                << expected.view() << " != " << actual.view();
-        }
+        return checkMatchesExpected([&] { return inputAccumulator<Accumulator>(); }, expectedFn);
     }
 
     template <class Accumulator>
@@ -282,14 +338,16 @@ protected:
                 return result.copyOrMoveValue();
             });
             auto expected = expectedFn(inputs);
-            ASSERT_TRUE(identical(expected.view(), actual.view()))
-                << expected.view() << " != " << actual.view();
+            ASSERT_THAT(actual.view(), IdenticalTo(expected.view())) << "inputs: " << inputs;
         }
     }
 
+    // Checks heap memory usage after accumulating a stack value (no heap usage expected) and a
+    // value on the heap (heap usage expected unless the accumulator has a fixed-size state).
+    // Checks that the accumulator doesn't hold any heap memory after finalizing.
     template <class Accumulator>
-    void checkHeapMemUsage() {
-        auto accumulator = inputAccumulator<Accumulator>();
+    void checkHeapMemUsage(Accumulator& accumulator, bool fixedSize = false) {
+        // fixed-size value shouldn't add any heap usage
         withState(accumulator, [&](std::byte* buffer) {
             ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
 
@@ -302,22 +360,24 @@ protected:
             size_t payload = value::getApproximateSize(strings[0].tag(), strings[0].value()) -
                 (sizeof(value::TypeTags) + sizeof(value::Value));
             accumulate(accumulator, buffer, strings);
-            ASSERT_EQ(payload, accumulator.heapMemUsage(buffer));
-            ASSERT_GT(payload, 0u);
-        });
-    }
+            if (fixedSize) {
+                ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+            } else {
+                ASSERT_EQ(payload, accumulator.heapMemUsage(buffer));
+                ASSERT_GT(payload, 0u);
+            }
 
-    template <class Accumulator>
-    void checkHeapMemUsageIsZeroAfterFinalize() {
-        auto accumulator = inputAccumulator<Accumulator>();
-        withState(accumulator, [&](std::byte* buffer) {
-            Sequence strings;
-            strings.push_back(bigString());
-            accumulate(accumulator, buffer, strings);
+            // all accumulators should have no heap usage after finalizing
             value::OwnedValueAccessor result;
             accumulator.finalize(buffer, result);
             ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
         });
+    }
+
+    template <class Accumulator>
+    void checkHeapMemUsage() {
+        auto accumulator = inputAccumulator<Accumulator>();
+        checkHeapMemUsage(accumulator);
     }
 
     void resetInput(TagValueView view) {
@@ -445,15 +505,24 @@ TEST_F(AggAccumulatorTest, PartialSum) {
                       toBson(compactSum(withDecimal, true).view()));
 }
 
-TEST_F(AggAccumulatorTest, SumMatchesVm) {
-    for (const auto& inputs : sequences()) {
-        for (bool partial : {false, true}) {
-            auto expected = vmSum(inputs, partial);
-            auto actual = compactSum(inputs, partial);
-            ASSERT_TRUE(identical(expected.view(), actual.view()))
-                << expected.view() << " != " << actual.view();
-        }
-    }
+TEST_F(AggAccumulatorTest, SumTerminalMatchesVm) {
+    checkMatchesExpected([&] { return sumAccumulator<CompactSumHashAggAccumulatorTerminal>(); },
+                         [&](const Sequence& inputs) { return vmSum(inputs, false); });
+}
+
+TEST_F(AggAccumulatorTest, SumPartialMatchesVm) {
+    checkMatchesExpected([&] { return sumAccumulator<CompactSumHashAggAccumulatorPartial>(); },
+                         [&](const Sequence& inputs) { return vmSum(inputs, true); });
+}
+
+TEST_F(AggAccumulatorTest, SumTerminalHeapMemUsage) {
+    auto terminal = sumAccumulator<CompactSumHashAggAccumulatorTerminal>();
+    checkHeapMemUsage(terminal, true);
+}
+
+TEST_F(AggAccumulatorTest, SumPartialHeapMemUsage) {
+    auto partial = sumAccumulator<CompactSumHashAggAccumulatorPartial>();
+    checkHeapMemUsage(partial, true);
 }
 
 TEST_F(AggAccumulatorTest, SumInputCanBeInterrupted) {
@@ -477,7 +546,7 @@ TEST_F(AggAccumulatorTest, SumInputCanBeInterrupted) {
         sum.accumulate(bytecode, buffer, &interruptible);
         value::OwnedValueAccessor result;
         sum.finalize(buffer, result);
-        ASSERT_TRUE(identical(result.getViewOfValue(), TagValueView::numberInt32(1)));
+        ASSERT_THAT(result.getViewOfValue(), IdenticalTo(TagValueView::numberInt32(1)));
     });
 }
 
@@ -485,13 +554,41 @@ TEST_F(AggAccumulatorTest, Count) {
     auto terminal = countAccumulator<CompactCountHashAggAccumulatorTerminal>();
     auto partial = countAccumulator<CompactCountHashAggAccumulatorPartial>();
     ASSERT_EQ(layoutOf(terminal).size(), sizeof(uint64_t));
-    ASSERT_TRUE(identical(run(terminal, {}).view(), TagValueView::numberInt32(0)));
+    ASSERT_THAT(run(terminal, {}).view(), IdenticalTo(TagValueView::numberInt32(0)));
 
     auto inputs =
         sequence({TagValueView::numberInt32(9), TagValueView::null(), TagValueView::nothing()});
-    ASSERT_TRUE(identical(run(terminal, inputs).view(), TagValueView::numberInt32(3)));
+    ASSERT_THAT(run(terminal, inputs).view(), IdenticalTo(TagValueView::numberInt32(3)));
     ASSERT_BSONOBJ_EQ(BSON("" << BSON_ARRAY(16 << 3.0 << 0.0)),
                       toBson(run(partial, inputs).view()));
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalHeapMemUsage) {
+    auto terminal = countAccumulator<CompactCountHashAggAccumulatorTerminal>();
+    checkHeapMemUsage(terminal, true);
+}
+
+TEST_F(AggAccumulatorTest, CountPartialHeapMemUsage) {
+    auto partial = countAccumulator<CompactCountHashAggAccumulatorPartial>();
+    checkHeapMemUsage(partial, true);
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalMatchesExpected) {
+    checkMatchesExpected([&] { return countAccumulator<CompactCountHashAggAccumulatorTerminal>(); },
+                         [](const Sequence& inputs) {
+                             return TagValueOwned::numberInt32(static_cast<int32_t>(inputs.size()));
+                         });
+}
+
+TEST_F(AggAccumulatorTest, CountPartialMatchesExpected) {
+    checkMatchesExpected([&] { return countAccumulator<CompactCountHashAggAccumulatorPartial>(); },
+                         [&](const Sequence& inputs) {
+                             Sequence ones;
+                             for (size_t i = 0; i < inputs.size(); ++i) {
+                                 ones.push_back(TagValueOwned::numberInt32(1));
+                             }
+                             return vmSum(ones, true);
+                         });
 }
 
 TEST_F(AggAccumulatorTest, CountPromotesResult) {
@@ -510,12 +607,12 @@ TEST_F(AggAccumulatorTest, CountPromotesResult) {
     };
 
     constexpr int64_t maxInt = std::numeric_limits<int32_t>::max();
-    ASSERT_TRUE(
-        identical(afterIncrement(terminal, maxInt).view(), TagValueView::numberInt64(maxInt + 1)));
+    ASSERT_THAT(afterIncrement(terminal, maxInt).view(),
+                IdenticalTo(TagValueView::numberInt64(maxInt + 1)));
     ASSERT_BSONOBJ_EQ(BSON("" << BSON_ARRAY(18 << static_cast<double>(maxInt + 1) << 0.0)),
                       toBson(afterIncrement(partial, maxInt).view()));
-    ASSERT_TRUE(identical(afterIncrement(terminal, std::numeric_limits<int64_t>::max()).view(),
-                          TagValueView::numberDouble(std::ldexp(1.0, 63))));
+    ASSERT_THAT(afterIncrement(terminal, std::numeric_limits<int64_t>::max()).view(),
+                IdenticalTo(TagValueView::numberDouble(std::ldexp(1.0, 63))));
 }
 
 TEST_F(AggAccumulatorTest, Push) {
@@ -532,15 +629,9 @@ TEST_F(AggAccumulatorTest, Push) {
 }
 
 TEST_F(AggAccumulatorTest, PushMatchesVm) {
-    for (const auto& inputs : sequences()) {
-        if (inputs.empty()) {
-            continue;
-        }
-        auto expected = vmPush(inputs);
-        auto actual = compactPush(inputs);
-        ASSERT_TRUE(identical(expected.view(), actual.view()))
-            << expected.view() << " != " << actual.view();
-    }
+    checkMatchesExpected([&] { return pushAccumulator(); },
+                         [&](const Sequence& inputs) { return vmPush(inputs); },
+                         /*skipEmpty=*/true);
 }
 
 TEST_F(AggAccumulatorTest, PushSizeCap) {
@@ -629,8 +720,22 @@ TEST_F(AggAccumulatorTest, FirstHeapMemUsage) {
     checkHeapMemUsage<CompactFirstHashAggAccumulator>();
 }
 
-TEST_F(AggAccumulatorTest, FirstHeapMemUsageIsZeroAfterFinalize) {
-    checkHeapMemUsageIsZeroAfterFinalize<CompactFirstHashAggAccumulator>();
+TEST_F(AggAccumulatorTest, FirstHeapMemUsageUnchangedByLaterInputs) {
+    auto accumulator = inputAccumulator<CompactFirstHashAggAccumulator>();
+    withState(accumulator, [&](std::byte* buffer) {
+        Sequence strings;
+        strings.push_back(bigString());
+        accumulate(accumulator, buffer, strings);
+        size_t held = accumulator.heapMemUsage(buffer);
+        ASSERT_GT(held, 0u);
+
+        accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
+        ASSERT_EQ(held, accumulator.heapMemUsage(buffer));
+
+        strings.push_back(TagValueOwned::fromRaw(value::makeNewString(std::string(2000, 'x'))));
+        accumulate(accumulator, buffer, strings);
+        ASSERT_EQ(held, accumulator.heapMemUsage(buffer));
+    });
 }
 
 TEST_F(AggAccumulatorTest, LastMatchesExpected) {
@@ -656,10 +761,6 @@ TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterOverwrite) {
         accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
         ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
     });
-}
-
-TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterFinalize) {
-    checkHeapMemUsageIsZeroAfterFinalize<CompactLastHashAggAccumulator>();
 }
 
 TEST_F(AggAccumulatorTest, MinMatchesVm) {
@@ -693,7 +794,10 @@ TEST_F(AggAccumulatorTest, MinUsesCollatorAfterClone) {
 
 TEST_F(AggAccumulatorTest, MinHeapMemUsage) {
     checkHeapMemUsage<CompactMinHashAggAccumulator>();
-    checkHeapMemUsageIsZeroAfterFinalize<CompactMinHashAggAccumulator>();
+}
+
+// When Min replaces a heap value with a fixed-size value, heap usage should go down to zero.
+TEST_F(AggAccumulatorTest, MinHeapMemUsageAfterOverwrite) {
     auto accumulator = inputAccumulator<CompactMinHashAggAccumulator>();
     withState(accumulator, [&](std::byte* buffer) {
         Sequence strings;
