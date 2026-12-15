@@ -90,6 +90,10 @@ TEST_F(ServiceEntryPointRouterRoleTest,
     testPendingIngressDeferredTokenIsConsumedWhenRateLimitingDisabled();
 }
 
+TEST_F(ServiceEntryPointRouterRoleTest, ReadyIngressDeferredTokenIsRecordedInAdmissionContext) {
+    testReadyIngressDeferredTokenIsRecordedInAdmissionContext();
+}
+
 TEST_F(ServiceEntryPointRouterRoleTest, QueuedAdmissionInterrupted) {
     testQueuedAdmissionInterrupted();
 }

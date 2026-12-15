@@ -104,6 +104,7 @@ public:
     void testIngressSpanHasServerKind();
     void testIngressSpanHasConsumerKindForMoreToCome();
     void testPendingIngressDeferredTokenIsConsumedWhenRateLimitingDisabled();
+    void testReadyIngressDeferredTokenIsRecordedInAdmissionContext();
     void testQueuedAdmissionInterrupted();
     void testQueuedAdmissionRespectsMaxTimeMS();
     void testQueuedAdmissionWithLargeMaxTimeMSSucceeds();

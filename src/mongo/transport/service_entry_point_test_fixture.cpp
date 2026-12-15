@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/config.h"
+#include "mongo/db/admission/ingress_request_admission_context.h"
 #include "mongo/db/admission/ingress_request_rate_limiter.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/dbmessage.h"
@@ -692,6 +693,30 @@ void ServiceEntryPointTestFixture::
     ASSERT_EQ(limiterForDeferredToken.stats().removedFromQueue(), 1);
     ASSERT_EQ(limiterForDeferredToken.stats().exemptedAdmissions(), 1);
     ASSERT_EQ(limiterForDeferredToken.queued(), 0);
+}
+
+void ServiceEntryPointTestFixture::testReadyIngressDeferredTokenIsRecordedInAdmissionContext() {
+    admission::RateLimiter limiterForDeferredToken(
+        /*refreshRatePerSec=*/1.0,
+        /*burstCapacitySecs=*/1.0,
+        /*maxQueueDepth=*/0,
+        "ReadyIngressDeferredTokenIsRecordedInAdmissionContext");
+
+    auto opCtx = makeOperationContext();
+    auto readyTokenResult = limiterForDeferredToken.acquireToken();
+    ASSERT_TRUE(readyTokenResult);
+    ASSERT_TRUE(readyTokenResult->isReady());
+    admission::IngressRequestRateLimiter::setDeferredAdmissionToken_forTest(
+        opCtx->getClient(), std::move(*readyTokenResult));
+
+    auto msg = constructMessage(BSON(TestCmdSucceeds::kCommandName << 1), opCtx.get());
+    ASSERT_OK(handleRequest(msg, opCtx.get()));
+
+    ASSERT_FALSE(admission::IngressRequestRateLimiter::hasDeferredAdmissionToken_forTest(
+        opCtx->getClient()));
+    auto& admCtx = IngressRequestAdmissionContext::get(opCtx.get());
+    ASSERT_EQ(admCtx.getAdmissions(), 1);
+    ASSERT_EQ(admCtx.totalTimeQueuedMicros(), Microseconds{0});
 }
 
 void ServiceEntryPointTestFixture::testQueuedAdmissionInterrupted() {

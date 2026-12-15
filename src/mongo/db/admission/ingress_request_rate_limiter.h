@@ -31,8 +31,7 @@ public:
      * Attempts to admit a request into the system. Returns false if the rate limit and
      * burst capacity are exceeded AND the queue is at capacity (if configured).
      *
-     * If an admission is queued, a DeferredToken is stored on a client decoration which will be
-     * resolved later in the request pipeline.
+     * If an admission is queued, the client's DeferredToken is not ready and resolves later.
      */
     bool admitRequest(Client* client);
 
@@ -44,8 +43,8 @@ public:
     static const Status& rejectionStatus();
 
     /**
-     * Waits for admission to be granted. If there is no deferred token then this is a no-op,
-     * otherwise it resolves the deferred token.
+     * Waits for admission to be granted. If the deferred token is ready this returns immediately,
+     * otherwise it waits for the token to resolve.
      */
     static Status waitForAdmission(OperationContext* opCtx);
 
@@ -96,7 +95,7 @@ public:
     [[MONGO_MOD_PUBLIC]] static void setDeferredAdmissionToken_forTest(
         Client* client, RateLimiter::DeferredToken token);
     /** Test-only helper to check if a client has a deferred admission token. */
-    static bool hasDeferredAdmissionToken_forTest(Client* client);
+    [[MONGO_MOD_PUBLIC]] static bool hasDeferredAdmissionToken_forTest(Client* client);
 
 private:
     RateLimiter _rateLimiter;

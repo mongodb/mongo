@@ -14,6 +14,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/admission/egress_response_rate_limiter.h"
+#include "mongo/db/admission/ingress_request_admission_context.h"
 #include "mongo/db/admission/ingress_request_rate_limiter.h"
 #include "mongo/db/admission/rate_limiter.h"
 #include "mongo/db/auth/authorization_manager.h"
@@ -1135,10 +1136,10 @@ TEST_F(IngressRequestRateLimiterTest, IterationFrameClearsDeferredAdmissionToken
     startSession();
 
     // Iteration 1: burst is available; SessionWorkflow's _rateLimit grants a ready token via
-    // admitRequest, leaving no deferred token on the client.
+    // admitRequest and stores it on the client.
     expect<Event::sessionSourceMessage>(setMoreToCome(makeOpMsg()));
     runSepHandleRequest([](OperationContext* opCtx, const Message&) {
-        ASSERT_FALSE(
+        ASSERT_TRUE(
             IngressRequestRateLimiter::hasDeferredAdmissionToken_forTest(opCtx->getClient()));
         return makeResponse(Message{});
     });
@@ -1157,14 +1158,61 @@ TEST_F(IngressRequestRateLimiterTest, IterationFrameClearsDeferredAdmissionToken
     expect<Event::sepEndSession>();
     joinSessions();
 
-    // Iter 1 took the burst (success). Iter 2 added one to the queue, and the IterationFrame
-    // destructor tore down the unconsumed deferred token, releasing the queue slot.
+    // Iter 1 took the burst (success). Iter 2 added one to the queue. Neither token was consumed,
+    // so each IterationFrame destructor cleared it, releasing iter 2's queue slot.
     const auto stats = getRateLimiterStatsDelta();
     ASSERT_EQ(stats.attemptedAdmissions, 2);
     ASSERT_EQ(stats.successfulAdmissions, 1);
     ASSERT_EQ(stats.rejectedAdmissions, 0);
     ASSERT_EQ(stats.addedToQueue, 1);
     ASSERT_EQ(stats.removedFromQueue, 1);
+}
+
+TEST_F(IngressRequestRateLimiterTest, ImmediateAdmissionIsRecordedInAdmissionContext) {
+    enableRateOverrideBehaviorWithSpecifiedBurstSize(1.0);
+
+    startSession();
+    expect<Event::sessionSourceMessage>(setMoreToCome(makeOpMsg()));
+    runSepHandleRequest([](OperationContext* opCtx, const Message&) {
+        ASSERT_OK(IngressRequestRateLimiter::waitForAdmission(opCtx));
+        ASSERT_FALSE(
+            IngressRequestRateLimiter::hasDeferredAdmissionToken_forTest(opCtx->getClient()));
+        auto& admCtx = IngressRequestAdmissionContext::get(opCtx);
+        ASSERT_EQ(admCtx.getAdmissions(), 1);
+        ASSERT_EQ(admCtx.totalTimeQueuedMicros(), Microseconds{0});
+        return makeResponse(Message{});
+    });
+    expect<Event::sessionSourceMessage>(kClosedSessionError);
+    expect<Event::sepEndSession>();
+    joinSessions();
+
+    const auto stats = getRateLimiterStatsDelta();
+    ASSERT_EQ(stats.successfulAdmissions, 1);
+    ASSERT_EQ(stats.addedToQueue, 0);
+}
+
+TEST_F(IngressRequestRateLimiterTest, ImmediateAdmissionSurvivesLimiterDisabledBeforeWait) {
+    enableRateOverrideBehaviorWithSpecifiedBurstSize(1.0);
+
+    startSession();
+    expect<Event::sessionSourceMessage>(setMoreToCome(makeOpMsg()));
+    runSepHandleRequest([](OperationContext* opCtx, const Message&) {
+        unittest::ServerParameterGuard disabled{"ingressRequestRateLimiterEnabled", false};
+        ASSERT_OK(IngressRequestRateLimiter::waitForAdmission(opCtx));
+        ASSERT_FALSE(
+            IngressRequestRateLimiter::hasDeferredAdmissionToken_forTest(opCtx->getClient()));
+        auto& admCtx = IngressRequestAdmissionContext::get(opCtx);
+        ASSERT_EQ(admCtx.getAdmissions(), 1);
+        ASSERT_EQ(admCtx.totalTimeQueuedMicros(), Microseconds{0});
+        return makeResponse(Message{});
+    });
+    expect<Event::sessionSourceMessage>(kClosedSessionError);
+    expect<Event::sepEndSession>();
+    joinSessions();
+
+    const auto stats = getRateLimiterStatsDelta();
+    ASSERT_EQ(stats.successfulAdmissions, 1);
+    ASSERT_EQ(stats.exemptedAdmissions, 0);
 }
 
 TEST_F(IngressRequestRateLimiterTest, ImmediateRejectionHasExpectedErrorLabels) {

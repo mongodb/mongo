@@ -11,6 +11,7 @@ import {
     waitForOperationToEnterQueue,
     waitForOperationToLeaveQueue,
 } from "jstests/libs/admission/queues.js";
+import {findMatchingLogLine} from "jstests/libs/log.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {
     getRateLimiterStats,
@@ -637,22 +638,24 @@ function resetTestState(exemptConn) {
 }
 
 // ---------------------------------------------------------------------------
-// Test: once the IRRL admits a queued request, the operation keeps the measured wait and records
-//       an admission against the ingress_request queue.
+// Test: once the IRRL admits a request, queued or immediate, the operation keeps the measured wait
+//       and records an admission against the ingress_request queue.
 // ---------------------------------------------------------------------------
-function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn) {
+function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn, {queued}) {
     // Replenish the single token in the bucket after 5 seconds.
     configureRateLimiter(exemptConn, {ratePerSec: 0.2, burstSizeTokens: 1, maxQueueDepth: 5});
 
-    // Empty the bucket so the measured request cannot be admitted straight away. Connection setup
-    // happens while unauthenticated and is exempt, so only this find consumes the token.
-    assert.commandWorked(
-        makeAuthConn(conn.host).getDB("test").runCommand({find: "col", filter: {}}),
-    );
+    if (queued) {
+        // Empty the bucket so the measured request cannot be admitted straight away. Connection
+        // setup happens while unauthenticated and is exempt, so only this find consumes the token.
+        assert.commandWorked(
+            makeAuthConn(conn.host).getDB("test").runCommand({find: "col", filter: {}}),
+        );
+    }
 
     // Hold the request open after it has been admitted and executed. Its admission is over by then,
     // so $currentOp shows what the completed admission recorded rather than a live snapshot.
-    const kComment = "testAdmittedOpRecordsIrrlQueueStats";
+    const kComment = `testAdmittedOpRecordsIrrlQueueStats_queued_${queued}`;
     assert.commandWorked(
         exemptConn.adminCommand({
             configureFailPoint: "waitAfterCommandFinishesExecution",
@@ -675,6 +678,7 @@ function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn) {
     );
 
     let queue;
+    assert.commandWorked(exemptConn.getDB("test").setProfilingLevel(0, -1));
     try {
         t.start();
         const admittedOp = waitForOperationToLeaveQueue(
@@ -691,23 +695,38 @@ function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn) {
             }),
         );
         t.join();
+        assert.commandWorked(exemptConn.getDB("test").setProfilingLevel(0, 100));
     }
-    assert.commandWorked(t.returnData(), "the queued request should have been admitted");
+    assert.commandWorked(t.returnData(), "the request should have been admitted");
 
-    assert.gte(
-        queue.admissions,
-        1,
-        "an admitted request should record an admission against the " +
-            AdmissionQueue.IngressRequest +
-            " queue",
-        {queue},
-    );
-    assert.gt(
-        queue.totalTimeQueuedMicros,
-        0,
-        "the wait the request spent queued at the IRRL should be retained after admission",
-        {queue},
-    );
+    const log = assert.commandWorked(exemptConn.adminCommand({getLog: "global"})).log;
+    const line = findMatchingLogLine(log, {id: 51803, command: "find", comment: kComment});
+    assert.neq(line, null, "expected slow query log line for admitted request", {kComment});
+    const slowLogQueue = JSON.parse(line).attr.queues[AdmissionQueue.IngressRequest];
+
+    for (const [surface, stats] of [
+        ["$currentOp", queue],
+        ["slow query log", slowLogQueue],
+    ]) {
+        assert.eq(
+            stats.admissions,
+            1,
+            `${surface}: an admitted request should record an admission against ${AdmissionQueue.IngressRequest}`,
+            {stats},
+        );
+        if (queued) {
+            assert.gt(stats.totalTimeQueuedMicros, 0, `${surface}: queued wait should be > 0`, {
+                stats,
+            });
+        } else {
+            assert.eq(
+                stats.totalTimeQueuedMicros,
+                0,
+                `${surface}: an immediate admission should not queue`,
+                {stats},
+            );
+        }
+    }
 }
 
 const kTopologies = [
@@ -742,6 +761,8 @@ for (const {name, runner} of kTopologies) {
 // runs on a standalone only.
 jsTest.log("Running testAdmittedOpRecordsIrrlQueueStats on topology: standalone");
 runTestStandalone({startupParams: kSlowRateBurstOneParams, auth: true}, (conn, exemptConn) => {
-    resetTestState(exemptConn);
-    testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn);
+    for (const queued of [true, false]) {
+        resetTestState(exemptConn);
+        testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn, {queued});
+    }
 });

@@ -531,6 +531,10 @@ TEST_F(ServiceEntryPointShardServerTest,
     testPendingIngressDeferredTokenIsConsumedWhenRateLimitingDisabled();
 }
 
+TEST_F(ServiceEntryPointShardServerTest, ReadyIngressDeferredTokenIsRecordedInAdmissionContext) {
+    testReadyIngressDeferredTokenIsRecordedInAdmissionContext();
+}
+
 TEST_F(ServiceEntryPointShardServerTest, QueuedAdmissionInterrupted) {
     testQueuedAdmissionInterrupted();
 }

@@ -209,17 +209,10 @@ bool IngressRequestRateLimiter::admitRequest(Client* client) {
 
     auto tokenResult = _rateLimiter.acquireToken();
     if (MONGO_likely(tokenResult)) {
-        if (!tokenResult->isReady()) {
-            // The rate limiter issued a non-ready DeferredToken, store it on the client to resolve
-            // later in the request pipeline.
-            dassert(!getDeferredAdmissionToken(client).has_value(),
-                    "Client already has a deferred admission token");
-            getDeferredAdmissionToken(client).emplace(std::move(*tokenResult));
-        }
-
-        // The rate limiter's DeferredToken is ready now, the token was already consumed and stats
-        // were recorded. Dropping the DeferredToken here is intentional, the destructor is a no-op
-        // for ready DeferredTokens.
+        // waitForAdmission() or ~IterationFrame always clears the previous request's token.
+        dassert(!getDeferredAdmissionToken(client).has_value(),
+                "Client already has a deferred admission token");
+        getDeferredAdmissionToken(client).emplace(std::move(*tokenResult));
         return true;
     }
 
@@ -232,7 +225,8 @@ Status IngressRequestRateLimiter::waitForAdmission(OperationContext* opCtx) {
         return Status::OK();
     }
 
-    if (!gIngressRequestRateLimiterEnabled.load()) {
+    // recordExemption() invariants the token isn't ready.
+    if (!deferredToken->isReady() && !gIngressRequestRateLimiterEnabled.load()) {
         std::move(*deferredToken).recordExemption();
         return Status::OK();
     }
