@@ -22,7 +22,9 @@
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_enabled.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/rss/attached_storage/attached_persistence_provider.h"
@@ -2739,6 +2741,92 @@ TEST_F(CollectionHashComparisonTest, LogsMissingWhenThereIsNoPersistedHash) {
               1);
 }
 
+TEST_F(CollectionHashComparisonTest, ComparesHashInStandaloneMode) {
+    // Do not call createFastCountContainers(): offline validation (`--validate`) binds the
+    // manager's container stores during initializeMetadata() rather than
+    // setUpReplicatedFastCount().
+    ASSERT_OK(createInternalFastCountContainers(operationContext(),
+                                                NamespaceString::kAdminCommandNamespace,
+                                                ident::kFastCountMetadataStore,
+                                                KeyFormat::String,
+                                                ident::kFastCountMetadataStoreTimestamps,
+                                                KeyFormat::Long,
+                                                /*writeToOplog=*/false));
+    shard_role_details::getRecoveryUnit(operationContext())->abandonSnapshot();
+
+    const std::vector<BSONObj> flushed = {BSON("_id" << 1), BSON("_id" << 2)};
+    const BSONObj sinceFlush = BSON("_id" << 3);
+    insertDocs(flushed);
+    insertDocs({sinceFlush});
+
+    const auto uuid = collectionUuid();
+    {
+        auto* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
+        replicated_fast_count::SizeCountStore sizeCountStore(
+            engine->getRecordStore(operationContext(),
+                                   NamespaceString::kAdminCommandNamespace,
+                                   ident::kFastCountMetadataStore,
+                                   RecordStore::Options{.keyFormat = KeyFormat::String},
+                                   /*uuid=*/boost::none));
+        replicated_fast_count::SizeCountTimestampStore timestampStore(
+            engine->getRecordStore(operationContext(),
+                                   NamespaceString::kAdminCommandNamespace,
+                                   ident::kFastCountMetadataStoreTimestamps,
+                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
+                                   /*uuid=*/boost::none));
+        replicated_fast_count::test_helpers::insertSizeCountEntry(
+            operationContext(),
+            sizeCountStore,
+            uuid,
+            replicated_fast_count::SizeCountStore::Entry{
+                .timestamp = kPersistedAt,
+                .size = flushed[0].objsize() + flushed[1].objsize(),
+                .count = static_cast<int64_t>(flushed.size()),
+                .hash = xxh3Of(flushed)});
+        replicated_fast_count::test_helpers::insertSizeCountTimestamp(
+            operationContext(), timestampStore, kPersistedAt);
+    }
+    replicated_fast_count::test_helpers::writeToOplog(
+        operationContext(),
+        replicated_fast_count::test_helpers::makeOplogEntry(
+            kPersistedAt,
+            replicated_fast_count::test_helpers::NsAndUUID{kNss, uuid},
+            repl::OpTypeEnum::kInsert,
+            /*sizeDelta=*/0));
+    replicated_fast_count::test_helpers::writeToOplog(
+        operationContext(),
+        replicated_fast_count::test_helpers::makeOplogEntry(
+            Timestamp(2, 1),
+            replicated_fast_count::test_helpers::NsAndUUID{kNss, uuid},
+            repl::OpTypeEnum::kInsert,
+            /*sizeDelta=*/sinceFlush.objsize(),
+            repl::computeDocValidationHash(sinceFlush)));
+    shard_role_details::getRecoveryUnit(operationContext())->abandonSnapshot();
+
+    // Simulate standalone validation (e.g. offline --validate), where isReplSet() and
+    // isReplicatedFastCountEnabled() are false.
+    repl::ReplicationCoordinator::set(getServiceContext(),
+                                      std::make_unique<repl::ReplicationCoordinatorMock>(
+                                          getServiceContext(), repl::ReplSettings{}));
+    ASSERT_FALSE(repl::ReplicationCoordinator::get(operationContext())->getSettings().isReplSet());
+    ASSERT_FALSE(isReplicatedFastCountEnabled(operationContext()));
+
+    // Before initializeMetadata(), validate() cannot find the persisted entry.
+    const auto beforeInitResults = hashValidate();
+    ASSERT_TRUE(beforeInitResults.getHashComparison().has_value());
+    EXPECT_EQ(toString(*beforeInitResults.getHashComparison()), "noPersistedEntry");
+
+    auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(getServiceContext());
+    manager.initializeMetadata(operationContext());
+    shard_role_details::getRecoveryUnit(operationContext())->abandonSnapshot();
+
+    const auto results = hashValidate();
+    ASSERT_TRUE(results.getHashComparison().has_value());
+    EXPECT_EQ(toString(*results.getHashComparison()), "matched");
+    EXPECT_TRUE(results.getWarnings().empty());
+    EXPECT_TRUE(results.isValid());
+}
+
 TEST_F(CollectionHashComparisonTest, FoldsInOplogEntriesWrittenSinceTheHashWasPersisted) {
     createFastCountContainers();
 
@@ -3225,8 +3313,8 @@ TEST_F(CollectionHashComparisonTest, DoesNotWarnForAnUntrackedCollection) {
               1);
 }
 
-// Size-based truncation tracks the oplog in the replicated metadata system, but its record ids are
-// not replicated, so it never carries a hash and is not surfaced.
+// Size-based truncation tracks the oplog in the replicated metadata system, but its collection
+// hash is not tracked, so it is skipped and not surfaced.
 TEST_F(CollectionHashComparisonTest, DoesNotWarnForTheOplog) {
     unittest::ServerParameterGuard trackOplog("featureFlagSizeBasedOplogTruncationForDisagg", true);
     createFastCountContainers();
@@ -3240,7 +3328,7 @@ TEST_F(CollectionHashComparisonTest, DoesNotWarnForTheOplog) {
     logs.stop();
 
     ASSERT_TRUE(results.getHashComparison().has_value());
-    EXPECT_EQ(toString(*results.getHashComparison()), "noPersistedHash");
+    EXPECT_EQ(toString(*results.getHashComparison()), "notTracked");
     EXPECT_TRUE(results.getWarnings().empty());
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << kMissingHashLogId)), 0);
 }
@@ -3296,14 +3384,6 @@ protected:
         insertDocs(docs, secondNss());
     }
 };
-
-TEST_F(CollectionValidationXxh3Test, ReportsWhyNoComparisonHappened) {
-    // An untracked replicated hash doesn't get compared.
-    const auto results = collectionHashValidate();
-    ASSERT_TRUE(results.getHashComparison().has_value());
-    EXPECT_EQ(toString(*results.getHashComparison()), "notTracked");
-    EXPECT_FALSE(results.getExpectedXxh3CollectionHash().has_value());
-}
 
 TEST_F(CollectionValidationXxh3Test, EmptyCollectionHashesToZero) {
     const auto results = collectionHashValidate();

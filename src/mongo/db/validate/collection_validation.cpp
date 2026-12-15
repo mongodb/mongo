@@ -431,7 +431,7 @@ struct ExpectedCollectionHash {
 ExpectedCollectionHash _expectedCollectionHash(OperationContext* opCtx,
                                                const NamespaceString& nss,
                                                const UUID& uuid) {
-    if (!isReplicatedFastCountEnabled(opCtx) || !isReplicatedFastCountEligible(nss)) {
+    if (nss.isOplog() || !isReplicatedFastCountEligible(nss)) {
         return {ValidateResults::HashComparison::kNotTracked, boost::none};
     }
 
