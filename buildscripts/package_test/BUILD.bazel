@@ -60,24 +60,6 @@ py_library(
 )
 
 py_library(
-    name = "package_test_macos",
-    srcs = ["package_test_macos.py"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":package_test_archive",
-        ":package_test_provenance",
-        dependency(
-            "evergreen-py",
-            group = "testing",
-        ),
-        dependency(
-            "pymongo",
-            group = "core",
-        ),
-    ],
-)
-
-py_library(
     name = "package_test_provenance",
     srcs = [
         "__init__.py",

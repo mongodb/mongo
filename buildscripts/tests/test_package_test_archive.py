@@ -113,41 +113,6 @@ class PackageTestArchiveTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mongodb-linux-x86_64-"):
             validate_top_level_directory(archive, "x86_64")
 
-    def test_macos_archive_uses_target_architecture_in_the_directory(self) -> None:
-        for arch, directory_arch in (("arm64", "aarch64"), ("x86_64", "x86_64")):
-            with self.subTest(arch=arch):
-                directory = f"mongodb-macos-{directory_arch}-enterprise-9.0.7"
-                archive = self.write_archive(*self.server_members(directory))
-                self.assertEqual(
-                    validate_top_level_directory(archive, arch, target_os="macos"), directory
-                )
-
-    def test_macos_archive_requires_additional_package_files(self) -> None:
-        directory = "mongodb-macos-aarch64-9.0.7"
-        archive = self.write_archive(*self.server_members(directory))
-        with self.assertRaisesRegex(ValueError, "Missing.*macos_mongodb.plist"):
-            validate_top_level_directory(
-                archive,
-                "arm64",
-                target_os="macos",
-                additional_required_files=("macos_mongodb.plist",),
-            )
-
-    def test_macos_archive_rejects_the_wrong_architecture(self) -> None:
-        archive = self.write_archive(*self.server_members("mongodb-macos-x86_64-9.0.7"))
-        with self.assertRaisesRegex(ValueError, "mongodb-macos-aarch64-"):
-            validate_top_level_directory(archive, "arm64", target_os="macos")
-
-    def test_macos_archive_requires_unique_member_names(self) -> None:
-        directory = "mongodb-macos-aarch64-9.0.7"
-        for name in ("README", "readme"):
-            with self.subTest(name=name):
-                archive = self.write_archive(
-                    *self.server_members(directory), (f"{directory}/{name}", b"README")
-                )
-                with self.assertRaisesRegex(ValueError, "Duplicate archive member"):
-                    validate_top_level_directory(archive, "arm64", target_os="macos")
-
     def test_paths_must_stay_inside_the_package_directory(self) -> None:
         directory = "mongodb-linux-s390x-enterprise-rhel9-9.0.7"
         for invalid_path in (f"/{directory}/README", f"{directory}/../README"):
