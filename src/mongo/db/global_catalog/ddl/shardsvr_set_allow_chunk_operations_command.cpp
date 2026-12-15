@@ -194,6 +194,7 @@ public:
                         CoordinatorTypeEnum::kSplitChunk,
                         CoordinatorTypeEnum::kMergeChunks,
                         CoordinatorTypeEnum::kMergeAllChunks,
+                        CoordinatorTypeEnum::kChunkReaper,
                     };
                     const auto type = coord.operationType();
                     const auto& coordNss = coord.originalNss();

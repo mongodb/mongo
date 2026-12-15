@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include <boost/optional.hpp>
 
 namespace mongo {
 
@@ -41,7 +42,8 @@ private:
     ChunkReaper& operator=(const ChunkReaper&) = delete;
 
     /**
-     * Runs a round: reaps up to 'chunkReaperBatchSize' chunks, collection by collection.
+     * Runs a round: reaps up to 'chunkReaperBatchSize' chunks, collection by collection, each of
+     * them with a ChunkReaperCoordinator.
      */
     void runOnce(OperationContext* opCtx);
     void runOnce(Client* client);
@@ -54,14 +56,15 @@ private:
         OperationContext* opCtx, Timestamp cutTimestamp);
 
     /**
-     * Reaps up to 'maxChunksToReap' chunks of the given collection. Returns the number of reaped
-     * chunks.
+     * Reaps up to 'maxChunksToReap' chunks of the given collection with a ChunkReaperCoordinator.
+     * Returns the number of reaped chunks, or `CommandNotSupported` if the feature flag got
+     * disabled.
      */
-    int _reapCollectionChunks(OperationContext* opCtx,
-                              const NamespaceString& nss,
-                              const UUID& uuid,
-                              Timestamp cutTimestamp,
-                              int maxChunksToReap);
+    StatusWith<int> _reapCollectionChunks(OperationContext* opCtx,
+                                          const NamespaceString& nss,
+                                          const UUID& uuid,
+                                          Timestamp cutTimestamp,
+                                          int maxChunksToReap);
 
     void _start(OperationContext* opCtx);
     void _stop();

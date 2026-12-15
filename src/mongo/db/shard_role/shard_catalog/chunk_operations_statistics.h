@@ -10,13 +10,19 @@
 namespace mongo {
 /**
  * Tracks statistics for the authoritative chunk-operation coordinators (split, merge,
- * mergeAllChunks and moveRange), including their lifecycle outcomes, the volume of chunks they
- * affect, and the local shard-catalog commits they produce.
+ * mergeAllChunks, moveRange and chunkReaper), including their lifecycle outcomes, the volume of
+ * chunks they affect, and the local shard-catalog commits they produce.
  */
 class [[MONGO_MOD_PUBLIC]] ChunkOperationsStatistics {
 public:
     // Identifies which chunk-operation coordinator a lifecycle event belongs to.
-    enum class ChunkOperationType { kSplitChunk, kMergeChunks, kMergeAllChunks, kMoveRange };
+    enum class ChunkOperationType {
+        kSplitChunk,
+        kMergeChunks,
+        kMergeAllChunks,
+        kMoveRange,
+        kChunkReaper
+    };
 
     void report(BSONObjBuilder& builder) const {
         builder.append("countSplitChunkStarted", _countSplitChunkStarted.get());
@@ -31,6 +37,9 @@ public:
         builder.append("countMoveRangeStarted", _countMoveRangeStarted.get());
         builder.append("countMoveRangeCommitted", _countMoveRangeCommitted.get());
         builder.append("countMoveRangeAborted", _countMoveRangeAborted.get());
+        builder.append("countChunkReaperStarted", _countChunkReaperStarted.get());
+        builder.append("countChunkReaperCommitted", _countChunkReaperCommitted.get());
+        builder.append("countChunkReaperAborted", _countChunkReaperAborted.get());
 
         builder.append("countSplitChunkResultingChunks", _countSplitChunkResultingChunks.get());
         builder.append("countMergeAllChunksMerged", _countMergeAllChunksMerged.get());
@@ -57,6 +66,9 @@ public:
             case ChunkOperationType::kMoveRange:
                 _countMoveRangeStarted.incrementRelaxed();
                 break;
+            case ChunkOperationType::kChunkReaper:
+                _countChunkReaperStarted.incrementRelaxed();
+                break;
         }
     }
 
@@ -74,6 +86,9 @@ public:
             case ChunkOperationType::kMoveRange:
                 _countMoveRangeCommitted.incrementRelaxed();
                 break;
+            case ChunkOperationType::kChunkReaper:
+                _countChunkReaperCommitted.incrementRelaxed();
+                break;
         }
     }
 
@@ -90,6 +105,9 @@ public:
                 break;
             case ChunkOperationType::kMoveRange:
                 _countMoveRangeAborted.incrementRelaxed();
+                break;
+            case ChunkOperationType::kChunkReaper:
+                _countChunkReaperAborted.incrementRelaxed();
                 break;
         }
     }
@@ -134,6 +152,10 @@ private:
     Counter64 _countMoveRangeStarted;
     Counter64 _countMoveRangeCommitted;
     Counter64 _countMoveRangeAborted;
+    // ChunkReaper rounds begun, committed, and aborted by the ChunkReaperCoordinator.
+    Counter64 _countChunkReaperStarted;
+    Counter64 _countChunkReaperCommitted;
+    Counter64 _countChunkReaperAborted;
 
     // New chunks produced by committed split operations (split points + 1 per split).
     Counter64 _countSplitChunkResultingChunks;

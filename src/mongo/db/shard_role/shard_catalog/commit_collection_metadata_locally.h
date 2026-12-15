@@ -8,6 +8,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/sharding_environment/shard_id.h"
+#include "mongo/db/transaction/transaction_api.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -109,6 +110,17 @@ void commitChunkOperationsMetadataLocally(OperationContext* opCtx,
                                           const NamespaceString& nss,
                                           const std::vector<BSONObj>& newChunks,
                                           bool receivingFirstChunk = false);
+
+/**
+ * Commits the shard-local history floor ('shardLocal.historyFloor') of the collection with the
+ * given 'uuid' in the shard catalog (config.shard.catalog.collections) to 'historyFloor'. If the
+ * target collection already has a historyFloor, it only gets replaced when the new value is higher
+ * (more recent), the floor is never lowered. The write is performed as part of the transaction of
+ * 'txnClient'. Returns false if there is no shard catalog entry for the collection.
+ */
+bool commitHistoryFloorLocally(const txn_api::TransactionClient& txnClient,
+                               const UUID& uuid,
+                               Timestamp historyFloor);
 
 /**
  * Clears every known CSR entry on the node, based on local CSS knowledge, without changing

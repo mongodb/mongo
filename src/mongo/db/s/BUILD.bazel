@@ -776,6 +776,8 @@ mongo_cc_library(
         "//src/mongo/db:compact_structured_encryption_data_coordinator.cpp",
         "//src/mongo/db:compact_structured_encryption_data_coordinator_gen",
         "//src/mongo/db/global_catalog/ddl:chunk_reaper.cpp",
+        "//src/mongo/db/global_catalog/ddl:chunk_reaper_coordinator.cpp",
+        "//src/mongo/db/global_catalog/ddl:chunk_reaper_coordinator_document_gen",
         "//src/mongo/db/global_catalog/ddl:clone_authoritative_metadata_coordinator.cpp",
         "//src/mongo/db/global_catalog/ddl:clone_authoritative_metadata_coordinator_gen",
         "//src/mongo/db/global_catalog/ddl:collmod_coordinator.cpp",
@@ -1077,6 +1079,7 @@ mongo_cc_unit_test(
     ],
     deps = [
         ":db_s_shard_server_test_deps",
+        ":sharding_test_helpers",
         "//src/mongo/unittest:server_parameter_guard",
     ],
 )

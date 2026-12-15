@@ -387,6 +387,17 @@ const chunkOpStatFields = [
     "countChunksCommittedToShardCatalog",
 ];
 
+// 9.0 binaries don't support these fields.
+const chunkReaperStatFields = [
+    "countChunkReaperStarted",
+    "countChunkReaperCommitted",
+    "countChunkReaperAborted",
+];
+
+function binaryHasChunkReaperStats(shardConn) {
+    return shardConn.adminCommand({getParameter: 1, featureFlagChunkReaper: 1}).ok === 1;
+}
+
 function getChunkOpStats(shardConn) {
     const shardStats = assert.commandWorked(
         shardConn.getDB("admin").runCommand({serverStatus: 1}),
@@ -417,7 +428,10 @@ if (isAuthoritativeShardsDDLEnabled) {
     // The sub-section and all of its fields must be present.
     for (const shard of shardArr) {
         const chunkOpStats = getChunkOpStats(shard);
-        for (const field of chunkOpStatFields) {
+        const expectedFields = binaryHasChunkReaperStats(shard)
+            ? chunkOpStatFields.concat(chunkReaperStatFields)
+            : chunkOpStatFields;
+        for (const field of expectedFields) {
             assert(chunkOpStats.hasOwnProperty(field), `missing chunkOperationsStatistics field`, {
                 field,
                 chunkOpStats,

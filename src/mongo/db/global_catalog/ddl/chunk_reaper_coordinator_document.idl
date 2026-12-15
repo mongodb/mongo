@@ -1,0 +1,46 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+# This file defines the format of the state document for the chunk reaper coordinator.
+
+global:
+    mod_visibility: private
+    cpp_namespace: "mongo"
+
+imports:
+    - "mongo/db/basic_types.idl"
+    - "mongo/db/global_catalog/ddl/sharding_coordinator.idl"
+
+enums:
+    ChunkReaperCoordinatorPhase:
+        description: "Phases for the chunk reaper coordinator."
+        type: string
+        values:
+            # The coordinator has no phases, so that its state document is never persisted.
+            kUnset: "unset"
+
+structs:
+    ChunkReaperCoordinatorDocument:
+        description: "State document for the chunk reaper coordinator."
+        generate_comparison_operators: false
+        strict: false
+        chained_structs:
+            ShardingCoordinatorMetadata: ShardingCoordinatorMetadata
+        fields:
+            phase:
+                type: ChunkReaperCoordinatorPhase
+                default: kUnset
+            collectionUUID:
+                type: uuid
+                description: "UUID of the collection whose chunks are reaped."
+            cutTimestamp:
+                type: timestamp
+                description: >-
+                    Chunks that this shard stopped owning before this timestamp are no longer
+                    reachable by point-in-time queries, so they can be reaped. Additionally, this
+                    timestamp becomes the collection's new history floor.
+            maxChunksToReap:
+                type: safeInt
+                description: "Maximum number of chunks to reap."
+                validator:
+                    gt: 0

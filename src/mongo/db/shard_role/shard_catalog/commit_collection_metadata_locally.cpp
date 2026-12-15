@@ -13,6 +13,7 @@
 #include "mongo/db/query/collation/collator_factory_interface.h"
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/write_ops/write_ops.h"
+#include "mongo/db/query/write_ops/write_ops_parsers.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
@@ -33,6 +34,8 @@
 
 #include <algorithm>
 #include <set>
+
+#include <fmt/format.h>
 
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kSharding
@@ -1118,6 +1121,27 @@ void commitChunkOperationsMetadataLocally(OperationContext* opCtx,
                "uuid"_attr = coll.getUuid(),
                "numNewChunks"_attr = chunksToInsert.size(),
                "receivingFirstChunk"_attr = receivingFirstChunk);
+}
+
+bool commitHistoryFloorLocally(const txn_api::TransactionClient& txnClient,
+                               const UUID& uuid,
+                               Timestamp historyFloor) {
+    const auto historyFloorField = fmt::format("{}.{}",
+                                               ShardCatalogCollectionTypeBase::kShardLocalFieldName,
+                                               ShardLocalFields::kHistoryFloorFieldName);
+
+    write_ops::UpdateOpEntry updateEntry;
+    updateEntry.setQ(BSON(ShardCatalogCollectionTypeBase::kUuidFieldName << uuid));
+    updateEntry.setU(write_ops::UpdateModification::parseFromClassicUpdate(
+        BSON("$max" << BSON(historyFloorField << historyFloor))));
+    updateEntry.setMulti(false);
+    write_ops::UpdateCommandRequest updateRequest(
+        NamespaceString::kConfigShardCatalogCollectionsNamespace, {std::move(updateEntry)});
+
+    const auto updateReply =
+        txnClient.runCommandSync(DatabaseName::kConfig, updateRequest.toBSON());
+    uassertStatusOK(getStatusFromWriteCommandReply(updateReply));
+    return updateReply["n"].numberInt() != 0;
 }
 
 }  // namespace shard_catalog_commit

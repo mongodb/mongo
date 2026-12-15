@@ -5,14 +5,16 @@
 
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/client/dbclient_cursor.h"
+#include "mongo/db/commands/feature_compatibility_version.h"
 #include "mongo/db/dbdirectclient.h"
+#include "mongo/db/global_catalog/ddl/chunk_reaper_coordinator.h"
 #include "mongo/db/global_catalog/ddl/sharding_catalog_manager.h"
+#include "mongo/db/global_catalog/ddl/sharding_coordinator_service.h"
 #include "mongo/db/global_catalog/type_chunk.h"
 #include "mongo/db/global_catalog/type_collection.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/pipeline/aggregate_command_gen.h"
 #include "mongo/db/server_options.h"
-#include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/db/sharding_environment/sharding_feature_flags_gen.h"
 #include "mongo/db/sharding_environment/sharding_runtime_d_params_gen.h"
 #include "mongo/db/topology/sharding_state.h"
@@ -22,6 +24,7 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/decorable.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
 
 #include <memory>
 #include <string>
@@ -33,20 +36,7 @@ namespace {
 
 const auto chunkReaperDecorator = ServiceContext::declareDecoration<ChunkReaper>();
 
-/**
- * Returns the filter that matches the chunks that can be reaped as of 'cutTimestamp', across all
- * collections: the ones that this shard stopped owning before 'cutTimestamp'.
- *
- * Chunks without 'onCurrentShardSince' are also matched so that they can be reported: they are not
- * supposed to exist, and it is unknown when this shard stopped owning them.
- */
-BSONObj makeReapableChunksFilter(const ShardId& shardId, Timestamp cutTimestamp) {
-    return BSON(ChunkType::shard.name()
-                << BSON("$ne" << shardId.toString()) << "$or"
-                << BSON_ARRAY(
-                       BSON(ChunkType::onCurrentShardSince.name() << BSON("$lt" << cutTimestamp))
-                       << BSON(ChunkType::onCurrentShardSince.name() << BSON("$exists" << false))));
-}
+MONGO_FAIL_POINT_DEFINE(hangChunkReaperBeforeStartingCoordinator);
 
 }  // namespace
 
@@ -104,10 +94,14 @@ void ChunkReaper::runOnce(OperationContext* opCtx) {
         opCtx->checkForInterrupt();
 
         try {
-            const auto numReapedCollectionChunks =
-                _reapCollectionChunks(opCtx, nss, uuid, cutTimestamp, remainingChunksToReap);
+            const auto numReapedCollectionChunks = uassertStatusOK(
+                _reapCollectionChunks(opCtx, nss, uuid, cutTimestamp, remainingChunksToReap));
             remainingChunksToReap -= numReapedCollectionChunks;
             numReapedChunks += numReapedCollectionChunks;
+        } catch (const ExceptionFor<ErrorCodes::CommandNotSupported>& ex) {
+            LOGV2_DEBUG(
+                14038606, 1, "Ending ChunkReaper round", "error"_attr = redact(ex.toStatus()));
+            break;
         } catch (const DBException& ex) {
             // Move on to the remaining collections, so that a collection whose chunks can't be
             // reaped doesn't prevent reaping the others.
@@ -133,8 +127,8 @@ void ChunkReaper::runOnce(OperationContext* opCtx) {
 std::vector<std::pair<NamespaceString, UUID>> ChunkReaper::_findCollectionsWithChunksToReap(
     OperationContext* opCtx, Timestamp cutTimestamp) {
     std::vector<BSONObj> pipeline;
-    pipeline.emplace_back(BSON(
-        "$match" << makeReapableChunksFilter(ShardingState::get(opCtx)->shardId(), cutTimestamp)));
+    pipeline.emplace_back(BSON("$match" << ChunkReaperCoordinator::makeReapableChunksFilter(
+                                   ShardingState::get(opCtx)->shardId(), cutTimestamp)));
     pipeline.emplace_back(
         BSON("$group" << BSON("_id" << "$" + std::string{ChunkType::collectionUUID.name()})));
     // Chunks of collections without a document in the shard catalog are not supposed to exist, so
@@ -168,20 +162,36 @@ std::vector<std::pair<NamespaceString, UUID>> ChunkReaper::_findCollectionsWithC
     return collections;
 }
 
-int ChunkReaper::_reapCollectionChunks(OperationContext* opCtx,
-                                       const NamespaceString& nss,
-                                       const UUID& uuid,
-                                       Timestamp cutTimestamp,
-                                       int maxChunksToReap) {
-    // TODO (SERVER-140386): Reap the chunks of the collection with a ChunkReaperCoordinator.
-    LOGV2_DEBUG(14038506,
-                2,
-                "ChunkReaper: found a collection with chunks to reap",
-                logAttrs(nss),
-                "collectionUuid"_attr = uuid,
-                "cutTimestamp"_attr = cutTimestamp,
-                "maxChunksToReap"_attr = maxChunksToReap);
-    return 0;
+StatusWith<int> ChunkReaper::_reapCollectionChunks(OperationContext* opCtx,
+                                                   const NamespaceString& nss,
+                                                   const UUID& uuid,
+                                                   Timestamp cutTimestamp,
+                                                   int maxChunksToReap) {
+    hangChunkReaperBeforeStartingCoordinator.pauseWhileSet(opCtx);
+
+    auto coordinator = [&]() -> std::shared_ptr<ChunkReaperCoordinator> {
+        FixedFCVRegion fixedFcvRegion(opCtx);
+        if (!feature_flags::gChunkReaper.isEnabled(VersionContext::getDecoration(opCtx),
+                                                   fixedFcvRegion->acquireFCVSnapshot())) {
+            return nullptr;
+        }
+
+        ChunkReaperCoordinatorDocument coordinatorDoc;
+        coordinatorDoc.setShardingCoordinatorMetadata({{nss, CoordinatorTypeEnum::kChunkReaper}});
+        coordinatorDoc.setCollectionUUID(uuid);
+        coordinatorDoc.setCutTimestamp(cutTimestamp);
+        coordinatorDoc.setMaxChunksToReap(maxChunksToReap);
+        return checked_pointer_cast<ChunkReaperCoordinator>(
+            ShardingCoordinatorService::getService(opCtx)->getOrCreateInstance(
+                opCtx, coordinatorDoc.toBSON(), fixedFcvRegion));
+    }();
+
+    if (!coordinator) {
+        return Status{ErrorCodes::CommandNotSupported, "The ChunkReaper feature flag is disabled"};
+    }
+
+    coordinator->getCompletionFuture().get(opCtx);
+    return coordinator->getNumReapedChunks();
 }
 
 void ChunkReaper::runOnce(Client* client) {

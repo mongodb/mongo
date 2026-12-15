@@ -590,6 +590,15 @@ mongo_cc_library(
 )
 
 idl_generator(
+    name = "chunk_reaper_coordinator_document_gen",
+    src = "chunk_reaper_coordinator_document.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
+        "//src/mongo/db/global_catalog/ddl:sharding_coordinator_gen",
+    ],
+)
+
+idl_generator(
     name = "merge_chunks_coordinator_document_gen",
     src = "merge_chunks_coordinator_document.idl",
     deps = [

@@ -394,7 +394,7 @@ server_parameters:
     chunkReaperBatchSize:
         description: >-
             The maximum number of chunks the chunk reaper removes from the shard catalog in each
-            run, across all collections.
+            run. All the chunks of a run are removed in a single transaction.
         set_at: [startup, runtime]
         cpp_vartype: Atomic<int>
         cpp_varname: chunkReaperBatchSize

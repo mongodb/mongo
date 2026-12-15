@@ -41,6 +41,9 @@ TEST(ChunkOperationsStatisticsTest, FreshStatsReportAllFieldsAsZero) {
                               "countMoveRangeStarted",
                               "countMoveRangeCommitted",
                               "countMoveRangeAborted",
+                              "countChunkReaperStarted",
+                              "countChunkReaperCommitted",
+                              "countChunkReaperAborted",
                               "countSplitChunkResultingChunks",
                               "countMergeAllChunksMerged",
                               "countMoveRangeChunksMoved",
@@ -69,6 +72,9 @@ TEST(ChunkOperationsStatisticsTest, LifecycleCountersFanOutToTheCorrectType) {
     registerTimes([&] { stats.registerStarted(ChunkOperationType::kMoveRange); }, 10);
     registerTimes([&] { stats.registerCommitted(ChunkOperationType::kMoveRange); }, 11);
     registerTimes([&] { stats.registerAborted(ChunkOperationType::kMoveRange); }, 12);
+    registerTimes([&] { stats.registerStarted(ChunkOperationType::kChunkReaper); }, 13);
+    registerTimes([&] { stats.registerCommitted(ChunkOperationType::kChunkReaper); }, 14);
+    registerTimes([&] { stats.registerAborted(ChunkOperationType::kChunkReaper); }, 15);
 
     auto obj = report(stats);
     ASSERT_EQ(obj.getIntField("countSplitChunkStarted"), 1);
@@ -83,6 +89,9 @@ TEST(ChunkOperationsStatisticsTest, LifecycleCountersFanOutToTheCorrectType) {
     ASSERT_EQ(obj.getIntField("countMoveRangeStarted"), 10);
     ASSERT_EQ(obj.getIntField("countMoveRangeCommitted"), 11);
     ASSERT_EQ(obj.getIntField("countMoveRangeAborted"), 12);
+    ASSERT_EQ(obj.getIntField("countChunkReaperStarted"), 13);
+    ASSERT_EQ(obj.getIntField("countChunkReaperCommitted"), 14);
+    ASSERT_EQ(obj.getIntField("countChunkReaperAborted"), 15);
 }
 
 TEST(ChunkOperationsStatisticsTest, VolumeCountersAccumulateAmounts) {

@@ -14,6 +14,7 @@
 #include "mongo/db/commands/feature_compatibility_version.h"
 #include "mongo/db/compact_structured_encryption_data_coordinator.h"
 #include "mongo/db/dbdirectclient.h"
+#include "mongo/db/global_catalog/ddl/chunk_reaper_coordinator.h"
 #include "mongo/db/global_catalog/ddl/clone_authoritative_metadata_coordinator.h"
 #include "mongo/db/global_catalog/ddl/collmod_coordinator.h"
 #include "mongo/db/global_catalog/ddl/convert_to_capped_coordinator.h"
@@ -120,6 +121,7 @@ constexpr std::pair<CoordinatorTypeEnum,
         {CoordinatorTypeEnum::kMergeAllChunks, typedInstance<MergeAllChunksCoordinator>},
         {CoordinatorTypeEnum::kSplitChunk, typedInstance<SplitChunkCoordinator>},
         {CoordinatorTypeEnum::kMoveRange, typedInstance<MoveRangeCoordinator>},
+        {CoordinatorTypeEnum::kChunkReaper, typedInstance<ChunkReaperCoordinator>},
         {CoordinatorTypeEnum::kTestCoordinator, noInstance},
     };
 
