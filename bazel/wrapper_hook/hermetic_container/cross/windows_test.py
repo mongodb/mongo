@@ -2431,6 +2431,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                     "SYSTEMROOT": "C:/Windows",
                     "PATH": "host-tools",
                     "MONGO_WINDOWS_CROSS_SYSROOT_PATH": "C:/sysroot",
+                    "MONGO_WINDOWS_WSL_DOCKER_SUPERVISION": "1",
                 },
                 self.containers,
                 pathlib.Path(temp_dir),
@@ -2438,6 +2439,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
         self.assertEqual(config["image"], "example.com/override@sha256:def")
         self.assertEqual(config["runner_environment"]["SYSTEMROOT"], "C:/Windows")
         self.assertEqual(config["host_path"], "host-tools")
+        self.assertTrue(config["wsl_docker_supervision"])
         self.assertIn("C:/sysroot", config["mount_paths"])
         self.assertEqual(
             config["sandbox_base"],

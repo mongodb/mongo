@@ -957,6 +957,52 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
             self.assertEqual(env_files, [])
             self.assertFalse(docker.commands("run"))
 
+    def test_wsl_supervision_uses_the_mounted_sandbox_and_passes_action_environment(self):
+        cwd = pathlib.PurePosixPath("/mnt/z/sandbox/execroot/_main")
+        config = {"docker_host_mode": "wsl", "wsl_docker_supervision": True}
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"DOCKER_HOST": "tcp://127.0.0.1:2375", "INCLUDE": "one;two"},
+                clear=True,
+            ),
+            mock.patch.object(wrapper, "_scratch_root"),
+            mock.patch.object(wrapper, "_write_env_file") as write_env_file,
+            mock.patch.object(shared, "run_container_command", return_value=(0, "", [])) as run,
+        ):
+            self.assertEqual(
+                wrapper._run_owned_container(
+                    config,
+                    ["docker.exe"],
+                    "container",
+                    pathlib.Path("output"),
+                    cwd,
+                    "tools/clang-cl.cmd",
+                    ["@compile.params"],
+                ),
+                0,
+            )
+        write_env_file.assert_not_called()
+        self.assertEqual(run.call_args.args[2:4], (cwd, []))
+        self.assertEqual(run.call_args.kwargs["action_engine_address"], ("127.0.0.1", 2375))
+        self.assertEqual(run.call_args.kwargs["action_environment"]["INCLUDE"], "one;two")
+
+    def test_wsl_supervision_leaves_other_docker_routes_on_the_cli(self):
+        enabled = {"docker_host_mode": "wsl", "wsl_docker_supervision": True}
+        default_env = {"DOCKER_HOST": "tcp://127.0.0.1:2375"}
+        for config, command, environment in (
+            ({"docker_host_mode": "wsl"}, ["docker.exe"], default_env),
+            (enabled, ["docker.exe"], {"DOCKER_HOST": "tcp://engine.example:2375"}),
+            (enabled, ["docker.exe"], {"DOCKER_HOST": "tcp://localhost:2375"}),
+            (enabled, ["docker.exe"], {**default_env, "DOCKER_TLS": "1"}),
+            (enabled, ["docker.exe"], {**default_env, "DOCKER_TLS_VERIFY": "1"}),
+            (enabled, ["docker.exe"], {**default_env, "DOCKER_CONTEXT": "custom"}),
+            (enabled, ["wsl.exe", "docker"], default_env),
+        ):
+            with self.subTest(config=config, command=command, environment=environment):
+                with mock.patch.dict(os.environ, environment, clear=True):
+                    self.assertIsNone(wrapper._wsl_action_engine_address(config, command))
+
     def test_zip_source_is_cleaned_when_environment_file_creation_fails(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir).resolve()
@@ -1116,10 +1162,10 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                     elif outcome == "supervisor-term":
                         process.terminate()
                     _, stderr = process.communicate(timeout=5)
-                    status = 125 if outcome in {"cancel", "lease-expiry", "supervisor-term"} else 0
+                    status = {"success": 0, "failure": 7}.get(outcome, 125)
                     self.assertEqual(process.returncode, status, stderr)
                     reported = pathlib.Path(str(log) + shared.ACTION_EXIT_FILE_SUFFIX).read_text()
-                    self.assertEqual(int(reported), 7 if outcome == "failure" else status)
+                    self.assertEqual(int(reported), status)
                     self.assertFalse(action_tmp.exists(), "action scratch survived completion")
                 finally:
                     if process.poll() is None:

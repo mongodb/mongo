@@ -21,9 +21,8 @@ Windows-specific behaviour, compared with the Linux runner:
   Windows drives appear as ``/mnt/<drive>``. Every host path is translated to that layout and the
   drives are mounted at the same ``/mnt/<drive>`` paths inside the container, so the NTFS symlinks
   Bazel plants in the sandbox resolve to the same targets inside the container.
-* That engine is reached over TCP and does not deliver ``docker exec`` output or exit statuses
-  reliably, so actions run detached and report through files in the container that are copied
-  back with ``docker cp``.
+* Actions run detached because the Docker CLI's attached stream is unreliable on WSL2.
+  The optional loopback Engine transport supervises the exact exec and fetches its log.
 * Windows has no uid mapping into the container; actions run as the image's default user.
 """
 
@@ -96,6 +95,7 @@ _HOST_ONLY_ENVIRONMENT = frozenset(
         "DOCKER_CONFIG",
         "DOCKER_CONTEXT",
         "DOCKER_HOST",
+        "DOCKER_TLS",
         "DOCKER_TLS_VERIFY",
         "DRIVERDATA",
         "HOME",
@@ -182,6 +182,27 @@ def _apply_runner_environment(config: Mapping[str, object]) -> None:
 
 def _uses_wsl_engine(config: Mapping[str, object]) -> bool:
     return str(config.get("docker_host_mode") or "").lower() in _WSL_DOCKER_HOST_MODES
+
+
+def _wsl_action_engine_address(
+    config: Mapping[str, object], docker: Sequence[str]
+) -> tuple[str, int] | None:
+    # Keep custom commands, DNS names, contexts, and TLS on the Docker CLI.
+    if (
+        config.get("wsl_docker_supervision") is not True
+        or config.get("docker_host_mode") != engine.WSL_DOCKER_HOST_MODE
+        or len(docker) != 1
+        or pathlib.PureWindowsPath(docker[0]).name.lower() not in {"docker", "docker.exe"}
+        or any(
+            os.environ.get(key)
+            for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+        )
+    ):
+        return None
+    endpoint = re.fullmatch(r"tcp://127\.0\.0\.1:([0-9]{1,5})", os.environ.get("DOCKER_HOST", ""))
+    if endpoint and 0 < (port := int(endpoint[1])) <= 65535:
+        return "127.0.0.1", port
+    return None
 
 
 def _docker_command(config: Mapping[str, object]) -> list[str]:
@@ -741,6 +762,10 @@ def _ensure_preflight_container(config: Mapping[str, object], config_path: pathl
                 f"INFO: action container {name} sees the Bazel workspace, output base, and sandbox",
                 file=sys.stderr,
             )
+            if _wsl_action_engine_address(config, docker):
+                print(
+                    "INFO: supervising Windows actions over the local Docker API", file=sys.stderr
+                )
             return name
         if attempt == 0:
             print(
@@ -831,7 +856,7 @@ def _emit_failure_diagnostics(
     launch: Sequence[str],
 ) -> None:
     print("Windows container action diagnostics:", file=sys.stderr)
-    print(f"  docker exec command: {shlex.join(list(launch))}", file=sys.stderr)
+    print(f"  action launch: {shlex.join(list(launch))}", file=sys.stderr)
     print(f"  container: {_container_summary(docker, name)}", file=sys.stderr)
     _, output, _ = shared.run_container_command(
         docker,
@@ -1131,7 +1156,6 @@ def _run_owned_container(
         command = ["/usr/bin/python3", source, *tool_args]
     env_file = None
     try:
-        env_file = _write_env_file(environment, scratch_root)
         if _is_lld_link(tool):
             arguments = _materialize_rust_stdlib_archives(
                 cwd, output_base, scratch_root, prefix, tool_args, temporary_files
@@ -1144,21 +1168,26 @@ def _run_owned_container(
                 *_tool_command(tool),
                 *arguments,
             ]
-        exit_code, output, launch = shared.run_container_command(
-            docker,
-            name,
-            container_cwd,
-            ["--env-file", str(env_file)],
-            command,
-        )
-        if exit_code == 125 and _ENV_FILE_UNSUPPORTED_MARKER in output:
+        engine_address = _wsl_action_engine_address(config, docker)
+        if engine_address is not None:
             exit_code, output, launch = shared.run_container_command(
                 docker,
                 name,
                 container_cwd,
-                _env_args(environment),
+                [],
                 command,
+                action_engine_address=engine_address,
+                action_environment=environment,
             )
+        else:
+            env_file = _write_env_file(environment, scratch_root)
+            exit_code, output, launch = shared.run_container_command(
+                docker, name, container_cwd, ["--env-file", str(env_file)], command
+            )
+            if exit_code == 125 and _ENV_FILE_UNSUPPORTED_MARKER in output:
+                exit_code, output, launch = shared.run_container_command(
+                    docker, name, container_cwd, _env_args(environment), command
+                )
     finally:
         if env_file is not None:
             env_file.unlink(missing_ok=True)

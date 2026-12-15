@@ -177,6 +177,7 @@ WINDOWS_CONTAINER_RUNNER_ENVIRONMENT_KEYS = (
     "DOCKER_API_VERSION",
     "DOCKER_CERT_PATH",
     "DOCKER_CONFIG",
+    "DOCKER_TLS",
     "DOCKER_TLS_VERIFY",
     "HOMEDRIVE",
     "HOMEPATH",
@@ -1064,6 +1065,7 @@ def _windows_container_actions_config(
         "container_prefix": _windows_cross_action_container_prefix(distro, image),
         "host_system": "Windows",
         "docker_host_mode": env.get("MONGO_HERMETIC_CONTAINER_DOCKER_HOST_MODE", ""),
+        "wsl_docker_supervision": _env_is_true(env.get("MONGO_WINDOWS_WSL_DOCKER_SUPERVISION")),
         "drive_mount_prefix": env.get(WSL_DRIVE_MOUNT_PREFIX_ENV, "/mnt"),
         "mount_paths": [
             selection_env[name] for name in WINDOWS_CROSS_PATH_ENVS if selection_env.get(name)

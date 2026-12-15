@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import errno
+import http.client
 import io
 import json
 import os
 import pathlib
 import signal
+import socket
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from bazel.toolchains.cc import container_action as shared
 
@@ -574,7 +578,7 @@ class ContainerActionTest(unittest.TestCase):
                     stderr=subprocess.PIPE,
                     timeout=5,
                 )
-                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(log_file.read_text(), "out\nerr\n")
                 self.assertEqual(
                     log_file.with_name(log_file.name + ".exit").read_text(), f"{status}\n"
@@ -1125,6 +1129,291 @@ class ContainerActionTest(unittest.TestCase):
             # Action results never create files in the host directory.
             log_dir = repo_root
             self.assertEqual(list(log_dir.iterdir()), [])
+
+    def test_local_engine_recovers_lost_start_reply_and_stalled_archive_writes(self):
+        connection = mock.Mock()
+        now = 0.0
+        execs: list[str] = []
+        starts: list[str] = []
+        marker_execs: dict[str, str] = {}
+        written_markers: list[str] = []
+        archive_writes: list[str] = []
+        archive_polls: list[str] = []
+        log = ""
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def request(method, path, body=None, headers=None):
+            nonlocal log, now
+            path = path.replace("%2F", "/")
+            status, payload = 200, b""
+            if method == "POST" and path == "/containers/container/exec":
+                data = json.loads(body)
+                if not execs:
+                    self.assertEqual(data["Cmd"][-2:], ["/tool", "arg with spaces"])
+                    self.assertEqual(data["WorkingDir"], "/sandbox")
+                    self.assertIn("INCLUDE=path = with spaces", data["Env"])
+                    log = next(
+                        value.split("=", 1)[1]
+                        for value in data["Env"]
+                        if value.startswith(shared.ACTION_OUTPUT_LOG_ENV + "=")
+                    )
+                    exec_id = "action"
+                elif data["Cmd"][:2] == ["/bin/rm", "-f"]:
+                    exec_id = "cleanup"
+                else:
+                    marker = data["Cmd"][-2]
+                    self.assertEqual(marker, log + ".heartbeat")
+                    exec_id = f"marker-{len(marker_execs)}"
+                    marker_execs[exec_id] = marker
+                execs.append(exec_id)
+                status, payload = 201, json.dumps({"Id": exec_id}).encode()
+            elif method == "POST" and path.startswith("/exec/"):
+                self.assertTrue(json.loads(body)["Detach"])
+                exec_id = path.split("/")[2]
+                starts.append(exec_id)
+                if starts == ["action"]:
+                    raise TimeoutError("lost start response after launch")
+                if exec_id == "action":
+                    status = 409  # The same exec was already started by the first POST.
+                    payload = b'{"message":"Error: Exec command action is already running"}'
+                if exec_id in marker_execs:
+                    written_markers.append(marker_execs[exec_id])
+            elif method == "GET" and path == "/exec/action/json":
+                finished = now >= shared.ACTION_LEASE_SECONDS + 5 and bool(written_markers)
+                payload = json.dumps(
+                    {"Running": not finished, "ExitCode": 42 if finished else None}
+                ).encode()
+            elif (
+                method == "GET"
+                and path.removeprefix("/exec/").removesuffix("/json") in marker_execs
+            ):
+                payload = b'{"Running": false, "ExitCode": 0}'
+            elif method == "GET" and path == "/containers/container/json":
+                payload = b'{"Id": "container", "State": {"Running": true, "StartedAt": "now"}}'
+            elif (
+                method == "PUT"
+                and path == "/containers/container/archive?path=/tmp/mongo-cross-actions"
+            ):
+                with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+                    marker = tar.getmembers()[0].name
+                archive_writes.append(marker)
+                now += connection.sock.settimeout.call_args.args[0]
+                raise TimeoutError("archive writes are stuck")
+            elif method == "GET" and path.endswith(log + ".exit"):
+                archive_polls.append(path)
+                status = 404
+            elif method == "GET" and path.endswith(log):
+                payload = self._probe_archive(
+                    b"compiler diagnostic\n", pathlib.PurePosixPath(log).name
+                )
+            else:
+                self.fail(f"unexpected Engine request {method} {path}")
+            connection.getresponse.return_value = mock.Mock(
+                status=status, read=mock.Mock(return_value=payload)
+            )
+
+        connection.request.side_effect = request
+        with (
+            mock.patch.object(shared, "run", side_effect=AssertionError("Docker CLI used")),
+            mock.patch.object(http.client, "HTTPConnection", return_value=connection),
+            mock.patch.object(shared.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(shared.time, "sleep", side_effect=sleep),
+        ):
+            status, output, _ = shared.run_container_command(
+                ["docker"],
+                "container",
+                pathlib.PurePosixPath("/sandbox"),
+                [],
+                ["/tool", "arg with spaces"],
+                timeout=60,
+                action_engine_address=("127.0.0.1", 2375),
+                action_environment={"INCLUDE": "path = with spaces"},
+            )
+
+        self.assertEqual((status, output), (42, "compiler diagnostic\n"))
+        self.assertEqual(execs.count("action"), 1)
+        self.assertEqual(starts.count("action"), 2)
+        self.assertEqual(execs[-1], "cleanup")
+        self.assertEqual(archive_writes, [pathlib.PurePosixPath(log).name + ".heartbeat"])
+        self.assertEqual(archive_polls, [])
+        self.assertGreater(len(written_markers), 1)
+
+    def test_engine_deadline_includes_slow_headers_and_body(self):
+        headers = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 80\r\n\r\n"
+        for slow_headers in (True, False):
+            with self.subTest(slow_headers=slow_headers):
+                client, peer = socket.socketpair()
+                stop = threading.Event()
+
+                def serve():
+                    with peer, peer.makefile("rb") as request:
+                        while request.readline() not in (b"\r\n", b""):
+                            pass
+                        if not slow_headers:
+                            peer.sendall(headers)
+                        for byte in headers if slow_headers else b"x" * 80:
+                            if stop.is_set():
+                                return
+                            try:
+                                peer.sendall(bytes([byte]))
+                            except OSError:
+                                return
+                            time.sleep(0.02)
+
+                server = threading.Thread(target=serve, daemon=True)
+                server.start()
+                connection = http.client.HTTPConnection("127.0.0.1")
+                connection.sock = client
+                api = shared._LocalDockerAPI(connection, "container")
+                try:
+                    deadline = time.monotonic() + 0.2
+                    with self.assertRaisesRegex(OSError, "deadline"):
+                        api.read_archive(pathlib.PurePosixPath("/action.log"), deadline)
+                    self.assertLess(time.monotonic(), deadline + 0.6)
+                    self.assertIsNone(connection.sock)
+                finally:
+                    stop.set()
+                    connection.close()
+                    server.join(timeout=2)
+
+    def test_engine_start_rejects_container_conflicts_with_ambiguous_exit_status(self):
+        api = shared._LocalDockerAPI(mock.Mock(), "container")
+        for failure in ("Container is paused", "Container is restarting"):
+            with (
+                self.subTest(failure=failure),
+                mock.patch.object(
+                    api,
+                    "_request",
+                    side_effect=[
+                        (409, json.dumps({"message": failure}).encode()),
+                        (200, b'{"Running":false,"ExitCode":0,"Pid":0}'),
+                    ],
+                ),
+                self.assertRaisesRegex(OSError, failure),
+            ):
+                api.start_exec("action", time.monotonic() + 1)
+
+    @unittest.skipIf(os.name == "nt", "Process-backed container simulation needs a POSIX shell")
+    def test_engine_cancellation_retries_and_blocks_delayed_supervisor(self):
+        api = shared._LocalDockerAPI(mock.Mock(), "container")
+        api._request = mock.Mock(return_value=(200, b'{"Id":"container-id"}'))
+        api.create_exec = mock.Mock(return_value="action")
+        api.start_exec = mock.Mock(side_effect=KeyboardInterrupt)
+        api.exec_exit_code = mock.Mock(return_value=0)  # Created, but never started.
+        api.read_archive = mock.Mock(side_effect=FileNotFoundError)
+
+        def write_marker(path, contents, _deadline):
+            if api.write_action_marker.call_count == 1:
+                return False
+            pathlib.Path(path).write_bytes(contents)
+            return True
+
+        api.write_action_marker = mock.Mock(side_effect=write_marker)
+        now = 0.0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch.object(shared, "_LocalDockerAPI", return_value=api),
+            mock.patch.object(shared.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(shared.time, "sleep", side_effect=sleep),
+            redirect_stderr(StringIO()),
+        ):
+            root = pathlib.Path(temp_dir)
+            output = root / "tool-output"
+            with (
+                mock.patch.object(
+                    shared, "CONTAINER_ACTION_STATE_DIR", pathlib.PurePosixPath(root)
+                ),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                shared.run_container_command(
+                    ["docker"],
+                    "container",
+                    pathlib.PurePosixPath("/sandbox"),
+                    [],
+                    ["/usr/bin/touch", str(output)],
+                    action_engine_address=("127.0.0.1", 2375),
+                )
+
+            api.create_exec.assert_called_once()  # Cleanup must not remove the cancellation marker.
+            _, command, variables, _ = api.create_exec.call_args.args
+            env = os.environ | dict(variable.split("=", 1) for variable in variables)
+            result = subprocess.run(command, env=env, check=False, timeout=5)
+            self.assertFalse(output.exists())
+            self.assertEqual(result.returncode, 125)
+            log = pathlib.Path(env[shared.ACTION_OUTPUT_LOG_ENV])
+            self.assertEqual(log.with_suffix(".log.exit").read_text(), "125\n")
+
+        self.assertEqual(api.write_action_marker.call_count, 2)
+        self.assertGreaterEqual(now, shared.ACTION_LEASE_SECONDS)
+
+    def test_engine_stops_polling_lost_exec_without_touching_the_replacement(self):
+        self._assert_engine_lost_exec(recover_exit_status=False)
+
+    def test_engine_recovers_exit_status_from_original_container_after_losing_exec(self):
+        self._assert_engine_lost_exec(recover_exit_status=True)
+
+    def _assert_engine_lost_exec(self, *, recover_exit_status: bool):
+        api = shared._LocalDockerAPI(mock.Mock(), "reused-name")
+        now = 0.0
+        marker_targets = []
+        lost_at = shared.ACTION_HEARTBEAT_INTERVAL_SECONDS + 1
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def request(method, path, _deadline, *_):
+            if path == "/containers/reused-name/json":
+                return 200, b'{"Id":"original"}'
+            if path == "/containers/original/json":
+                return 404, b""
+            if method == "POST" and path.endswith("/exec"):
+                return 201, b'{"Id":"action"}'
+            if path == "/exec/action/start":
+                return 200, b""
+            if path == "/exec/action/json":
+                return (200, b'{"Running":true}') if now < lost_at else (404, b"")
+            if method == "PUT":
+                marker_targets.append((now, path.split("?", 1)[0]))
+                return 200, b""
+            if recover_exit_status and path.startswith("/containers/original/archive?"):
+                file = pathlib.PurePosixPath(parse_qs(urlsplit(path).query)["path"][0])
+                data = b"42\n" if file.suffix == ".exit" else b"compiler diagnostic\n"
+                return 200, self._probe_archive(data, file.name)
+            return 404, b""
+
+        with (
+            mock.patch.object(shared, "_LocalDockerAPI", return_value=api),
+            mock.patch.object(api, "_request", side_effect=request),
+            mock.patch.object(shared.time, "monotonic", side_effect=lambda: now),
+            mock.patch.object(shared.time, "sleep", side_effect=sleep),
+            redirect_stderr(StringIO()),
+        ):
+            status, output, _ = shared.run_container_command(
+                ["docker"],
+                "reused-name",
+                pathlib.PurePosixPath("/sandbox"),
+                [],
+                ["/tool"],
+                timeout=120,
+                action_engine_address=("127.0.0.1", 2375),
+            )
+
+        if recover_exit_status:
+            self.assertEqual((status, output), (42, "compiler diagnostic\n"))
+        else:
+            self.assertEqual(status, 125)
+            self.assertIn("Docker no longer knows exec action", output)
+        self.assertLessEqual(now, lost_at + shared.ACTION_COMPLETION_POLL_SECONDS)
+        self.assertEqual(marker_targets, [(5, "/containers/original/archive")])
 
     def test_run_container_command_reports_exec_start_failures_and_timeouts(self):
         with mock.patch.object(

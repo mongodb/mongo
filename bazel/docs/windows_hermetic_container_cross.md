@@ -277,3 +277,9 @@ state as if `MONGO_HERMETIC_CONTAINER_DOCKER_HOST_MODE=wsl` were provided, using
 `DOCKER_HOST` or `MONGO_HERMETIC_CONTAINER_WSL_DOCKER_HOST`. If the Windows Docker client is newer
 than the WSL Docker daemon, override the default Docker API with
 `MONGO_HERMETIC_CONTAINER_WSL_DOCKER_API_VERSION`.
+
+To opt in to Docker Engine supervision for persistent-container actions, set
+`MONGO_WINDOWS_WSL_DOCKER_SUPERVISION=1` in the environment before starting Bazel. This works with
+the existing mounted sandbox and a WSL2 Docker endpoint at `tcp://127.0.0.1:<port>`. The runner
+confirms completion through Docker's exec status and can renew the action's heartbeat when archive
+writes stall. Other Docker routes, including `tcp://localhost:<port>`, continue to use the CLI.

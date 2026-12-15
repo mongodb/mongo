@@ -9,19 +9,22 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import errno
+import http.client
 import io
 import json
 import os
 import pathlib
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import urllib.parse
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 try:
     import fcntl
@@ -49,9 +52,7 @@ CONTAINER_EXEC_FAILURE_CODES = frozenset({125, 126, 127})
 # status next to it, and copy those files back to the host.
 ACTION_OUTPUT_LOG_ENV = "MONGO_CROSS_ACTION_OUTPUT_LOG"
 ACTION_EXIT_FILE_SUFFIX = ".exit"
-# The status and log files live on the container's own filesystem and are read
-# back with ``docker cp`` (a plain HTTP request), so this channel works even when
-# the daemon cannot see the host's bind-mount sources.
+# Control and log files live in the container independently of the bind mounts.
 CONTAINER_ACTION_STATE_DIR = pathlib.PurePosixPath("/tmp/mongo-cross-actions")
 # The action environment replaces PATH with the toolchain's relative directories, so the
 # shell must not rely on PATH to find coreutils.
@@ -484,23 +485,277 @@ def _action_interrupt_handlers(*, cleanup: bool = False) -> Iterator[None]:
             signal.signal(signum, handler)
 
 
+class _DockerExecNotFound(OSError):
+    """Docker no longer has the exec's state."""
+
+
+class _LocalDockerAPI:
+    """Reuse the loopback Engine connection for a Windows action's requests."""
+
+    def __init__(self, connection: http.client.HTTPConnection, name: str):
+        self.connection = connection
+        self.container = f"/containers/{urllib.parse.quote(name, safe='')}"
+        self._write_markers_with_exec = False
+
+    def _connect(self, deadline: float) -> socket.socket:
+        connection = self.connection
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Docker API connect deadline exceeded")
+        # Use the same literal loopback endpoint as the CLI; no DNS or address fallback.
+        sock = socket.socket(socket.AF_INET)
+        try:
+            sock.settimeout(remaining)
+            sock.connect(("127.0.0.1", connection.port))
+        except BaseException:
+            sock.close()
+            raise
+        connection.sock = sock
+        return sock
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        deadline: float,
+        body: bytes | None = None,
+        content_type: str = "",
+    ) -> tuple[int, bytes]:
+        connection = self.connection
+        deadline = min(deadline, time.monotonic() + ACTION_HEARTBEAT_INTERVAL_SECONDS)
+        try:
+            sock = connection.sock if connection.sock is not None else self._connect(deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("request deadline exceeded")
+            sock.settimeout(remaining)
+
+            # The socket timeout limits inactivity. Shutdown also interrupts a response
+            # that trickles data, even if HTTPConnection has handed the socket to it.
+            def abort() -> None:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+            watchdog = threading.Timer(max(0, deadline - time.monotonic()), abort)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                if body is None:
+                    connection.request(method, path)
+                else:
+                    connection.request(
+                        method, path, body=body, headers={"Content-Type": content_type}
+                    )
+                with contextlib.closing(connection.getresponse()) as response:
+                    result = response.status, response.read()
+            finally:
+                watchdog.cancel()
+                watchdog.join()  # Do not let this watchdog interrupt the next request.
+            if time.monotonic() >= deadline:
+                raise TimeoutError("request deadline exceeded")
+            return result
+        except BaseException as exc:
+            connection.close()
+            if isinstance(exc, (OSError, http.client.HTTPException)):
+                detail = "request deadline exceeded" if time.monotonic() >= deadline else str(exc)
+                raise OSError(f"Docker API {method} {path} failed: {detail}") from exc
+            raise
+
+    @staticmethod
+    def _json_object(contents: bytes) -> dict[str, object]:
+        try:
+            value = json.loads(contents)
+            if isinstance(value, dict):
+                return value
+        except ValueError:
+            pass
+        raise OSError("Docker API returned an invalid JSON object")
+
+    def pin_container(self, deadline: float) -> None:
+        status, contents = self._request("GET", self.container + "/json", deadline)
+        if status != 200:
+            raise OSError(f"Docker inspect for {self.container} returned {status}")
+        identity = self._json_object(contents).get("Id")
+        if not isinstance(identity, str) or not identity:
+            raise OSError("Docker inspect returned no container ID")
+        # A same-name replacement must not receive this action's markers or cleanup.
+        self.container = f"/containers/{urllib.parse.quote(identity, safe='')}"
+
+    def container_stopped(self, deadline: float) -> bool:
+        status, contents = self._request("GET", self.container + "/json", deadline)
+        if status == 404:
+            return True
+        if status != 200:
+            raise OSError(f"Docker inspect for {self.container} returned {status}")
+        state = self._json_object(contents).get("State")
+        return isinstance(state, dict) and state.get("Running") is False
+
+    def _post(
+        self,
+        path: str,
+        data: dict[str, object],
+        expected_status: int,
+        deadline: float,
+        *,
+        starting_exec: str | None = None,
+    ) -> bytes:
+        body = json.dumps(data).encode("utf-8")
+        while True:
+            try:
+                status, contents = self._request("POST", path, deadline, body, "application/json")
+            except OSError as exc:
+                failure = exc
+            else:
+                if status == expected_status:
+                    return contents
+                failure = OSError(
+                    f"Docker API POST {path} returned {status}: "
+                    f"{contents[:400].decode('utf-8', errors='replace').strip()}"
+                )
+                if status == 409 and starting_exec is not None:
+                    # These are Docker's per-exec conflicts. Other 409s describe
+                    # container state and do not establish that this exec started.
+                    try:
+                        message = self._json_object(contents).get("message")
+                    except OSError:
+                        message = None
+                    if message in (
+                        f"Error: Exec command {starting_exec} is already running",
+                        f"Error: Exec command {starting_exec} has already run",
+                    ):
+                        return b""
+                    raise failure
+                elif status not in {502, 503, 504}:
+                    raise failure
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise failure
+            time.sleep(min(ACTION_COMPLETION_POLL_SECONDS, remaining))
+
+    def create_exec(
+        self,
+        cwd: pathlib.PurePosixPath,
+        command: Sequence[str],
+        environment: Sequence[str],
+        deadline: float,
+    ) -> str:
+        contents = self._post(
+            self.container + "/exec",
+            {"Cmd": list(command), "Env": list(environment), "WorkingDir": cwd.as_posix()},
+            201,
+            deadline,
+        )
+        exec_id = self._json_object(contents).get("Id")
+        if not isinstance(exec_id, str) or not exec_id:
+            raise OSError("Docker API returned no exec ID")
+        return urllib.parse.quote(exec_id, safe="")
+
+    def start_exec(self, exec_id: str, deadline: float) -> None:
+        path = f"/exec/{exec_id}"
+        self._post(
+            path + "/start",
+            {"Detach": True, "Tty": False},
+            200,
+            deadline,
+            starting_exec=urllib.parse.unquote(exec_id),
+        )
+
+    def exec_exit_code(self, exec_id: str, deadline: float) -> int | None:
+        status, contents = self._request("GET", f"/exec/{exec_id}/json", deadline)
+        if status == 404:
+            raise _DockerExecNotFound(f"Docker no longer knows exec {exec_id}")
+        if status != 200:
+            raise OSError(f"Docker exec inspect for {exec_id} returned {status}")
+        state = self._json_object(contents)
+        code = state.get("ExitCode")
+        # Only inspect execs that Docker confirmed had started. Some engines
+        # report a zero exit code even for a newly created exec.
+        return code if state.get("Running") is False and type(code) is int else None
+
+    def _archive_path(self, path: pathlib.PurePosixPath) -> str:
+        return self.container + "/archive?" + urllib.parse.urlencode({"path": path.as_posix()})
+
+    def read_archive(self, path: pathlib.PurePosixPath, deadline: float) -> bytes:
+        status, contents = self._request("GET", self._archive_path(path), deadline)
+        if status == 404:
+            raise FileNotFoundError(f"Docker archive is not ready: {path}")
+        if status != 200:
+            raise OSError(f"Docker archive request for {path} returned {status}")
+        return contents
+
+    def write_action_marker(
+        self, path: pathlib.PurePosixPath, marker: bytes, deadline: float
+    ) -> bool:
+        if not self._write_markers_with_exec:
+            try:
+                status, _ = self._request(
+                    "PUT",
+                    self._archive_path(path.parent),
+                    deadline,
+                    _action_marker_archive(path, marker),
+                    "application/x-tar",
+                )
+                if status == 200:
+                    return True
+            except OSError:
+                pass
+            # Archive requests can stall even when the Engine can still run execs.
+            # Avoid the stalled endpoint for the rest of this action, including cancellation.
+            self._write_markers_with_exec = True
+        exec_id = self.create_exec(
+            pathlib.PurePosixPath("/"),
+            [
+                "/bin/sh",
+                "-c",
+                '/bin/mkdir -p -- "${1%/*}" || exit; '
+                'temporary=$(/usr/bin/mktemp -- "$1.XXXXXXXX") || exit; '
+                """trap '/bin/rm -f -- "$temporary"' EXIT; """
+                'printf "%s" "$2" >"$temporary" && /bin/mv -f -- "$temporary" "$1"',
+                "action-marker",
+                path.as_posix(),
+                marker.decode("ascii"),
+            ],
+            [],
+            deadline,
+        )
+        self.start_exec(exec_id, deadline)
+        # Acknowledging the detached launch is not enough to extend the lease.
+        # Wait for the marker write to finish; this exec never runs the tool.
+        while time.monotonic() < deadline:
+            try:
+                code = self.exec_exit_code(exec_id, deadline)
+            except _DockerExecNotFound:
+                return False
+            if code is not None:
+                return code == 0
+            time.sleep(min(ACTION_COMPLETION_POLL_SECONDS, max(0, deadline - time.monotonic())))
+        return False
+
+
+def _action_marker_archive(path: pathlib.PurePosixPath, marker: bytes) -> bytes:
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        member = tarfile.TarInfo(path.name)
+        # docker cp creates root-owned files; the action supervisor must read it.
+        member.mode = 0o644
+        member.size = len(marker)
+        tar.addfile(member, io.BytesIO(marker))
+    return archive.getvalue()
+
+
 def _write_container_action_state(
     docker: Sequence[str],
     name: str,
     container_file: pathlib.PurePosixPath,
     deadline: float,
+    api: _LocalDockerAPI | None = None,
 ) -> bool:
-    """Publish a fresh lease or cancellation marker with an ordinary Docker HTTP request."""
+    """Publish a fresh lease or cancellation marker without a host disk write."""
     # Host writes can stall beyond the lease while Windows/WSL builds saturate
     # the shared disk. Stream the tiny marker from memory, like the input probe.
     marker = (uuid.uuid4().hex + "\n").encode()
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w") as tar:
-        member = tarfile.TarInfo(container_file.name)
-        member.size = len(marker)
-        # docker cp creates root-owned files; the action supervisor must read it.
-        member.mode = 0o644
-        tar.addfile(member, io.BytesIO(marker))
+    if api is not None:
+        return api.write_action_marker(container_file, marker, deadline)
     if time.monotonic() >= deadline:
         raise subprocess.TimeoutExpired("Docker action marker upload", 0)
     result = run(
@@ -508,7 +763,7 @@ def _write_container_action_state(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=_request_timeout(deadline),
-        input=archive.getvalue(),
+        input=_action_marker_archive(container_file, marker),
         text=False,
     )
     return result.returncode == 0
@@ -519,29 +774,43 @@ def _cancel_container_action(
     docker: Sequence[str],
     name: str,
     container_log: pathlib.PurePosixPath,
-) -> None:
-    """Wait for this action's supervisor to stop the tool; never kill a shared container."""
+    api: _LocalDockerAPI | None = None,
+    exec_id: str | None = None,
+) -> bool:
+    """Cancel the tool and return whether it stopped; never kill a shared container."""
     cancel_file = pathlib.PurePosixPath(str(container_log) + ACTION_CANCEL_SUFFIX)
     exit_file = pathlib.PurePosixPath(str(container_log) + ACTION_EXIT_FILE_SUFFIX)
-    # If the Docker connection is lost, wait out the supervisor's lease before abandoning
-    # the action. Otherwise the tool could still modify outputs after Bazel sees failure.
+    # Give a running supervisor time to expire its lease even if Docker loses contact.
     deadline = time.monotonic() + ACTION_LEASE_SECONDS + ACTION_TERMINATION_GRACE_SECONDS + 2
-    try:
-        _write_container_action_state(docker, name, cancel_file, deadline)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"WARNING: could not publish cancellation of {container_log}: {exc}", file=sys.stderr)
+    published = False
+    failure = "Docker did not confirm the marker write"
     while time.monotonic() < deadline:
+        if not published:
+            # Leave time for another attempt if an archive write or marker exec stalls.
+            attempt_deadline = min(
+                deadline, time.monotonic() + 2 * ACTION_HEARTBEAT_INTERVAL_SECONDS
+            )
+            try:
+                published = _write_container_action_state(
+                    docker, name, cancel_file, attempt_deadline, api
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                failure = str(exc)
         try:
-            copied = _read_container_file(docker, name, exit_file, deadline)
-            if _parse_exit_status(copied) is not None:
-                return
+            if _action_exit_code(docker, name, exit_file, deadline, api, exec_id) is not None:
+                return True
+        except _DockerExecNotFound:
+            exec_id = None  # The supervisor's sidecar may still be available.
         except (OSError, subprocess.TimeoutExpired):
             pass
-        time.sleep(ACTION_COMPLETION_POLL_SECONDS)
-    print(
-        f"WARNING: cancellation of {container_log} waited for the container lease to expire",
-        file=sys.stderr,
-    )
+        time.sleep(min(ACTION_COMPLETION_POLL_SECONDS, max(0, deadline - time.monotonic())))
+    if not published:
+        print(
+            f"WARNING: could not publish cancellation of {container_log}: {failure}",
+            file=sys.stderr,
+        )
+    print(f"WARNING: could not confirm termination of {container_log}", file=sys.stderr)
+    return False
 
 
 def run_container_command(
@@ -551,10 +820,24 @@ def run_container_command(
     env_args: Sequence[str],
     command: Sequence[str],
     timeout: float | None = None,
+    *,
+    action_engine_address: tuple[str, int] | None = None,
+    action_environment: Mapping[str, str] | None = None,
 ) -> tuple[int, str, list[str]]:
     """Run an owned container action, cleaning it up when the host runner is interrupted."""
-    with _action_interrupt_handlers():
-        return _run_container_command_impl(docker, name, container_cwd, env_args, command, timeout)
+    with _action_interrupt_handlers(), contextlib.ExitStack() as resources:
+        api = None
+        if action_engine_address is not None:
+            if env_args:
+                raise ValueError("use action_environment for Docker API actions")
+            if action_engine_address[0] != "127.0.0.1":
+                raise ValueError("Docker API actions require a literal IPv4 loopback endpoint")
+            connection = http.client.HTTPConnection(*action_engine_address)
+            resources.callback(connection.close)
+            api = _LocalDockerAPI(connection, name)
+        return _run_container_command_impl(
+            docker, name, container_cwd, env_args, command, timeout, api, action_environment
+        )
 
 
 def _run_container_command_impl(
@@ -564,6 +847,8 @@ def _run_container_command_impl(
     env_args: Sequence[str],
     command: Sequence[str],
     timeout: float | None,
+    api: _LocalDockerAPI | None,
+    action_environment: Mapping[str, str] | None,
 ) -> tuple[int, str, list[str]]:
     """Runs ``command`` in the action container without relying on the exec stream.
 
@@ -591,33 +876,48 @@ def _run_container_command_impl(
     preserve_log = False
     timeout = timeout if timeout is not None else action_completion_timeout()
     deadline = time.monotonic() + timeout
-    launch_started = time.monotonic()
+    exec_id: str | None = None
+    confirmed_exec_id: str | None = None
     try:
-        # An interrupted CLI can start its detached exec before reporting success.
-        launched = True
-        started = run(
-            launch,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            # Detached launch can take longer than a polling request under load.
-            # Reserve time to renew the earliest possible supervisor lease, and
-            # never retry the launch: the daemon may have started it already.
-            timeout=max(
-                0.001,
-                min(
-                    ACTION_LEASE_SECONDS - 2 * ACTION_HEARTBEAT_INTERVAL_SECONDS,
-                    deadline - launch_started,
-                ),
-            ),
-        )
-        if started.returncode != 0:
-            detail = ((started.stderr or "") + (started.stdout or "")).strip()
-            return (
-                started.returncode or 125,
-                f"docker exec could not start {command[0]} in the container: "
-                f"{detail or '<no detail>'}",
-                launch,
+        if api is not None:
+            launch = ["Docker API", "exec", name, "-w", container_cwd.as_posix(), *command]
+            variables = dict(action_environment or {})
+            variables[ACTION_OUTPUT_LOG_ENV] = container_log.as_posix()
+            create_deadline = min(deadline, time.monotonic() + DOCKER_REQUEST_TIMEOUT_SECONDS)
+            api.pin_container(create_deadline)
+            exec_id = api.create_exec(
+                container_cwd,
+                capture_command,
+                [f"{key}={value}" for key, value in variables.items()],
+                create_deadline,
             )
+        launch_started = time.monotonic()
+        # Reserve time to renew the earliest possible supervisor lease, including
+        # when Docker started the detached exec before reporting success.
+        launch_deadline = min(
+            deadline,
+            launch_started + ACTION_LEASE_SECONDS - 2 * ACTION_HEARTBEAT_INTERVAL_SECONDS,
+        )
+        launched = True
+        if api is not None:
+            api.start_exec(exec_id, launch_deadline)
+            confirmed_exec_id = exec_id
+        else:
+            # A new CLI launch would create a second exec if the first reply was lost.
+            started = run(
+                launch,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=max(0.001, launch_deadline - launch_started),
+            )
+            if started.returncode != 0:
+                detail = ((started.stderr or "") + (started.stdout or "")).strip()
+                return (
+                    started.returncode or 125,
+                    f"docker exec could not start {command[0]} in the container: "
+                    f"{detail or '<no detail>'}",
+                    launch,
+                )
 
         container_state = None
         polls = 0
@@ -630,18 +930,19 @@ def _run_container_command_impl(
         )
         while True:
             if time.monotonic() >= deadline:
-                _cancel_container_action(docker, name, container_log)
+                preserve_log = not _cancel_container_action(
+                    docker, name, container_log, api, confirmed_exec_id
+                )
                 completed = True
                 try:
-                    output = _collect_action_output(docker, name, container_log)
+                    output = _collect_action_output(docker, name, container_log, api)
                 except OSError as exc:
                     preserve_log = True
                     output = f"could not retrieve action output: {exc}; log retained at {name}:{container_log}"
                 return (
                     125,
                     output.rstrip()
-                    + f"\n{command[0]} did not report completion within {timeout:g}s; "
-                    f"its exit status file {container_exit_file} never appeared in the container",
+                    + f"\n{command[0]} did not report completion within {timeout:g}s",
                     launch,
                 )
             try:
@@ -658,8 +959,9 @@ def _run_container_command_impl(
                         name,
                         pathlib.PurePosixPath(str(container_log) + ACTION_HEARTBEAT_SUFFIX),
                         lease_deadline,
+                        api,
                     )
-                    if renewed:
+                    if renewed and time.monotonic() < lease_deadline:
                         next_heartbeat = time.monotonic() + ACTION_HEARTBEAT_INTERVAL_SECONDS
                         lease_deadline = min(
                             deadline,
@@ -667,7 +969,7 @@ def _run_container_command_impl(
                             + ACTION_LEASE_SECONDS
                             - ACTION_HEARTBEAT_INTERVAL_SECONDS,
                         )
-                if polls % CONTAINER_IDENTITY_CHECK_INTERVAL_POLLS == 0:
+                if api is None and polls % CONTAINER_IDENTITY_CHECK_INTERVAL_POLLS == 0:
                     current_state = _container_state(docker, name, lease_deadline)
                     if current_state is None:
                         raise OSError(f"the action container {name} could not be inspected")
@@ -688,20 +990,36 @@ def _run_container_command_impl(
                         )
                     container_state = current_state
                 polls += 1
-                exit_contents = _read_container_file(
-                    docker, name, container_exit_file, lease_deadline
-                )
-                exit_code = _parse_exit_status(exit_contents)
+                try:
+                    exit_code = _action_exit_code(
+                        docker, name, container_exit_file, lease_deadline, api, confirmed_exec_id
+                    )
+                except _DockerExecNotFound:
+                    assert api is not None
+                    # Never renew a lost exec. Read the exit file only from the pinned
+                    # container, and use it for cancellation if that container is still up.
+                    confirmed_exec_id = None
+                    exit_code = None
+                    with contextlib.suppress(OSError):
+                        exit_code = _action_exit_code(
+                            docker, name, container_exit_file, lease_deadline, api, None
+                        )
+                    if exit_code is None:
+                        with contextlib.suppress(OSError):
+                            completed = api.container_stopped(lease_deadline)
+                        raise
                 if exit_code is not None:
                     completed = True
                     break
+            except _DockerExecNotFound:
+                raise
             except (OSError, subprocess.TimeoutExpired):
                 if time.monotonic() >= lease_deadline:
                     raise
             time.sleep(ACTION_COMPLETION_POLL_SECONDS)
 
         try:
-            output = _collect_action_output(docker, name, container_log)
+            output = _collect_action_output(docker, name, container_log, api)
         except OSError as exc:
             preserve_log = True
             return (
@@ -712,6 +1030,8 @@ def _run_container_command_impl(
         return exit_code, output, launch
     except (OSError, subprocess.TimeoutExpired) as exc:
         preserve_log = True
+        if isinstance(exc, _DockerExecNotFound):
+            return 125, f"{exc}; retry the action for {command[0]}", launch
         return (
             125,
             f"Docker request for {command[0]} failed: {exc}; log retained at {name}:{container_log}",
@@ -720,26 +1040,35 @@ def _run_container_command_impl(
     finally:
         with _action_interrupt_handlers(cleanup=True):
             if launched and not completed:
-                _cancel_container_action(docker, name, container_log)
+                # A delayed /start can still reach the supervisor after the lease
+                # wait. Keep its cancellation marker unless termination is known.
+                stopped = _cancel_container_action(
+                    docker, name, container_log, api, confirmed_exec_id
+                )
+                preserve_log = preserve_log or not stopped
             if launched and not preserve_log:
+                cleanup = [
+                    "/bin/rm",
+                    "-f",
+                    str(container_log),
+                    str(container_exit_file),
+                    str(container_log) + ACTION_HEARTBEAT_SUFFIX,
+                    str(container_log) + ACTION_CANCEL_SUFFIX,
+                ]
                 try:
-                    run(
-                        [
-                            *docker,
-                            "exec",
-                            "-d",
-                            name,
-                            "/bin/rm",
-                            "-f",
-                            str(container_log),
-                            str(container_exit_file),
-                            str(container_log) + ACTION_HEARTBEAT_SUFFIX,
-                            str(container_log) + ACTION_CANCEL_SUFFIX,
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=ACTION_HEARTBEAT_INTERVAL_SECONDS,
-                    )
+                    if api is not None:
+                        cleanup_deadline = time.monotonic() + ACTION_HEARTBEAT_INTERVAL_SECONDS
+                        cleanup_id = api.create_exec(
+                            pathlib.PurePosixPath("/"), cleanup, [], cleanup_deadline
+                        )
+                        api.start_exec(cleanup_id, cleanup_deadline)
+                    else:
+                        run(
+                            [*docker, "exec", "-d", name, *cleanup],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=ACTION_HEARTBEAT_INTERVAL_SECONDS,
+                        )
                 except (OSError, subprocess.TimeoutExpired):
                     pass
 
@@ -772,23 +1101,28 @@ def _read_container_file(
     name: str,
     container_path: pathlib.PurePosixPath,
     deadline: float,
+    api: _LocalDockerAPI | None = None,
 ) -> bytes:
     """Read one regular file through Docker's archive stream, without host disk writes."""
-    result = run(
-        [*docker, "cp", f"{name}:{container_path.as_posix()}", "-"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=_request_timeout(deadline),
-        text=False,
-    )
-    if result.returncode != 0:
-        detail = result.stderr or b""
-        if isinstance(detail, bytes):
-            detail = detail.decode("utf-8", errors="replace")
-        detail = detail.strip()
-        raise OSError(f"docker cp exited {result.returncode}: {detail or '<no detail>'}")
+    if api is None:
+        result = run(
+            [*docker, "cp", f"{name}:{container_path.as_posix()}", "-"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=_request_timeout(deadline),
+            text=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr or b""
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", errors="replace")
+            detail = detail.strip()
+            raise OSError(f"docker cp exited {result.returncode}: {detail or '<no detail>'}")
+        archive = result.stdout
+    else:
+        archive = api.read_archive(container_path, deadline)
     try:
-        with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:*") as tar:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as tar:
             member = tar.getmember(container_path.name)
             if not member.isfile():
                 raise OSError(f"Docker returned a non-regular file for {container_path}")
@@ -800,16 +1134,32 @@ def _read_container_file(
         raise OSError(f"invalid Docker archive for {container_path}: {exc}") from exc
 
 
+def _action_exit_code(
+    docker: Sequence[str],
+    name: str,
+    exit_file: pathlib.PurePosixPath,
+    deadline: float,
+    api: _LocalDockerAPI | None,
+    exec_id: str | None,
+) -> int | None:
+    # Use the supervisor's status file when Docker has not confirmed that this
+    # exec started; inspecting an unstarted exec can report a misleading zero.
+    if api is not None and exec_id is not None:
+        return api.exec_exit_code(exec_id, deadline)
+    return _parse_exit_status(_read_container_file(docker, name, exit_file, deadline, api))
+
+
 def _collect_action_output(
     docker: Sequence[str],
     name: str,
     container_log: pathlib.PurePosixPath,
+    api: _LocalDockerAPI | None = None,
 ) -> str:
     """Retry failed log requests; an empty log is different from a failed copy."""
     deadline = time.monotonic() + ACTION_LOG_TIMEOUT_SECONDS
     while True:
         try:
-            return _read_container_file(docker, name, container_log, deadline).decode(
+            return _read_container_file(docker, name, container_log, deadline, api).decode(
                 "utf-8", errors="replace"
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
