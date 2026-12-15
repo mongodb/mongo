@@ -88,22 +88,32 @@ void addCacheStageAndOptimize(boost::intrusive_ptr<DocumentSource> source,
 }
 
 // Returns a callback (for MakePipelineOptions::resolveInvolvedNamespacesFn) that binds foreign-view
-// info onto the (extension) stages of a $lookup subpipeline that targets a view. The already-
-// materialized view prefix is skipped; user stages and nested pipelines are bound.
+// info onto the (extension) stages of a $lookup subpipeline that targets a view. This only binds
+// user stages and nested pipelines and skips the already-materialized view prefix.
+//
+// 'viewNss': the foreign namespace the subpipeline targets.
+// 'application': describes how resolution should bind views recursively.
 std::function<void(LiteParsedPipeline&)> makeLookupViewBinder(
-    const boost::intrusive_ptr<ExpressionContext>& fromExpCtx, size_t viewPrefixLength) {
-    return [fromExpCtx, viewPrefixLength](LiteParsedPipeline& liteParsedPipeline) {
+    const boost::intrusive_ptr<ExpressionContext>& fromExpCtx,
+    NamespaceString viewNss,
+    size_t viewPrefixLength,
+    PipelineResolver::ViewApplication application) {
+    return [fromExpCtx, viewNss = std::move(viewNss), viewPrefixLength, application](
+               LiteParsedPipeline& liteParsedPipeline) {
         const auto& resolvedNamespaces = fromExpCtx->getResolvedNamespaces();
-        const auto& userNss = fromExpCtx->getUserNss();
-        auto it = resolvedNamespaces.find(userNss);
+        auto it = resolvedNamespaces.find(viewNss);
         if (it == resolvedNamespaces.end() || !it->second.isInvolvedNamespaceAView()) {
             return;
         }
-        PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(&liteParsedPipeline,
-                                                                        userNss,
-                                                                        resolvedNamespaces,
-                                                                        /*bindOnly=*/true,
-                                                                        viewPrefixLength);
+        tassert(13637000,
+                "View prefix length exceeds the reparsed subpipeline stage count",
+                viewPrefixLength <= liteParsedPipeline.getStages().size());
+        PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
+            &liteParsedPipeline,
+            viewNss,
+            resolvedNamespaces,
+            application,
+            /*bindOnlyStart=*/viewPrefixLength);
     };
 }
 }  // namespace
@@ -434,6 +444,10 @@ std::unique_ptr<mongo::Pipeline> LookUpStage::buildPipelineFromViewDefinition(
                                                                    true};
     _sharedState->resolvedPipeline = resolvedPipeline->serializeToBson(wireOptsForResolvedStore);
     _sharedState->resolvedPipelineViewBinding = LookupResolvedPipelineViewBinding::kAlreadyBound;
+    // Shift `viewBindingStart` by the number of new stages added to the resolved pipeline.
+    _sharedState->viewBindingStart =
+        _sharedState->viewBsonPrefixLen + (_sharedState->resolvedPipeline.size() - originalSize);
+    _sharedState->viewBsonPrefixLen = _sharedState->viewBindingStart;
 
     LOGV2_DEBUG(3254800,
                 3,
@@ -561,10 +575,15 @@ std::unique_ptr<mongo::Pipeline> LookUpStage::buildPipeline(
 
     pipeline_factory::MakePipelineOptions pipelineOpts = pipeline_factory::kDesugarOnly;
     pipelineOpts.validator = mongo::lookupPipeValidator;
-    if (_sharedState->resolvedPipelineViewBinding ==
-        LookupResolvedPipelineViewBinding::kNeedsBinding) {
+    if (_fromNsIsAView) {
         pipelineOpts.resolveInvolvedNamespacesFn =
-            makeLookupViewBinder(fromExpCtx, _sharedState->viewBindingStart);
+            makeLookupViewBinder(fromExpCtx,
+                                 _fromNs,
+                                 _sharedState->viewBindingStart,
+                                 _sharedState->resolvedPipelineViewBinding ==
+                                         LookupResolvedPipelineViewBinding::kAlreadyBound
+                                     ? PipelineResolver::ViewApplication::kMaterialized
+                                     : PipelineResolver::ViewApplication::kBindByReference);
     }
 
     std::unique_ptr<mongo::Pipeline> parsedPipeline = mongo::pipeline_factory::makePipeline(

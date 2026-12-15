@@ -14,9 +14,11 @@
 #include "mongo/db/pipeline/document_source_lookup_test_util.h"
 #include "mongo/db/pipeline/document_source_union_with.h"
 #include "mongo/db/pipeline/expression.h"
+#include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/query/allowed_contexts.h"
 #include "mongo/db/topology/sharding_state.h"
+#include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
@@ -638,6 +640,163 @@ TEST_F(LookupStageTest, CloneUnionWithOverViewMissingFromMap) {
     // The view cannot be re-resolved during a clone, so the fallback keeps the view namespace
     // rather than asserting; execution-time registration covers the real paths that get here.
     ASSERT_EQ(clonedUnion->getSubpipelineExpCtx()->getNamespaceString(), viewNss);
+}
+
+// Counts every occurrence of a field name anywhere in a BSON tree, so a view stage applied twice is
+// observable as two marker fields.
+size_t countFieldOccurrences(const BSONObj& obj, std::string_view field) {
+    size_t count = 0;
+    for (const auto& el : obj) {
+        if (el.fieldNameStringData() == field) {
+            ++count;
+        }
+        if (el.isABSONObj()) {
+            count += countFieldOccurrences(el.embeddedObject(), field);
+        }
+    }
+    return count;
+}
+
+// A $lookup whose foreign namespace is a view re-parses its materialized subpipeline once per input
+// document. This pins the binder's contract for the producers that actually run it (the FLE2
+// rebuild re-parse), not the literal kickback, whose re-parse is handled by the legacy getView()
+// branch. The nested $unionWith body already contains the inner view's stages, and the expCtx's
+// user namespace is the backing collection rather than the view, so the binder must resolve the
+// view from the stage's '_fromNs' to give the nested $unionWith the "already stitched" signal;
+// without it the nested view would be applied twice.
+TEST_F(LookupStageTest, AlreadyBoundReparseBindsNestedUnionWithViewOnce) {
+    auto expCtx = getExpCtx();
+
+    NamespaceString outerViewNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "outerView");
+    NamespaceString innerViewNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "innerView");
+    NamespaceString outerBackingNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "outerBacking");
+
+    // The inner view's distinguishing stage. Applying it twice adds the marker field twice.
+    const BSONObj innerViewStage = BSON("$set" << BSON("innerViewMarker" << 1));
+    const std::vector<BSONObj> innerViewPipeline{innerViewStage};
+
+    // The outer view's materialized pipeline, as a sharded-view kickback leaves it: the nested
+    // $unionWith body already contains the inner view's stages.
+    const std::vector<BSONObj> outerResolvedPipeline{
+        BSON("$unionWith" << BSON("coll" << innerViewNs.coll() << "pipeline"
+                                         << BSON_ARRAY(innerViewStage)))};
+
+    expCtx->setResolvedNamespaces(ResolvedNamespaceMap{
+        {outerViewNs, {outerViewNs, outerResolvedPipeline, boost::none, true}},
+        {innerViewNs, {innerViewNs, innerViewPipeline, boost::none, true}},
+    });
+
+    // Reproduce the expCtx a sharded-view kickback leaves behind: the user namespace is the backing
+    // collection, not the view. The binder must resolve the view from the stage's '_fromNs' rather
+    // than from the expCtx's user namespace.
+    auto fromExpCtx = makeCopyForSubPipelineFromExpressionContext(
+        expCtx, outerBackingNs, boost::none, outerBackingNs);
+
+    auto sharedState = std::make_shared<LookUpSharedState>();
+    sharedState->resolvedPipeline = outerResolvedPipeline;
+    sharedState->resolvedPipelineViewBinding = LookupResolvedPipelineViewBinding::kAlreadyBound;
+    sharedState->viewBindingStart = 0;
+
+    auto lookupStage = make_intrusive<exec::agg::LookUpStage>("$lookup"sv,
+                                                              expCtx,
+                                                              fromExpCtx,
+                                                              outerViewNs,
+                                                              /*fromNsIsAView=*/true,
+                                                              FieldPath("out"),
+                                                              boost::none,
+                                                              boost::none,
+                                                              boost::none,
+                                                              std::vector<LetVariable>{},
+                                                              fromExpCtx->variables,
+                                                              fromExpCtx->variablesParseState,
+                                                              /*hasUserPipeline=*/true,
+                                                              /*hasAbsorbedUnwindSrc=*/false,
+                                                              boost::none,
+                                                              /*unwindPreserveNullsAndEmptyArrays=*/
+                                                              false,
+                                                              BSONObj(),
+                                                              sharedState);
+
+    auto builtPipeline = lookupStage->buildPipeline(fromExpCtx, DOC("_id" << 0));
+    ASSERT(builtPipeline);
+
+    const DocumentSource* unionWith = nullptr;
+    for (const auto& src : builtPipeline->getSources()) {
+        if (src->getSourceName() == "$unionWith"sv) {
+            unionWith = src.get();
+            break;
+        }
+    }
+    ASSERT(unionWith);
+    const auto* unionWithSubPipeline = unionWith->getSubPipeline();
+    ASSERT(unionWithSubPipeline);
+
+    size_t markerCount = 0;
+    for (const auto& src : *unionWithSubPipeline) {
+        markerCount +=
+            countFieldOccurrences(src->serialize().getDocument().toBson(), "innerViewMarker");
+    }
+    ASSERT_EQ(markerCount, 1u);
+}
+
+class LookupStageTestDeathTest : public LookupStageTest {};
+
+DEATH_TEST_F(LookupStageTestDeathTest, AlreadyBoundReparseStaleViewBindingStartFails, "13637000") {
+    auto expCtx = getExpCtx();
+
+    NamespaceString outerViewNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "outerView");
+    NamespaceString innerViewNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "innerView");
+    NamespaceString outerBackingNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "outerBacking");
+
+    const BSONObj innerViewStage = BSON("$set" << BSON("innerViewMarker" << 1));
+    const std::vector<BSONObj> innerViewPipeline{innerViewStage};
+
+    const std::vector<BSONObj> outerResolvedPipeline{
+        BSON("$unionWith" << BSON("coll" << innerViewNs.coll() << "pipeline"
+                                         << BSON_ARRAY(innerViewStage)))};
+
+    expCtx->setResolvedNamespaces(ResolvedNamespaceMap{
+        {outerViewNs, {outerViewNs, outerResolvedPipeline, boost::none, true}},
+        {innerViewNs, {innerViewNs, innerViewPipeline, boost::none, true}},
+    });
+
+    auto fromExpCtx = makeCopyForSubPipelineFromExpressionContext(
+        expCtx, outerBackingNs, boost::none, outerBackingNs);
+
+    auto sharedState = std::make_shared<LookUpSharedState>();
+    sharedState->resolvedPipeline = outerResolvedPipeline;
+    sharedState->resolvedPipelineViewBinding = LookupResolvedPipelineViewBinding::kAlreadyBound;
+    // A single-stage pipeline, with a stale bound from a drifted kickback shift.
+    sharedState->viewBindingStart = 5;
+
+    auto lookupStage = make_intrusive<exec::agg::LookUpStage>("$lookup"sv,
+                                                              expCtx,
+                                                              fromExpCtx,
+                                                              outerViewNs,
+                                                              /*fromNsIsAView=*/true,
+                                                              FieldPath("out"),
+                                                              boost::none,
+                                                              boost::none,
+                                                              boost::none,
+                                                              std::vector<LetVariable>{},
+                                                              fromExpCtx->variables,
+                                                              fromExpCtx->variablesParseState,
+                                                              /*hasUserPipeline=*/true,
+                                                              /*hasAbsorbedUnwindSrc=*/false,
+                                                              boost::none,
+                                                              /*unwindPreserveNullsAndEmptyArrays=*/
+                                                              false,
+                                                              BSONObj(),
+                                                              sharedState);
+
+    auto builtPipeline = lookupStage->buildPipeline(fromExpCtx, DOC("_id" << 0));
+    ASSERT(builtPipeline);
 }
 }  // namespace
 }  // namespace mongo

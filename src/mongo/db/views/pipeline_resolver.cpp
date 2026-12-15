@@ -312,11 +312,25 @@ PipelineResolver::MongosViewRequestResult PipelineResolver::buildResolvedMongosV
 }
 
 namespace {
+PipelineResolver::ViewApplication childViewApplication(
+    PipelineResolver::ViewApplication parentApplication, const LiteParsedPipeline& child) {
+    using ViewApplication = PipelineResolver::ViewApplication;
+    if (parentApplication == ViewApplication::kMaterialized) {
+        return ViewApplication::kMaterialized;
+    }
+    const auto& stages = child.getStages();
+    bool firstStageAppliesView = !stages.empty() &&
+        stages.front()->getFirstStageViewApplicationPolicy() ==
+            FirstStageViewApplicationPolicy::kDoNothing;
+    return firstStageAppliesView ? ViewApplication::kBindByReference
+                                 : ViewApplication::kPrependAndRecurse;
+}
+
 bool resolveInvolvedNamespacesImpl(LiteParsedPipeline* lpp,
                                    const NamespaceString& mainNss,
                                    const ResolvedNamespaceMap& resolvedNamespaces,
                                    stdx::unordered_set<NamespaceString>& inProgress,
-                                   bool bindOnly,
+                                   PipelineResolver::ViewApplication application,
                                    size_t bindOnlyStart) {
     auto isView = [&](const NamespaceString& nss) {
         auto it = resolvedNamespaces.find(nss);
@@ -338,30 +352,26 @@ bool resolveInvolvedNamespacesImpl(LiteParsedPipeline* lpp,
     // The delta (post - pre) is the number of newly prepended stages iterated in Pass A below.
     const size_t originalSize = lpp->getStages().size();
 
-    if (bindOnly || search_helpers::isMongotLiteParsedPipeline(*lpp)) {
-        // bindOnly: bind view/namespace info onto the stages without prepending the view pipeline
-        // (the view is already materialized in the resolved pipeline; prepending would
-        // double-apply it). Mongot pipelines likewise handle first-stage view resolution
-        // themselves and must not have the view prepended here.
-        if (bindOnly && bindOnlyStart > 0) {
-            // The materialized prefix must still resolve secondary namespaces, but must not bind
-            // the top-level view onto its own source/idLookup stages.
-            lpp->bindResolvedNamespaceToStages(
-                ResolvedNamespace{}, resolvedNamespaces, 0, bindOnlyStart);
-            lpp->bindResolvedNamespaceToStages(
-                view, resolvedNamespaces, bindOnlyStart, lpp->getStages().size());
-        } else {
-            lpp->bindResolvedNamespaceToStages(
-                view, resolvedNamespaces, bindOnly ? bindOnlyStart : 0, lpp->getStages().size());
-        }
+    const bool bindLevel = application != PipelineResolver::ViewApplication::kPrependAndRecurse ||
+        search_helpers::isMongotLiteParsedPipeline(*lpp);
+
+    size_t viewStageCount;
+    if (bindLevel) {
+        // Bind without prepending. An already-materialized view prefix must still resolve secondary
+        // namespaces, but must not bind the view onto its own source/idLookup stages.
+        viewStageCount = bindOnlyStart;
+        lpp->bindResolvedNamespaceToStages(
+            ResolvedNamespace{}, resolvedNamespaces, 0, viewStageCount);
+        lpp->bindResolvedNamespaceToStages(
+            view, resolvedNamespaces, viewStageCount, lpp->getStages().size());
     } else {
         lpp->handleView(view, resolvedNamespaces);
+        viewStageCount = lpp->getStages().size() - originalSize;
     }
 
     // NOTE: lpp->getStages() must be obtained AFTER handleView/_stitchFront, which replaces
     // the internal vector, invalidating any reference taken before the call.
     const auto& stages = lpp->getStages();
-    const size_t viewStageCount = bindOnly ? bindOnlyStart : stages.size() - originalSize;
 
     // Recurse into the sub-pipeline views of every stage in the index range [begin, end).
     // Returns true if any nested view was bound.
@@ -389,8 +399,12 @@ bool resolveInvolvedNamespacesImpl(LiteParsedPipeline* lpp,
                 if (isRunningAgainstAView && !inProgress.insert(cycleNss).second) {
                     continue;
                 }
-                bound |= resolveInvolvedNamespacesImpl(
-                    &*sub, subNss, resolvedNamespaces, inProgress, /*bindOnly=*/false, 0);
+                bound |= resolveInvolvedNamespacesImpl(&*sub,
+                                                       subNss,
+                                                       resolvedNamespaces,
+                                                       inProgress,
+                                                       childViewApplication(application, *sub),
+                                                       /*bindOnlyStart=*/0);
                 if (isRunningAgainstAView) {
                     inProgress.erase(cycleNss);
                 }
@@ -430,11 +444,11 @@ bool PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
     LiteParsedPipeline* lpp,
     const NamespaceString& mainNss,
     const ResolvedNamespaceMap& resolvedNamespaces,
-    bool bindOnly,
+    ViewApplication application,
     size_t bindOnlyStart) {
     stdx::unordered_set<NamespaceString> inProgress;
     return resolveInvolvedNamespacesImpl(
-        lpp, mainNss, resolvedNamespaces, inProgress, bindOnly, bindOnlyStart);
+        lpp, mainNss, resolvedNamespaces, inProgress, application, bindOnlyStart);
 }
 
 void PipelineResolver::insertTopLevelViewEntry(
@@ -455,8 +469,15 @@ void PipelineResolver::insertTopLevelViewEntry(
     // Preserve the UUID of the underlying collection if the namespace was already in the map
     // from a prior catalog lookup. This could occur when the requested Nss is both the top-level
     // view and targeted by a subpipeline stage.
+    BSONObj defaultCollation = resolvedView.getDefaultCollation();
     if (auto it = resolvedNamespaces.find(requestedNss); it != resolvedNamespaces.end()) {
         viewOptions.collUUID = it->second.getCollUUID();
+        // The expCtx view's collation is empty because makeForView does not preserve it - restore
+        // it here.
+        const BSONObj& existingCollation = it->second.getDefaultCollation();
+        if (!existingCollation.isEmpty()) {
+            defaultCollation = existingCollation;
+        }
     }
     // The resolution loop does not add the top-level view's namespace, so fall back to the
     // caller-supplied backing-collection UUID; without it, $search inside the desugared $unionWith
@@ -472,7 +493,7 @@ void PipelineResolver::insertTopLevelViewEntry(
                                         ResolvedNamespace(requestedNss,
                                                           resolvedView.getResolvedNamespace(),
                                                           resolvedView.getBsonPipeline(),
-                                                          resolvedView.getDefaultCollation(),
+                                                          defaultCollation,
                                                           viewOptions));
 }
 }  // namespace mongo

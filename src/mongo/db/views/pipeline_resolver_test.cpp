@@ -449,9 +449,29 @@ TEST(PipelineResolverTest, InsertTopLevelViewEntryStoresResolvedView) {
     ASSERT_EQ(entry.getResolvedNamespace(), resolvedView.getResolvedNamespace());
 }
 
+TEST(PipelineResolverTest, InsertTopLevelViewEntryPreservesExistingCollation) {
+    BSONObj viewStage = BSON("$match" << BSON("v" << 1));
+    BSONObj collation = BSON("locale" << "en" << "strength" << 2);
+    ResolvedNamespaceViewOptions opts;
+    opts.involvedNamespaceIsAView = true;
+
+    // Catalog-resolved entry carrying the view's default collation.
+    ResolvedNamespaceMap map;
+    PipelineResolver::insertTopLevelViewEntry(
+        map, kUserNss, ResolvedNamespace(kUserNss, kBackingNss, {viewStage}, collation, opts));
+
+    // Re-insert the same view the way the search-on-view stash on expCtx does: makeForView
+    // builds an entry with an empty collation.
+    PipelineResolver::insertTopLevelViewEntry(
+        map, kUserNss, ResolvedNamespace::makeForView(kUserNss, kBackingNss, {viewStage}));
+
+    ASSERT_EQ(map.size(), 1U);
+    ASSERT_EQ(0, map.find(kUserNss)->second.getDefaultCollation().woCompare(collation));
+}
+
 TEST(PipelineResolverTest, BindOnlyDoesNotInfiniteLoopOnMutualLookupViewCycle) {
     // Same mutual-view cycle shape as DoesNotInfiniteLoopOnMutualGraphLookupViewCycle, but driven
-    // through the bindOnly=true path used by the $lookup execution-time binder. bindOnly toggles
+    // through the kBindByReference mode used by the $lookup execution-time binder. The mode toggles
     // bind-vs-prepend at each level, but the inProgress/taggedViewNss cycle guard in
     // resolveSubpipelinesInRange runs identically — this test proves the cycle is still detected.
     //
@@ -497,11 +517,84 @@ TEST(PipelineResolverTest, BindOnlyDoesNotInfiniteLoopOnMutualLookupViewCycle) {
     // This must complete without hanging or crashing (stack overflow) even though viewB <-> viewE
     // form a mutual cycle.
     PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
-        &userLpp, kBaseColl, nsMap, /*bindOnly=*/true);
+        &userLpp, kBaseColl, nsMap, PipelineResolver::ViewApplication::kBindByReference);
 
-    // bindOnly never prepends the view pipeline: the top-level user $lookup is the only stage.
+    // A binding top level never prepends the view pipeline: the top-level user $lookup is the only
+    // stage.
     ASSERT_EQ(userLpp.getStages().size(), 1U);
     ASSERT_EQ(userLpp.getStages()[0]->getParseTimeName(), "$lookup"sv);
+}
+
+TEST(PipelineResolverTest, ViewApplicationControlsNestedSubpipelineViewPrepend) {
+    // The $lookup execution-time binder runs the resolver in a binding mode so the top-level view
+    // is never prepended. The mode selects how the recursion treats nested subpipelines:
+    // kBindByReference fully resolves them, prepending the view's stages into a raw nested BSON
+    // subpipeline; kMaterialized binds them without prepending, for a re-parse whose nested
+    // subpipelines are already materialized.
+    const NamespaceString kTopViewNss =
+        NamespaceString::createNamespaceString_forTest("test", "topView");
+    const NamespaceString kTopBackingNss =
+        NamespaceString::createNamespaceString_forTest("test", "topBacking");
+    const NamespaceString kInnerViewNss =
+        NamespaceString::createNamespaceString_forTest("test", "innerView");
+    const NamespaceString kInnerBackingNss =
+        NamespaceString::createNamespaceString_forTest("test", "innerBacking");
+
+    ResolvedNamespaceViewOptions opts;
+    opts.involvedNamespaceIsAView = true;
+    opts.shouldParseLpp = true;
+
+    ResolvedNamespaceMap nsMap;
+    nsMap.emplace(kTopViewNss,
+                  ResolvedNamespace(kTopViewNss,
+                                    kTopBackingNss,
+                                    std::vector<BSONObj>{BSON("$match" << BSON("top" << 1))},
+                                    BSONObj{},
+                                    opts));
+    nsMap.emplace(kInnerViewNss,
+                  ResolvedNamespace(kInnerViewNss,
+                                    kInnerBackingNss,
+                                    std::vector<BSONObj>{BSON("$match" << BSON("inner" << 1))},
+                                    BSONObj{},
+                                    opts));
+
+    // The $unionWith targets the inner view and is nested under the top-level view.
+    BSONObj unionWithSpec = BSON("coll" << kInnerViewNss.coll() << "pipeline"
+                                        << BSON_ARRAY(BSON("$match" << BSON("u" << 1))));
+
+    // kBindByReference: the raw nested subpipeline is fully resolved, so the inner
+    // view's $match is prepended ahead of the user's $match.
+    {
+        LiteParsedPipeline userLpp(kTopViewNss,
+                                   std::vector<BSONObj>{BSON("$unionWith" << unionWithSpec)},
+                                   true,
+                                   LiteParserOptions{});
+        bool result = PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
+            &userLpp, kTopViewNss, nsMap, PipelineResolver::ViewApplication::kBindByReference);
+        ASSERT_TRUE(result);
+        // The top level stays bind-only: the top-level view is not prepended.
+        ASSERT_EQ(userLpp.getStages().size(), 1U);
+        auto subs = userLpp.getStages()[0]->getMutableSubPipelines();
+        ASSERT(subs);
+        ASSERT_EQ(subs->size(), 1U);
+        ASSERT_EQ(subs->front()->getStages().size(), 2U);
+    }
+
+    // kMaterialized: the nested subpipeline is bound only, so no view stages are prepended.
+    {
+        LiteParsedPipeline userLpp(kTopViewNss,
+                                   std::vector<BSONObj>{BSON("$unionWith" << unionWithSpec)},
+                                   true,
+                                   LiteParserOptions{});
+        bool result = PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
+            &userLpp, kTopViewNss, nsMap, PipelineResolver::ViewApplication::kMaterialized);
+        ASSERT_TRUE(result);
+        ASSERT_EQ(userLpp.getStages().size(), 1U);
+        auto subs = userLpp.getStages()[0]->getMutableSubPipelines();
+        ASSERT(subs);
+        ASSERT_EQ(subs->size(), 1U);
+        ASSERT_EQ(subs->front()->getStages().size(), 1U);
+    }
 }
 
 }  // namespace

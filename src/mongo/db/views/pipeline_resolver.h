@@ -60,21 +60,31 @@ public:
                                      const LiteParserOptions& options = LiteParserOptions{});
 
     /**
-     * Walks 'lpp' and binds any view found at 'mainNss' in 'resolvedNamespaces', then recurses
-     * into each stage's subpipelines using the subpipeline's original parse NSS as the recursive
-     * 'mainNss'. Returns whether any view was bound.
+     * How the resolver should apply a view to one level of a pipeline.
+     */
+    enum class ViewApplication {
+        // Prepends the view's stages. A kDoNothing front stage or a mongot pipeline skips the
+        // prepend at this level.
+        kPrependAndRecurse,
+        // Binds the view onto this level's stages without prepending.
+        kBindByReference,
+        // The pipeline is already fully materialized, so every level binds only.
+        kMaterialized,
+    };
+
+    /**
+     * Walks 'lpp' and applies any view found at 'mainNss' in 'resolvedNamespaces' according to
+     * 'application', then recurses into each stage's subpipelines using the subpipeline's original
+     * parse NSS as the recursive 'mainNss'. Returns whether any view was bound.
      *
-     * When 'bindOnly' is true, every level calls bindResolvedNamespaceToStages() instead of
-     * handleView(), i.e. it binds view/namespace info onto stages WITHOUT prepending the view
-     * pipeline. Callers (e.g. the $lookup execution-time binder) use this when the view pipeline
-     * is already materialized in the resolved pipeline and only namespace binding is needed —
-     * prepending again would double-apply the view.
+     * 'bindOnlyStart' is the number of stages at the front of 'lpp' already materialized from the
+     * view's definition.
      */
     static bool resolveInvolvedNamespacesOnLiteParsedPipeline(
         LiteParsedPipeline* lpp,
         const NamespaceString& mainNss,
         const ResolvedNamespaceMap& resolvedNamespaces,
-        bool bindOnly = false,
+        ViewApplication application = ViewApplication::kPrependAndRecurse,
         size_t bindOnlyStart = 0);
 
     /**

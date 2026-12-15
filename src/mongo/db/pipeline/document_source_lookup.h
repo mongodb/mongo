@@ -48,12 +48,9 @@
 namespace mongo {
 using namespace std::literals::string_view_literals;
 
-// $lookup re-parses resolvedPipeline BSON per input document and buildPipeline() runs
-// makeLookupViewBinder to bind view info onto extension stages at parse time. When
-// resolvedPipeline is serialized from an already-parsed pipeline (e.g. hybrid search
-// introspection), view binding is already applied.
-// Re-binding overwrites already-resolved stages with the user-facing view name. The binding start
-// offset skips only the already-resolved view prefix.
+// $lookup re-parses resolvedPipeline BSON per input document and buildPipeline() attaches
+// makeLookupViewBinder to bind view info onto extension stages at parse time. This enum specifies
+// whether a pipeline has already been view-bound or not.
 enum class LookupResolvedPipelineViewBinding {
     kNeedsBinding,
     kAlreadyBound,
@@ -78,6 +75,10 @@ struct LookUpSharedState {
     // get the same empty binding they receive on direct view reads, while user stages after them
     // are bound to the view.
     size_t viewBindingStart = 0;
+
+    // Number of BSON stages at the front of 'resolvedPipeline' that came from the foreign view's
+    // definition.
+    size_t viewBsonPrefixLen = 0;
 
     // A pipeline parsed from _sharedState->resolvedPipeline at creation time, intended to support
     // introspective functions. If sub-$lookup stages are present, their pipelines are constructed

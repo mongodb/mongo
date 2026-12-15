@@ -66,10 +66,17 @@ std::unique_ptr<Pipeline> parseAndDesugarPipeline(
         // TODO SERVER-121094 When featureFlagExtensionsInsideHybridSearch is removed, all
         // pipelines will use resolveInvolvedNamespacesFn and this legacy branch can be deleted.
         // Handle legacy mongot pipelines separately.
-        liteParsedPipeline.bindResolvedNamespaceToStages(*expCtx->getView(),
-                                                         expCtx->getResolvedNamespaces(),
-                                                         0,
-                                                         liteParsedPipeline.getStages().size());
+        auto resolvedNamespaces = expCtx->getResolvedNamespaces();
+        PipelineResolver::insertTopLevelViewEntry(resolvedNamespaces,
+                                                  expCtx->getView()->getNamespace(),
+                                                  *expCtx->getView(),
+                                                  expCtx->getIfrContext());
+        PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
+            &liteParsedPipeline,
+            expCtx->getView()->getNamespace(),
+            resolvedNamespaces,
+            PipelineResolver::ViewApplication::kBindByReference);
+        expCtx->setResolvedNamespaces(std::move(resolvedNamespaces));
     } else if (opts.resolveInvolvedNamespacesFn) {
         opts.resolveInvolvedNamespacesFn(liteParsedPipeline);
     }

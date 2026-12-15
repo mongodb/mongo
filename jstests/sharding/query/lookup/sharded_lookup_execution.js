@@ -1103,4 +1103,120 @@ assertLookupExecution(
     },
 );
 
+// Test the sharded-view kickback for a $lookup whose subpipeline contains a $unionWith on another
+// view, both as a top-level stage of the re-parsed subpipeline and nested inside the view
+// definition's own $lookup. Each view's non-idempotent $set must run exactly once.
+const kickLocal = mongosDB.kick_local;
+const kickBase = mongosDB.kick_base;
+
+// Pin both collections to the non-primary shard so the shard executing the $lookup cannot resolve
+// the views and has to kick back to the router.
+st.shardColl(
+    kickLocal,
+    {shard_key: 1},
+    {shard_key: "local"},
+    {shard_key: "local"},
+    mongosDB.getName(),
+);
+st.shardColl(
+    kickBase,
+    {shard_key: 1},
+    {shard_key: "base"},
+    {shard_key: "base"},
+    mongosDB.getName(),
+);
+
+assert.commandWorked(kickLocal.insert({_id: 1, shard_key: "local"}));
+assert.commandWorked(kickBase.insert({_id: 1, shard_key: "base", n: 0, m: 0}));
+
+// kick_V2 and kick_V3 each increment a counter, so a double application reads as 2 instead of 1.
+assert.commandWorked(
+    mongosDB.createView("kick_V2", kickBase.getName(), [{$set: {n: {$add: ["$n", 1]}}}]),
+);
+assert.commandWorked(
+    mongosDB.createView("kick_V3", kickBase.getName(), [{$set: {m: {$add: ["$m", 1]}}}]),
+);
+
+// Counts CommandOnShardedViewNotSupportedOnMongod kicks recorded on the shards for one query.
+function kickbackCount(comment) {
+    let total = 0;
+    for (const shard of shardList) {
+        total += shard.system.profile
+            .find({"command.comment": comment, "resolvedViews.0": {$exists: true}})
+            .itcount();
+    }
+    return total;
+}
+
+// kick_V1's definition $lookup's kick_V2, and the outer $lookup's user subpipeline contains
+// a top-level $unionWith on kick_V3.
+assert.commandWorked(
+    mongosDB.createView("kick_V1", kickBase.getName(), [
+        {$lookup: {from: "kick_V2", as: "j", pipeline: [{$project: {_id: 0, n: 1}}]}},
+    ]),
+);
+{
+    const comment = "kickback top-level unionWith";
+    const res = kickLocal
+        .aggregate(
+            [
+                {
+                    $lookup: {
+                        from: "kick_V1",
+                        as: "r",
+                        pipeline: [
+                            {$unionWith: {coll: "kick_V3", pipeline: [{$project: {_id: 0, m: 1}}]}},
+                            {$project: {_id: 0, j: 1, m: 1}},
+                        ],
+                    },
+                },
+            ],
+            {comment},
+        )
+        .toArray();
+    assert.eq(res[0].r.length, 2, "the lookup subpipeline returns the view doc and the union doc", {
+        res,
+    });
+    assert.eq(res[0].r[0].j[0].n, 1, "second view applied exactly once", {res});
+    assert.eq(res[0].r[1].m, 1, "third view applied exactly once", {res});
+    const kicks = kickbackCount(comment);
+    jsTest.log.info("top-level unionWith kickback count", {kicks});
+    assert.gt(kicks, 0, "expected a sharded-view kickback for the outer view", {comment});
+}
+
+// kick_V1Nested's definition $lookup's kick_V2, and the $unionWith on kick_V3 is nested
+// inside that $lookup's subpipeline, so it is not a top-level stage of the re-parsed pipeline.
+assert.commandWorked(
+    mongosDB.createView("kick_V1Nested", kickBase.getName(), [
+        {
+            $lookup: {
+                from: "kick_V2",
+                as: "j",
+                pipeline: [
+                    {$unionWith: {coll: "kick_V3", pipeline: [{$project: {_id: 0, m: 1}}]}},
+                    {$project: {_id: 0, n: 1, m: 1}},
+                ],
+            },
+        },
+    ]),
+);
+{
+    const comment = "kickback nested unionWith";
+    const res = kickLocal
+        .aggregate(
+            [{$lookup: {from: "kick_V1Nested", as: "r", pipeline: [{$project: {_id: 0, j: 1}}]}}],
+            {comment},
+        )
+        .toArray();
+    const j = res[0].r[0].j;
+    assert.eq(j.length, 2, "the nested lookup subpipeline returns the view doc and the union doc", {
+        res,
+    });
+    assert.eq(j[0].n, 1, "second view applied exactly once", {res});
+    assert.eq(j[1].m, 1, "third view applied exactly once", {res});
+    const kicks = kickbackCount(comment);
+    jsTest.log.info("nested unionWith kickback count", {kicks});
+    assert.gt(kicks, 0, "expected a sharded-view kickback for the outer view", {comment});
+}
+
 st.stop();

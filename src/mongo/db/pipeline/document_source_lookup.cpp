@@ -256,6 +256,7 @@ DocumentSourceLookUp::DocumentSourceLookUp(NamespaceString fromNs,
             // The view definition is materialized at the front of the resolved pipeline; execution-
             // time view binding must skip exactly these stages.
             _sharedState->viewBindingStart = foreignViewDefinitionPrefixLength(_fromNs, expCtx);
+            _sharedState->viewBsonPrefixLen = _sharedState->resolvedPipeline.size();
         }
     }
 
@@ -375,6 +376,7 @@ void DocumentSourceLookUp::handleSelfApplyingViewStage(
     // The materialized view prefix is discarded in this path, so execution-time binding starts
     // at the beginning of the user pipeline.
     _sharedState->viewBindingStart = 0;
+    _sharedState->viewBsonPrefixLen = 0;
     if (search_helper_bson_obj::isMongotPipeline(expCtx->getIfrContext(), pipeline)) {
         // The user pipeline is a legacy mongot pipeline so we assume the view is a
         // mongot-indexed view. Stash the view on the subpipeline's ExpressionContext so the
@@ -533,32 +535,6 @@ DocumentSourceLookUp::DocumentSourceLookUp(
             std::move(subpipelineStageParams), _fromExpCtx, lookupPipeValidator);
     }
     _fromExpCtx->stopExpressionCounters();
-
-    // For hybrid-search ($rankFusion/$scoreFusion) pipelines on a view, replace resolvedPipeline
-    // with the serialized introspection pipeline when nested sub-pipelines are present. At
-    // introspection time, bindResolvedNamespaceToStages stitches the view into every nested
-    // sub-pipeline; without this, buildPipeline re-parses the raw user pipeline and those nested
-    // stages scan the underlying collection instead of the view.
-    //
-    // Restricted to isHybridSearch() because plain $search/$vectorSearch stages have a 'view'
-    // field injected into their spec by createFromBson; serializing them would embed that field
-    // and fail validateViewNotSetByUser (error 5491300) on re-parse.
-    //
-    // Skipped for localField/foreignField joins: those need a per-getNext() $match placeholder
-    // that the introspection pipeline omits.
-    if (_fromNsIsAView && !hasLocalFieldForeignFieldJoin() && _fromExpCtx->isHybridSearch()) {
-        const auto& sources = _sharedState->resolvedIntrospectionPipeline->getSources();
-        const bool hasNestedSubPipeline =
-            std::any_of(sources.begin(), sources.end(), [](const auto& source) {
-                return source->getSubPipeline() != nullptr;
-            });
-        if (hasNestedSubPipeline) {
-            _sharedState->resolvedPipeline =
-                _sharedState->resolvedIntrospectionPipeline->serializeToBson();
-            _sharedState->resolvedPipelineViewBinding =
-                LookupResolvedPipelineViewBinding::kAlreadyBound;
-        }
-    }
 
     // Note that we can't just check `userPipeline.empty()` here.
     // For localField/foreignField joins, a placeholder $match is injected into userPipeline, making
@@ -855,6 +831,7 @@ DocumentSourceLookUp::DocumentSourceLookUp(const DocumentSourceLookUp& original,
     _sharedState->resolvedPipeline = original._sharedState->resolvedPipeline;
     _sharedState->resolvedPipelineViewBinding = original._sharedState->resolvedPipelineViewBinding;
     _sharedState->viewBindingStart = original._sharedState->viewBindingStart;
+    _sharedState->viewBsonPrefixLen = original._sharedState->viewBsonPrefixLen;
     _sharedState->resolvedIntrospectionPipeline =
         original._sharedState->resolvedIntrospectionPipeline->clone(_fromExpCtx);
 
