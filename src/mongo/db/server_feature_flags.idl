@@ -437,6 +437,13 @@ feature_flags:
         cpp_varname: gFeatureFlagLogServiceSegmentCompletion
         default: true
         fcv_gated: false
+    featureFlagStepUpDownEvictionInterrupt:
+        description: >-
+            Allow replica step-up/down to interrupt application operations performing mandatory
+            WiredTiger cache eviction.
+        cpp_varname: gFeatureFlagStepUpDownEvictionInterrupt
+        default: false
+        fcv_gated: false
 
 server_parameters:
     allowDirectSystemBucketsAccess:
