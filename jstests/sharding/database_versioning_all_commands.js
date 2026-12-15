@@ -1134,6 +1134,7 @@ const allTestCases = {
         _flushDatabaseCacheUpdatesWithWriteConcern: {skip: "TODO"},
         _flushRoutingTableCacheUpdates: {skip: "TODO"},
         _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "TODO"},
+        _generateSortedIndexKeyRanges: {skip: "internal command"},
         _getNextSessionMods: {skip: "TODO"},
         _getUserCacheGeneration: {skip: "TODO"},
         _hashBSONElement: {skip: "TODO"},

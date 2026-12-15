@@ -45,7 +45,7 @@ enums:
 structs:
     MultikeyPath:
         description: "One set of multikey components for the multikey paths."
-        strict: true
+        strict: false
         fields:
             multikeyComponents:
                 description: "The path-level components of the multikey paths."

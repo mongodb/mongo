@@ -1,0 +1,79 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    cpp_namespace: "mongo::index_builds::primary_driven"
+    mod_visibility: public
+
+imports:
+    - "mongo/db/basic_types.idl"
+    - "mongo/db/index_builds/resumable_index_builds.idl"
+    - "mongo/db/query/client_cursor/cursor_response.idl"
+    - "mongo/db/record_id.idl"
+
+structs:
+    GenerateSortedIndexKeyRangeDoc:
+        description: "One sorted range of keys for an index."
+        strict: false
+        fields:
+            index:
+                type: string
+                description: "The name of the index whose keys are in this document."
+            keys:
+                type: array<bindata_generic>
+                description: "The sorted, serialized index keys."
+            isMultikey:
+                type: bool
+                optional: true
+                description: "Whether the index became multikey in this range, if the range is complete."
+            multikeyPaths:
+                type: array<MultikeyPath>
+                optional: true
+                description: "The multikey paths discovered in this range, if the range is complete."
+            scannedThrough:
+                type: RecordId
+                optional: true
+                description: "The highest record id included in this range, if the range is complete."
+
+    GenerateSortedIndexKeyRangesCursor:
+        description: "The cursor returned by _generateSortedIndexKeyRanges."
+        strict: false
+        inline_chained_structs: true
+        chained_structs:
+            ResponseCursorBase: ResponseCursorBase
+        fields:
+            firstBatch:
+                type: array<GenerateSortedIndexKeyRangeDoc>
+                description: "The first batch of sorted key ranges."
+
+    GenerateSortedIndexKeyRangesReply:
+        description: "The reply to _generateSortedIndexKeyRanges."
+        strict: false
+        is_command_reply: true
+        fields:
+            cursor:
+                type: GenerateSortedIndexKeyRangesCursor
+                description: "The cursor of sorted key ranges."
+
+commands:
+    _generateSortedIndexKeyRanges:
+        command_name: _generateSortedIndexKeyRanges
+        cpp_name: GenerateSortedIndexKeyRanges
+        description:
+            "Internal command used by the primary of a primary-driven index build to ask a
+            non-primary node to generate and sort index keys for a range of a collection."
+        strict: true
+        namespace: type
+        type: uuid
+        api_version: ""
+        reply_type: GenerateSortedIndexKeyRangesReply
+        fields:
+            indexes:
+                type: array<string>
+                description: "The names of the indexes whose keys should be generated."
+            start:
+                type: RecordId
+                description: "Generate keys starting at this record id, inclusive."
+            end:
+                type: RecordId
+                description: "Generate keys up to this record id, exclusive."

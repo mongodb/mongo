@@ -83,6 +83,7 @@ let testCases = {
     _dropMirrorMaestroConnections: {skip: "internal command"},
     _flushRoutingTableCacheUpdates: {skip: "does not return user data"},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "does not return user data"},
+    _generateSortedIndexKeyRanges: {skip: "internal command"},
     _getUserCacheGeneration: {skip: "does not return user data"},
     _hashBSONElement: {skip: "does not return user data"},
     _isSelf: {skip: "does not return user data"},

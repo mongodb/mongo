@@ -25,6 +25,33 @@ mongo_cc_library(
     ],
 )
 
+idl_generator(
+    name = "generate_sorted_index_key_ranges_gen",
+    src = "generate_sorted_index_key_ranges.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
+        "//src/mongo/db:record_id_gen",
+        "//src/mongo/db/index_builds:resumable_index_builds_gen",
+        "//src/mongo/db/query/client_cursor:cursor_response_gen",
+        "//src/mongo/idl:generic_argument_gen",
+    ],
+)
+
+mongo_cc_library(
+    name = "generate_sorted_index_key_ranges",
+    srcs = [
+        "generate_sorted_index_key_ranges_command.cpp",
+        ":generate_sorted_index_key_ranges_gen",
+    ],
+    deps = [
+        "//src/mongo/db:commands",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db/index_builds:resumable_index_builds_idl",
+        "//src/mongo/db/query/client_cursor:cursor_response_idl",
+        "//src/mongo/db/repl:read_concern_args",
+    ],
+)
+
 mongo_cc_library(
     name = "primary_driven_index_builds",
     srcs = [

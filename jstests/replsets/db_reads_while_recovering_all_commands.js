@@ -76,6 +76,7 @@ const allCommands = {
     _flushDatabaseCacheUpdatesWithWriteConcern: {skip: isPrimaryOnly},
     _flushRoutingTableCacheUpdates: {skip: isPrimaryOnly},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: isPrimaryOnly},
+    _generateSortedIndexKeyRanges: {skip: isAnInternalCommand},
     _getNextSessionMods: {skip: isPrimaryOnly},
     _getUserCacheGeneration: {skip: isNotAUserDataRead},
     _hashBSONElement: {skip: isNotAUserDataRead},

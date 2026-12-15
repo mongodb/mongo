@@ -398,6 +398,15 @@ const internalCommandsMap = {
         testname: "_flushRoutingTableCacheUpdatesWithWriteConcern",
         command: {_flushRoutingTableCacheUpdatesWithWriteConcern: ns, writeConcern: {w: 2}},
     },
+    _generateSortedIndexKeyRanges: {
+        testname: "_generateSortedIndexKeyRanges",
+        command: {
+            _generateSortedIndexKeyRanges: UUID(),
+            indexes: ["x_1"],
+            start: 0,
+            end: 10,
+        },
+    },
     _getNextSessionMods: {
         testname: "_getNextSessionMods",
         command: {_getNextSessionMods: "a-b"},

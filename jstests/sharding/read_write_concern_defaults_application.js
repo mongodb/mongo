@@ -145,6 +145,7 @@ let testCases = {
     _flushDatabaseCacheUpdatesWithWriteConcern: {skip: "internal command"},
     _flushRoutingTableCacheUpdates: {skip: "internal command"},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "internal command"},
+    _generateSortedIndexKeyRanges: {skip: "internal command"},
     _getNextSessionMods: {skip: "internal command"},
     _getUserCacheGeneration: {skip: "internal command"},
     _hashBSONElement: {skip: "internal command"},

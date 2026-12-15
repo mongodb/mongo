@@ -2729,6 +2729,7 @@ mongo_cc_library(
         "//src/mongo/db/index:index_access_method",
         "incremental_rollout_metrics",
         "//src/mongo/db/index_builds:index_builds_coordinator_mongod",
+        "//src/mongo/db/index_builds/primary_driven:generate_sorted_index_key_ranges",
         "keys_collection_client_direct",
         "//src/mongo/db/topology/vector_clock:logical_time_metadata_hook",
         "//src/mongo/db/matcher:expressions_mongod_only",
