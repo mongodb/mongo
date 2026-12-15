@@ -20,6 +20,7 @@
 
 #include <deque>
 #include <utility>
+#include <vector>
 
 #include <boost/optional/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
@@ -57,6 +58,12 @@ private:
 
 class CursorManagerMock : public V2Stage::CursorManager {
 public:
+    // Records each mock config server cursor open, including whether it used the backfill floor.
+    struct ConfigServerCursorOpenRecord {
+        Timestamp atClusterTime;
+        bool backfillFloorApplied;
+    };
+
     CursorManagerMock(
         const ChangeStream& changeStream,
         ChangeStreamReaderBuilder* readerBuilder,
@@ -65,6 +72,10 @@ public:
     void initialize(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                     V2Stage* stage,
                     const ResumeTokenData& resumeTokenData) override;
+
+    // Mirrors the stage: strict mode completes the initialization batch; ignore-removed-shards mode
+    // completes the first successful segment start.
+    void completeInitialCursorBatch() override;
 
     void openCursorsOnDataShards(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                  OperationContext* opCtx,
@@ -131,6 +142,10 @@ public:
     // cleared.
     bool configServerCursorOpenedStandalone() const;
 
+    bool initialCursorBatchCompleted() const;
+
+    const std::vector<ConfigServerCursorOpenRecord>& getConfigServerCursorOpenRecords() const;
+
     void setThrowShardNotFoundExceptions(int value);
 
     // If set, any attempt to open a data shard cursor will throw a 'ShardNotFound' exception,
@@ -169,6 +184,17 @@ private:
     // Mirrors the real cursor manager's 'openedConfigServerCursor' state. Set when a config server
     // cursor was ever opened without data shard cursors in the same batch, and never cleared.
     bool _openedConfigServerCursor = false;
+
+    // Set by 'completeInitialCursorBatch()': after initialization in strict mode, or after the
+    // first successful segment start in ignore-removed-shards mode. Later config cursor opens do
+    // not inherit the end-of-transaction backfill floor.
+    bool _initialCursorBatchCompleted = false;
+
+    // Set when the config server cursor in the initial batch opens with the backfill floor. A retry
+    // of that batch can reopen the cursor at a later segment start; the floor must follow it.
+    bool _configCursorOpenedWithBackfillFloor = false;
+
+    std::vector<ConfigServerCursorOpenRecord> _configServerCursorOpenRecords;
 
     // If set, any attempt to open a cursor will throw a 'ShardNotFound' exception.
     bool _throwShardNotFoundException = false;

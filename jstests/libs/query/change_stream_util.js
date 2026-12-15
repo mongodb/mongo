@@ -21,6 +21,17 @@ const isMultiversion = Boolean(
                 TestData.mongosBinVersion)),
 );
 
+const kStepdownErrorCodes = new Set([
+    ErrorCodes.FailedToSatisfyReadPreference,
+    ErrorCodes.PrimarySteppedDown,
+    ErrorCodes.InterruptedDueToReplStateChange,
+    ErrorCodes.NotWritablePrimary,
+]);
+
+function isStepdownError(err) {
+    return kStepdownErrorCodes.has(err.errorCode) || kStepdownErrorCodes.has(err.code);
+}
+
 /**
  * Enumeration of the possible types of change streams.
  */
@@ -2095,11 +2106,21 @@ export function advanceClusterTime(db, includeConfigShard = false) {
     // node advances its clock before writing, which places the no-op strictly above
     // 'maxClusterTime'.
     for (const replSet of replSets) {
-        const primary = replSet.getPrimary();
-        if (maxClusterTime) {
-            primary.advanceClusterTime(maxClusterTime);
-        }
-        assert.commandWorked(primary.adminCommand({appendOplogNote: 1, data: {msg}}));
+        assert.soon(() => {
+            try {
+                const primary = replSet.getPrimary();
+                if (maxClusterTime) {
+                    primary.advanceClusterTime(maxClusterTime);
+                }
+                assert.commandWorked(primary.adminCommand({appendOplogNote: 1, data: {msg}}));
+                return true;
+            } catch (e) {
+                if (isStepdownError(e)) {
+                    return false;
+                }
+                throw e;
+            }
+        }, "timed out waiting to advance cluster time on a replica set primary");
     }
 
     // Gossip 'maxClusterTime' to every router without writing: any command carrying a newer
@@ -2109,12 +2130,6 @@ export function advanceClusterTime(db, includeConfigShard = false) {
 }
 
 export function forcePlacementHistoryInit(st, nss) {
-    const stepdownErrors = new Set([
-        ErrorCodes.FailedToSatisfyReadPreference,
-        ErrorCodes.PrimarySteppedDown,
-        ErrorCodes.InterruptedDueToReplStateChange,
-        ErrorCodes.NotWritablePrimary,
-    ]);
     let initTime;
     assert.soon(() => {
         try {
@@ -2128,13 +2143,13 @@ export function forcePlacementHistoryInit(st, nss) {
                 ignoreRemovedShards: false,
                 checkIfPointInTimeIsInFuture: false,
             });
-            if (!res.ok && stepdownErrors.has(res.code)) {
+            if (!res.ok && isStepdownError(res)) {
                 return false;
             }
             assert.commandWorked(res);
             return configPrimary.getDB("config").placementHistory.countDocuments({nss: ""}) > 0;
         } catch (e) {
-            if (stepdownErrors.has(e.errorCode) || stepdownErrors.has(e.code)) {
+            if (isStepdownError(e)) {
                 return false;
             }
             throw e;
@@ -2519,6 +2534,10 @@ export const V2TargeterLogCodes = Object.freeze({
 // verbosity 3 when the v2 topology stage builds the command for a data shard.
 export const kBuiltShardCommandLogId = 10657554;
 
+// LOGV2 id of the router's "Built pipeline for config server" message, emitted at query verbosity
+// 3 when the v2 topology stage builds a command for the config server.
+export const kBuiltConfigServerPipelineLogId = 10657551;
+
 /**
  * Returns the 'attr' object of every "Built pipeline command for data shard" log entry on 'conn'
  * since 'logOffset'. The router logs the command it builds for each data shard at query verbosity
@@ -2528,12 +2547,20 @@ export function shardCommandAttrsSince(conn, logOffset) {
     return logEntriesSince(conn, logOffset, kBuiltShardCommandLogId).map((entry) => entry.attr);
 }
 
+export function configServerPipelineAttrsSince(conn, logOffset) {
+    return logEntriesSince(conn, logOffset, kBuiltConfigServerPipelineLogId).map(
+        (entry) => entry.attr,
+    );
+}
+
 /**
- * Returns the oplog scan start (the 'ts' lower bound of the oplog match) of the data shard command
- * described by the 'attr' of a "Built pipeline command for data shard" log entry.
+ * Returns the oplog scan start (the 'ts' lower bound of the oplog match) of the change stream
+ * pipeline described by a "Built pipeline command for data shard" or "Built pipeline for config
+ * server" log entry's 'attr'.
  */
 export function oplogScanStart(attr) {
-    const oplogMatch = attr.cmdObj.pipeline[0]["$_internalChangeStreamOplogMatch"];
+    const pipeline = attr.cmdObj ? attr.cmdObj.pipeline : attr.pipeline;
+    const oplogMatch = pipeline[0]["$_internalChangeStreamOplogMatch"];
     for (const clause of oplogMatch.filter.$and) {
         if (clause.ts && clause.ts.$gte) {
             return Timestamp(clause.ts.$gte.$timestamp.t, clause.ts.$gte.$timestamp.i);

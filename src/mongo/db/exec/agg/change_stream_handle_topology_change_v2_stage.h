@@ -115,6 +115,14 @@ public:
                                 const ResumeTokenData& resumeTokenData) = 0;
 
         /**
+         * Marks that the first batch of cursor requests has succeeded. Strict mode calls this after
+         * initialization; ignore-removed-shards mode calls it after the first successful segment
+         * start. Config server cursors opened after this point must not inherit the
+         * end-of-transaction backfill floor.
+         */
+        virtual void completeInitialCursorBatch() = 0;
+
+        /**
          * Opens cursors on data-bearing shards using the given cluster time for the resume token.
          */
         virtual void openCursorsOnDataShards(const boost::intrusive_ptr<ExpressionContext>& expCtx,

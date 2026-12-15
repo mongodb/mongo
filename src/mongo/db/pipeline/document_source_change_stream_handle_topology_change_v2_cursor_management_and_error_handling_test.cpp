@@ -87,6 +87,10 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest, OpenCursorOnConfigServer) 
     ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
     ASSERT_EQ(kNoShards, getCursorManagerMock(params)->getCurrentlyTargetedDataShards());
     ASSERT_EQ(false, getCursorManagerMock(params)->opensDataShardsInSameBatchOnConfigServerOpen());
+    ASSERT_TRUE(getCursorManagerMock(params)->initialCursorBatchCompleted());
+    ASSERT_EQ(1, getCursorManagerMock(params)->getConfigServerCursorOpenRecords().size());
+    ASSERT_TRUE(
+        getCursorManagerMock(params)->getConfigServerCursorOpenRecords()[0].backfillFloorApplied);
 }
 
 // Tests opening a cursor on the config server in the same batch as data shard cursors. The stage
@@ -208,6 +212,215 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
     ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
     ASSERT_FALSE(getCursorManagerMock(params)->configServerCursorOpenedStandalone());
     ASSERT_EQ(V2Stage::State::kFetchingStartingChangeStreamSegment, docSource->getState_forTest());
+}
+
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       ConfigServerBackfillFloorAppliedAcrossInitialSegmentRetries) {
+    const Timestamp resumePoint(42, 0);
+    const Timestamp retryOpenTime(43, 0);
+    const ShardId shardId("shard0");
+
+    auto spec = buildChangeStreamSpec(resumePoint, ChangeStreamReadMode::kIgnoreRemovedShards);
+    spec.setBackfillingStartAtOperationTime(Timestamp(40, 1));
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    ChangeStreamShardTargeterMock::ReaderContextCallback firstCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.openCursorsOnDataShards(resumePoint, {shardId});
+            context.openCursorOnConfigServer(resumePoint);
+        };
+    ChangeStreamShardTargeterMock::ReaderContextCallback retryCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.closeCursorOnConfigServer();
+            context.openCursorOnConfigServer(retryOpenTime);
+            context.openCursorsOnDataShards(retryOpenTime, {shardId});
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        resumePoint, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, firstCallback);
+    shardTargeterResponses.emplace_back(
+        resumePoint, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, retryCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext*, const ChangeStream&) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    auto* cursorManager = getCursorManagerMock(params);
+    auto stage = make_intrusive<V2Stage>(getExpCtx(), params);
+    cursorManager->initialize(getExpCtx(), stage.get(), params->resumeToken);
+    stage->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                            /*validateStateTransition=*/false);
+    stage->setSegmentStartTimestamp_forTest(resumePoint);
+
+    cursorManager->setThrowShardNotFoundExceptionOnDataShardOpen(true);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingStartingChangeStreamSegment, stage->getState_forTest());
+    ASSERT_FALSE(cursorManager->initialCursorBatchCompleted());
+    ASSERT_EQ(1, cursorManager->getConfigServerCursorOpenRecords().size());
+    ASSERT_EQ(resumePoint, cursorManager->getConfigServerCursorOpenRecords()[0].atClusterTime);
+    ASSERT_TRUE(cursorManager->getConfigServerCursorOpenRecords()[0].backfillFloorApplied);
+
+    cursorManager->setThrowShardNotFoundExceptionOnDataShardOpen(false);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, stage->getState_forTest());
+    ASSERT_TRUE(cursorManager->initialCursorBatchCompleted());
+    ASSERT_EQ(2, cursorManager->getConfigServerCursorOpenRecords().size());
+    ASSERT_EQ(retryOpenTime, cursorManager->getConfigServerCursorOpenRecords()[1].atClusterTime);
+    ASSERT_TRUE(cursorManager->getConfigServerCursorOpenRecords()[0].backfillFloorApplied);
+    ASSERT_TRUE(cursorManager->getConfigServerCursorOpenRecords()[1].backfillFloorApplied);
+}
+
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       ConfigServerBackfillFloorNotAppliedAfterBoundedInitialSegment) {
+    const Timestamp resumePoint(42, 0);
+    const Timestamp segmentEnd(50, 0);
+    const ShardId shardId("shard0");
+
+    auto spec = buildChangeStreamSpec(resumePoint, ChangeStreamReadMode::kIgnoreRemovedShards);
+    spec.setBackfillingStartAtOperationTime(Timestamp(40, 1));
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    ChangeStreamShardTargeterMock::ReaderContextCallback initialCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.openCursorsOnDataShards(resumePoint, {shardId});
+        };
+    ChangeStreamShardTargeterMock::ReaderContextCallback retryCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.openCursorOnConfigServer(segmentEnd);
+            context.openCursorsOnDataShards(segmentEnd, {shardId});
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(resumePoint,
+                                        ShardTargeterDecision::kContinue,
+                                        boost::optional<Timestamp>(segmentEnd),
+                                        initialCallback);
+    shardTargeterResponses.emplace_back(
+        segmentEnd, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, retryCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext*, const ChangeStream&) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    auto* cursorManager = getCursorManagerMock(params);
+    auto stage = make_intrusive<V2Stage>(getExpCtx(), params);
+    cursorManager->initialize(getExpCtx(), stage.get(), params->resumeToken);
+    stage->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                            /*validateStateTransition=*/false);
+    stage->setSegmentStartTimestamp_forTest(resumePoint);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingDegradedGettingChangeEvent, stage->getState_forTest());
+    ASSERT_TRUE(cursorManager->initialCursorBatchCompleted());
+    ASSERT_EQ(0, cursorManager->getConfigServerCursorOpenRecords().size());
+
+    stage->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                            /*validateStateTransition=*/false);
+    stage->setSegmentStartTimestamp_forTest(segmentEnd);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, stage->getState_forTest());
+    ASSERT_EQ(1, cursorManager->getConfigServerCursorOpenRecords().size());
+    ASSERT_EQ(segmentEnd, cursorManager->getConfigServerCursorOpenRecords()[0].atClusterTime);
+    ASSERT_FALSE(cursorManager->getConfigServerCursorOpenRecords()[0].backfillFloorApplied);
+}
+
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       ConfigServerBackfillFloorNotAppliedAfterStandaloneInitialConfigCursor) {
+    const Timestamp resumePoint(42, 0);
+    const Timestamp segmentStart(50, 0);
+
+    auto spec = buildChangeStreamSpec(resumePoint, ChangeStreamReadMode::kIgnoreRemovedShards);
+    spec.setBackfillingStartAtOperationTime(Timestamp(40, 1));
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    ChangeStreamShardTargeterMock::ReaderContextCallback initialCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.openCursorOnConfigServer(resumePoint);
+        };
+    ChangeStreamShardTargeterMock::ReaderContextCallback retryCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.closeCursorOnConfigServer();
+            context.openCursorOnConfigServer(segmentStart);
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(resumePoint,
+                                        ShardTargeterDecision::kContinue,
+                                        boost::optional<Timestamp>{},
+                                        initialCallback);
+    shardTargeterResponses.emplace_back(segmentStart,
+                                        ShardTargeterDecision::kContinue,
+                                        boost::optional<Timestamp>{},
+                                        retryCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext*, const ChangeStream&) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    auto* cursorManager = getCursorManagerMock(params);
+    auto stage = make_intrusive<V2Stage>(getExpCtx(), params);
+    cursorManager->initialize(getExpCtx(), stage.get(), params->resumeToken);
+    stage->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                            /*validateStateTransition=*/false);
+    stage->setSegmentStartTimestamp_forTest(resumePoint);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, stage->getState_forTest());
+    ASSERT_EQ(1, cursorManager->getConfigServerCursorOpenRecords().size());
+    ASSERT_TRUE(cursorManager->getConfigServerCursorOpenRecords()[0].backfillFloorApplied);
+
+    stage->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                            /*validateStateTransition=*/false);
+    stage->setSegmentStartTimestamp_forTest(segmentStart);
+
+    ASSERT_FALSE(stage->runGetNextStateMachine_forTest().has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, stage->getState_forTest());
+    ASSERT_EQ(2, cursorManager->getConfigServerCursorOpenRecords().size());
+    ASSERT_EQ(segmentStart, cursorManager->getConfigServerCursorOpenRecords()[1].atClusterTime);
+    ASSERT_FALSE(cursorManager->getConfigServerCursorOpenRecords()[1].backfillFloorApplied);
 }
 
 // Tests that closing a config server cursor that was opened on its own (because the stream's
@@ -883,6 +1096,85 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest, BuildPipelineForConfigServ
     elem = pipeline[4].firstElement();
     ASSERT_EQ("$_internalChangeStreamCheckResumability"sv, elem.fieldNameStringData());
     ASSERT_EQ(BSONType::object, elem.type());
+}
+
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest, BuildPipelineForConfigServerV2WithBackfill) {
+    const Timestamp resumePoint(123, 45);
+    const Timestamp backfillFrom(100, 1);
+
+    DocumentSourceChangeStreamSpec spec =
+        buildChangeStreamSpec(resumePoint, ChangeStreamReadMode::kStrict);
+    spec.setVersion(ChangeStreamReaderVersionEnum::kV2);
+    spec.setBackfillingStartAtOperationTime(backfillFrom);
+    getExpCtx()->setChangeStreamSpec(spec);
+    ChangeStream changeStream = ChangeStream::buildFromExpressionContext(getExpCtx());
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) { return nullptr; },
+        [](OperationContext*, const ChangeStream&) { return BSONObj(); },
+        [](OperationContext*, const ChangeStream&) { return std::set<std::string>{}; },
+        [](OperationContext*, const ChangeStream&) {
+            return BSON("$or" << BSON_ARRAY(BSON("o2.eventType1" << BSON("$exists" << true))
+                                            << BSON("o2.eventType2" << BSON("$exists" << true))));
+        },
+        [](OperationContext*, const ChangeStream&) {
+            return std::set<std::string>{"eventType1", "eventType2"};
+        });
+
+    std::vector<BSONObj> pipeline = change_stream::pipeline_helpers::buildPipelineForConfigServerV2(
+        getExpCtx(),
+        getOpCtx(),
+        resumePoint,
+        NamespaceString::makeCollectionlessAggregateNSS(DatabaseName::kAdmin),
+        changeStream,
+        changeStreamReaderBuilder.get(),
+        backfillFrom);
+
+    ASSERT_EQ(5, pipeline.size());
+    ASSERT_EQ("$_internalChangeStreamOplogMatch"sv,
+              pipeline[0].firstElement().fieldNameStringData());
+    auto oplogMatch = pipeline[0].getField("$_internalChangeStreamOplogMatch").Obj();
+    auto andClauses = oplogMatch.getField("filter").Obj().getField("$and").Array();
+    ASSERT_EQ(backfillFrom, andClauses[0].Obj().getField("ts").Obj().getField("$gte").timestamp());
+
+    ASSERT_EQ("$_internalChangeStreamUnwindTransaction"sv,
+              pipeline[1].firstElement().fieldNameStringData());
+    ASSERT_EQ("$_internalChangeStreamTransform"sv,
+              pipeline[2].firstElement().fieldNameStringData());
+    auto transformSpec = pipeline[2].getField("$_internalChangeStreamTransform").Obj();
+    ASSERT_EQ(resumePoint, transformSpec.getField("startAtOperationTime").timestamp());
+    ASSERT_EQ(backfillFrom, transformSpec.getField("backfillingStartAtOperationTime").timestamp());
+
+    ASSERT_EQ("$_internalChangeStreamInjectControlEvents"sv,
+              pipeline[3].firstElement().fieldNameStringData());
+    ASSERT_EQ("$_internalChangeStreamCheckResumability"sv,
+              pipeline[4].firstElement().fieldNameStringData());
+}
+
+DEATH_TEST_REGEX_F(DSV2StageCursorManagementAndErrorHandlingTestDeathTest,
+                   BuildPipelineForConfigServerRejectsBackfillAfterResume,
+                   "Tripwire assertion.*14173700") {
+    const Timestamp resumePoint(123, 45);
+    const Timestamp backfillFrom(124, 0);
+
+    DocumentSourceChangeStreamSpec spec =
+        buildChangeStreamSpec(resumePoint, ChangeStreamReadMode::kStrict);
+    spec.setVersion(ChangeStreamReaderVersionEnum::kV2);
+    getExpCtx()->setChangeStreamSpec(spec);
+    ChangeStream changeStream = ChangeStream::buildFromExpressionContext(getExpCtx());
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>();
+
+    ASSERT_THROWS_CODE(change_stream::pipeline_helpers::buildPipelineForConfigServerV2(
+                           getExpCtx(),
+                           getOpCtx(),
+                           resumePoint,
+                           NamespaceString::makeCollectionlessAggregateNSS(DatabaseName::kAdmin),
+                           changeStream,
+                           changeStreamReaderBuilder.get(),
+                           backfillFrom),
+                       AssertionException,
+                       14173700);
 }
 
 // Tests pipeline building for config server cursor.

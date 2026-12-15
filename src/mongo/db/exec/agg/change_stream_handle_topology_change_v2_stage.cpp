@@ -107,6 +107,10 @@ public:
         _originalAggregateCommand = expCtx->getOriginalAggregateCommand().getOwned();
     }
 
+    void completeInitialCursorBatch() override {
+        _initialCursorBatchCompleted = true;
+    }
+
     void openCursorsOnDataShards(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                  OperationContext* opCtx,
                                  Timestamp atClusterTime,
@@ -256,6 +260,18 @@ public:
                 !_hasOpenConfigServerCursor);
 
         const auto shardId = getConfigShardId(opCtx);
+
+        // The backfill floor belongs to the stream's initial config cursor. Later config cursor
+        // opens are retargets and must scan from their own open time. A retry of the initial batch
+        // can move the segment start after a data shard failure, so the floor must also follow an
+        // initial config cursor that is being reopened in that batch.
+        boost::optional<Timestamp> backfillFrom;
+        const bool appliesBackfillFloor = !_initialCursorBatchCompleted &&
+            (_configCursorOpenedWithBackfillFloor ||
+             atClusterTime == _initializationResumeToken.getClusterTime());
+        if (appliesBackfillFloor) {
+            backfillFrom = expCtx->getChangeStreamSpec()->getBackfillingStartAtOperationTime();
+        }
         auto openedCursors =
             openCursors(opCtx, atClusterTime, {shardId}, /*isConfigServer=*/true, [&]() {
                 // The change stream on the config server will be opened as a change stream on the
@@ -267,14 +283,20 @@ public:
 
                 // Build the V2 change stream pipeline command to be run on the config server.
                 std::vector<BSONObj> serializedPipeline =
-                    change_stream::pipeline_helpers::buildPipelineForConfigServerV2(
-                        expCtx, opCtx, atClusterTime, nss, _changeStream, _readerBuilder);
+                    change_stream::pipeline_helpers::buildPipelineForConfigServerV2(expCtx,
+                                                                                    opCtx,
+                                                                                    atClusterTime,
+                                                                                    nss,
+                                                                                    _changeStream,
+                                                                                    _readerBuilder,
+                                                                                    backfillFrom);
 
                 LOGV2_DEBUG(10657551,
                             3,
                             STAGE_LOG_PREFIX "Built pipeline for config server",
                             "pipeline"_attr = serializedPipeline,
                             "atClusterTime"_attr = atClusterTime,
+                            "backfillFrom"_attr = backfillFrom,
                             "changeStream"_attr = _changeStream);
 
                 AggregateCommandRequest aggReq(nss, std::move(serializedPipeline));
@@ -303,6 +325,9 @@ public:
                 "expecting exactly one cursor to be established for the config server",
                 openedCursors.size() == 1);
 
+        if (appliesBackfillFloor) {
+            _configCursorOpenedWithBackfillFloor = true;
+        }
         _mergeCursors->addNewShardCursors(std::move(openedCursors), ShardTag::kConfigServer);
         _hasOpenConfigServerCursor = true;
         // A config server cursor opened without any data shard cursor in the same batch means the
@@ -559,6 +584,15 @@ private:
 
     // If a cursor to the config server is currently open.
     bool _hasOpenConfigServerCursor = false;
+
+    // Set by 'completeInitialCursorBatch()': after initialization in strict mode, or after the
+    // first successful segment start in ignore-removed-shards mode. Later config server cursor
+    // opens belong to retargeting and must not reuse the stream's backfill floor.
+    bool _initialCursorBatchCompleted = false;
+
+    // Set when the config server cursor in the initial batch opens with the backfill floor. A retry
+    // of that batch can reopen the cursor at a later segment start; the floor must follow it.
+    bool _configCursorOpenedWithBackfillFloor = false;
 
     // Whether a config server cursor was opened for this stream without any data shard cursor in
     // the same batch. A stream whose database was absent at open does so, and therefore has no
@@ -1626,6 +1660,7 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingInitialization() {
             // Opens and closes the cursors as requested in the reader context. If this throws, the
             // exception bubbles up and we transition to the kFinal state.
             readerContext.executeCursorRequests();
+            _params->cursorManager->completeInitialCursorBatch();
             _setState(State::kFetchingGettingChangeEvent);
             return boost::none;
         case ShardTargeterDecision::kSwitchToV1:
@@ -1712,6 +1747,7 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingStartingChangeStrea
             // transition to the kFinal state.
             try {
                 readerContext.executeCursorRequests();
+                _params->cursorManager->completeInitialCursorBatch();
             } catch (const ExceptionFor<ErrorCodes::ShardNotFound>& ex) {
                 LOGV2_DEBUG(10657542,
                             3,

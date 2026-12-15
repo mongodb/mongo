@@ -79,7 +79,8 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
     Timestamp atClusterTime,
     const NamespaceString& nss,
     const ChangeStream& changeStream,
-    ChangeStreamReaderBuilder* readerBuilder) {
+    ChangeStreamReaderBuilder* readerBuilder,
+    boost::optional<Timestamp> backfillFrom) {
     tassert(10657555,
             "expecting v2 change stream version to be set",
             *expCtx->getChangeStreamSpec()->getVersion() == ChangeStreamReaderVersionEnum::kV2);
@@ -108,8 +109,18 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
     // We need this because we will be passing it to the constructors of the individual change
     // stream pipeline stages.
     DocumentSourceChangeStreamSpec spec;
+    // The spec parser already rejects user input with a later backfill point. This check guards the
+    // internal config server pipeline contract, so a violation indicates a bug in the caller.
+    tassert(14173700,
+            "expecting the config server backfill point to not be later than the resume point",
+            !backfillFrom || *backfillFrom <= atClusterTime);
+    const Timestamp startFromInclusive = backfillFrom.value_or(atClusterTime);
+
     spec.setAllowToRunOnConfigDB(true);
     spec.setStartAtOperationTime(atClusterTime);
+    if (backfillFrom) {
+        spec.setBackfillingStartAtOperationTime(*backfillFrom);
+    }
     spec.setSupportedEvents(
         std::vector<std::string>(controlEventTypes.begin(), controlEventTypes.end()));
     // Inherit the opt-in, so a config server oplog rollover is reported as a resume gap instead
@@ -138,7 +149,7 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
 
         // Filter on cluster time.
         oplogFilter->add(change_stream_filter::buildTsFilter(
-            clonedExpCtx, atClusterTime, nullptr, backingBsonObjs));
+            clonedExpCtx, startFromInclusive, nullptr, backingBsonObjs));
 
         // Filter out migration events. Migration events can happen on embedded config servers.
         oplogFilter->add(change_stream_filter::buildNotFromMigrateFilter(
@@ -156,7 +167,7 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
         oplogFilter->add(std::move(eventFilter));
 
         stages.push_back(make_intrusive<DocumentSourceChangeStreamOplogMatch>(
-            atClusterTime,
+            startFromInclusive,
             clonedExpCtx,
             optimizeMatchExpression(std::move(oplogFilter),
                                     /* enableSimplification */ false),

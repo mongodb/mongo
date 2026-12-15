@@ -57,6 +57,9 @@ selector:
     # No need to use a passthrough to add transactions to a test that already has its own
     # transactions.
     - uses_transactions
+    # The transaction override refuses to run tests that use startParallelShell(), because the
+    # parallel shell cannot be signaled to end the override's implicit transaction when it closes.
+    - uses_parallel_shell
     # The 'showEndOfTransaction' option is only supported for v2 change stream readers.
     - assumes_change_streams_v1
     # The passthrough filters out endOfTransaction events, so tests that explicitly assert on

@@ -58,6 +58,10 @@ void CursorManagerMock::initialize(const boost::intrusive_ptr<ExpressionContext>
     _resumeToken.emplace(ResumeToken(resumeTokenData));
 }
 
+void CursorManagerMock::completeInitialCursorBatch() {
+    _initialCursorBatchCompleted = true;
+}
+
 void CursorManagerMock::openCursorsOnDataShards(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
     OperationContext* opCtx,
@@ -86,6 +90,13 @@ void CursorManagerMock::openCursorOnConfigServer(
             !_cursorOpenedOnConfigServer);
     _cursorOpenedOnConfigServer = true;
     _opensDataShardsInSameBatchOnConfigServerOpen = opensDataShardsInSameBatch;
+    const bool appliesBackfillFloor = !_initialCursorBatchCompleted &&
+        (_configCursorOpenedWithBackfillFloor ||
+         (_resumeToken && atClusterTime == _resumeToken->getClusterTime()));
+    _configServerCursorOpenRecords.push_back({atClusterTime, appliesBackfillFloor});
+    if (appliesBackfillFloor) {
+        _configCursorOpenedWithBackfillFloor = true;
+    }
     if (!opensDataShardsInSameBatch) {
         _openedConfigServerCursor = true;
     }
@@ -195,6 +206,15 @@ bool CursorManagerMock::opensDataShardsInSameBatchOnConfigServerOpen() const {
 
 bool CursorManagerMock::configServerCursorOpenedStandalone() const {
     return _openedConfigServerCursor;
+}
+
+bool CursorManagerMock::initialCursorBatchCompleted() const {
+    return _initialCursorBatchCompleted;
+}
+
+const std::vector<CursorManagerMock::ConfigServerCursorOpenRecord>&
+CursorManagerMock::getConfigServerCursorOpenRecords() const {
+    return _configServerCursorOpenRecords;
 }
 
 void CursorManagerMock::setThrowShardNotFoundExceptions(int value) {

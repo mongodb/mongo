@@ -18,6 +18,7 @@
 #include <list>
 #include <vector>
 
+#include <boost/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo {
@@ -45,7 +46,8 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
     Timestamp atClusterTime,
     const NamespaceString& nss,
     const ChangeStream& changeStream,
-    ChangeStreamReaderBuilder* readerBuilder);
+    ChangeStreamReaderBuilder* readerBuilder,
+    boost::optional<Timestamp> backfillFrom = boost::none);
 
 /**
  * Build a change stream pipeline for the router or a data shard, depending on the settings in the
