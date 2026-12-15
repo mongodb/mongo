@@ -377,3 +377,28 @@ server_parameters:
         default: false
         redact: false
         test_only: true
+
+    chunkReaperIntervalSecs:
+        description: >-
+            How often, in seconds, the chunk reaper runs on each shard primary. The chunk reaper
+            removes chunks from the shard catalog that the shard does not own and that are no longer
+            reachable by point-in-time queries.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<int>
+        cpp_varname: chunkReaperIntervalSecs
+        validator:
+            gt: 0
+        default: 86400
+        redact: false
+
+    chunkReaperBatchSize:
+        description: >-
+            The maximum number of chunks the chunk reaper removes from the shard catalog in each
+            run, across all collections.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<int>
+        cpp_varname: chunkReaperBatchSize
+        validator:
+            gt: 0
+        default: 1000
+        redact: false

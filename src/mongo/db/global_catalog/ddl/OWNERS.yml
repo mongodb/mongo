@@ -18,3 +18,6 @@ filters:
   - "*migration_blocking_operation*":
     approvers:
       - 10gen/server-cluster-scalability
+  - "chunk_reaper*":
+    approvers:
+      - 10gen/server-catalog-and-routing-shard-catalog

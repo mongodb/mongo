@@ -102,8 +102,20 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "chunk_reaper_indexes_fcv_step",
+    srcs = [
+        "chunk_reaper_indexes_fcv_step.cpp",
+    ],
+    deps = [
+        ":set_feature_compatibility_version_steps",
+        "//src/mongo/db/global_catalog/ddl:sharding_catalog_manager",
+    ],
+)
+
+mongo_cc_library(
     name = "fcv_step_impl",
     deps = [
+        ":chunk_reaper_indexes_fcv_step",
         ":cluster_parameter_cleanup_fcv_step",
         ":index_builds_fcv_step",
         ":invalid_wildcard_index_fcv_step",

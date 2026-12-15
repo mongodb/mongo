@@ -38,10 +38,13 @@
 #include "mongo/db/topology/shard_registry.h"
 #include "mongo/db/topology/sharding_state.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/net/hostandport.h"
 
+#include <algorithm>
+#include <list>
 #include <vector>
 
 #include <boost/move/utility_core.hpp>
@@ -681,6 +684,46 @@ TEST_F(ShardServerIndexTest, IdempotentWhenCalledMultipleTimes) {
     auto chunksIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace);
     ASSERT_EQ(5U, chunksIndexes.size());
+}
+
+bool hasIndexWithKey(const std::list<BSONObj>& indexes, const BSONObj& key) {
+    return std::any_of(indexes.begin(), indexes.end(), [&](const BSONObj& index) {
+        return index["key"].Obj().woCompare(key) == 0;
+    });
+}
+
+TEST_F(ShardServerIndexTest, DoesNotCreateChunkReaperIndexesWhenChunkReaperIsDisabled) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagChunkReaper", false};
+    ASSERT_OK(ensureShardServerIndexesAtStepUp(operationContext()));
+
+    ASSERT_EQ(
+        1U,
+        getIndexes(operationContext(), NamespaceString::kConfigShardCatalogCollectionsNamespace)
+            .size());
+    ASSERT_EQ(
+        5U,
+        getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace).size());
+}
+
+TEST_F(ShardServerIndexTest, CreatesChunkReaperIndexesWhenChunkReaperIsEnabled) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagChunkReaper", true};
+    ASSERT_OK(ensureShardServerIndexesAtStepUp(operationContext()));
+
+    // config.shard.catalog.collections should have _id + the chunk reaper index.
+    const auto collectionsIndexes =
+        getIndexes(operationContext(), NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(2U, collectionsIndexes.size());
+    for (const auto& spec : getChunkReaperShardCatalogCollectionsIndexSpecs()) {
+        ASSERT_TRUE(hasIndexWithKey(collectionsIndexes, spec.keys)) << spec.keys;
+    }
+
+    // config.shard.catalog.chunks should have _id + 4 custom indexes + the chunk reaper index.
+    const auto chunksIndexes =
+        getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace);
+    ASSERT_EQ(6U, chunksIndexes.size());
+    for (const auto& spec : getChunkReaperShardCatalogChunksIndexSpecs()) {
+        ASSERT_TRUE(hasIndexWithKey(chunksIndexes, spec.keys)) << spec.keys;
+    }
 }
 
 using ShardServerIndexDeathTest = ShardServerIndexTest;

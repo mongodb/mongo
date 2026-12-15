@@ -4,6 +4,7 @@
 #include "mongo/db/global_catalog/index_on_config.h"
 
 #include "mongo/db/global_catalog/type_chunk.h"
+#include "mongo/db/global_catalog/type_collection_gen.h"
 #include "mongo/db/global_catalog/type_namespace_placement_gen.h"
 #include "mongo/util/assert_util.h"
 
@@ -20,6 +21,23 @@ std::vector<IndexSpec_ForCatalog> getChunkCollectionIndexSpecs() {
         {BSON(ChunkType::collectionUUID()
               << 1 << ChunkType::shard() << 1 << ChunkType::onCurrentShardSince() << 1),
          false /* unique */},
+    };
+}
+
+std::vector<IndexSpec_ForCatalog> getChunkReaperShardCatalogChunksIndexSpecs() {
+    return {
+        // Leading with the shard skips the chunks owned by this shard, which are the vast majority
+        // of the chunks once the reaper has caught up.
+        {BSON(ChunkType::shard() << 1 << ChunkType::onCurrentShardSince() << 1
+                                 << ChunkType::collectionUUID() << 1),
+         false /* unique */},
+    };
+}
+
+std::vector<IndexSpec_ForCatalog> getChunkReaperShardCatalogCollectionsIndexSpecs() {
+    return {
+        // Not unique so that it doesn't add any constraint to the writes to the shard catalog.
+        {BSON(ShardCatalogCollectionTypeBase::kUuidFieldName << 1), false /* unique */},
     };
 }
 

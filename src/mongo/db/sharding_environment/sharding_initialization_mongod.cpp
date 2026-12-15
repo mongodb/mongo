@@ -98,7 +98,9 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <mutex>
 #include <tuple>
 #include <vector>
@@ -1089,20 +1091,32 @@ Status ensureShardServerIndexes(OperationContext* opCtx) {
     auto fcvSnapshot = serverGlobalParams.featureCompatibility.acquireFCVSnapshot();
     if (feature_flags::gAuthoritativeShardsDDL.isEnabled(VersionContext::getDecoration(opCtx),
                                                          fcvSnapshot)) {
+        // The indexes that the ChunkReaper needs are created on upgrade to an FCV that enables it,
+        // since they can't be built on non-empty collections at step up. Once enabled, requiring
+        // them here only matters for new (empty) shard catalogs, and checks that they exist.
+        const bool chunkReaperEnabled = feature_flags::gChunkReaper.isEnabled(
+            VersionContext::getDecoration(opCtx), fcvSnapshot);
+
         /* Creating _id is a no-op but ensures the collection is created if it doesn't exist. */
+        std::vector<IndexSpec_ForCatalog> collectionsIndexSpecs{
+            IndexSpec_ForCatalog{BSON("_id" << 1), true /* unique */}};
+        std::vector<IndexSpec_ForCatalog> chunksIndexSpecs = getChunkCollectionIndexSpecs();
+        if (chunkReaperEnabled) {
+            std::ranges::move(getChunkReaperShardCatalogCollectionsIndexSpecs(),
+                              std::back_inserter(collectionsIndexSpecs));
+            std::ranges::move(getChunkReaperShardCatalogChunksIndexSpecs(),
+                              std::back_inserter(chunksIndexSpecs));
+        }
+
         Status result = sharding_util::createIndexesOnCollectionAtStepUp(
-            opCtx,
-            NamespaceString::kConfigShardCatalogCollectionsNamespace,
-            {IndexSpec_ForCatalog{BSON("_id" << 1), true /* unique */}});
+            opCtx, NamespaceString::kConfigShardCatalogCollectionsNamespace, collectionsIndexSpecs);
         recordFailure(result.withContext(
             str::stream()
-            << "couldn't create _id index on "
+            << "Failed to create indexes on "
             << NamespaceString::kConfigShardCatalogCollectionsNamespace.toStringForErrorMsg()));
 
         result = sharding_util::createIndexesOnCollectionAtStepUp(
-            opCtx,
-            NamespaceString::kConfigShardCatalogChunksNamespace,
-            getChunkCollectionIndexSpecs());
+            opCtx, NamespaceString::kConfigShardCatalogChunksNamespace, chunksIndexSpecs);
 
         recordFailure(result.withContext(
             str::stream()

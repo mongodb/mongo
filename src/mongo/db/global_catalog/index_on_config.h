@@ -28,6 +28,21 @@ struct [[MONGO_MOD_PUBLIC]] IndexSpec_ForCatalog {
 [[MONGO_MOD_PUBLIC]] std::vector<IndexSpec_ForCatalog> getChunkCollectionIndexSpecs();
 
 /**
+ * Returns the index specs that must exist on a shard's config.shard.catalog.chunks, on top of
+ * getChunkCollectionIndexSpecs(), when featureFlagChunkReaper is enabled. They support finding the
+ * collections with chunks that the ChunkReaper can remove.
+ */
+[[MONGO_MOD_PUBLIC]] std::vector<IndexSpec_ForCatalog> getChunkReaperShardCatalogChunksIndexSpecs();
+
+/**
+ * Returns the index specs that must exist on a shard's config.shard.catalog.collections, on top of
+ * the _id index, when featureFlagChunkReaper is enabled. They support looking up collections by
+ * UUID.
+ */
+[[MONGO_MOD_PUBLIC]] std::vector<IndexSpec_ForCatalog>
+getChunkReaperShardCatalogCollectionsIndexSpecs();
+
+/**
  * Returns the index specs that must exist on the config.placementHistory collection.
  */
 [[MONGO_MOD_PUBLIC]] std::vector<IndexSpec_ForCatalog> getPlacementHistoryCollectionIndexSpecs();
