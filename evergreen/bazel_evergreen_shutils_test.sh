@@ -155,6 +155,15 @@ case "$*" in
                 [[ "$attempt" -eq 1 ]] && exit 7
                 exit 0
                 ;;
+            timeout_once)
+                if [[ "$attempt" -eq 1 ]]; then
+                    if [[ -n "${FAKE_BAZEL_REPLACEMENT_PID:-}" ]]; then
+                        printf '%s\n' "$FAKE_BAZEL_REPLACEMENT_PID" >"$FAKE_BAZEL_PIDFILE"
+                    fi
+                    exit 124
+                fi
+                exit 0
+                ;;
             server_dies_once)
                 if [[ "$attempt" -eq 1 ]]; then
                     rm -f "$FAKE_BAZEL_PIDFILE"
@@ -219,6 +228,78 @@ run_retry_test_command() {
     RETRY_STATUS=0
     RETRY_OUTPUT="$(bazel_evergreen_shutils::retry_bazel_cmd "$attempts" "$RETRY_FAKE_BAZEL" build //evergreen:fake_target 2>&1)" || RETRY_STATUS=$?
 }
+
+test_windows_timeout_retries_only_after_the_native_server_stops() (
+    setup_retry_test
+    FAKE_BAZEL_BUILD_MODE=timeout_once
+    FAKE_BAZEL_SERVER_PID=12345
+    printf '%s\n' "$FAKE_BAZEL_SERVER_PID" >"$FAKE_BAZEL_PIDFILE"
+    printf '%s\n' 134098848000000000 >"$FAKE_BAZEL_OUTPUT_BASE/server/server.starttime"
+    stub_function bazel_evergreen_shutils::is_windows 'return 0;'
+    stub_function bazel_evergreen_shutils::timeout_prefix 'return 0;'
+    stub_function bazel_evergreen_shutils::pid_is_live '[[ -f "$FAKE_BAZEL_PIDFILE" ]];'
+    stub_function cygpath 'printf "%s\n" "$2";'
+    stub_function powershell.exe '
+        printf "powershell.exe %s\n" "$*" >>"$FAKE_BAZEL_LOG"
+        [[ "$FAKE_BAZEL_CAN_STOP" == "yes" ]] || return 1
+        rm "$FAKE_BAZEL_PIDFILE"
+    '
+
+    FAKE_BAZEL_CAN_STOP=no
+    run_retry_test_command 2
+    assert_eq 124 "$RETRY_STATUS" "a still-running timed-out server must prevent a retry"
+    assert_eq 1 "$(cat "$FAKE_BAZEL_BUILD_COUNT_FILE")" "only the timed-out invocation should run"
+
+    : >"$FAKE_BAZEL_LOG"
+    printf '0\n' >"$FAKE_BAZEL_BUILD_COUNT_FILE"
+    FAKE_BAZEL_CAN_STOP=yes
+    run_retry_test_command 2
+    assert_eq 0 "$RETRY_STATUS" "retry should succeed after stopping the old server"
+    assert_eq 2 "$(cat "$FAKE_BAZEL_BUILD_COUNT_FILE")" "run exactly one retry"
+    assert_contains "$(cat "$FAKE_BAZEL_LOG")" \
+        "bazel_windows_server_cleanup.ps1 -ServerPid 12345 -ServerStartTime 134098848000000000" \
+        "pass the captured PID and creation time to Windows cleanup"
+)
+
+test_windows_timeout_does_not_retry_on_a_replacement_server() (
+    setup_retry_test
+    FAKE_BAZEL_BUILD_MODE=timeout_once
+    export FAKE_BAZEL_REPLACEMENT_PID=54321
+    printf '%s\n' 12345 >"$FAKE_BAZEL_PIDFILE"
+    printf '%s\n' 134098848000000000 >"$FAKE_BAZEL_OUTPUT_BASE/server/server.starttime"
+    stub_function bazel_evergreen_shutils::is_windows 'return 0;'
+    stub_function bazel_evergreen_shutils::timeout_prefix 'return 0;'
+    stub_function bazel_evergreen_shutils::pid_is_live '[[ "$1" == "$(cat "$FAKE_BAZEL_PIDFILE")" ]];'
+    stub_function cygpath 'printf "%s\n" "$2";'
+    stub_function powershell.exe 'fail "must not try to kill the replacement server";'
+
+    run_retry_test_command 2
+    assert_eq 124 "$RETRY_STATUS" "a live replacement server must preserve the timeout"
+    assert_eq 1 "$(cat "$FAKE_BAZEL_BUILD_COUNT_FILE")" "do not retry against the replacement server"
+)
+
+test_windows_timeout_does_not_kill_a_replacement_or_unverified_server() (
+    setup_retry_test
+    BAZEL_EVERGREEN_OUTPUT_BASE="$FAKE_BAZEL_OUTPUT_BASE"
+    printf '%s\n' 54321 >"$FAKE_BAZEL_PIDFILE"
+    stub_function bazel_evergreen_shutils::pid_is_live 'return "$server_status";'
+    stub_function cygpath 'printf "%s\n" "$2";'
+    stub_function powershell.exe 'printf "%s\n" "cleanup invoked" >>"$FAKE_BAZEL_LOG";'
+
+    server_status=0
+    if bazel_evergreen_shutils::terminate_windows_bazel_server 12345 134098848000000000 >/dev/null 2>&1; then
+        fail "a changed pidfile must prevent retrying while the old server is still live"
+    fi
+    server_status=2
+    if bazel_evergreen_shutils::terminate_windows_bazel_server 54321 134098848000000000 >/dev/null 2>&1; then
+        fail "unknown server liveness must prevent retrying"
+    fi
+    server_status=0
+    if bazel_evergreen_shutils::terminate_windows_bazel_server 54321 "" >/dev/null 2>&1; then
+        fail "missing server creation time must prevent retrying"
+    fi
+    assert_eq "" "$(cat "$FAKE_BAZEL_LOG")" "do not kill a replacement or an unverified server"
+)
 
 test_pid_is_live_detects_live_and_dead_pids_on_posix() {
     stub_function bazel_evergreen_shutils::is_windows "return 1;"
@@ -938,6 +1019,9 @@ test_pid_is_live_uses_tasklist_on_windows
 test_pid_is_live_reports_unknown_when_it_cannot_check
 test_pid_is_live_reports_unknown_when_tasklist_fails
 test_retry_bazel_cmd_does_not_shutdown_server_when_liveness_is_undetermined
+test_windows_timeout_retries_only_after_the_native_server_stops
+test_windows_timeout_does_not_retry_on_a_replacement_server
+test_windows_timeout_does_not_kill_a_replacement_or_unverified_server
 test_cache_bazel_output_base_uses_plain_info_once
 test_should_disable_gdb_index_for_all_ci_builds
 test_remote_unittest_wrapper_is_test_scoped

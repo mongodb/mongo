@@ -436,7 +436,7 @@ bazel_evergreen_shutils::pid_is_live() {
         # would report a *failed* tasklist as "no match", i.e. positively dead, which is exactly
         # the false negative this helper exists to prevent.
         local listing listing_status
-        listing="$(tasklist /FI "PID eq ${pid}" /NH 2>/dev/null)"
+        listing="$(MSYS2_ARG_CONV_EXCL='*' tasklist /FI "PID eq ${pid}" /NH 2>/dev/null)"
         listing_status=$?
         if [[ "$listing_status" -ne 0 ]]; then
             return 2
@@ -630,6 +630,35 @@ bazel_evergreen_shutils::request_bazel_jvm_dump() {
 
     # Bazel's JVM writes thread dumps asynchronously after SIGQUIT.
     sleep 5
+}
+
+bazel_evergreen_shutils::terminate_windows_bazel_server() {
+    local pid="$1"
+    local start_time="$2"
+    local current_pid="" status=0
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Could not identify the timed-out Windows Bazel server." >&2
+        return 1
+    fi
+    bazel_evergreen_shutils::pid_is_live "$pid" || status=$?
+
+    # Read only the task's cached output base. Querying Bazel here can block
+    # behind the timed-out build. It may have started a replacement server.
+    if [[ -n "${BAZEL_EVERGREEN_OUTPUT_BASE:-}" ]]; then
+        current_pid="$(cat "${BAZEL_EVERGREEN_OUTPUT_BASE}/server/server.pid.txt" 2>/dev/null || true)"
+    fi
+    if [[ "$status" -eq 1 && (-z "$current_pid" || "$current_pid" == "$pid") ]]; then
+        return 0
+    fi
+    if [[ "$status" -ne 0 || "$current_pid" != "$pid" || ! "$start_time" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Could not confirm that PID $pid is the timed-out Windows Bazel server." >&2
+        return 1
+    fi
+
+    local cleanup_script
+    cleanup_script="$(cygpath -aw "$(dirname "${BASH_SOURCE[0]}")/bazel_windows_server_cleanup.ps1")" || return 1
+    MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$cleanup_script" \
+        -ServerPid "$pid" -ServerStartTime "$start_time" >&2
 }
 
 bazel_evergreen_shutils::terminate_bazel_servers() {
@@ -917,6 +946,10 @@ bazel_evergreen_shutils::retry_bazel_cmd() {
 
         local attempt_bazel_server_pid=""
         attempt_bazel_server_pid="$(bazel_evergreen_shutils::bazel_server_pid "$BAZEL_BINARY" 2>/dev/null || true)"
+        local attempt_windows_server_start_time=""
+        if bazel_evergreen_shutils::is_windows && [[ -n "${BAZEL_EVERGREEN_OUTPUT_BASE:-}" ]]; then
+            attempt_windows_server_start_time="$(cat "${BAZEL_EVERGREEN_OUTPUT_BASE}/server/server.starttime" 2>/dev/null || true)"
+        fi
 
         # Reassemble the caller’s words into a single command string for eval.
         # We deliberately do *not* try to be clever here—this restores legacy behavior
@@ -987,10 +1020,23 @@ bazel_evergreen_shutils::retry_bazel_cmd() {
                 echo "Bazel timed out and was force-killed after SIGQUIT." >&2
             else
                 echo "Bazel timed out." >&2
-                bazel_evergreen_shutils::request_bazel_jvm_dump "$BAZEL_BINARY" || true
+                if ! bazel_evergreen_shutils::is_windows; then
+                    bazel_evergreen_shutils::request_bazel_jvm_dump "$BAZEL_BINARY" || true
+                fi
             fi
-            bazel_evergreen_shutils::capture_bazel_jvm_out "$BAZEL_BINARY" "$attempt_bazel_server_pid" >/dev/null || true
-            bazel_evergreen_shutils::terminate_bazel_servers || true
+            # Without the cached output base, capturing the log would query the unresponsive server.
+            if ! bazel_evergreen_shutils::is_windows || [[ -n "${BAZEL_EVERGREEN_OUTPUT_BASE:-}" ]]; then
+                bazel_evergreen_shutils::capture_bazel_jvm_out "$BAZEL_BINARY" "$attempt_bazel_server_pid" >/dev/null || true
+            fi
+            if bazel_evergreen_shutils::is_windows; then
+                if ! bazel_evergreen_shutils::terminate_windows_bazel_server \
+                    "$attempt_bazel_server_pid" "$attempt_windows_server_start_time"; then
+                    echo "Skipping the retry because the timed-out Windows build may still be running." >&2
+                    break
+                fi
+            else
+                bazel_evergreen_shutils::terminate_bazel_servers || true
+            fi
             if [[ "$bazel_command" != "build" ]]; then
                 break
             fi
