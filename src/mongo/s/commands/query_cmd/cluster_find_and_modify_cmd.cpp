@@ -946,7 +946,7 @@ void FindAndModifyCmd::Invocation::run(OperationContext* opCtx, rpc::ReplyBuilde
 
     // Technically, findAndModify should only be creating database if upsert is true, but
     // this would require that the parsing be pulled into this function.
-    // TODO (SERVER-114203) - Implicitly create a database only when upsert is true.
+    // TODO (SERVER-137627) - Implicitly create a database only when upsert is true.
     router.createDbImplicitlyOnRoute();
     router.routeWithRoutingContext(definition()->getName(), findAndModifyBody);
 }
