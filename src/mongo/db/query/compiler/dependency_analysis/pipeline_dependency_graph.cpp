@@ -1502,7 +1502,11 @@ private:
             return *cachedType;
         }
         if (auto constant = getConstantForField(fieldId); constant) {
-            return Type::fromValue(*constant);
+            auto it = _constantTypes.find(fieldId);
+            if (it == _constantTypes.end()) {
+                it = _constantTypes.emplace(fieldId, Type::fromValue(*constant)).first;
+            }
+            return it->second;
         }
         const auto& metadata = _fields[fieldId].metadata;
         if (metadata.knownToBeMissing) {
@@ -2965,6 +2969,8 @@ private:
                        [invalidField](const auto& entry) { return entry.first >= invalidField; });
         absl::erase_if(_constants,
                        [invalidField](const auto& entry) { return entry.first >= invalidField; });
+        absl::erase_if(_constantTypes,
+                       [invalidField](const auto& entry) { return entry.first >= invalidField; });
         absl::erase_if(_types,
                        [invalidField](const auto& entry) { return entry.first >= invalidField; });
 
@@ -3050,6 +3056,9 @@ private:
 
     // Side table of known constant Values, keyed by FieldId.
     absl::flat_hash_map<FieldId, Value> _constants;
+
+    // Types of the constants, converted on first use since conversion is linear in their size.
+    mutable absl::flat_hash_map<FieldId, Type> _constantTypes;
 
     // Side table of types inferred from $match predicates.
     absl::flat_hash_map<FieldId, Type> _types;

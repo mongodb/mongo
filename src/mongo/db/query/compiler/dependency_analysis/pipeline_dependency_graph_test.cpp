@@ -6259,6 +6259,21 @@ TEST_F(PipelineDependencyGraphTest, SubpipelineInferenceUsesSharedMetrics) {
     ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
 }
 
+TEST_F(PipelineDependencyGraphTest, ConstantTypeFollowsReplacedStage) {
+    setPipeline("[{$set: {a: 1}}]");
+    ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "int(S)");
+
+    auto& container = pipeline->getSources();
+    graph->resize(container.begin());
+    container.front() = pipeline_factory::makePipeline({fromjson("{$set: {a: 'x'}}")},
+                                                       expCtx,
+                                                       pipeline_factory::kOptionsMinimal)
+                            ->getSources()
+                            .front();
+    graph->resize(container.end());
+    ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "string(S)");
+}
+
 class TypeInferenceBudgetTest : public PipelineDependencyGraphTest {
 protected:
     static constexpr int kBudget = 1'000'000;
