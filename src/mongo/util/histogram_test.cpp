@@ -6,7 +6,6 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/duration.h"
 
-#include <limits>
 #include <ostream>
 #include <tuple>
 
@@ -111,22 +110,6 @@ TEST_F(HistogramTest, DurationCountsIncrementedAndStored) {
                                                       {4, Milliseconds{8}, Milliseconds{12}},
                                                       {3, Milliseconds{12}, {}}};
 
-    ASSERT_THAT(snapshot(hist), Eq(expected));
-}
-
-TEST_F(HistogramTest, DoubleCountsIncrementedAtFractionalBounds) {
-    Histogram<double> hist({1.001, 1.01, 1.1, 2.0, 10.0});
-    hist.increment(1.0);
-    hist.increment(1.05);
-    hist.increment(3.0);
-    hist.increment(std::numeric_limits<double>::infinity());
-
-    std::vector<BucketSpec<double>> expected = {{1, {}, 1.001},
-                                                {0, 1.001, 1.01},
-                                                {1, 1.01, 1.1},
-                                                {0, 1.1, 2.0},
-                                                {1, 2.0, 10.0},
-                                                {1, 10.0, {}}};
     ASSERT_THAT(snapshot(hist), Eq(expected));
 }
 

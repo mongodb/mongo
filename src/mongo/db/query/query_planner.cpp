@@ -10,7 +10,6 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/bsontypes.h"
-#include "mongo/db/commands/server_status/histogram_server_status_metric.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/index/index_constants.h"
 #include "mongo/db/index_names.h"
@@ -37,7 +36,6 @@
 #include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/cardinality_estimator.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/cost_estimator.h"
-#include "mongo/db/query/compiler/optimizer/cost_based_ranker/plan_cost_ratio.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/eof_node_type.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
@@ -105,24 +103,6 @@ auto& numPlansTiedCostEstimation =
  * Aggregation of the total number of times CBR successfully chose a winning plan.
  */
 auto& cbrChoseWinningPlan = *MetricBuilder<Counter64>{"query.cbr.choseWinningPlan"};
-
-/**
- * One element of each histogram is an invocation's average, or minimum, ratio between neighboring
- * candidate plan costs: 1 means neighboring plans cost the same, larger values mean a clearer
- * separation. Only invocations that ranked at least two candidates, all of which were costed,
- * record a sample.
- */
-const std::vector<double> kAdjacentPlanCostRatioBounds{1.001, 1.01, 1.1, 2.0, 10.0};
-
-auto& averageAdjacentPlanCostRatioHistogram =
-    *MetricBuilder<BasicHistogramServerStatusMetric<double>>{
-        "query.cbr.histograms.averageAdjacentPlanCostRatio"}
-         .bind(kAdjacentPlanCostRatioBounds);
-
-auto& minimumAdjacentPlanCostRatioHistogram =
-    *MetricBuilder<BasicHistogramServerStatusMetric<double>>{
-        "query.cbr.histograms.minimumAdjacentPlanCostRatio"}
-         .bind(kAdjacentPlanCostRatioBounds);
 
 }  // namespace
 
@@ -1948,10 +1928,6 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
 
     const size_t numCandidates = allSoln.size();
 
-    // Cost of every candidate plan; boost::none marks a candidate CBR could not cost.
-    std::vector<boost::optional<CostEstimate>> candidateCosts;
-    candidateCosts.reserve(numCandidates);
-
     CostEstimate bestCost = maxCost;
     boost::optional<size_t> bestIdx;
     for (size_t solnIdx = 0; solnIdx < allSoln.size(); ++solnIdx) {
@@ -1962,7 +1938,6 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
         if (!ceRes.isOK()) {
             // This plan's cardinality cannot be estimated.
             numPlansFailedCostEstimation.increment();
-            candidateCosts.push_back(boost::none);
             if (ceRes.getStatus().code() == ErrorCodes::UnsupportedCbrNode) {
                 // Fallback to multi-planning when the reason for the inestimable plan was an
                 // unsupported node.
@@ -1980,7 +1955,6 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
             }
         } else {
             CostEstimate curCost = costEstimator.estimatePlan(soln);
-            candidateCosts.push_back(curCost);
             // The cost comparison here is epsilon-approximate (approxLt), so plans whose costs are
             // within epsilon of the best are treated as tied.
             if (approxLt(curCost, bestCost)) {
@@ -1999,11 +1973,6 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
                 }
             }
         }
-    }
-
-    if (auto ratios = adjacentPlanCostRatios(candidateCosts)) {
-        averageAdjacentPlanCostRatioHistogram.increment(ratios->average);
-        minimumAdjacentPlanCostRatioHistogram.increment(ratios->minimum);
     }
 
     if (bestIdx.has_value()) {
