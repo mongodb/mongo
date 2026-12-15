@@ -13,6 +13,8 @@
  *  # This workload can use a lot of memory and cause an OOM on hosts if run against a larger
  *  # topology.
  *  requires_standalone,
+ *  # $toUUID is not supported in FCVs prior to v8.0.
+ *  requires_fcv_80,
  * ]
  */
 const kObj = {
@@ -32,9 +34,14 @@ const kObj = {
 
 const kSlots = 5;
 
+// 36-character hex strings, differing only in the last digit, so that each slot maps to a distinct
+// UUID. The last group is completed with the slot index.
+const kUuidHexPrefix = "0e3b9063-8abd-4eb3-9f9f-f4c59fd30a6";
+
 export const $config = (function () {
     function setup(db, collName) {
         for (let i = 0; i < 200; ++i) {
+            const uuidHex = kUuidHexPrefix + (i % kSlots);
             assert.commandWorked(
                 db[collName].insert({
                     _id: i,
@@ -43,6 +50,8 @@ export const $config = (function () {
                     counter: 0,
                     array: [0, i],
                     obj: {slot: "s" + (i % kSlots), deep: i % kSlots},
+                    uuidHex: uuidHex,
+                    uuid: UUID(uuidHex),
                 }),
             );
         }
@@ -103,6 +112,21 @@ export const $config = (function () {
                                     },
                                 },
                             },
+                            {
+                                $eq: ["$uuid", {$toUUID: "$uuidHex"}],
+                            },
+                            {
+                                $eq: [
+                                    "$uuid",
+                                    {
+                                        $convert: {
+                                            input: "$uuidHex",
+                                            to: {type: "binData", subtype: 4},
+                                            format: "uuid",
+                                        },
+                                    },
+                                ],
+                            },
                         ],
                     },
                 },
@@ -149,6 +173,16 @@ export const $config = (function () {
                     {_id: 5},
                     {$set: {"obj.slot": "s" + slot, "obj.deep": (slot + 1) % kSlots}},
                 ),
+                ErrorCodes.DocumentValidationFailure,
+            );
+
+            const uuidHex = kUuidHexPrefix + slot;
+            assert.commandWorked(
+                db[collName].update({_id: 6}, {$set: {uuidHex: uuidHex, uuid: UUID(uuidHex)}}),
+            );
+            // 'uuidHex' no longer converts to the stored 'uuid'.
+            assert.commandFailedWithCode(
+                db[collName].update({_id: 6}, {$set: {uuidHex: kUuidHexPrefix + "f"}}),
                 ErrorCodes.DocumentValidationFailure,
             );
         },
