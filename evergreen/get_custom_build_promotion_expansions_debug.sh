@@ -7,12 +7,26 @@ curl --fail-with-body \
     --output ./debug_task_data.json
 
 echo ".................."
-echo "archive_dist_test_debug task data"
+echo "promoted task data"
 echo ".................."
 
 cat debug_task_data.json
 
-fetch_address=$(cat debug_task_data.json | jq -r '.artifacts[] | select(.name == "mongo-debugsymbols.tgz" or .name == "mongo-debugsymbols.zip") | .url')
+# Only a package task can be promoted: its "Dist Tarball" and "Dist Debugsymbols" artifacts are
+# what get published.
+promote_task_display_name=$(cat debug_task_data.json | jq -r ".display_name")
+if [ "$promote_task_display_name" != "package" ]; then
+    echo "task '$PROMOTE_TASK_ID' is a '$promote_task_display_name' task; only 'package' tasks can be promoted"
+    exit 1
+fi
+debug_artifact_name="Dist Debugsymbols"
+promote_dist_task_id="$PROMOTE_TASK_ID"
+
+fetch_address=$(cat debug_task_data.json | jq -r --arg name "$debug_artifact_name" '.artifacts[] | select(.name == $name) | .url' | head -n 1)
+if [ -z "$fetch_address" ]; then
+    echo "task '$PROMOTE_TASK_ID' has no '$debug_artifact_name' artifact"
+    exit 1
+fi
 
 if [[ "$fetch_address" =~ ".zip" ]]; then
     promote_extension="zip"
@@ -29,22 +43,15 @@ fi
 promote_version_id=$(cat debug_task_data.json | jq -r ".version_id")
 promote_build_id=$(cat debug_task_data.json | jq -r ".build_id")
 promote_build_variant=$(cat debug_task_data.json | jq -r ".build_variant")
-promote_archive_dist_test_task_id=$(cat debug_task_data.json | jq -r '.depends_on[0].id')
-
-if [[ ! "$promote_archive_dist_test_task_id" =~ "archive_dist_test" ]]; then
-    echo "task '$promote_archive_dist_test_task_id' does not appear to be an archive_dist_test task, please report this issue in #ask-devprod-release-tools"
-    exit 1
-fi
-
 artifact_address="https://internal-downloads.mongodb.com/server-custom-builds/${promote_project_identifier}/${promote_version_id}/${promote_build_variant}/${promote_build_id}/mongo-debugsymbols.${promote_extension}"
 
 cat <<EOT >./debug-promote-expansions.yml
-promote_archive_dist_test_task_id: "$promote_archive_dist_test_task_id"
+promote_dist_task_id: "$promote_dist_task_id"
 promote_cdn_address_debug: "$artifact_address"
 EOT
 
 echo ".................."
-echo "archive_dist_test_debug promote expansions"
+echo "package debug symbols promote expansions"
 echo ".................."
 
 cat ./debug-promote-expansions.yml
