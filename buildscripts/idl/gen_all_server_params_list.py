@@ -1,9 +1,8 @@
 # Copyright (c) MongoDB, Inc.
 # SPDX-License-Identifier: SSPL-1.0
 """
-Generate a file containing a list of all available server parameters.
-
-Used by DSI to conditionally allow configuration of internalQueryStatsRateLimit parameter.
+Generate a file containing a list of all available server parameters, including deprecated
+aliases of renamed parameters.
 """
 
 import os
@@ -37,6 +36,8 @@ def gen_all_server_params(idl_dirs: list[str] = None):
                 doc = parser.parse_file(idl_file, idl_path)
             for server_param in doc.spec.server_parameters:
                 all_params.append(server_param.name)
+                # Deprecated names are still accepted by the server, so they must be listed too.
+                all_params.extend(server_param.deprecated_name)
 
     return all_params
 

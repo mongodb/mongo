@@ -4,7 +4,7 @@
 /**
  * EXPAND table of QueryKnob<T>s mirroring the server parameters in query_integration_knobs.idl.
  *
- * TODO(SERVER-134995): register internalQueryStatsWriteCmdSampleRate once write commands are
+ * TODO(SERVER-134995): register queryStatsWriteCmdSampleRate once write commands are
  * query-settings-eligible.
  */
 
@@ -17,7 +17,7 @@
 // clang-format off
 #define MONGO_EXPAND_QUERY_KNOBS_INTEGRATION(KNOB)                \
     KNOB(kQueryStatsSampleRate,                                    \
-         kInternalQueryStatsSampleRateName,                        \
+         kQueryStatsSampleRateName,                                \
          internalQueryStatsSampleRate,                             \
          getQueryStatsSampleRate)                                  \
     /* End MONGO_EXPAND_QUERY_KNOBS_INTEGRATION */
