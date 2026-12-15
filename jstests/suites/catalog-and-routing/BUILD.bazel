@@ -448,6 +448,7 @@ resmoke_suite_test(
     tags = [
         "change_streams",
         "ci-default",
+        "incompatible_inmemory",
     ],
     deps = [
         "//src/mongo/db:mongod",
