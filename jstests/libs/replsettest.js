@@ -579,18 +579,29 @@ export class ReplSetTest {
         timeout = timeout || this.timeoutMS;
         retryIntervalMS = retryIntervalMS || 200;
         let awaitingSecondaries;
+        let lastError;
         jsTest.log.info("AwaitSecondaryNodes: Waiting for the secondary nodes has started.");
         try {
             assert.soonNoExcept(
                 () => {
                     awaitingSecondaries = [];
+                    lastError = undefined;
                     // Reload who the current secondaries are
                     _callHello(this);
 
                     let secondariesToCheck = secondaries || this._secondaries;
                     let len = secondariesToCheck.length;
                     for (let i = 0; i < len; i++) {
-                        let hello = secondariesToCheck[i].getDB("admin")._helloOrLegacyHello();
+                        let hello;
+                        try {
+                            hello = secondariesToCheck[i].getDB("admin")._helloOrLegacyHello();
+                        } catch (e) {
+                            // An unreachable node counts as still being awaited; remember the
+                            // error so the timeout message explains why.
+                            lastError = e;
+                            awaitingSecondaries.push(secondariesToCheck[i]);
+                            continue;
+                        }
                         let arbiter = hello.arbiterOnly === undefined ? false : hello.arbiterOnly;
                         if (!hello.secondary && !arbiter) {
                             awaitingSecondaries.push(secondariesToCheck[i]);
@@ -606,7 +617,8 @@ export class ReplSetTest {
         } catch (e) {
             e.message = e.message.replace(
                 "awaitingSecondariesPlaceholder",
-                tojson(awaitingSecondaries.map((n) => n.name)),
+                tojson(awaitingSecondaries.map((n) => n.name)) +
+                    (lastError ? "; last error: " + lastError : ""),
             );
             throw e;
         }
@@ -1886,6 +1898,42 @@ export class ReplSetTest {
      */
     initiateForDisagg() {
         const startTime = new Date(); // Measure the execution time of this function.
+
+        // Elect node 0 deterministically. With the default election timeout, all nodes schedule
+        // their step-up deadline for the same moment, and a standby can win the next term and
+        // supersede the freshly elected primary, which then self-terminates (disagg has no
+        // in-process step down).
+        if (!_callHello(this)) {
+            try {
+                // replSetStepUp requires cluster auth on keyfile-enabled sets.
+                asCluster(this, this.nodes, () => {
+                    assert.soonNoExcept(
+                        () => {
+                            // Stop if another node has already won an election.
+                            if (_callHello(this)) {
+                                return true;
+                            }
+                            return assert.commandWorked(
+                                this.nodes[0].adminCommand({replSetStepUp: 1}),
+                            );
+                        },
+                        "Failed to step up node 0 of " + this.name,
+                        60 * 1000,
+                        200,
+                        {runHangAnalyzer: false},
+                    );
+                });
+            } catch (e) {
+                // Node 0 may not be electable; fall back to waiting for a spontaneous election,
+                // as before.
+                jsTest.log.warning(
+                    "ReplSetTest initiateForDisagg: could not step up node 0 of " +
+                        this.name +
+                        "; falling back to waiting for a spontaneous election",
+                    {error: e},
+                );
+            }
+        }
 
         // Blocks until there is a primary. We use a faster retry interval here since we expect the
         // primary to be ready very soon. We also turn the failpoint off once we have a primary.
