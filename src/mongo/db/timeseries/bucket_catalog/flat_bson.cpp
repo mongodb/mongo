@@ -748,7 +748,15 @@ BSONElementValueBuffer::BSONElementValueBuffer(tracking::Context& trackingContex
     : _buffer(tracking::make_vector<char>(trackingContext)) {}
 
 BSONElement BSONElementValueBuffer::get() const {
-    return BSONElement(std::span{_buffer.data(), _size}, 1, BSONElement::TrustedInitTag{});
+    auto bufferSpan = std::span{_buffer.data(), _size};
+    // TrustedInitTag is safe here because the field name size is correct by construction: 'set()'
+    // is the only writer of '_buffer', and it always writes the element's type byte followed
+    // immediately by a NUL, i.e. an empty field name, which has a field name size of 1 (the NUL
+    // terminator). 'get()' is only valid once a value has been stored via 'set()' (see
+    // 'Data::setValue()'), so '_buffer' is never empty here. The dassert below re-derives the size
+    // from the buffer to catch any future change that breaks this layout.
+    dassert(BSONElement::fieldNameSizeFromBuffer(bufferSpan) == 1);
+    return BSONElement(bufferSpan, 1, BSONElement::TrustedInitTag{});
 }
 
 void BSONElementValueBuffer::set(const BSONElement& elem) {

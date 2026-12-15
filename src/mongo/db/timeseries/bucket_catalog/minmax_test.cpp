@@ -455,5 +455,47 @@ TEST(MinMax, ClaimBeforeLookupMapCreationStaysConsistent) {
     ASSERT_BSONOBJ_EQ(BSON("m" << BSON_ARRAY(0 << 0 << 0 << 0 << 0)), maxObj);
 }
 
+/**
+ * 'BSONElementValueBuffer::get()' builds its element with 'BSONElement::TrustedInitTag' and a
+ * hard-coded field name size of 1, so nothing validates the buffer at runtime in release builds.
+ * That is only correct if 'set()' always stores '[type][\0][value]' (an empty field name).
+ *
+ * This test guards that invariant. 'set()' deliberately strips the field name, so everything about
+ * the element must round-trip through 'set()'/'get()' EXCEPT the field name: the type, the value
+ * and the value's size are unchanged, while the field name becomes empty (field name size 1, just
+ * the NUL). If 'set()' changes its layout without updating 'get()', this test should fail.
+ */
+TEST(BSONElementValueBuffer, GetMatchesSetLayoutForEveryBsonType) {
+    // Covers fixed-size, variable-size, regex (two NUL-terminated strings) and zero-size (null,
+    // min/max key) value types.
+    const BSONObj obj =
+        BSON("double" << 1.5 << "string" << "hello" << "object" << BSON("a" << 1) << "array"
+                      << BSON_ARRAY(1 << 2 << 3) << "bindata"
+                      << BSONBinData("abc", 3, BinDataGeneral) << "oid" << OID::gen() << "bool"
+                      << true << "date" << Date_t::fromMillisSinceEpoch(5) << "null" << BSONNULL
+                      << "regex" << BSONRegEx("a.*b", "i") << "int" << 7 << "ts" << Timestamp(1, 2)
+                      << "long" << 9LL << "dec" << Decimal128("1.25") << "min" << MINKEY << "max"
+                      << MAXKEY << "emptystr" << "");
+
+    tracking::Context trackingContext;
+    for (const auto& elem : obj) {
+        BSONElementValueBuffer buffer{trackingContext};
+        buffer.set(elem);
+
+        const BSONElement roundTripped = buffer.get();
+
+        // The one thing that does not round-trip: the field name is stripped to empty.
+        ASSERT_EQ(roundTripped.fieldNameSize(), 1) << elem;
+
+        // Everything else does round-trip.
+        ASSERT_EQ(roundTripped.type(), elem.type()) << elem;
+        ASSERT_EQ(roundTripped.valuesize(), elem.valuesize()) << elem;
+        // The element spans exactly the bytes 'set()' stored.
+        ASSERT_EQ(roundTripped.size(), buffer.size()) << elem;
+        // 'false' ignores field names when comparing, since they intentionally differ.
+        ASSERT_EQ(roundTripped.woCompare(elem, false), 0) << elem;
+    }
+}
+
 }  // namespace
 }  // namespace mongo::timeseries::bucket_catalog
