@@ -75,6 +75,12 @@ feature_flags:
         cpp_varname: gFeatureFlagPaliGetPageV2
         default: false
         fcv_gated: false
+    featureFlagPaliSupportCellCutover:
+        description: >-
+            Enable PALI's support for cutting over to a different support cell.
+        cpp_varname: gFeatureFlagPaliSupportCellCutover
+        default: false
+        fcv_gated: false
     featureFlagLogServerFrontierStream:
         description: >-
             On a standby, consume materialized offsets from the log service's dedicated
