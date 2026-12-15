@@ -959,6 +959,7 @@ mongo_cc_library(
         "//src/mongo/db/query/compiler/ce/field_stats:field_stats_builder",
         "//src/mongo/db/query/compiler/ce/field_stats:reservoir_sampler",
         "//src/mongo/db/query/compiler/ce/persistence:psame_queue",
+        "//src/mongo/db/query/compiler/ce/persistence:psame_staleness_tracker",
         "//src/mongo/db/query/compiler/stats",
         "//src/mongo/db/query/compiler/stats:stats_gen",
         "//src/mongo/db/query/compiler/stats:stats_histograms",

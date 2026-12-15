@@ -3,6 +3,7 @@
 
 #include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 
+#include "mongo/bson/timestamp.h"
 #include "mongo/db/op_debug.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_manager.h"
@@ -12,6 +13,7 @@
 #include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/shard_role/transaction_resources.h"
+#include "mongo/db/storage/recovery_unit.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 
@@ -54,23 +56,27 @@ PSAMEStalenessTracker::PSAMEStalenessTracker(PSAMEQueue& psameQueue) : _psameQue
 
 void PSAMEStalenessTracker::onWrite(OperationContext* opCtx,
                                     const NamespaceString& nss,
-                                    const OpDebug& opDebug) noexcept {
+                                    const OpDebug& opDebug) {
     try {
-        // TODO SERVER-140377: Count the documents that updates and deletes write.
+        const auto& metrics = opDebug.getAdditiveMetrics();
         // TODO SERVER-140533: Count only this call's inserts when several calls share the CurOp,
         // as $merge and $out do.
-        const long long docsWritten = opDebug.getAdditiveMetrics().ninserted.value_or(0);
-        if (docsWritten == 0 || !nss.isReplicated()) {
+        // TODO SERVER-134988: Count the docs that statements failing midway already wrote, once
+        // OpDebug records them.
+        const long long docsWritten = metrics.ninserted.value_or(0) +
+            metrics.nUpserted.value_or(0) + metrics.nModified.value_or(0) +
+            metrics.ndeleted.value_or(0);
+        if (docsWritten == 0 || !nss.isReplicated() || !isPSAMEEnabled(opCtx)) {
             return;
         }
 
-        TrackedCollection* tracked = findOrStartTracking(opCtx, nss);
-        if (!tracked) {
+        const auto tracked = findOrStartTracking(opCtx, nss);
+        if (!tracked || tracked->isIgnored()) {
             return;
         }
 
         if (const auto refresh = tracked->updateStaleness(opCtx, nss, docsWritten);
-            refresh.has_value() && isPSAMEEnabled(opCtx)) {
+            refresh.has_value()) {
             scheduleRefresh(nss, refresh.value());
         }
     } catch (...) {
@@ -82,24 +88,40 @@ void PSAMEStalenessTracker::onWrite(OperationContext* opCtx,
     }
 }
 
-PSAMEStalenessTracker::TrackedCollection* PSAMEStalenessTracker::findOrStartTracking(
-    OperationContext* opCtx, const NamespaceString& nss) {
+void PSAMEStalenessTracker::onCollectionDropped(OperationContext* opCtx,
+                                                const NamespaceString& nss) {
+    shard_role_details::getRecoveryUnit(opCtx)->onCommit(
+        [this, nss](OperationContext*, boost::optional<Timestamp>) {
+            std::lock_guard lk(_mutex);
+            _collections.erase(nss);
+        });
+}
+
+std::shared_ptr<PSAMEStalenessTracker::TrackedCollection>
+PSAMEStalenessTracker::findOrStartTracking(OperationContext* opCtx, const NamespaceString& nss) {
     {
         std::shared_lock lk(_mutex);
         if (auto it = _collections.find(nss); it != _collections.end()) {
-            return &it->second;
+            return it->second;
         }
     }
 
-    const auto collection = acquireWrittenCollection(opCtx, nss);
+    // Locked, so that a concurrent drop cannot erase the entry before it is inserted.
+    const auto collection =
+        acquireCollection(opCtx,
+                          CollectionAcquisitionRequest(nss,
+                                                       PlacementConcern::kPretendUnsharded,
+                                                       repl::ReadConcernArgs::get(opCtx),
+                                                       AcquisitionPrerequisites::kRead),
+                          MODE_IS);
     if (!collection.exists()) {
         // A collection may not be found if dropped concurrently.
         return nullptr;
     }
 
-    const long long numRecords = collection.getCollectionPtr()->numRecords(opCtx);
+    auto tracked = std::make_shared<TrackedCollection>(opCtx, collection.getCollectionPtr());
     std::lock_guard lk(_mutex);
-    return &_collections.try_emplace(nss, numRecords).first->second;
+    return _collections.try_emplace(nss, std::move(tracked)).first->second;
 }
 
 boost::optional<PSAMEStalenessTracker::Refresh>

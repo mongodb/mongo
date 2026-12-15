@@ -41,6 +41,7 @@ mongo_cc_library(
         "//src/mongo/db/admission/execution_control:in_progress_time_accumulator",
         "//src/mongo/db/commands:mongod_fsync",
         "//src/mongo/db/commands/server_status:server_status_core",
+        "//src/mongo/db/query/compiler/ce/persistence:psame_staleness_tracker",
         "//src/mongo/db/query/write_ops",
         "//src/mongo/db/repl:replica_set_aware_service",
         "//src/mongo/db/s:sharding_runtime_d",

@@ -23,6 +23,7 @@
 #include "mongo/db/op_debug.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/canonical_query.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/internal_plans.h"
 #include "mongo/db/query/plan_yield_policy.h"
@@ -824,10 +825,13 @@ bool TTLMonitor::_deleteExpiredWithIndex(OperationContext* opCtx,
                                                      getBatchedDeleteStageParams(batchingEnabled));
 
     try {
-        const auto numDeletedDocs = exec->executeDelete();
+        opDebug.getAdditiveMetrics().ndeleted = exec->executeDelete();
+        const auto numDeletedDocs = opDebug.getAdditiveMetrics().ndeleted.value();
         const auto numDeletedKeys = opDebug.getAdditiveMetrics().keysDeleted.value_or(0ll);
         ttlDeletedDocuments.add(numDeletedDocs);
         ttlDeletedKeys.add(numDeletedKeys);
+        PSAMEStalenessTracker::get(opCtx->getServiceContext())
+            .onWrite(opCtx, collection.nss(), opDebug);
 
         const auto duration = timer.elapsed();
         PlanSummaryStats summaryStats;
@@ -1029,10 +1033,13 @@ bool TTLMonitor::_performDeleteExpiredWithCollscan(OperationContext* opCtx,
         filter);
 
     try {
-        const auto numDeletedDocs = exec->executeDelete();
+        opDebug.getAdditiveMetrics().ndeleted = exec->executeDelete();
+        const auto numDeletedDocs = opDebug.getAdditiveMetrics().ndeleted.value();
         const auto numDeletedKeys = opDebug.getAdditiveMetrics().keysDeleted.value_or(0ll);
         ttlDeletedDocuments.add(numDeletedDocs);
         ttlDeletedKeys.add(numDeletedKeys);
+        PSAMEStalenessTracker::get(opCtx->getServiceContext())
+            .onWrite(opCtx, collection.nss(), opDebug);
 
         const auto duration = timer.elapsed();
         PlanSummaryStats summaryStats;

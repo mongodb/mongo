@@ -43,6 +43,7 @@
 #include "mongo/db/query/client_cursor/cursor_manager.h"
 #include "mongo/db/query/client_cursor/cursor_server_params_gen.h"
 #include "mongo/db/query/collation/collator_interface.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/query/find_common.h"
 #include "mongo/db/query/plan_executor.h"
 #include "mongo/db/query/plan_executor_factory.h"
@@ -467,6 +468,10 @@ void finishCurOp(OperationContext* opCtx, CurOp* curOp, LogicalOp logicalOp) {
                                          curOp->elapsedTimeExcludingPauses(),
                                          curOp->isCommand(),
                                          curOp->getReadWriteType());
+        // TODO SERVER-140378: Refactor along with Top above into a common
+        // FinishedCommandObserver or similar.
+        PSAMEStalenessTracker::get(opCtx->getServiceContext())
+            .onWrite(opCtx, curOp->getNSS(), curOp->debug());
 
         if (!curOp->debug().errInfo.isOK()) {
             LOGV2_DEBUG(7276600,

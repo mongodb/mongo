@@ -19,6 +19,7 @@
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/pipeline/resolved_namespace.h"
 #include "mongo/db/query/collation/collator_factory_interface.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/query/compiler/parsers/matcher/expression_parser.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
@@ -533,6 +534,9 @@ Status DatabaseImpl::dropCollectionEvenIfSystem(OperationContext* opCtx,
 
     auto serviceContext = opCtx->getServiceContext();
     Top::getDecoration(opCtx).collectionDropped(nss);
+    // TODO SERVER-140378: Refactor along with Top above into a common FinishedCommandObserver or
+    // similar.
+    PSAMEStalenessTracker::get(serviceContext).onCollectionDropped(opCtx, nss);
 
     // Drop unreplicated collections immediately.
     // If 'dropOpTime' is provided, we should proceed to rename the collection.
@@ -645,6 +649,11 @@ Status DatabaseImpl::renameCollection(OperationContext* opCtx,
           "toName"_attr = toNss);
 
     Top::getDecoration(opCtx).collectionDropped(fromNss);
+    // TODO SERVER-140378: Refactor along with Top above into a common FinishedCommandObserver or
+    // similar.
+    // TODO SERVER-141521: Handle the rename from PSAME perspective as a change in namespace, not as
+    // a drop.
+    PSAMEStalenessTracker::get(opCtx->getServiceContext()).onCollectionDropped(opCtx, fromNss);
 
     // Set the namespace of 'collToRename' from within the CollectionCatalog. This is necessary
     // because the CollectionCatalog manages the necessary isolation for this Collection until the

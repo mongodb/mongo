@@ -12,6 +12,7 @@
 #include "mongo/db/op_observer/op_observer.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/profile_settings.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
@@ -213,6 +214,10 @@ void DatabaseHolderImpl::dropDb(OperationContext* opCtx, Database* db) {
         }
 
         Top::getDecoration(opCtx).collectionDropped(coll->ns());
+        // TODO SERVER-140378: Refactor along with Top above into a common
+        // FinishedCommandObserver or similar.
+        PSAMEStalenessTracker::get(opCtx->getServiceContext())
+            .onCollectionDropped(opCtx, coll->ns());
     }
 
     // close() is called as part of the onCommit handler as it frees the memory pointed to by 'db'.

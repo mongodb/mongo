@@ -24,6 +24,7 @@
 #include "mongo/db/pipeline/legacy_runtime_constants_gen.h"
 #include "mongo/db/pipeline/variables.h"
 #include "mongo/db/query/client_cursor/collect_query_stats_mongod.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/query/explain.h"
 #include "mongo/db/query/explain_options.h"
 #include "mongo/db/query/find_command.h"
@@ -168,6 +169,10 @@ void recordStatsForTopCommand(OperationContext* opCtx) {
                                      curOp->elapsedTimeExcludingPauses(),
                                      curOp->isCommand(),
                                      curOp->getReadWriteType());
+    // TODO SERVER-140378: Refactor along with Top above into a common FinishedCommandObserver or
+    // similar.
+    PSAMEStalenessTracker::get(opCtx->getServiceContext())
+        .onWrite(opCtx, curOp->getNSS(), curOp->debug());
 }
 
 /**

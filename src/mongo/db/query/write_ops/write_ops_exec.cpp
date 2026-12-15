@@ -243,6 +243,10 @@ void finishCurOp(OperationContext* opCtx, CurOp* curOp) {
                                          curOp->elapsedTimeExcludingPauses(),
                                          curOp->isCommand(),
                                          curOp->getReadWriteType());
+        // TODO SERVER-140378: Refactor along with Top above into a common
+        // FinishedCommandObserver or similar.
+        PSAMEStalenessTracker::get(opCtx->getServiceContext())
+            .onWrite(opCtx, curOp->getNSS(), curOp->debug());
 
         if (!curOp->debug().errInfo.isOK()) {
             LOGV2_DEBUG(20886,

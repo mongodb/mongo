@@ -69,8 +69,10 @@ mongo_cc_unit_test(
     deps = [
         ":psame_staleness_tracker",
         "//src/mongo/db:commands",
+        "//src/mongo/db/commands/server_status:server_status_metric",
         "//src/mongo/db/query/compiler/ce/sampling:sampling_test_utils",
         "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
+        "//src/mongo/db/timeseries:timeseries_options",
         "//src/mongo/unittest",
     ],
 )
