@@ -1,5 +1,6 @@
 """Test hook to check the sharding metadata consistency of a sharded cluster."""
 
+import copy
 import os.path
 import sys
 
@@ -11,6 +12,7 @@ from buildscripts.resmokelib.testing.hooks.background_job import (
     _BackgroundJob,
     _ContinuousDynamicJSTestCase,
 )
+from buildscripts.resmokelib.utils import jscomment
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -104,15 +106,14 @@ class CheckMetadataConsistencyInBackground(jsfile.PerClusterDataConsistencyHook)
         if self._background_job is None:
             return
 
+        # Keep the hook's TestData specific to the current test.
+        shell_options = copy.deepcopy(self._shell_options or {})
+        test_data = shell_options.setdefault("global_vars", {}).setdefault("TestData", {})
         # TODO SERVER-75675 do not skip index consistency check
-        shell_options = self._shell_options.copy() if self._shell_options is not None else {}
-        if "global_vars" not in shell_options:
-            shell_options["global_vars"] = {}
-        if "TestData" not in shell_options["global_vars"]:
-            shell_options["global_vars"]["TestData"] = {}
-        shell_options["global_vars"]["TestData"]["skipCheckingIndexesConsistentAcrossCluster"] = (
-            True
-        )
+        test_data["skipCheckingIndexesConsistentAcrossCluster"] = True
+        test_data["allowCheckMetadataConsistencyLockBusy"] = test.test_name.endswith(
+            ".js"
+        ) and "can_exceed_ddl_lock_timeout" in jscomment.get_tags(test.test_name)
 
         hook_test_case = _ContinuousDynamicJSTestCase.create_before_test(
             test.logger, test, self, self._js_filename, shell_options

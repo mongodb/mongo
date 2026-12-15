@@ -162,7 +162,11 @@ export var MetadataConsistencyChecker = (function () {
                     buildInfo.isAddressSanitizerActive() ||
                     buildInfo.isThreadSanitizerActive() ||
                     buildInfo.isDebug();
-                if (slowBuild) {
+                if (TestData.allowCheckMetadataConsistencyLockBusy) {
+                    jsTest.log.info(
+                        "Ignoring LockBusy on checkMetadataConsistency due to the can_exceed_ddl_lock_timeout tag",
+                    );
+                } else if (slowBuild) {
                     jsTest.log(
                         `Ignoring LockBusy error on checkMetadataConsistency because we are running with very slow build (e.g. ASAN enabled)`,
                     );

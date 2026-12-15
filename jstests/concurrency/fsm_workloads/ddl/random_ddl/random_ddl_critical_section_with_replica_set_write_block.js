@@ -35,6 +35,8 @@
  * @tags: [
  *   requires_sharding,
  *   assumes_balancer_off,
+ *   # Repeated write blocks can keep resharding's DDL lock held past the background check's timeout.
+ *   can_exceed_ddl_lock_timeout,
  *   does_not_support_stepdowns,
  *   does_not_support_transactions,
  *   requires_persistence,
