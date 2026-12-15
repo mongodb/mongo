@@ -14,6 +14,7 @@
 #include "mongo/db/pipeline/document_source_union_with.h"
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/pipeline/pipeline.h"
+#include "mongo/db/query/compiler/type_system/budget.h"
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
 #include "mongo/db/query/compiler/type_system/matcher_typing.h"
 #include "mongo/db/query/compiler/type_system/transformation_typing.h"
@@ -302,6 +303,8 @@ struct Stage {
     StageType type;
     // If this stage has a subpipeline, points to its metadata; nullptr otherwise.
     SubpipelineInfo* subpipeline = nullptr;
+    // Type inference budget used while processing this stage.
+    ts::TypeInferenceBudget::Usage typeInferenceUsage;
 };
 
 /**
@@ -614,6 +617,8 @@ CollectionMetadataAccessor::CollectionMetadataAccessor(ExpressionContext& expCtx
     : CollectionMetadataAccessor(CanPathBeArrayForNss{expCtx}, GetTypeFromSchemaForNss{expCtx}) {
     _pipelineTypeInferenceEnabled =
         expCtx.getQueryKnobConfiguration().getEnablePipelineTypeInference();
+    _pipelineTypeInferenceBudget =
+        expCtx.getQueryKnobConfiguration().getPipelineTypeInferenceBudget();
 }
 
 bool CollectionMetadataAccessor::canPathBeArray(std::string_view path,
@@ -628,6 +633,10 @@ ts::Type CollectionMetadataAccessor::getTypeFromSchema(std::string_view path,
 
 bool CollectionMetadataAccessor::isPipelineTypeInferenceEnabled() const {
     return _pipelineTypeInferenceEnabled;
+}
+
+ts::CostUnit CollectionMetadataAccessor::getPipelineTypeInferenceBudget() const {
+    return _pipelineTypeInferenceBudget;
 }
 
 namespace {
@@ -747,16 +756,27 @@ public:
                   DocumentSourceContainer::const_iterator endIt,
                   const NamespaceString& nss,
                   CollectionMetadataAccessor collectionMetadata,
-                  std::shared_ptr<Metrics> metrics)
+                  std::shared_ptr<Metrics> metrics,
+                  std::shared_ptr<ts::TypeInferenceBudget> budget = nullptr)
         : _container(container),
           _mainNss(nss),
           _collectionMetadata(std::move(collectionMetadata)),
-          _metrics(metrics ? std::move(metrics) : std::make_shared<Metrics>()) {
+          _metrics(metrics ? std::move(metrics) : std::make_shared<Metrics>()),
+          _budget(std::move(budget)) {
+        if (auto limit = _collectionMetadata.getPipelineTypeInferenceBudget();
+            limit > 0 && !_budget) {
+            // The budget is shared by all pipelines in the query.
+            _budget = std::make_shared<ts::TypeInferenceBudget>(limit);
+        }
         grow(endIt);
     }
 
     const Metrics& getMetrics() const {
         return *_metrics;
+    }
+
+    const ts::TypeInferenceBudget* getTypeInferenceBudget() const {
+        return _budget.get();
     }
 
     boost::intrusive_ptr<mongo::DocumentSource> getPrevModifyingStage(const DocumentSource* ds,
@@ -1267,13 +1287,23 @@ private:
             !feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
             return;
         }
-        // The consistency check should not update metrics.
+        // The consistency check should not update metrics or type inference budget.
         const auto savedMetrics = *_metrics;
+        const auto savedBudget = _budget ? boost::make_optional(*_budget) : boost::none;
+        bool budgetExhausted = false;
+        const auto restoreBudget = [&] {
+            if (_budget) {
+                budgetExhausted |= _budget->getRemaining() < 0;
+                *_budget = *savedBudget;
+            }
+        };
         const auto pathType = getPathType(match);
+        restoreBudget();
         const bool canBeArray = canPathBeArray(match);
+        restoreBudget();
         *_metrics = savedMetrics;
         const bool typeCanBeArray = pathType.hasType(BSONType::array);
-        if (canBeArray != typeCanBeArray) {
+        if (!budgetExhausted && (canBeArray != typeCanBeArray)) {
             LOGV2_ERROR(13796302,
                         "Checking type and arrayness consistency",
                         "ns"_attr = _mainNss,
@@ -1377,6 +1407,10 @@ private:
      * Returns a document type containing the matched path.
      */
     Type getDocumentType(const PathMatch& pathMatch, bool arraynessOnly) const {
+        if (_budget && !_budget->charge(pathMatch.parsedPath.size())) {
+            return Type::anyObject();
+        }
+
         // Each source of type information produces top-level document containing the matched path.
         // This allows prefix types to intersect first. Imagine two sources of a document type, A
         // and B (could be type from schema and type from $match).
@@ -1423,6 +1457,9 @@ private:
         const ts::PathFilter pathFilter{pathMatch.path, arraynessOnly};
         forEachPossiblyNarrowingStage(
             pathMatch, [&](const DocumentSourceMatch& match, StageId matchId) {
+                if (_budget && !_budget->chargeNarrowing(*match.getMatchExpression())) {
+                    return false;
+                }
                 foundStages = true;
                 rootType = ts::narrowType(
                     std::move(rootType), match.getMatchExpression(), true, pathFilter);
@@ -2452,6 +2489,9 @@ private:
                         expr = p.getExpression();
                         if (auto* c = dynamic_cast<const ExpressionConstant*>(expr.get())) {
                             constant = c->getValue();
+                            if (_budget) {
+                                _budget->addToGraphSize(constant->getApproximateSize());
+                            }
                         } else if (expr) {
                             // TODO(SERVER-139315): Record types of computed fields.
                             LOGV2_DEBUG(13985904,
@@ -2608,6 +2648,11 @@ private:
         // The scopes are assigned once they are known.
         StageId stageId = _stages.append(Stage{std::move(documentSource), dsInfo.getType()});
         _dsToStageId[ds] = stageId;
+        const auto usageBefore = _budget ? _budget->getUsage() : ts::TypeInferenceBudget::Usage{};
+        if (_budget && dsInfo.getType() == StageType::kMatch) {
+            const auto& match = *checked_cast<const DocumentSourceMatch*>(ds);
+            _budget->addMatch(*match.getMatchExpression(), match.getQuery().objsize());
+        }
         processStageDependencies(dsInfo, parentScopeId, _stages[stageId].dependencies);
 
         const auto nextNewScopeId = _scopes.getNextId();
@@ -2618,6 +2663,9 @@ private:
         stage.nextNewScope = nextNewScopeId;
 
         createSubpipelineGraph(ds, stageId);
+        if (_budget) {
+            _stages[stageId].typeInferenceUsage = _budget->getUsage() - usageBefore;
+        }
     }
 
     bool isUnwindIndexClashingWithAsField(const DocumentSourceLookUp& lookup,
@@ -2668,8 +2716,9 @@ private:
         const auto& subNss = subExpCtx->getNamespaceString();
         auto info = std::make_unique<SubpipelineInfo>();
         setSubpipelineMetadata(ds, *info);
-        info->graph =
-            std::make_unique<DependencyGraph>(*subPipeline, subNss, _collectionMetadata, _metrics);
+        // Subpipeline graphs share the budget.
+        info->graph = std::unique_ptr<DependencyGraph>{new DependencyGraph(std::make_unique<Impl>(
+            *subPipeline, subPipeline->end(), subNss, _collectionMetadata, _metrics, _budget))};
         _subpipelineGraphs.push_back(std::move(info));
         _stages[stageId].subpipeline = _subpipelineGraphs.back().get();
     }
@@ -2805,6 +2854,14 @@ private:
      * (excluding) 'newEndIt'.
      */
     void grow(DocumentSourceContainer::const_iterator newEndIt) {
+        // Includes the build of subpipeline graphs, which share the budget.
+        const bool wasBuilding = _budget && _budget->setBuilding(true);
+        ScopeGuard restoreBuilding([&] {
+            if (_budget) {
+                _budget->setBuilding(wasBuilding);
+            }
+        });
+
         // Iterator to the next stage to process.
         DocumentSourceContainer::const_iterator it = [&]() {
             if (_stages.empty()) {
@@ -2914,6 +2971,9 @@ private:
         // Clean up for invalidated stages.
         size_t subpipelinesToRemove = 0;
         for (auto sid = invalidStage; sid < _stages.getNextId(); sid.value++) {
+            if (_budget) {
+                _budget->refund(_stages[sid].typeInferenceUsage);
+            }
             // Remove subpipeline graphs for invalidated stages (always at the tail of the vector).
             if (_stages[sid].subpipeline) {
                 ++subpipelinesToRemove;
@@ -3004,6 +3064,8 @@ private:
     // Provides access to the PathArrayness and SchemaType APIs.
     const CollectionMetadataAccessor _collectionMetadata;
     const std::shared_ptr<Metrics> _metrics;
+    // Shared with the subpipeline graphs, or nullptr when type inference is unlimited.
+    std::shared_ptr<ts::TypeInferenceBudget> _budget;
 };
 
 DependencyGraph::DependencyGraph(const DocumentSourceContainer& container,
@@ -3020,6 +3082,8 @@ DependencyGraph::DependencyGraph(const DocumentSourceContainer& container,
                                  std::shared_ptr<Metrics> metrics)
     : _impl(std::make_unique<Impl>(
           container, endIt, nss, std::move(collectionMetadata), std::move(metrics))) {}
+
+DependencyGraph::DependencyGraph(std::unique_ptr<Impl> impl) : _impl(std::move(impl)) {}
 
 DependencyGraph::~DependencyGraph() = default;
 DependencyGraph::DependencyGraph(DependencyGraph&&) noexcept = default;
@@ -3094,6 +3158,10 @@ void DependencyGraph::resize(DocumentSourceContainer::const_iterator newEndIt) {
 
 const Metrics& DependencyGraph::getMetrics() const {
     return _impl->getMetrics();
+}
+
+const type_system::TypeInferenceBudget* DependencyGraph::getTypeInferenceBudget_forTest() const {
+    return _impl->getTypeInferenceBudget();
 }
 
 BSONObj DependencyGraph::toBSON() const {

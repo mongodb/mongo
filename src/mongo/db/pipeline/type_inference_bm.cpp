@@ -11,6 +11,7 @@
 #include "mongo/db/query/compiler/type_system/matcher_typing.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/util/assert_util.h"
 
 #include <cstddef>
@@ -360,6 +361,26 @@ public:
         PipelineOptimizationBMFixture::TearDown(state);
     }
 
+protected:
+    /// Builds the graph with a type inference budget. Zero means unlimited budget.
+    void runBudgetedBuild(benchmark::State& state, const std::vector<BSONObj>& stages, int budget) {
+        QueryKnobGuardForTest budgetGuard{
+            expCtx->getOperationContext(), "internalPipelineTypeInferenceBudget", budget};
+        auto pipeline =
+            pipeline_factory::makePipeline(stages, expCtx, pipeline_factory::kOptionsMinimal);
+        int64_t used = 0;
+        for (auto keepRunning : state) {
+            DependencyGraph graph(pipeline->getSources(),
+                                  pipeline->getContext()->getNamespaceString(),
+                                  pipeline::dependency_graph::CollectionMetadataAccessor{*expCtx});
+            if (const auto* typeInferenceBudget = graph.getTypeInferenceBudget_forTest()) {
+                used = budget - typeInferenceBudget->getRemaining();
+            }
+            benchmark::DoNotOptimize(graph);
+        }
+        state.counters["budgetUsed"] = used;
+    }
+
 private:
     bool _originalTypeInference{};
 };
@@ -467,6 +488,46 @@ BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_RepeatedWideInference)
     ->ArgNames({"renames", "typeInference"})
     ->ArgsProduct({{1, 8, 32, 100}, {0, 1}})
     ->Unit(benchmark::kMicrosecond);
+
+BSONObj makeObjectConstant(int64_t fields) {
+    BSONObjBuilder builder;
+    for (int64_t i = 0; i < fields; ++i) {
+        builder.append(fmt::format("field{}", i), i);
+    }
+    return BSON("$literal" << builder.obj());
+}
+
+void appendRenames(std::vector<BSONObj>& stages, std::string_view path, int64_t renames) {
+    for (int64_t i = 0; i < renames; ++i) {
+        stages.push_back(BSON("$set" << BSON(fmt::format("y{}", i) << fmt::format("${}", path))));
+    }
+}
+
+// Each rename converts the constant to a type again, which the budget charges by its bytes.
+BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture, BM_RenamedConstant)(benchmark::State& state) {
+    std::vector<BSONObj> stages{BSON("$set" << BSON("x" << makeObjectConstant(state.range(0))))};
+    appendRenames(stages, "x", state.range(2));
+    runBudgetedBuild(state, stages, state.range(3));
+}
+
+// Each rename narrows by the $expr, converting its constant to a type again.
+BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture, BM_ConstantInExpr)(benchmark::State& state) {
+    std::vector<BSONObj> stages{BSON(
+        "$match" << BSON(
+            "$expr" << BSON("$eq" << BSON_ARRAY("$x" << makeObjectConstant(state.range(0))))))};
+    appendRenames(stages, "x", state.range(2));
+    runBudgetedBuild(state, stages, state.range(3));
+}
+
+// Arguments are: constant fields, type inference, renames, and budget, where zero means unlimited.
+void constantArgs(benchmark::internal::Benchmark* b) {
+    b->ArgNames({"fields", "typeInference", "renames", "budget"})
+        ->ArgsProduct({{10'000, 100'000}, {1}, {1, 100}, {0, 10'000'000, 100'000'000}})
+        ->Iterations(1)
+        ->Unit(benchmark::kMillisecond);
+}
+BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_RenamedConstant)->Apply(constantArgs);
+BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_ConstantInExpr)->Apply(constantArgs);
 
 }  // namespace
 }  // namespace mongo

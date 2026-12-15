@@ -1324,6 +1324,24 @@ server_parameters:
             query_knob:
                 wire_name: enablePipelineTypeInference
 
+    internalPipelineTypeInferenceBudget:
+        description: >-
+            Maximum allowed type inference cost for all pipelines in a query. Zero means no limit.
+            Type inference cost is the cost of all type inference steps, where the cost of each step
+            is the total size in bytes of the stages and expressions which may be considered for
+            type inference. For a dotted path, each path component is one step ('a.b.c' is 3 steps).
+        set_at: [startup, runtime]
+        cpp_varname: "internalPipelineTypeInferenceBudget"
+        cpp_vartype: Atomic<int>
+        # Corresponds to around 30-100 ms of inference.
+        # A typical 1000 stage pipeline won't hit this limit.
+        default: 100000000
+        validator: {gte: 0}
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: pipelineTypeInferenceBudget
+
     internalQueryPlannerPushdownFilterToIxscanForSort:
         description: >-
             Enables the query planner to push predicates down to the IXSCAN stage whenever

@@ -25,6 +25,7 @@
 #include "mongo/db/query/compiler/metadata/schema_type_info.h"
 #include "mongo/db/query/compiler/type_system/matcher_typing.h"
 #include "mongo/db/query/compiler/type_system/type.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/dbtests/dbtests.h"  // IWYU pragma: keep
@@ -6256,6 +6257,109 @@ TEST_F(PipelineDependencyGraphTest, SubpipelineInferenceUsesSharedMetrics) {
     ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
     ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
     ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
+}
+
+class TypeInferenceBudgetTest : public PipelineDependencyGraphTest {
+protected:
+    static constexpr int kBudget = 1'000'000;
+
+    QueryKnobGuardForTest setBudget(int budget) {
+        return {expCtx->getOperationContext(), "internalPipelineTypeInferenceBudget", budget};
+    }
+
+    void setRenamePipeline(size_t renameCount) {
+        std::vector<BSONObj> rawPipeline{BSON("$match" << kPredicate)};
+        for (size_t i = 0; i < renameCount; ++i) {
+            rawPipeline.emplace_back(BSON("$set" << BSON("y" + std::to_string(i) << "$x")));
+        }
+        setPipeline(
+            pipeline_factory::makePipeline(rawPipeline, expCtx, pipeline_factory::kOptionsMinimal));
+    }
+
+    int64_t renamePipelineCost(size_t renameCount) const {
+        return (1 + 2 * static_cast<int64_t>(renameCount)) * kPredicate.objsize();
+    }
+
+    const BSONObj kPredicate = fromjson("{x: {$_internalSchemaType: 'number'}}");
+};
+
+TEST_F(TypeInferenceBudgetTest, LimitsInference) {
+    auto guard = setBudget(1);
+    setRenamePipeline(1);
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "y0").toDebugString(), "any");
+    ASSERT_LT(graph->getTypeInferenceBudget_forTest()->getRemaining(), 0);
+}
+
+TEST_F(TypeInferenceBudgetTest, KeepsArraynessFromMetadataWhenExhausted) {
+    auto guard = setBudget(1);
+    setPipeline("[{$set: {a: 1}}, {$match: {x: 1}}]");
+
+    ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "any");
+    ASSERT_FALSE(graph->canPathBeArray(nullptr, "a"));
+}
+
+TEST_F(TypeInferenceBudgetTest, ChargesStepsByGraphSize) {
+    auto guard = setBudget(kBudget);
+    setRenamePipeline(1);
+
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getUsage().graphSize, kPredicate.objsize());
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getRemaining(),
+              kBudget - renamePipelineCost(1));
+    ASSERT_EQ(graph->getType_forTest(nullptr, "y0").toDebugString(), "number");
+}
+
+TEST_F(TypeInferenceBudgetTest, KeepsAnswersAfterBuild) {
+    auto guard = setBudget(kBudget);
+    setRenamePipeline(1);
+    const auto remaining = graph->getTypeInferenceBudget_forTest()->getRemaining();
+
+    ASSERT_EQ(graph->getPathType(nullptr, "x").toDebugString(), "number");
+    ASSERT_EQ(graph->getPathType(nullptr, "x").toDebugString(), "number");
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getRemaining(), remaining);
+}
+
+TEST_F(TypeInferenceBudgetTest, CountsConstantsInGraphSize) {
+    auto guard = setBudget(kBudget);
+    setPipeline("[{$set: {a: {$literal: {p: 1, q: 2}}}}, {$set: {b: '$a'}}]");
+
+    const auto& budget = *graph->getTypeInferenceBudget_forTest();
+    ASSERT_GT(budget.getUsage().graphSize, 0);
+    ASSERT_EQ(budget.getRemaining(), kBudget - budget.getUsage().graphSize);
+}
+
+TEST_F(TypeInferenceBudgetTest, RefundsRemovedStages) {
+    auto guard = setBudget(kBudget);
+    setRenamePipeline(10);
+    const auto remaining = graph->getTypeInferenceBudget_forTest()->getRemaining();
+
+    graph->resize(std::next(pipeline->getSources().begin(), 6));
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getRemaining(),
+              kBudget - renamePipelineCost(5));
+
+    graph->resize(pipeline->getSources().end());
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getRemaining(), remaining);
+}
+
+TEST_F(TypeInferenceBudgetTest, SharesBudgetWithSubpipelines) {
+    auto guard = setBudget(kBudget);
+    setPipeline(R"([
+        {$lookup: {from: 'coll_b', as: 'docs', pipeline: [
+            {$match: {x: {$_internalSchemaType: 'number'}}}
+        ]}}
+    ])");
+
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getUsage().graphSize, kPredicate.objsize());
+    graph->resize(pipeline->getSources().begin());
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest()->getUsage().graphSize, 0);
+}
+
+TEST_F(TypeInferenceBudgetTest, DisabledBudgetKeepsInference) {
+    auto guard = setBudget(0);
+    setRenamePipeline(1);
+
+    ASSERT_EQ(graph->getTypeInferenceBudget_forTest(), nullptr);
+    ASSERT_EQ(graph->getType_forTest(nullptr, "y0").toDebugString(), "number");
 }
 
 }  // namespace

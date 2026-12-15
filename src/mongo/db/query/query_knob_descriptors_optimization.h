@@ -227,6 +227,10 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalEnablePipelineTypeInferenceName,                                        \
          internalEnablePipelineTypeInference,                                             \
          getEnablePipelineTypeInference)                                                  \
+    KNOB(kPipelineTypeInferenceBudget,                                                    \
+         kInternalPipelineTypeInferenceBudgetName,                                        \
+         internalPipelineTypeInferenceBudget,                                             \
+         getPipelineTypeInferenceBudget)                                                  \
     KNOB(kEnablePipelineOptimizationAdditionalTestingRules,                               \
          kInternalEnablePipelineOptimizationAdditionalTestingRulesName,                   \
          internalEnablePipelineOptimizationAdditionalTestingRules,                        \

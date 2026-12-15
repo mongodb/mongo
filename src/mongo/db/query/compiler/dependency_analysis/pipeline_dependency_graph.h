@@ -10,6 +10,7 @@
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/dependency_analysis/pipeline_dependency_graph_metrics.h"
+#include "mongo/db/query/compiler/type_system/budget.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
@@ -78,11 +79,14 @@ struct CollectionMetadataAccessor {
     bool canPathBeArray(std::string_view path, const NamespaceString& nss) const;
     type_system::Type getTypeFromSchema(std::string_view path, const NamespaceString& nss) const;
     bool isPipelineTypeInferenceEnabled() const;
+    /// Returns zero when type inference is unlimited.
+    type_system::CostUnit getPipelineTypeInferenceBudget() const;
 
 private:
     CanPathBeArray _canPathBeArray;
     GetTypeFromSchema _getTypeFromSchema;
     bool _pipelineTypeInferenceEnabled = true;
+    type_system::CostUnit _pipelineTypeInferenceBudget = 0;
 };
 
 /**
@@ -378,6 +382,9 @@ public:
      */
     const Metrics& getMetrics() const;
 
+    /// Returns nullptr when type inference is unlimited.
+    const type_system::TypeInferenceBudget* getTypeInferenceBudget_forTest() const;
+
     /**
      * Renders the graph as a string for debug and golden-test output.
      */
@@ -404,6 +411,7 @@ private:
     type_system::Type getType(const DocumentSource* stage, PathView path) const;
 
     class Impl;
+    explicit DependencyGraph(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> _impl;
 };
 

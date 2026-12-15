@@ -122,6 +122,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/pipeline:document_source_mock",
         "//src/mongo/db/pipeline:expression_context_for_test",
         "//src/mongo/db/query/compiler/type_system:type_system_test_util",
+        "//src/mongo/db/query/query_knobs:query_knob_configuration_test_util",
         "//src/mongo/unittest:server_parameter_guard",
     ],
 )
