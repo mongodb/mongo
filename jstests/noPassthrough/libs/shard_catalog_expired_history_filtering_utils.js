@@ -3,6 +3,7 @@
  * cluster with the expired-history filter enabled, a four-chunk collection seeded on shard0, and
  * the primitives to build donor history and age selected chunks past a node's oldest timestamp.
  */
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {getUUIDFromConfigCollections} from "jstests/libs/uuid_util.js";
 import {findChunksUtil} from "jstests/sharding/libs/find_chunks_util.js";
@@ -79,22 +80,15 @@ export function bumpStable(shardPrimary) {
     return res.operationTime;
 }
 
-function setHistoryWindow(shardRS, secs) {
-    shardRS.nodes.forEach((n) =>
-        assert.commandWorked(
-            n.adminCommand({setParameter: 1, minSnapshotHistoryWindowInSeconds: secs}),
-        ),
-    );
-}
-
 // Drives the oldest timestamp on the node past the expiration of the chunk at 'minKey'. Temporarily
-// collapses the history window to zero and advances the stable timestamp using no-op oplog writes
-// until a snapshot read at chunk's onCurrentShardSince fails with SnapshotTooOld. Since oldest
-// timestamp is monotonic during normal operation, it can be safely restored afterwards.
+// forces oldest to track stable via WTSetOldestTSToStableTS and advances the stable timestamp using
+// no-op oplog writes until a snapshot read at the chunk's onCurrentShardSince fails with
+// SnapshotTooOld. Since oldest timestamp is monotonic during normal operation, disabling the
+// failpoint afterwards preserves the advanced oldest while restoring the history window.
 export function assertNodeAdvancedPastChunkExpiration(st, minKey, node) {
     const sinceTs = onCurrentShardSince(st.s, minKey);
     jsTest.log.info("Aging chunk history past the node's oldest timestamp", {minKey, sinceTs});
-    setHistoryWindow(st.rs0, 0);
+    const failPoints = st.rs0.nodes.map((n) => configureFailPoint(n, "WTSetOldestTSToStableTS"));
     try {
         assert.soon(
             () => {
@@ -126,7 +120,7 @@ export function assertNodeAdvancedPastChunkExpiration(st, minKey, node) {
             {minKey},
         );
     } finally {
-        setHistoryWindow(st.rs0, kRetentionWindowSecs);
+        failPoints.forEach((fp) => fp.off());
     }
 }
 

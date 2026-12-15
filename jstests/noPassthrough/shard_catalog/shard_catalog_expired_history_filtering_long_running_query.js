@@ -111,14 +111,20 @@ describe("expired history filtering during recovery on a live node with open cur
     let statsBeforeInvalidate;
 
     before(function () {
-        st = startFilteringShardingTest({
-            // Keeps the pending donor range deletions dormant for the remainder of the test
-            orphanCleanupDelaySecs: kRetentionWindowSecs,
-            // The logical session cache is the only background job that could send versioned
-            // reads to the secondary under test, which would pollute the per-node recovery
-            // statistics asserted below.
-            disableLogicalSessionCacheRefresh: true,
-        });
+        st = startFilteringShardingTest(
+            {
+                // Keeps the pending donor range deletions dormant for the remainder of the test
+                orphanCleanupDelaySecs: kRetentionWindowSecs,
+                // The logical session cache is the only background job that could send versioned
+                // reads to the secondary under test, which would pollute the per-node recovery
+                // statistics asserted below.
+                disableLogicalSessionCacheRefresh: true,
+            },
+            // TODO(SERVER-122925): Remove explicit node priorities once DSC standbys are electable
+            // by default; both nodes must be electable so after() can step up the secondary to
+            // expedite dormant range deletions.
+            {nodes: [{rsConfig: {priority: 1}}, {rsConfig: {priority: 1}}]},
+        );
         uuid = setUpShardedCollection(st, kSeedIds);
 
         secondary = st.rs0.getSecondary();
@@ -214,7 +220,15 @@ describe("expired history filtering during recovery on a live node with open cur
             st.rs0.nodes.forEach((n) =>
                 assert.commandWorked(n.adminCommand({setParameter: 1, orphanCleanupDelaySecs: 0})),
             );
-            st.rs0.stepUp(st.rs0.getSecondary());
+            // TODO(SERVER-131909): Revert to st.rs0.stepUp(st.rs0.getSecondary()) once DSC supports
+            // graceful unplanned stepdown; use planned stepDown so the old primary stays up as a
+            // secondary.
+            assert.commandWorked(
+                st.rs0
+                    .getPrimary()
+                    .adminCommand({replSetStepDown: 60, secondaryCatchUpPeriodSecs: 30}),
+            );
+            st.rs0.awaitNodesAgreeOnPrimary();
             assert.soon(
                 () => st.rs0.getPrimary().getDB("config").rangeDeletions.countDocuments({}) === 0,
                 "pending range deletions never drained",
