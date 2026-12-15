@@ -6,12 +6,19 @@
 
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsontypes.h"
+#include "mongo/db/client.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/index/index_access_method.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/repl/member_state.h"
 #include "mongo/db/repl/oplog.h"
+#include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/repl/storage_interface_impl.h"
+#include "mongo/db/service_context.h"
+#include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
@@ -24,8 +31,10 @@
 #include "mongo/db/validate/validate_gen.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/clock_source_mock.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/functional.h"
 #include "mongo/util/time_support.h"
 
 #include <limits>
@@ -38,23 +47,60 @@ namespace mongo {
 namespace {
 
 const NamespaceString kNss = NamespaceString::createNamespaceString_forTest("test.throttleCursor");
-const uint8_t kTickDelay = 200;
-// Margin of error to be subtracted from test times to account for clock inconsistencies
-const Milliseconds kErrorMargin = Milliseconds(100);
+
+class AdvanceOnAlarmClockSourceMock : public ClockSourceMock {
+public:
+    void setAlarm(Date_t when, unique_function<void()> action) override {
+        const auto current = ClockSourceMock::now();
+        if (when > current) {
+            advance(when - current);
+        }
+        ClockSourceMock::setAlarm(when, std::move(action));
+    }
+};
+
+class ThrottleCursorScopedServiceContext : public MongoDScopedGlobalServiceContextForTest {
+public:
+    ThrottleCursorScopedServiceContext(bool shouldSetupTL)
+        : MongoDScopedGlobalServiceContextForTest(makeServiceContext(), Options{}, shouldSetupTL) {
+        auto service = getServiceContext();
+        auto setupClient = getService()->makeClient("ThrottleCursorSCTestCtor");
+        AlternativeClientRegion acr(setupClient);
+
+        auto replCoord = std::make_unique<repl::ReplicationCoordinatorMock>(service);
+        ASSERT_OK(replCoord->setFollowerMode(repl::MemberState::RS_PRIMARY));
+        repl::ReplicationCoordinator::set(service, std::move(replCoord));
+        repl::StorageInterface::set(service, std::make_unique<repl::StorageInterfaceImpl>());
+
+        auto opCtx = cc().makeOperationContext();
+        repl::createOplog(opCtx.get());
+    }
+
+private:
+    static ServiceContext::UniqueServiceContext makeServiceContext() {
+        ClockSourceMock{}.reset();
+        auto fastClock = std::make_unique<ClockSourceMock>();
+        fastClock->advance(Seconds(1));
+        return ServiceContext::make(
+            std::move(fastClock), std::make_unique<AdvanceOnAlarmClockSourceMock>(), nullptr);
+    }
+};
 
 class ThrottleCursorTest : public CatalogTestFixture {
 private:
     void setUp() override;
     void tearDown() override;
 
+    std::unique_ptr<ScopedGlobalServiceContextForTest> makeScopedServiceContext() override {
+        return std::make_unique<ThrottleCursorScopedServiceContext>(shouldSetupTransportLayer());
+    }
+
+
 protected:
     const key_string::Value kMinKeyString = key_string::Builder{key_string::Version::kLatestVersion,
                                                                 kMinBSONKey,
                                                                 key_string::ALL_ASCENDING}
                                                 .getValueCopy();
-
-    explicit ThrottleCursorTest(Milliseconds clockIncrement = Milliseconds{kTickDelay})
-        : CatalogTestFixture() {}
 
 public:
     void setDataThrottle(Date_t time);
@@ -70,12 +116,6 @@ public:
     SortedDataInterfaceThrottleCursor getIdIndex(const CollectionPtr& coll);
 
     std::unique_ptr<DataThrottle> _dataThrottle;
-};
-
-class ThrottleCursorTestFastClock : public ThrottleCursorTest {
-protected:
-    // Move the clock faster to speed up the test.
-    ThrottleCursorTestFastClock() : ThrottleCursorTest(Milliseconds{1000}) {}
 };
 
 void ThrottleCursorTest::setUp() {
@@ -138,7 +178,7 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOff) {
     SeekableRecordThrottleCursor cursor =
         SeekableRecordThrottleCursor(opCtx, coll->getRecordStore(), _dataThrottle.get());
 
-    // With the data throttle off, all operations should finish within a second.
+    // With the data throttle off, all operations should not advance the clock.
     setMaxMbPerSec(0);
 
     int numRecords = 0;
@@ -155,8 +195,8 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOff) {
 
     Date_t end = getTime();
 
-    ASSERT_EQ(numRecords, 20);
-    ASSERT_LTE(end - start, Milliseconds(1000));
+    EXPECT_EQ(numRecords, 20);
+    EXPECT_EQ(end - start, Milliseconds(0));
 }
 
 TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorReverse) {
@@ -206,7 +246,7 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOn) {
     // a limit of 1MB per second, this will mean the data is processed as follows:
     // 0s                    1s                    2s    5s
     // | 0.5MB 0.5MB (sleep) | 0.5MB 0.5MB (sleep) | ... | 0.5MB 0.5MB (sleep)
-    // All operations should take very close to 5 seconds to finish.
+    // All operations should take exactly 5 seconds to finish.
     {
         Date_t start = getTime();
         setDataThrottle(start);
@@ -223,12 +263,12 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 10);
-        ASSERT_GTE(end - start, Milliseconds(5000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 10);
+        EXPECT_EQ(end - start, Milliseconds(5000));
     }
 
-    // Using a throttle with a limit of 5MB per second, all operations should take very close to 1
-    // second (or more) to finish. We have 10 records, each of which is 0.5MB courtesy of the fail
+    // Using a throttle with a limit of 5MB per second, all operations should take exactly 1
+    // second to finish. We have 10 records, each of which is 0.5MB courtesy of the fail
     // point, so 10 records per second.
     {
         Date_t start = getTime();
@@ -246,12 +286,12 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 10);
-        ASSERT_GTE(end - start, Milliseconds(1000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 10);
+        EXPECT_EQ(end - start, Milliseconds(1000));
     }
 }
 
-TEST_F(ThrottleCursorTestFastClock, TestSeekableRecordThrottleCursorOnLargeDocs1MBps) {
+TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOnLargeDocs1MBps) {
     auto opCtx = operationContext();
     AutoGetCollection autoColl(opCtx, kNss, MODE_X);
     const CollectionPtr& coll = *autoColl;
@@ -259,8 +299,8 @@ TEST_F(ThrottleCursorTestFastClock, TestSeekableRecordThrottleCursorOnLargeDocs1
     // Use a fixed record data size to simplify the timing calculations.
     FailPointEnableBlock failPoint("fixedCursorDataSizeOf2MBForDataThrottle");
 
-    // Using a throttle with a limit of 1MB per second, all operations should take very close to 10
-    // seconds (or more) to finish. We scan 5 records, each of which is 2MB courtesy of the fail
+    // Using a throttle with a limit of 1MB per second, all operations should take exactly 10
+    // seconds to finish. We scan 5 records, each of which is 2MB courtesy of the fail
     // point, so 1 record every 2 seconds.
     Date_t start = getTime();
     setDataThrottle(start);
@@ -279,8 +319,8 @@ TEST_F(ThrottleCursorTestFastClock, TestSeekableRecordThrottleCursorOnLargeDocs1
 
     Date_t end = getTime();
 
-    ASSERT_EQ(scanRecords, 0);
-    ASSERT_GTE(end - start, Milliseconds(10 * 1000) - kErrorMargin);
+    EXPECT_EQ(scanRecords, 0);
+    EXPECT_EQ(end - start, Milliseconds(10'000));
 }
 
 TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOnLargeDocs5MBps) {
@@ -295,7 +335,7 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOnLargeDocs5MBps) {
     // limit of 5MB per second, this will mean the data is processed as follows:
     // 0s                   1.2s                  2.4s
     // | 2MB 2MB 2MB (sleep) | 2MB 2MB 2MB (sleep) |
-    // All operations should take at very close to 2.4 seconds (or more) to finish.
+    // All operations should take exactly 2.4 seconds to finish.
     Date_t start = getTime();
     setDataThrottle(start);
     SeekableRecordThrottleCursor cursor =
@@ -313,8 +353,8 @@ TEST_F(ThrottleCursorTest, TestSeekableRecordThrottleCursorOnLargeDocs5MBps) {
 
     Date_t end = getTime();
 
-    ASSERT_EQ(scanRecords, 0);
-    ASSERT_GTE(end - start, Milliseconds(2400) - kErrorMargin);
+    EXPECT_EQ(scanRecords, 0);
+    EXPECT_EQ(end - start, Milliseconds(2400));
 }
 
 TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOff) {
@@ -329,7 +369,7 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOff) {
     setDataThrottle(start);
     SortedDataInterfaceThrottleCursor cursor = getIdIndex(coll);
 
-    // With the data throttle off, all operations should finish within a second.
+    // With the data throttle off, all operations should not advance the clock.
     setMaxMbPerSec(0);
 
     int numRecords = 0;
@@ -340,8 +380,8 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOff) {
 
     Date_t end = getTime();
 
-    ASSERT_EQ(numRecords, 10);
-    ASSERT_LTE(end - start, Milliseconds(1000));
+    EXPECT_EQ(numRecords, 10);
+    EXPECT_EQ(end - start, Milliseconds(0));
 }
 
 TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOn) {
@@ -356,7 +396,7 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOn) {
     // a limit of 1MB per second, this will mean the data is processed as follows:
     // 0s                    1s                    2s    5s
     // | 0.5MB 0.5MB (sleep) | 0.5MB 0.5MB (sleep) | ... | 0.5MB 0.5MB (sleep)
-    // All operations should take very close to 5 seconds to finish.
+    // All operations should take exactly 5 seconds to finish.
     {
         Date_t start = getTime();
         setDataThrottle(start);
@@ -371,12 +411,12 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 10);
-        ASSERT_GTE(end - start, Milliseconds(5000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 10);
+        EXPECT_EQ(end - start, Milliseconds(5000));
     }
 
-    // Using a throttle with a limit of 5MB per second, all operations should take very close to 1
-    // second (or more) to finish. We have 10 records, each of which is 0.5MB courtesy of the fail
+    // Using a throttle with a limit of 5MB per second, all operations should take exactly 1
+    // second to finish. We have 10 records, each of which is 0.5MB courtesy of the fail
     // point, so 10 records per second.
     {
         Date_t start = getTime();
@@ -393,8 +433,8 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 10);
-        ASSERT_GTE(end - start, Milliseconds(1000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 10);
+        EXPECT_EQ(end - start, Milliseconds(1000));
     }
 }
 
@@ -413,7 +453,7 @@ TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOff) {
 
     SortedDataInterfaceThrottleCursor indexCursor = getIdIndex(coll);
 
-    // With the data throttle off, all operations should finish within a second, regardless if
+    // With the data throttle off, all operations should not advance the clock, regardless if
     // the 'maxValidateMBperSec' server parameter is set.
     _dataThrottle->turnThrottlingOff();
     setMaxMbPerSec(10);
@@ -436,8 +476,8 @@ TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOff) {
 
     Date_t end = getTime();
 
-    ASSERT_EQ(numRecords, 30);
-    ASSERT_LTE(end - start, Milliseconds(1000));
+    EXPECT_EQ(numRecords, 30);
+    EXPECT_EQ(end - start, Milliseconds(0));
 }
 
 TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOn) {
@@ -448,8 +488,8 @@ TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOn) {
     // Use a fixed record data size to simplify the timing calculations.
     FailPointEnableBlock failPoint("fixedCursorDataSizeOf512KBForDataThrottle");
 
-    // Using a throttle with a limit of 2MB per second, all operations should take very close to 5
-    // seconds (or more) to finish. We have 20 records, each of which is 0.5MB courtesy of the fail
+    // Using a throttle with a limit of 2MB per second, all operations should take exactly 5
+    // seconds to finish. We have 20 records, each of which is 0.5MB courtesy of the fail
     // point, so 4 records per second.
     {
         Date_t start = getTime();
@@ -473,12 +513,12 @@ TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 20);
-        ASSERT_GTE(end - start, Milliseconds(5000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 20);
+        EXPECT_EQ(end - start, Milliseconds(5000));
     }
 
-    // Using a throttle with a limit of 5MB per second, all operations should take very close to 2
-    // seconds (or more) to finish. We have 20 records, each of which is 0.5MB courtesy of the fail
+    // Using a throttle with a limit of 5MB per second, all operations should take exactly 2
+    // seconds to finish. We have 20 records, each of which is 0.5MB courtesy of the fail
     // point, so 10 records per second.
     {
         Date_t start = getTime();
@@ -500,8 +540,8 @@ TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOn) {
 
         Date_t end = getTime();
 
-        ASSERT_EQ(numRecords, 20);
-        ASSERT_GTE(end - start, Milliseconds(2000) - kErrorMargin);
+        EXPECT_EQ(numRecords, 20);
+        EXPECT_EQ(end - start, Milliseconds(2000));
     }
 }
 
@@ -515,7 +555,7 @@ TEST_F(ThrottleCursorTest, SettingNegativeMaxMBPerSecDoesNotThrottle) {
     _dataThrottle->awaitIfNeeded(opCtx, kOneGB);
 
     // If the throttle had engaged, at least a full second would have elapsed.
-    ASSERT_LT(getTime() - start, Milliseconds(1000));
+    EXPECT_EQ(getTime() - start, Milliseconds(0));
 }
 
 TEST_F(ThrottleCursorTest, SettingLargeMaxMBPerSecDoesNotOverflow) {
@@ -532,7 +572,7 @@ TEST_F(ThrottleCursorTest, SettingLargeMaxMBPerSecDoesNotOverflow) {
         _dataThrottle->awaitIfNeeded(opCtx, int64_t{maxMBPerSec} * 1024 * 1024);
 
         // Assert that the throttle was engaged (at least one second elapsed).
-        ASSERT_GTE(getTime() - start, Milliseconds(1000) - kErrorMargin);
+        EXPECT_EQ(getTime() - start, Milliseconds(1000));
     }
 }
 
