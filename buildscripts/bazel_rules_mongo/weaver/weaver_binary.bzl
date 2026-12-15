@@ -5,9 +5,9 @@ registry toolchain. It is a code-generation-time tool only: it runs in the
 //src/mongo/otel/traces/span:typed_spans_gen genrule to convert the span registry under
 src/mongo/otel/traces/span/weaver/ into the generated C++ sources that :span compiles.
 
-The linux/macos binaries are the official upstream release binaries; the ppc64le, s390x
-and windows binaries are built and published by
-https://github.com/mongodb-forks/Weaver (see its scripts/build_weaver_binaries.sh).
+The Linux ARM64, Linux x86-64, and macOS binaries are official upstream releases.
+The Linux PPC64LE and s390x binaries are static musl builds hosted in mdb-build-public.
+The Windows binary comes from https://github.com/mongodb-forks/Weaver.
 """
 
 load("//utils:downloads.bzl", "retry_download_and_extract")
@@ -25,14 +25,14 @@ URLS_MAP = {
         "binary": "weaver-x86_64-unknown-linux-musl/weaver",
     },
     "linux_ppc64le": {
-        "sha": "303806badc56bafebdca484974867894428f17f3ed7c1860a07d08072fcea430",
-        "url": "https://github.com/mongodb-forks/Weaver/releases/download/v0.28.0-mdb.1/weaver-powerpc64le-unknown-linux-gnu.tar.xz",
-        "binary": "powerpc64le-unknown-linux-gnu/weaver",
+        "sha": "8d878ffaa4a76957ed5519c31a72a0dfa27aa4f8ce0bf20f3451bc60af805c30",
+        "url": "https://mdb-build-public.s3.amazonaws.com/weaver-binaries/v0.28.0-musl.1/weaver-powerpc64le-unknown-linux-musl.tar.xz",
+        "binary": "powerpc64le-unknown-linux-musl/weaver",
     },
     "linux_s390x": {
-        "sha": "c33a10caf7b3854c752a9bbbff4f3e031b1d5d3176cf57df73cd6314c3abf139",
-        "url": "https://github.com/mongodb-forks/Weaver/releases/download/v0.28.0-mdb.1/weaver-s390x-unknown-linux-gnu.tar.xz",
-        "binary": "s390x-unknown-linux-gnu/weaver",
+        "sha": "7028275fe6658326f7d506f172fe619470732b41bbb58842196b571d0ef52321",
+        "url": "https://mdb-build-public.s3.amazonaws.com/weaver-binaries/v0.28.0-musl.1/weaver-s390x-unknown-linux-musl.tar.xz",
+        "binary": "s390x-unknown-linux-musl/weaver",
     },
     "macos_aarch64": {
         "sha": "b334b37372325f77374b461fd6a11d38bc050122832eb83a9732fcd6831a5ab1",

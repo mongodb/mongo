@@ -849,7 +849,7 @@
     },
     "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_binary_extension": {
       "general": {
-        "bzlTransitiveDigest": "K/EcP0wcyLEdHgI3RNAEGMgErlFeg/eZvPcikJ3kLd8=",
+        "bzlTransitiveDigest": "tiE/4evx15n4KBfJfaF98e+vQviwOPjuqhTWpKKUAL4=",
         "usagesDigest": "wJDAwefWzQUIi8Pu7p5oBqgG34J9YHA6RwILS17TC08=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
