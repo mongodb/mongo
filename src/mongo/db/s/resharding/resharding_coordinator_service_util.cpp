@@ -794,6 +794,40 @@ CoordinatorCleanupOutcome removeOrQuiesceCoordinatorDocAndRemoveReshardingFields
     return outcome;
 }
 
+void readCoordinatorCatalog(OperationContext* opCtx,
+                            const CommonReshardingMetadata& metadata,
+                            CoordinatorTransitionFacts* facts) {
+    DBDirectClient client(opCtx);
+    const auto findCollection =
+        [&client](const NamespaceString& nss) -> boost::optional<CollectionType> {
+        auto doc =
+            client.findOne(NamespaceString::kConfigsvrCollectionsNamespace,
+                           BSON(CollectionType::kNssFieldName << NamespaceStringUtil::serialize(
+                                    nss, SerializationContext::stateDefault())));
+        if (doc.isEmpty()) {
+            return boost::none;
+        }
+        return CollectionType(doc);
+    };
+
+    facts->originalColl = findCollection(metadata.getSourceNss());
+    facts->tempColl = findCollection(metadata.getTempReshardingNss());
+    facts->tempChunksExist =
+        !client
+             .findOne(NamespaceString::kConfigsvrChunksNamespace,
+                      BSON(ChunkType::collectionUUID() << metadata.getReshardingUUID()))
+             .isEmpty();
+    facts->sourceChunksExist =
+        !client
+             .findOne(NamespaceString::kConfigsvrChunksNamespace,
+                      BSON(ChunkType::collectionUUID() << metadata.getSourceUUID()))
+             .isEmpty();
+    facts->tempTagsCount = client.count(
+        NamespaceString::kConfigsvrTagsNamespace,
+        BSON(TagsType::ns() << NamespaceStringUtil::serialize(
+                 metadata.getTempReshardingNss(), SerializationContext::stateDefault())));
+}
+
 void writeToCoordinatorStateNss(OperationContext* opCtx,
                                 ReshardingMetrics* metrics,
                                 const ReshardingCoordinatorDocument& coordinatorDoc,

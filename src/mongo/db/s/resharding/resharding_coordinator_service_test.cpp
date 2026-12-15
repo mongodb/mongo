@@ -26,6 +26,7 @@
 #include "mongo/s/resharding/type_collection_fields_gen.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -98,7 +99,7 @@ public:
                                                      const ShardKeyPattern& newShardKey,
                                                      const ReshardingOptions& reshardingOptions) {
         CommonReshardingMetadata meta(
-            reshardingUUID, originalNss, UUID::gen(), tempNss, newShardKey.toBSON());
+            reshardingUUID, originalNss, _originalUUID, tempNss, newShardKey.toBSON());
         meta.setPerformVerification(reshardingOptions.performVerification);
         meta.setStartTime(getServiceContext()->getFastClockSource()->now());
 
@@ -131,6 +132,7 @@ public:
 
         ReshardingCoordinatorDocument doc(state, donorShards, recipientShards);
         doc.setCommonReshardingMetadata(meta);
+        doc.setSourceKey(_oldShardKey.toBSON());
         if (state >= CoordinatorStateEnum::kCloning) {
             resharding::emplaceCloneTimestampIfExists(doc, _cloneTimestamp);
         }
@@ -378,6 +380,51 @@ public:
             ASSERT_LT(Date_t::now(), deadline);
             sleepmillis(50);
         }
+    }
+
+    /**
+     * Starts a coordinator and fails the config.tags count, the last read of the cloning post
+     * check, with `errorCode`.
+     */
+    std::shared_ptr<ReshardingCoordinator> startAndFailCloningPostCheckCatalogRead(
+        OperationContext* opCtx, ErrorCodes::Error errorCode) {
+        // Hold the coordinator past the preparing-to-donate post check so only cloning's fails.
+        boost::optional<FailPointEnableBlock> pauseAfterPreparingToDonate;
+        pauseAfterPreparingToDonate.emplace("reshardingPauseCoordinatorAfterPreparingToDonate");
+        auto coordinator = initializeAndGetCoordinator();
+        pauseAfterPreparingToDonate->wait(opCtx, 1);
+
+        FailPointEnableBlock failCount(
+            "failCommand",
+            FailPoint::ModeOptions{
+                .mode = FailPoint::nTimes,
+                .val = 1,
+                .extra = BSON("errorCode"
+                              << errorCode << "failCommands" << BSON_ARRAY("count") << "namespace"
+                              << NamespaceString::kConfigsvrTagsNamespace.ns_forTest()
+                              << "failLocalClients" << true << "failInternalCommands" << true)});
+        pauseAfterPreparingToDonate.reset();
+        makeDonorsReadyToDonateWithAssert(opCtx);
+        failCount.wait(opCtx, 1);
+        return coordinator;
+    }
+
+    void runFromCloningToCompletion(OperationContext* opCtx,
+                                    const std::shared_ptr<ReshardingCoordinator>& coordinator) {
+        waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCloning);
+        makeRecipientsFinishedCloningWithAssert(opCtx);
+
+        waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kApplying);
+        coordinator->onOkayToEnterCritical();
+
+        waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kBlockingWrites);
+        makeRecipientsBeInStrictConsistencyWithAssert(opCtx);
+
+        waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCommitting);
+        makeDonorsProceedToDoneWithAssert(opCtx);
+        makeRecipientsProceedToDoneWithAssert(opCtx);
+
+        ASSERT_OK(coordinator->getCompletionFuture().getNoThrow());
     }
 
     void runReshardingToCompletion() {
@@ -2205,25 +2252,26 @@ TEST_F(ReshardingCoordinatorServiceTest, ParticipantAbortBeforeDecisionWriteAbor
     stateTransitionsGuard.unset(CoordinatorStateEnum::kBlockingWrites);
     waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kBlockingWrites);
 
-    auto pauseBeforeDecision =
-        globalFailPointRegistry().find("reshardingPauseCoordinatorBeforeDecisionPersisted");
-    auto timesEntered = pauseBeforeDecision->setMode(FailPoint::alwaysOn);
     unittest::TassertGuard tassertGuard(1);
 
-    makeRecipientsBeInStrictConsistencyWithAssert(opCtx);
-    pauseBeforeDecision->waitForTimesEntered(timesEntered + 1);
+    {
+        FailPointEnableBlock pauseBeforeDecision(
+            "reshardingPauseCoordinatorBeforeDecisionPersisted");
 
-    // Written after the strict-consistency snapshot was taken.
-    Status abortReasonStatus{ErrorCodes::SnapshotUnavailable, "test simulated donor error"};
-    BSONObjBuilder abortReasonBuilder;
-    abortReasonStatus.serialize(&abortReasonBuilder);
-    updateCoordinatorDoc(
-        opCtx,
-        _reshardingUUID,
-        BSON("$set" << BSON(std::string(ReshardingCoordinatorDocument::kDonorShardsFieldName) +
-                                ".$[].mutableState.abortReason"
-                            << abortReasonBuilder.obj())));
-    pauseBeforeDecision->setMode(FailPoint::off);
+        makeRecipientsBeInStrictConsistencyWithAssert(opCtx);
+        pauseBeforeDecision.wait(opCtx, 1);
+
+        // Written after the strict-consistency snapshot was taken.
+        Status abortReasonStatus{ErrorCodes::SnapshotUnavailable, "test simulated donor error"};
+        BSONObjBuilder abortReasonBuilder;
+        abortReasonStatus.serialize(&abortReasonBuilder);
+        updateCoordinatorDoc(
+            opCtx,
+            _reshardingUUID,
+            BSON("$set" << BSON(std::string(ReshardingCoordinatorDocument::kDonorShardsFieldName) +
+                                    ".$[].mutableState.abortReason"
+                                << abortReasonBuilder.obj())));
+    }
 
     stateTransitionsGuard.wait(CoordinatorStateEnum::kAborting);
     stateTransitionsGuard.unset(CoordinatorStateEnum::kAborting);
@@ -2268,6 +2316,162 @@ TEST_F(ReshardingCoordinatorServiceTest, FailedCloningValidationAbortsOperation)
                        ErrorCodes::ReshardingPreconditionFailure);
     // The cloning transaction aborted, so recipients were never told to clone.
     ASSERT_EQ(rpcRunner()->getRecipientCloneCommandCount(), 0);
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, FailedCloningPostValidationAbortsOperation) {
+    const std::vector<CoordinatorStateEnum> states = {CoordinatorStateEnum::kPreparingToDonate,
+                                                      CoordinatorStateEnum::kAborting};
+
+    PauseDuringStateTransitions stateTransitionsGuard{controller(), states};
+
+    auto opCtx = operationContext();
+    auto coordinator = initializeAndGetCoordinator(_reshardingUUID,
+                                                   _originalNss,
+                                                   _tempNss,
+                                                   _newShardKey,
+                                                   _originalUUID,
+                                                   _oldShardKey,
+                                                   makeDefaultReshardingOptions());
+
+    stateTransitionsGuard.wait(CoordinatorStateEnum::kPreparingToDonate);
+    stateTransitionsGuard.unset(CoordinatorStateEnum::kPreparingToDonate);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+
+    FailPointEnableBlock failpoint(
+        "reshardingCoordinatorCorruptDocBeforeValidation",
+        FailPoint::ModeOptions{.mode = FailPoint::nTimes,
+                               .val = 1,
+                               .extra = BSON("state" << "cloning"
+                                                     << "post" << true)});
+    unittest::TassertGuard tassertGuard(1);
+
+    makeDonorsReadyToDonateWithAssert(opCtx);
+
+    stateTransitionsGuard.wait(CoordinatorStateEnum::kAborting);
+    stateTransitionsGuard.unset(CoordinatorStateEnum::kAborting);
+
+    ASSERT_THROWS_CODE(coordinator->getCompletionFuture().get(opCtx),
+                       DBException,
+                       ErrorCodes::ReshardingPostconditionFailure);
+    // The post check threw before the coordinator told recipients to clone.
+    ASSERT_EQ(rpcRunner()->getRecipientCloneCommandCount(), 0);
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, FailedInitializingPostValidationCountsFailure) {
+    FailPointEnableBlock failpoint(
+        "reshardingCoordinatorCorruptDocBeforeValidation",
+        FailPoint::ModeOptions{.mode = FailPoint::nTimes,
+                               .val = 1,
+                               .extra = BSON("state" << "initializing"
+                                                     << "post" << true)});
+    unittest::TassertGuard tassertGuard(1);
+
+    auto opCtx = operationContext();
+    auto coordinator = initializeAndGetCoordinator();
+
+    ASSERT_THROWS_CODE(coordinator->getCompletionFuture().get(opCtx),
+                       DBException,
+                       ErrorCodes::ReshardingPostconditionFailure);
+
+    BSONObjBuilder bob;
+    ReshardingCumulativeMetrics::getForResharding(opCtx->getServiceContext())
+        ->reportForServerStatus(&bob);
+    auto cumulativeMetricsBSON = bob.obj();
+    ASSERT_EQ(cumulativeMetricsBSON["resharding"]["countStarted"].numberInt(), 1);
+    ASSERT_EQ(cumulativeMetricsBSON["resharding"]["countFailed"].numberInt(), 1);
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, FailedCommittingPostValidationDoesNotStopCommit) {
+    PauseDuringStateTransitions stateTransitionsGuard{
+        controller(), {CoordinatorStateEnum::kBlockingWrites, CoordinatorStateEnum::kCommitting}};
+
+    auto opCtx = operationContext();
+    auto coordinator = initializeAndGetCoordinator();
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+    makeDonorsReadyToDonateWithAssert(opCtx);
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCloning);
+    makeRecipientsFinishedCloningWithAssert(opCtx);
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kApplying);
+    coordinator->onOkayToEnterCritical();
+
+    stateTransitionsGuard.wait(CoordinatorStateEnum::kBlockingWrites);
+    stateTransitionsGuard.unset(CoordinatorStateEnum::kBlockingWrites);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kBlockingWrites);
+
+    // The decision is durable by the time the post check runs, so the tripwire must not throw.
+    FailPointEnableBlock failpoint(
+        "reshardingCoordinatorCorruptDocBeforeValidation",
+        FailPoint::ModeOptions{.mode = FailPoint::nTimes,
+                               .val = 1,
+                               .extra = BSON("state" << "committing"
+                                                     << "post" << true)});
+    unittest::TassertGuard tassertGuard(1);
+
+    makeRecipientsBeInStrictConsistencyWithAssert(opCtx);
+
+    stateTransitionsGuard.wait(CoordinatorStateEnum::kCommitting);
+    stateTransitionsGuard.unset(CoordinatorStateEnum::kCommitting);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCommitting);
+
+    makeDonorsProceedToDoneWithAssert(opCtx);
+    makeRecipientsProceedToDoneWithAssert(opCtx);
+
+    ASSERT_OK(coordinator->getCompletionFuture().getNoThrow());
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, FailedBlockingWritesPostValidationAbortsOperation) {
+    PauseDuringStateTransitions stateTransitionsGuard{controller(),
+                                                      CoordinatorStateEnum::kAborting};
+
+    auto opCtx = operationContext();
+    auto coordinator = initializeAndGetCoordinator();
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+    makeDonorsReadyToDonateWithAssert(opCtx);
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCloning);
+    makeRecipientsFinishedCloningWithAssert(opCtx);
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kApplying);
+
+    FailPointEnableBlock failpoint(
+        "reshardingCoordinatorCorruptDocBeforeValidation",
+        FailPoint::ModeOptions{.mode = FailPoint::nTimes,
+                               .val = 1,
+                               .extra = BSON("state" << "blocking-writes"
+                                                     << "post" << true)});
+    unittest::TassertGuard tassertGuard(1);
+
+    coordinator->onOkayToEnterCritical();
+
+    stateTransitionsGuard.wait(CoordinatorStateEnum::kAborting);
+    ASSERT_FALSE(getCollectionCatalogEntry(opCtx).getAllowChunkOperations());
+    stateTransitionsGuard.unset(CoordinatorStateEnum::kAborting);
+
+    ASSERT_THROWS_CODE(coordinator->getCompletionFuture().get(opCtx),
+                       DBException,
+                       ErrorCodes::ReshardingPostconditionFailure);
+    ASSERT_GT(rpcRunner()->getAbortCommandCount(), 0);
+    checkCoordinatorDocumentRemoved(opCtx);
+    ASSERT_TRUE(getCollectionCatalogEntry(opCtx).getAllowChunkOperations());
+    DBDirectClient client(opCtx);
+    ASSERT_BSONOBJ_EQ(client.findOne(NamespaceString::kConfigsvrCollectionsNamespace,
+                                     BSON(CollectionType::kNssFieldName << _tempNss.ns_forTest())),
+                      BSONObj());
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, FailedPostCheckCatalogReadSkipsValidation) {
+    auto opCtx = operationContext();
+    unittest::LogCaptureGuard logs;
+    // InternalError is not retried, so the operation would abort if the error escaped.
+    auto coordinator = startAndFailCloningPostCheckCatalogRead(opCtx, ErrorCodes::InternalError);
+
+    runFromCloningToCompletion(opCtx, coordinator);
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13840100)), 1);
 }
 
 TEST_F(ReshardingCoordinatorServiceTest, FailedAbortingValidationDoesNotBlockCleanup) {

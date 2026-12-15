@@ -7,6 +7,7 @@
 #include "mongo/db/global_catalog/type_chunk_range.h"
 #include "mongo/db/keypattern.h"
 #include "mongo/db/s/resharding/resharding_coordinator_dao.h"
+#include "mongo/db/s/resharding/resharding_coordinator_transition_validation.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/shard_role/shard_catalog/flush_routing_table_cache_updates_gen.h"
 #include "mongo/db/sharding_environment/shard_id.h"
@@ -88,6 +89,14 @@ CoordinatorCleanupOutcome removeOrQuiesceCoordinatorDocAndRemoveReshardingFields
     ReshardingMetrics* metrics,
     const ReshardingCoordinatorDocument& coordinatorDoc,
     boost::optional<Status> abortReason = boost::none);
+
+/**
+ * Fills the post-only config facts that coordinator post-transition validation checks. Throws if a
+ * read fails or a document does not parse.
+ */
+void readCoordinatorCatalog(OperationContext* opCtx,
+                            const CommonReshardingMetadata& metadata,
+                            CoordinatorTransitionFacts* facts);
 
 void writeToCoordinatorStateNss(OperationContext* opCtx,
                                 ReshardingMetrics* metrics,

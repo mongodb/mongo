@@ -7,6 +7,8 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/s/resharding/resharding_transition_validation_common.h"
+#include "mongo/idl/idl_parser.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/static_immortal.h"
 #include "mongo/util/str.h"
 
@@ -577,7 +579,7 @@ ConstraintResult validateLeavingQuiesced(const CoordinatorPreTransitionInput& in
 
 const CoordinatorPostConstraint kDurableDocState{
     "durableDocState", [](const CoordinatorPostTransitionInput& in) -> Status {
-        const bool exists = in.catalog.durableDoc.has_value();
+        const bool exists = in.durable.has_value();
         if (in.proposed.getState() == kDone) {
             if (exists) {
                 return transitionViolation(
@@ -593,12 +595,11 @@ const CoordinatorPostConstraint kDurableDocState{
 
 const CoordinatorPostConstraint kDurableMatchesProposed{
     "durableMatchesProposed", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (!in.catalog.durableDoc) {
+        if (!in.durable) {
             return Status::OK();
         }
-        return checkBsonMatches("durable",
-                                transitionProjection(*in.catalog.durableDoc),
-                                transitionProjection(in.proposed));
+        return checkBsonMatches(
+            "durable", transitionProjection(*in.durable), transitionProjection(in.proposed));
     }};
 
 Status checkCollectionMatches(const char* name,
@@ -622,12 +623,12 @@ Status checkCollectionMatches(const char* name,
 
 const CoordinatorPostConstraint kTempCollectionCreated{
     "tempCollectionCreated", [](const CoordinatorPostTransitionInput& in) -> Status {
-        return checkCollectionMatches("temporary collection", in.catalog.tempColl, in.proposed);
+        return checkCollectionMatches("temporary collection", in.facts.tempColl, in.proposed);
     }};
 
 const CoordinatorPostConstraint kTempChunksCreated{
     "tempChunksCreated", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (!in.catalog.tempChunksExist) {
+        if (!in.facts.tempChunksExist) {
             return transitionViolation("temporary chunks are missing");
         }
         return Status::OK();
@@ -638,8 +639,8 @@ const CoordinatorPostConstraint kTempZonesCreated{
         if (!in.facts.expectedTempZoneCount) {
             return transitionViolation("expected temporary zone count is unset");
         }
-        if (in.catalog.tempTagsCount != *in.facts.expectedTempZoneCount) {
-            return transitionViolation(str::stream() << "found " << in.catalog.tempTagsCount
+        if (in.facts.tempTagsCount != *in.facts.expectedTempZoneCount) {
+            return transitionViolation(str::stream() << "found " << in.facts.tempTagsCount
                                                      << " temporary zone tags, expected "
                                                      << *in.facts.expectedTempZoneCount);
         }
@@ -648,12 +649,12 @@ const CoordinatorPostConstraint kTempZonesCreated{
 
 const CoordinatorPostConstraint kOriginalCollectionReplaced{
     "originalCollectionReplaced", [](const CoordinatorPostTransitionInput& in) -> Status {
-        return checkCollectionMatches("original collection", in.catalog.originalColl, in.proposed);
+        return checkCollectionMatches("original collection", in.facts.originalColl, in.proposed);
     }};
 
 const CoordinatorPostConstraint kOriginalCollectionUnchanged{
     "originalCollectionUnchanged", [](const CoordinatorPostTransitionInput& in) -> Status {
-        const auto& coll = in.catalog.originalColl;
+        const auto& coll = in.facts.originalColl;
         if (!coll) {
             return transitionViolation("original collection is missing");
         }
@@ -675,16 +676,16 @@ const CoordinatorPostConstraint kOriginalCollectionUnchanged{
 
 const CoordinatorPostConstraint kTempCollectionRemoved{
     "tempCollectionRemoved", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (in.catalog.tempColl) {
+        if (in.facts.tempColl) {
             return transitionViolation(str::stream() << "temporary collection still exists: "
-                                                     << in.catalog.tempColl->toBSON());
+                                                     << in.facts.tempColl->toBSON());
         }
         return Status::OK();
     }};
 
 const CoordinatorPostConstraint kTempChunksRemoved{
     "tempChunksRemoved", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (in.catalog.tempChunksExist) {
+        if (in.facts.tempChunksExist) {
             return transitionViolation("temporary chunks still exist");
         }
         return Status::OK();
@@ -692,8 +693,8 @@ const CoordinatorPostConstraint kTempChunksRemoved{
 
 const CoordinatorPostConstraint kTempZonesRemoved{
     "tempZonesRemoved", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (in.catalog.tempTagsCount != 0) {
-            return transitionViolation(str::stream() << "found " << in.catalog.tempTagsCount
+        if (in.facts.tempTagsCount != 0) {
+            return transitionViolation(str::stream() << "found " << in.facts.tempTagsCount
                                                      << " temporary zone tags, expected none");
         }
         return Status::OK();
@@ -701,7 +702,7 @@ const CoordinatorPostConstraint kTempZonesRemoved{
 
 const CoordinatorPostConstraint kSourceChunksRemoved{
     "sourceChunksRemoved", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (in.catalog.sourceChunksExist) {
+        if (in.facts.sourceChunksExist) {
             return transitionViolation("chunks for the source collection still exist");
         }
         return Status::OK();
@@ -709,7 +710,7 @@ const CoordinatorPostConstraint kSourceChunksRemoved{
 
 const CoordinatorPostConstraint kSessionReleased{
     "sessionReleased", [](const CoordinatorPostTransitionInput& in) -> Status {
-        if (in.catalog.durableDoc && in.catalog.durableDoc->getSession()) {
+        if (in.durable && in.durable->getSession()) {
             return transitionViolation("coordinator session is still set");
         }
         return Status::OK();

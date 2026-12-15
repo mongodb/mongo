@@ -34,6 +34,7 @@
 #include "mongo/executor/mock_async_rpc.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/platform/atomic_word.h"
+#include "mongo/s/request_types/abort_reshard_collection_gen.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/unittest/assert.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -418,6 +419,9 @@ public:
         if (cmdName == ShardsvrReshardRecipientClone::kCommandName) {
             _recipientCloneCommandCount.fetchAndAdd(1);
         }
+        if (cmdName == ShardsvrAbortReshardCollection::kCommandName) {
+            _abortCommandCount.fetchAndAdd(1);
+        }
         ASSERT(cmdBSON.hasField("lsid"))
             << "ReshardingCoordinator RPC '" << cmdName << "' missing lsid (OSI)";
         ASSERT(cmdBSON.hasField("txnNumber"))
@@ -437,9 +441,14 @@ public:
         return _recipientCloneCommandCount.load();
     }
 
+    int getAbortCommandCount() const {
+        return _abortCommandCount.load();
+    }
+
 private:
     std::unique_ptr<async_rpc::detail::AsyncRPCRunner> _inner;
     AtomicWord<int> _recipientCloneCommandCount{0};
+    AtomicWord<int> _abortCommandCount{0};
 };
 
 /**

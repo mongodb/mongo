@@ -12,6 +12,7 @@
 #include "mongo/db/s/resharding/coordinator_document_gen.h"
 #include "mongo/db/s/resharding/resharding_coordinator_dao.h"
 #include "mongo/db/s/resharding/resharding_coordinator_service_util.h"
+#include "mongo/db/s/resharding/resharding_coordinator_transition_validation.h"
 #include "mongo/db/s/resharding/resharding_donor_post_cloning_delta_collector.h"
 #include "mongo/db/s/resharding/resharding_recipient_post_cloning_delta_collector.h"
 #include "mongo/db/s/resharding/shardsvr_resharding_commands_gen.h"
@@ -37,7 +38,6 @@ class ReshardingCoordinatorExternalState;
 class ReshardingCoordinatorObserver;
 class ReshardingMetrics;
 class ServiceContext;
-struct CoordinatorTransitionFacts;
 
 /**
  * Construct to encapsulate cancellation tokens and related semantics on the ReshardingCoordinator.
@@ -553,17 +553,35 @@ private:
                                          const ReshardingCoordinatorDocument& proposed) const;
 
     /**
+     * Reports a post-transition violation as a tripwire assertion. Throws only on edges where the
+     * failure is routed to an abort.
+     */
+    static void _reportPostTransitionViolation(CoordinatorStateEnum to, const Status& status);
+
+    /**
+     * Validates what a committed transition wrote. A no-op when validations are disabled. Skips
+     * validation with a warning if the catalog cannot be read back.
+     */
+    void _validatePostTransition(OperationContext* opCtx,
+                                 const ReshardingCoordinatorDocument& before,
+                                 const ReshardingCoordinatorDocument& proposed,
+                                 CoordinatorTransitionFacts facts = {}) const;
+
+    /**
      * Validates the exit transition after the cleanup util has committed its own transaction.
      */
-    void _validateCommittedExit(const boost::optional<ReshardingCoordinatorDocument>& before,
+    void _validateCommittedExit(OperationContext* opCtx,
+                                const boost::optional<ReshardingCoordinatorDocument>& before,
                                 const ReshardingCoordinatorDocument& after) const;
 
     /**
      * Wraps a phase transition so its in-transaction result is validated against the document
-     * read in the same transaction, before commit. A no-op when validations are disabled.
+     * read in the same transaction, before commit. A no-op when validations are disabled. When
+     * validation is enabled, `proposedOut` receives the document the transaction wrote.
      */
     resharding::PhaseTransitionFn _withPreTransitionCheck(
-        resharding::PhaseTransitionFn phaseTransitionFn);
+        resharding::PhaseTransitionFn phaseTransitionFn,
+        boost::optional<ReshardingCoordinatorDocument>* proposedOut = nullptr);
 
     /**
      * Tears down the resharding coordinator: re-enables migrations, releases the internal session,
