@@ -594,8 +594,11 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
 
         wtRet = _session->rollback_transaction(conf);
 
-        LOGV2_DEBUG(
-            22413, 3, "WT rollback_transaction", "snapshotId"_attr = getSnapshotId().toNumber());
+        LOGV2_DEBUG(22413,
+                    3,
+                    "WT rollback_transaction",
+                    "snapshotId"_attr = getSnapshotId().toNumber(),
+                    "rollbackTimestamp"_attr = _rollbackTimestamp);
     }
 
     // Restore the session unless the recovery unit as a whole opted out of eviction, in which case

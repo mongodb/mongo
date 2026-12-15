@@ -21,6 +21,7 @@
 #include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/repl/timestamp_block.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_validator.h"
+#include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/session/internal_session_pool.h"
@@ -373,6 +374,11 @@ Status _applyAbortTransaction(OperationContext* opCtx,
     auto txnParticipant = TransactionParticipant::get(opCtx);
     invariant(txnParticipant);
     txnParticipant.unstashTransactionResources(opCtx, "abortTransaction");
+    if (gFeatureFlagPreparedTransactionsPreciseCheckpoints.isEnabled() &&
+        txnParticipant.transactionIsPrepared()) {
+        shard_role_details::getRecoveryUnit(opCtx)->setRollbackTimestamp(
+            abortOp.getOpTime().getTimestamp());
+    }
     txnParticipant.abortTransaction(opCtx);
 
     return Status::OK();

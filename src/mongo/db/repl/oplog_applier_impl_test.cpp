@@ -84,6 +84,7 @@
 #include "mongo/platform/atomic.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
+#include "mongo/unittest/log_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -3821,6 +3822,94 @@ TEST_F(MultiOplogEntryPreparedTransactionTest, MultiApplyAbortPreparedTransactio
                   _abortPrepareWithPrevOp->getWallClockTime(),
                   boost::none,
                   DurableTxnStateEnum::kAborted);
+}
+
+class MultiOplogEntryPreparedTransactionRollbackTimestampTest
+    : public MultiOplogEntryPreparedTransactionTest {
+protected:
+    struct RollbackTimestampCounts {
+        size_t preparedSessions;
+        size_t timestampedRollbacks;
+    };
+
+    RollbackTimestampCounts applyAbortAndCountRollbackTimestampLogs(
+        std::vector<OplogEntry> preparePrefix,
+        const OplogEntry& prepareOp,
+        const OplogEntry& abortOp) {
+        NoopOplogApplierObserver observer;
+        OplogApplierImpl oplogApplier(
+            nullptr,
+            nullptr,
+            &observer,
+            ReplicationCoordinator::get(_opCtx.get()),
+            getConsistencyMarkers(),
+            getStorageInterface(),
+            repl::OplogApplier::Options(repl::OplogApplication::Mode::kSecondary, false),
+            _workerPool.get());
+
+        if (!preparePrefix.empty()) {
+            getStorageInterface()->oplogDiskLocRegister(
+                _opCtx.get(), preparePrefix.back().getTimestamp(), true);
+            ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), std::move(preparePrefix)));
+        }
+
+        // Apply prepare
+        getStorageInterface()->oplogDiskLocRegister(_opCtx.get(), prepareOp.getTimestamp(), true);
+        ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {prepareOp}));
+
+        // Count the number of WT txn sessions the prepared txn splits into
+        const auto splitSessions = ReplicationCoordinator::get(_opCtx.get())
+                                       ->getSplitPrepareSessionManager()
+                                       ->getSplitSessions_forTest(_lsid, _txnNum);
+        const size_t preparedSessions = (splitSessions ? splitSessions->size() : 0) + 1;
+
+        // Need verbosity level 3 to capture the rollbackTimestamp
+        unittest::MinimumLoggedSeverityGuard verbosityGuard{logv2::LogComponent::kStorage,
+                                                            logv2::LogSeverity::Debug(3)};
+        // Apply abort
+        unittest::LogCaptureGuard logs;
+        getStorageInterface()->oplogDiskLocRegister(_opCtx.get(), abortOp.getTimestamp(), true);
+        ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {abortOp}));
+        logs.stop();
+
+        checkTxnTable(_lsid,
+                      _txnNum,
+                      abortOp.getOpTime(),
+                      abortOp.getWallClockTime(),
+                      boost::none,
+                      DurableTxnStateEnum::kAborted);
+
+        // Return count of log messages containing the abort's rollbackTimestamp
+        return {
+            preparedSessions,
+            logs.countBSONContainingSubset(BSON(
+                "id" << 22413 << "attr" << BSON("rollbackTimestamp" << abortOp.getTimestamp())))};
+    }
+};
+
+TEST_F(MultiOplogEntryPreparedTransactionRollbackTimestampTest,
+       AbortOfSingleEntryPreparedTransactionSetsRollbackTimestamp) {
+    unittest::ServerParameterGuard flag{"featureFlagPreparedTransactionsPreciseCheckpoints", true};
+    const auto counts = applyAbortAndCountRollbackTimestampLogs(
+        {}, *_singlePrepareApplyOp, *_abortSinglePrepareApplyOp);
+    ASSERT_EQ(counts.preparedSessions, counts.timestampedRollbacks);
+}
+
+TEST_F(MultiOplogEntryPreparedTransactionRollbackTimestampTest,
+       AbortOfPreparedTransactionDoesNotSetRollbackTimestampWithoutFeatureFlag) {
+    unittest::ServerParameterGuard flag{"featureFlagPreparedTransactionsPreciseCheckpoints", false};
+    ASSERT_EQ(0U,
+              applyAbortAndCountRollbackTimestampLogs(
+                  {}, *_singlePrepareApplyOp, *_abortSinglePrepareApplyOp)
+                  .timestampedRollbacks);
+}
+
+TEST_F(MultiOplogEntryPreparedTransactionRollbackTimestampTest,
+       AbortOfMultiEntryPreparedTransactionSetsRollbackTimestamp) {
+    unittest::ServerParameterGuard flag{"featureFlagPreparedTransactionsPreciseCheckpoints", true};
+    const auto counts = applyAbortAndCountRollbackTimestampLogs(
+        {*_insertOp1, *_insertOp2}, *_prepareWithPrevOp, *_abortPrepareWithPrevOp);
+    ASSERT_EQ(counts.preparedSessions, counts.timestampedRollbacks);
 }
 
 TEST_F(MultiOplogEntryPreparedTransactionTest, MultiApplyPreparedTransactionInitialSync) {
