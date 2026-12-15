@@ -90,7 +90,7 @@ check_prune_timestamps(connection_wrapper &conn_wrap, wt_timestamp_t expected)
     WT_CURSOR *cursor;
     WT_SESSION *session;
 
-    session = (WT_SESSION *)conn_wrap.create_session();
+    session = (WT_SESSION *)conn_wrap.create_session("debug=(allow_internal_access=true)");
     for (int i = 0; i < TABLE_COUNT; i++) {
         INFO("table " << table_name(i));
         REQUIRE(session->open_cursor(session, ("file:" + table_name(i) + ".wt_ingest").c_str(),

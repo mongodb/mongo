@@ -81,7 +81,7 @@ class test_layered_stepdown_prepared_outdated(LayeredStepdownMixin, wttest.Wired
 
         if self.with_reader:
             # Open the live constituent before demotion so reads cannot switch to a checkpoint.
-            reader_session = self.conn.open_session()
+            reader_session = self.conn.open_session('debug=(allow_internal_access=true)')
             reader = reader_session.open_cursor(self.stable_uri(self.uri))
             reader_session.begin_transaction('read_timestamp=' + self.timestamp_str(15))
             original_rows = [[f'key{i:06d}', 'v'] for i in range(self.nitems)]

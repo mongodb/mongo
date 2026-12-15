@@ -482,6 +482,7 @@ __verify_one_checkpoint(
     WT_DECL_RET;
     const char *name = session->dhandle->name;
     bool evict_off = false;
+    uint64_t time_start, time_stop;
 
     if (WT_VRFY_DUMP(vs)) {
         WT_RET(__wt_msg(session, "%s", WT_DIVIDER));
@@ -524,7 +525,10 @@ __verify_one_checkpoint(
     WT_ERR(ret);
 
     /* Account for the root page in the accumulated total block size. */
+    time_start = __wt_clock(session);
     WT_ERR(__verify_disagg_accumulate_size(session, vs, ckpt->raw.data, ckpt->raw.size));
+    time_stop = __wt_clock(session);
+    WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
     if (F_ISSET(btree, WT_BTREE_DISAGGREGATED) && ckpt->size != vs->total_block_size) {
 
@@ -571,8 +575,13 @@ __verify_one_checkpoint(
              */
             WT_BLOCK_DISAGG *block_disagg = (WT_BLOCK_DISAGG *)bm->block;
             if (block_disagg->plhandle->plh_get_page_ids != NULL && ckpt->raw.data != NULL &&
-              !F_ISSET(session->dhandle, WT_DHANDLE_DISAGG_META))
+              !F_ISSET(session->dhandle, WT_DHANDLE_DISAGG_META)) {
+                time_start = __wt_clock(session);
                 WT_ERR(__verify_page_discard(session, bm));
+                time_stop = __wt_clock(session);
+                WT_STAT_CONN_INCRV(
+                  session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
+            }
         }
 
         if (!skip_hs) {
@@ -1221,7 +1230,11 @@ celltype_err:
              * Accumulate the block size from the disagg cookie. This is used to validate the
              * checkpoint size at the end of the checkpoint verification.
              */
+            time_start = __wt_clock(session);
             WT_RET(__verify_disagg_accumulate_size(session, vs, unpack->data, unpack->size));
+            time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(
+              session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
             /* Verify the subtree. */
             ++vs->depth;
@@ -1295,7 +1308,11 @@ celltype_err:
              * Accumulate the block size from the disagg cookie. This is used to validate the
              * checkpoint size at the end of the checkpoint verification.
              */
+            time_start = __wt_clock(session);
             WT_RET(__verify_disagg_accumulate_size(session, vs, unpack->data, unpack->size));
+            time_stop = __wt_clock(session);
+            WT_STAT_CONN_INCRV(
+              session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
 
             /* Verify the subtree. */
             ++vs->depth;

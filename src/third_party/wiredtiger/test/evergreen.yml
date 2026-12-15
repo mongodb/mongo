@@ -112,6 +112,11 @@ functions:
 
             ${additional_env_vars}
 
+            # FIXME-WT-19254: Remove this once CI uses a newer CMake.
+            if [[ "${distro_id|}" == amazon2023.3-arm64-small || "${distro_id|}" == amazon2023.3-arm64-large ]]; then
+              export VCPKG_FORCE_SYSTEM_BINARIES=1
+            fi
+
             echo "Dump Environment"
             printenv | sort
 
@@ -377,6 +382,7 @@ functions:
           ${WORDS_BIGENDIAN|} \
           ${ENABLE_CPPSUITE|} \
           ${SPINLOCK_TYPE|} \
+          ${READ_WRITE_LOCK_TYPE|-DREAD_WRITE_LOCK_TYPE=wiredtiger} \
           ${ENABLE_COLORIZE_OUTPUT|-DENABLE_COLORIZE_OUTPUT=0} \
           ${CC_OPTIMIZE_LEVEL|}"
 
@@ -7494,6 +7500,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # TSan does not recognize WiredTiger's own read/write lock.
+    READ_WRITE_LOCK_TYPE: -DREAD_WRITE_LOCK_TYPE=pthread
     # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
     schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0
@@ -8340,6 +8348,8 @@ buildvariants:
     REQUIRE_MDB_TOOLCHAIN: "1"
     CMAKE_PRESET: linux-clang
     CMAKE_BUILD_TYPE: -DCMAKE_BUILD_TYPE=TSan
+    # TSan does not recognize WiredTiger's own read/write lock.
+    READ_WRITE_LOCK_TYPE: -DREAD_WRITE_LOCK_TYPE=pthread
     # Limit the schema smoke pool to fit the TSan distinct-lock tracking capacity.
     schema_smoke_args: -u 8
     ENABLE_TCMALLOC: 0

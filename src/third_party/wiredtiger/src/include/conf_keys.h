@@ -19,7 +19,7 @@
 #define WT_CONF_ID_Block_cache 204ULL
 #define WT_CONF_ID_Checkpoint 219ULL
 #define WT_CONF_ID_Checkpoint_cleanup 222ULL
-#define WT_CONF_ID_Chunk_cache 344ULL
+#define WT_CONF_ID_Chunk_cache 345ULL
 #define WT_CONF_ID_Compatibility 225ULL
 #define WT_CONF_ID_Crash_point 229ULL
 #define WT_CONF_ID_Debug 128ULL
@@ -29,7 +29,7 @@
 #define WT_CONF_ID_Encryption 23ULL
 #define WT_CONF_ID_Eviction 259ULL
 #define WT_CONF_ID_File_manager 282ULL
-#define WT_CONF_ID_Hash 360ULL
+#define WT_CONF_ID_Hash 361ULL
 #define WT_CONF_ID_Heuristic_controls 287ULL
 #define WT_CONF_ID_History_store 291ULL
 #define WT_CONF_ID_Import 91ULL
@@ -43,30 +43,31 @@
 #define WT_CONF_ID_Operation_tracking 306ULL
 #define WT_CONF_ID_Page_delta 308ULL
 #define WT_CONF_ID_Prefetch 150ULL
-#define WT_CONF_ID_Prefetch1 334ULL
+#define WT_CONF_ID_Prefetch1 335ULL
 #define WT_CONF_ID_Rollback_to_stable 315ULL
 #define WT_CONF_ID_Roundup_timestamps 181ULL
 #define WT_CONF_ID_Shared_cache 317ULL
 #define WT_CONF_ID_Statistics_log 321ULL
 #define WT_CONF_ID_Tiered_storage 113ULL
-#define WT_CONF_ID_Transaction_sync 380ULL
+#define WT_CONF_ID_Transaction_sync 381ULL
 #define WT_CONF_ID_abort_on_error 158ULL
 #define WT_CONF_ID_access_pattern_hint 12ULL
 #define WT_CONF_ID_action 80ULL
 #define WT_CONF_ID_after_drop_colgroup 232ULL
 #define WT_CONF_ID_after_drop_file 233ULL
 #define WT_CONF_ID_allocation_size 13ULL
+#define WT_CONF_ID_allow_internal_access 332ULL
 #define WT_CONF_ID_app_eviction_min_cache_fill_ratio 268ULL
 #define WT_CONF_ID_app_metadata 0ULL
 #define WT_CONF_ID_append 76ULL
 #define WT_CONF_ID_archive 300ULL
 #define WT_CONF_ID_auth_token 114ULL
 #define WT_CONF_ID_auto_throttle 98ULL
-#define WT_CONF_ID_available 372ULL
+#define WT_CONF_ID_available 373ULL
 #define WT_CONF_ID_background 84ULL
 #define WT_CONF_ID_background_compact 228ULL
 #define WT_CONF_ID_backup 195ULL
-#define WT_CONF_ID_backup_restore_target 339ULL
+#define WT_CONF_ID_backup_restore_target 340ULL
 #define WT_CONF_ID_before_insert_colgroup 230ULL
 #define WT_CONF_ID_before_insert_file 231ULL
 #define WT_CONF_ID_bitmap 58ULL
@@ -84,9 +85,9 @@
 #define WT_CONF_ID_bounded_wake 269ULL
 #define WT_CONF_ID_bucket 115ULL
 #define WT_CONF_ID_bucket_prefix 116ULL
-#define WT_CONF_ID_buckets 361ULL
-#define WT_CONF_ID_buffer_alignment 340ULL
-#define WT_CONF_ID_builtin_extension_config 341ULL
+#define WT_CONF_ID_buckets 362ULL
+#define WT_CONF_ID_buffer_alignment 341ULL
+#define WT_CONF_ID_builtin_extension_config 342ULL
 #define WT_CONF_ID_bulk 126ULL
 #define WT_CONF_ID_cache 196ULL
 #define WT_CONF_ID_cache_cursors 331ULL
@@ -101,28 +102,28 @@
 #define WT_CONF_ID_cache_stuck_timeout_ms 218ULL
 #define WT_CONF_ID_cache_tolerance_for_app_eviction 270ULL
 #define WT_CONF_ID_cache_top 197ULL
-#define WT_CONF_ID_capacity 346ULL
+#define WT_CONF_ID_capacity 347ULL
 #define WT_CONF_ID_checkpoint 53ULL
 #define WT_CONF_ID_checkpoint_backup_info 54ULL
 #define WT_CONF_ID_checkpoint_cleanup 187ULL
 #define WT_CONF_ID_checkpoint_cleanup_obsolete_tw_pages_dirty_max 288ULL
 #define WT_CONF_ID_checkpoint_crash_point 188ULL
 #define WT_CONF_ID_checkpoint_crash_trigger_point 189ULL
-#define WT_CONF_ID_checkpoint_fail_before_turtle_update 332ULL
+#define WT_CONF_ID_checkpoint_fail_before_turtle_update 333ULL
 #define WT_CONF_ID_checkpoint_lsn 55ULL
 #define WT_CONF_ID_checkpoint_meta 64ULL
 #define WT_CONF_ID_checkpoint_read_timestamp 129ULL
 #define WT_CONF_ID_checkpoint_retention 235ULL
 #define WT_CONF_ID_checkpoint_scrub_eviction 262ULL
 #define WT_CONF_ID_checkpoint_scrub_image_max 263ULL
-#define WT_CONF_ID_checkpoint_sync 342ULL
-#define WT_CONF_ID_checkpoint_threads 343ULL
+#define WT_CONF_ID_checkpoint_sync 343ULL
+#define WT_CONF_ID_checkpoint_threads 344ULL
 #define WT_CONF_ID_checkpoint_use_history 127ULL
 #define WT_CONF_ID_checkpoint_wait 121ULL
 #define WT_CONF_ID_checksum 18ULL
 #define WT_CONF_ID_chunk 318ULL
 #define WT_CONF_ID_chunk_cache 295ULL
-#define WT_CONF_ID_chunk_cache_evict_trigger 347ULL
+#define WT_CONF_ID_chunk_cache_evict_trigger 348ULL
 #define WT_CONF_ID_chunk_count_limit 104ULL
 #define WT_CONF_ID_chunk_max 105ULL
 #define WT_CONF_ID_chunk_size 106ULL
@@ -135,27 +136,27 @@
 #define WT_CONF_ID_columns 7ULL
 #define WT_CONF_ID_commit_timestamp 2ULL
 #define WT_CONF_ID_compare_timestamp 92ULL
-#define WT_CONF_ID_compile_configuration_count 352ULL
-#define WT_CONF_ID_compressor 365ULL
+#define WT_CONF_ID_compile_configuration_count 353ULL
+#define WT_CONF_ID_compressor 366ULL
 #define WT_CONF_ID_config 327ULL
-#define WT_CONF_ID_config_base 353ULL
+#define WT_CONF_ID_config_base 354ULL
 #define WT_CONF_ID_configuration 236ULL
 #define WT_CONF_ID_consolidate 141ULL
 #define WT_CONF_ID_control_threshold 299ULL
 #define WT_CONF_ID_corruption_abort 234ULL
-#define WT_CONF_ID_create 354ULL
+#define WT_CONF_ID_create 355ULL
 #define WT_CONF_ID_cross_key 135ULL
 #define WT_CONF_ID_cursor_copy 237ULL
 #define WT_CONF_ID_cursor_reposition 238ULL
 #define WT_CONF_ID_cursors 198ULL
 #define WT_CONF_ID_database_size_fix 190ULL
-#define WT_CONF_ID_default 373ULL
+#define WT_CONF_ID_default 374ULL
 #define WT_CONF_ID_delete_pct 313ULL
 #define WT_CONF_ID_delta_pct 309ULL
 #define WT_CONF_ID_delta_pct_of_target_page_size 310ULL
-#define WT_CONF_ID_dhandle_buckets 362ULL
+#define WT_CONF_ID_dhandle_buckets 363ULL
 #define WT_CONF_ID_dictionary 19ULL
-#define WT_CONF_ID_direct_io 355ULL
+#define WT_CONF_ID_direct_io 356ULL
 #define WT_CONF_ID_disagg_address_cookie_optional_field 240ULL
 #define WT_CONF_ID_disagg_address_cookie_upgrade 239ULL
 #define WT_CONF_ID_disagg_block_header_upgrade 241ULL
@@ -196,20 +197,20 @@
 #define WT_CONF_ID_exclude 86ULL
 #define WT_CONF_ID_exclusive 90ULL
 #define WT_CONF_ID_exclusive_refreshed 83ULL
-#define WT_CONF_ID_extensions 357ULL
-#define WT_CONF_ID_extensions_strict 358ULL
+#define WT_CONF_ID_extensions 358ULL
+#define WT_CONF_ID_extensions_strict 359ULL
 #define WT_CONF_ID_extra_diagnostics 281ULL
 #define WT_CONF_ID_extractor 62ULL
 #define WT_CONF_ID_file 142ULL
-#define WT_CONF_ID_file_extend 359ULL
+#define WT_CONF_ID_file_extend 360ULL
 #define WT_CONF_ID_file_max 292ULL
 #define WT_CONF_ID_file_metadata 93ULL
 #define WT_CONF_ID_file_wait_ms 224ULL
 #define WT_CONF_ID_fix_btree_size 168ULL
-#define WT_CONF_ID_flushed_data_cache_insertion 349ULL
+#define WT_CONF_ID_flushed_data_cache_insertion 350ULL
 #define WT_CONF_ID_force 122ULL
 #define WT_CONF_ID_force_stop 143ULL
-#define WT_CONF_ID_force_write_wait 366ULL
+#define WT_CONF_ID_force_write_wait 367ULL
 #define WT_CONF_ID_format 26ULL
 #define WT_CONF_ID_free_space_target 87ULL
 #define WT_CONF_ID_full_target 208ULL
@@ -218,7 +219,7 @@
 #define WT_CONF_ID_granularity 144ULL
 #define WT_CONF_ID_handles 199ULL
 #define WT_CONF_ID_hashsize 210ULL
-#define WT_CONF_ID_hazard_max 363ULL
+#define WT_CONF_ID_hazard_max 364ULL
 #define WT_CONF_ID_huffman_key 27ULL
 #define WT_CONF_ID_huffman_value 28ULL
 #define WT_CONF_ID_id 56ULL
@@ -235,7 +236,7 @@
 #define WT_CONF_ID_internal_key_truncate 33ULL
 #define WT_CONF_ID_internal_page_delta 311ULL
 #define WT_CONF_ID_internal_page_max 34ULL
-#define WT_CONF_ID_interval 379ULL
+#define WT_CONF_ID_interval 380ULL
 #define WT_CONF_ID_isolation 177ULL
 #define WT_CONF_ID_json 322ULL
 #define WT_CONF_ID_json_output 296ULL
@@ -267,9 +268,9 @@
 #define WT_CONF_ID_metadata 201ULL
 #define WT_CONF_ID_metadata_file 94ULL
 #define WT_CONF_ID_method 223ULL
-#define WT_CONF_ID_mmap 368ULL
-#define WT_CONF_ID_mmap_all 369ULL
-#define WT_CONF_ID_multiprocess 370ULL
+#define WT_CONF_ID_mmap 369ULL
+#define WT_CONF_ID_mmap_all 370ULL
+#define WT_CONF_ID_multiprocess 371ULL
 #define WT_CONF_ID_name 24ULL
 #define WT_CONF_ID_nbits 59ULL
 #define WT_CONF_ID_next_random 147ULL
@@ -279,7 +280,7 @@
 #define WT_CONF_ID_nvram_path 212ULL
 #define WT_CONF_ID_object_target_size 120ULL
 #define WT_CONF_ID_obsolete_tw_btree_max 290ULL
-#define WT_CONF_ID_oldest_timestamp 335ULL
+#define WT_CONF_ID_oldest_timestamp 336ULL
 #define WT_CONF_ID_on_close 323ULL
 #define WT_CONF_ID_operation_timeout_ms 179ULL
 #define WT_CONF_ID_os_cache_dirty_max 45ULL
@@ -291,10 +292,10 @@
 #define WT_CONF_ID_panic_corrupt 95ULL
 #define WT_CONF_ID_path 307ULL
 #define WT_CONF_ID_percent_file_in_dram 213ULL
-#define WT_CONF_ID_pinned 345ULL
+#define WT_CONF_ID_pinned 346ULL
 #define WT_CONF_ID_prealloc 302ULL
 #define WT_CONF_ID_prealloc_init_count 303ULL
-#define WT_CONF_ID_precise_checkpoint 371ULL
+#define WT_CONF_ID_precise_checkpoint 372ULL
 #define WT_CONF_ID_prefer_scrub_eviction 272ULL
 #define WT_CONF_ID_prefix 108ULL
 #define WT_CONF_ID_prefix_compression 47ULL
@@ -303,7 +304,7 @@
 #define WT_CONF_ID_prepare_timestamp 184ULL
 #define WT_CONF_ID_prepared 182ULL
 #define WT_CONF_ID_prepared_id 185ULL
-#define WT_CONF_ID_preserve_prepared 374ULL
+#define WT_CONF_ID_preserve_prepared 375ULL
 #define WT_CONF_ID_priority 180ULL
 #define WT_CONF_ID_quota 319ULL
 #define WT_CONF_ID_raw 151ULL
@@ -311,31 +312,31 @@
 #define WT_CONF_ID_read 183ULL
 #define WT_CONF_ID_read_corrupt 169ULL
 #define WT_CONF_ID_read_once 152ULL
-#define WT_CONF_ID_read_size 364ULL
+#define WT_CONF_ID_read_size 365ULL
 #define WT_CONF_ID_read_timestamp 4ULL
 #define WT_CONF_ID_readonly 60ULL
 #define WT_CONF_ID_realloc_exact 248ULL
 #define WT_CONF_ID_realloc_malloc 249ULL
-#define WT_CONF_ID_recover 367ULL
+#define WT_CONF_ID_recover 368ULL
 #define WT_CONF_ID_release 226ULL
 #define WT_CONF_ID_release_evict 137ULL
-#define WT_CONF_ID_release_evict_page 333ULL
+#define WT_CONF_ID_release_evict_page 334ULL
 #define WT_CONF_ID_remove 304ULL
 #define WT_CONF_ID_remove_files 124ULL
 #define WT_CONF_ID_repair 96ULL
-#define WT_CONF_ID_require_max 350ULL
-#define WT_CONF_ID_require_min 351ULL
+#define WT_CONF_ID_require_max 351ULL
+#define WT_CONF_ID_require_min 352ULL
 #define WT_CONF_ID_reserve 320ULL
 #define WT_CONF_ID_role 69ULL
 #define WT_CONF_ID_rollback_error 250ULL
 #define WT_CONF_ID_rollback_timestamp 186ULL
 #define WT_CONF_ID_run_once 88ULL
-#define WT_CONF_ID_salvage 375ULL
+#define WT_CONF_ID_salvage 376ULL
 #define WT_CONF_ID_schema_epoch 156ULL
-#define WT_CONF_ID_secretkey 356ULL
-#define WT_CONF_ID_session_max 376ULL
-#define WT_CONF_ID_session_scratch_max 377ULL
-#define WT_CONF_ID_session_table_cache 378ULL
+#define WT_CONF_ID_secretkey 357ULL
+#define WT_CONF_ID_session_max 377ULL
+#define WT_CONF_ID_session_scratch_max 378ULL
+#define WT_CONF_ID_session_table_cache 379ULL
 #define WT_CONF_ID_sessions 202ULL
 #define WT_CONF_ID_shared 119ULL
 #define WT_CONF_ID_show_prepared_rollback 136ULL
@@ -354,15 +355,15 @@
 #define WT_CONF_ID_split_pct 51ULL
 #define WT_CONF_ID_src_id 145ULL
 #define WT_CONF_ID_stable 74ULL
-#define WT_CONF_ID_stable_disaggregated_schema_epoch 336ULL
+#define WT_CONF_ID_stable_disaggregated_schema_epoch 337ULL
 #define WT_CONF_ID_stable_timestamp 171ULL
 #define WT_CONF_ID_start_generation 109ULL
 #define WT_CONF_ID_start_timestamp 132ULL
 #define WT_CONF_ID_statistics 154ULL
-#define WT_CONF_ID_step_down_disaggregated_schema_epoch 337ULL
-#define WT_CONF_ID_step_down_timestamp 338ULL
+#define WT_CONF_ID_step_down_disaggregated_schema_epoch 338ULL
+#define WT_CONF_ID_step_down_timestamp 339ULL
 #define WT_CONF_ID_stepdown_write_mirroring 71ULL
-#define WT_CONF_ID_storage_path 348ULL
+#define WT_CONF_ID_storage_path 349ULL
 #define WT_CONF_ID_storage_tier 22ULL
 #define WT_CONF_ID_stress_skiplist 253ULL
 #define WT_CONF_ID_strict 172ULL
@@ -386,22 +387,22 @@
 #define WT_CONF_ID_txn 203ULL
 #define WT_CONF_ID_type 9ULL
 #define WT_CONF_ID_update_restore_evict 256ULL
-#define WT_CONF_ID_use_environment 381ULL
-#define WT_CONF_ID_use_environment_priv 382ULL
+#define WT_CONF_ID_use_environment 382ULL
+#define WT_CONF_ID_use_environment_priv 383ULL
 #define WT_CONF_ID_use_timestamp 192ULL
 #define WT_CONF_ID_value_format 52ULL
 #define WT_CONF_ID_verbose 10ULL
 #define WT_CONF_ID_verify_internals 173ULL
-#define WT_CONF_ID_verify_metadata 383ULL
+#define WT_CONF_ID_verify_metadata 384ULL
 #define WT_CONF_ID_version 61ULL
 #define WT_CONF_ID_visible_only 131ULL
 #define WT_CONF_ID_wait 221ULL
-#define WT_CONF_ID_write_through 384ULL
+#define WT_CONF_ID_write_through 385ULL
 #define WT_CONF_ID_write_timestamp 5ULL
 #define WT_CONF_ID_write_timestamp_usage 11ULL
 #define WT_CONF_ID_zero_fill 305ULL
 
-#define WT_CONF_ID_COUNT 385
+#define WT_CONF_ID_COUNT 386
 /*
  * API configuration keys: END
  */
@@ -460,6 +461,7 @@ static const struct {
         uint64_t require_min;
     } Compatibility;
     struct {
+        uint64_t allow_internal_access;
         uint64_t checkpoint_fail_before_turtle_update;
         uint64_t release_evict_page;
     } Debug;
@@ -889,6 +891,7 @@ static const struct {
     WT_CONF_ID_Compatibility | (WT_CONF_ID_require_min << 16),
   },
   {
+    WT_CONF_ID_Debug | (WT_CONF_ID_allow_internal_access << 16),
     WT_CONF_ID_Debug | (WT_CONF_ID_checkpoint_fail_before_turtle_update << 16),
     WT_CONF_ID_Debug | (WT_CONF_ID_release_evict_page << 16),
   },

@@ -130,13 +130,15 @@ __tree_walk_internal(WT_SESSION_IMPL *session, WT_REF **refp, uint64_t *walkcntp
      * Rollback to stable, and column store append. Rather than add the read-see-deleted flag to
      * every single tree walk call, we hide these pages unless:
      *
-     * 1. We detect that rollback to stable is in progress
+     * 1. Rollback to stable is walking a tree other than the history store.
      * 2. Callers opt into seeing these pages with the read-see-deleted flag.
      *
-     * Ideally, rollback to stable would also use the read-see-deleted flag but it uses cursor->next
-     * and cursor->prev, which don't have flags.
+     * Rollback to stable uses cursors that cannot pass the read-see-deleted flag. History store
+     * truncations are untimestamped, so these cursors need not instantiate deleted pages to undo
+     * the truncations.
      */
-    if (!F_ISSET(session, WT_SESSION_ROLLBACK_TO_STABLE) && !LF_ISSET(WT_READ_SEE_DELETED))
+    if ((!F_ISSET(session, WT_SESSION_ROLLBACK_TO_STABLE) || WT_IS_HS(btree->dhandle)) &&
+      !LF_ISSET(WT_READ_SEE_DELETED))
         LF_SET(WT_READ_SKIP_DELETED);
 
     prev = LF_ISSET(WT_READ_PREV) ? 1 : 0;

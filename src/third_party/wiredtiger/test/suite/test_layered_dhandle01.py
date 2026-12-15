@@ -225,7 +225,7 @@ class test_layered_dhandle01(wttest.WiredTigerTestCase):
         # Write as a follower, and keep the ingest table open so it stays in use through the
         # leader era that follows.
         self.conn.reconfigure('disaggregated=(role="follower")')
-        ingest_session = self.conn.open_session('')
+        ingest_session = self.conn.open_session('debug=(allow_internal_access=true)')
         ingest_cursor = ingest_session.open_cursor('file:dh01_prepared.wt_ingest')
         with self.transaction(commit_timestamp=5):
             cursor['follower-key'] = 'value'

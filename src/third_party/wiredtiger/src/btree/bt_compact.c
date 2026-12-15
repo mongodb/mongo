@@ -113,15 +113,17 @@ __compact_page_replace_addr(WT_SESSION_IMPL *session, WT_REF *ref, WT_ADDR_COPY 
     /*
      * If there's no address at all (the page has never been written), allocate a new WT_ADDR
      * structure, otherwise, the address has already been instantiated, replace the cookie.
+     *
+     * Read the home page once and before the address, with an acquire read: the off-page test and
+     * the cell it selects have to agree.
      */
-    addr = ref->addr;
+    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     WT_ASSERT(session, addr != NULL);
 
     new_cookie = NULL;
     WT_ERR(__wt_strndup(session, copy->addr, copy->size, &new_cookie));
 
-    /* Read the home page once; the off-page test and the cell it selects have to agree. */
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
     if (__wt_off_page(home, addr))
         __wti_ref_addr_safe_free(session, addr->block_cookie, addr->block_cookie_size);
     else {

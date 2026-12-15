@@ -53,6 +53,7 @@ TEST_CASE("Sweep keeps a dirty outdated disagg tree that an open transaction ref
 
     /* Leave a transaction open with an update on the live stable tree, and close its cursor. */
     WT_CURSOR *cursor;
+    REQUIRE(session->reconfigure(session, "debug=(allow_internal_access=true)") == 0);
     REQUIRE(session->open_cursor(session, STABLE_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     WT_DATA_HANDLE *dhandle = ((WT_CURSOR_BTREE *)cursor)->dhandle;
     WT_BTREE *btree = (WT_BTREE *)dhandle->handle;

@@ -1222,6 +1222,13 @@ struct __wt_connection_impl {
     uint64_t gen_drain_timeout_ms; /* Maximum waiting time for a resource to drain in diagnostic
                                       mode before timing out */
 
+    /*
+     * Checkpoint history store pass generation. Only checkpoint advances it, and threads dirtying
+     * history store pages read it. It starts at zero and is only incremented, so a started pass
+     * never has a zero generation.
+     */
+    wt_shared uint64_t hs_pass_gen;
+
     wt_off_t data_extend_len; /* file_extend data length */
 
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */

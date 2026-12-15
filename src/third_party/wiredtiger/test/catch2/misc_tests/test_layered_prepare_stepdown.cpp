@@ -88,7 +88,8 @@ TEST_CASE("Layered step-down: a prepared commit straddling the boundary lands in
     REQUIRE(cursor->close(cursor) == 0);
 
     /* The value is visible through the layered table. */
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(
       check_session->open_cursor(check_session, TABLE_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -142,7 +143,8 @@ TEST_CASE("Layered step-down: an ordinary post-boundary prepared transaction is 
     REQUIRE(session->commit_transaction(session, nullptr) == 0);
     REQUIRE(cursor->close(cursor) == 0);
 
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(check_session->open_cursor(
               check_session, INGEST_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -298,7 +300,8 @@ TEST_CASE(
     REQUIRE(session->commit_transaction(session, "commit_timestamp=12,durable_timestamp=12") == 0);
     REQUIRE(cursor->close(cursor) == 0);
 
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(check_session->open_cursor(
               check_session, INGEST_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -339,7 +342,8 @@ TEST_CASE(
     REQUIRE(session->commit_transaction(session, "commit_timestamp=12,durable_timestamp=12") == 0);
     REQUIRE(cursor->close(cursor) == 0);
 
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(check_session->open_cursor(
               check_session, INGEST_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -391,7 +395,8 @@ TEST_CASE(
     REQUIRE(session->commit_transaction(session, "commit_timestamp=12,durable_timestamp=12") == 0);
     REQUIRE(cursor->close(cursor) == 0);
 
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(check_session->open_cursor(
               check_session, INGEST_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -433,7 +438,8 @@ TEST_CASE("Layered step-down: a prepared rollback straddling the boundary is cor
     REQUIRE(cursor->close(cursor) == 0);
 
     /* The key is not visible through the layered table. */
-    WT_SESSION *check_session = (WT_SESSION *)conn_wrap->create_session();
+    WT_SESSION *check_session =
+      (WT_SESSION *)conn_wrap->create_session("debug=(allow_internal_access=true)");
     REQUIRE(
       check_session->open_cursor(check_session, TABLE_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(check_session->begin_transaction(check_session, "read_timestamp=20") == 0);
@@ -465,6 +471,7 @@ TEST_CASE("Layered step-down: prepared resolution can replace an existing ingest
     WT_CONNECTION *conn = conn_wrap->get_wt_connection();
 
     WT_CURSOR *cursor;
+    REQUIRE(session->reconfigure(session, "debug=(allow_internal_access=true)") == 0);
     REQUIRE(session->open_cursor(session, INGEST_URI.c_str(), nullptr, nullptr, &cursor) == 0);
     REQUIRE(session->begin_transaction(session, nullptr) == 0);
     cursor->set_key(cursor, "straddler");

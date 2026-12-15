@@ -227,6 +227,14 @@ config_choice(
         "pthread_adaptive;SPINLOCK_PTHREAD_MUTEX_ADAPTIVE;HAVE_LIBPTHREAD"
 )
 
+config_choice(
+    READ_WRITE_LOCK_TYPE
+    "Set a read/write lock type"
+    OPTIONS
+        "wiredtiger;READ_WRITE_LOCK_WIREDTIGER;"
+        "pthread;READ_WRITE_LOCK_PTHREAD;HAVE_LIBPTHREAD"
+)
+
 config_bool(
     ENABLE_LZ4
     "Build the lz4 compressor extension"

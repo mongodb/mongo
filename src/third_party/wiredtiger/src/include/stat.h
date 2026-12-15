@@ -873,6 +873,7 @@ struct __wt_connection_stats {
     int64_t checkpoint_sync;
     int64_t checkpoint_presync;
     int64_t checkpoint_hs_pages_reconciled;
+    int64_t checkpoint_hs_pages_skipped_new_dirty;
     int64_t checkpoint_pages_visited_internal;
     int64_t checkpoint_pages_visited_leaf;
     int64_t checkpoint_pages_reconciled;
@@ -1562,8 +1563,9 @@ struct __wt_connection_stats {
     int64_t txn_truncate_dirty_cache_rollback;
     int64_t txn_update_conflict;
     int64_t txn_rollback_stepdown;
-    int64_t verify_hs_time;
+    int64_t verify_disagg_bm_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_hs_time;
     int64_t verify_row_key_order_time;
 };
 

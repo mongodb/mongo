@@ -34,3 +34,7 @@ cache: page evict attempts by application threads
 checkpoint: most recent time (msecs)
 cache: maximum bytes configured
 disagg: schema operations currently awaiting a checkpoint
+verify: history store time (usecs)
+verify: disaggregated storage block manager time (usecs)
+verify: row key order time (usecs)
+verify: disk image time (usecs)

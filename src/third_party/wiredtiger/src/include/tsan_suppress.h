@@ -282,16 +282,6 @@ __wt_tsan_suppress_store_wt_session_impl_ptr(WT_SESSION_IMPL **vp, WT_SESSION_IM
 }
 
 /*
- * __wt_tsan_suppress_load_wt_addr_ptr --
- *     TSAN warnings suppression for WT_ADDR pointer load.
- */
-static WT_INLINE WT_ADDR *
-__wt_tsan_suppress_load_wt_addr_ptr(void **vp)
-{
-    return (WT_ADDR *)(__wt_atomic_load_ptr_relaxed(vp));
-}
-
-/*
  * __wt_tsan_suppress_load_wti_logslot_ptr --
  *     TSAN warnings suppression for WTI_LOGSLOT pointer load.
  */

@@ -89,8 +89,9 @@ __wti_rts_visibility_page_needs_abort(
     const char *tag;
     bool prepared, result;
 
-    addr = __wt_tsan_suppress_load_wt_addr_ptr(&ref->addr);
-    home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    /* Read the home page before the address, with an acquire read, so the two agree. */
+    home = (WT_PAGE *)__wt_atomic_load_ptr_acquire(&ref->home);
+    addr = (WT_ADDR *)__wt_atomic_load_ptr_acquire(&ref->addr);
     mod = ref->page == NULL ? NULL : ref->page->modify;
     durable_ts = WT_TS_NONE;
     newest_txn = WT_TXN_NONE;

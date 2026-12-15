@@ -189,7 +189,7 @@ class test_reserve(wttest.WiredTigerTestCase):
                     lambda:self.assertEqual(c.reserve(), 0), msg)
                 c.close()
 
-        list = [ "backup:", "config:" "log:" "metadata:" "statistics:" ]
+        list = [ "backup:", "config:", "log:", "metadata:", "statistics:" ]
         for l in list:
                 c = s.open_cursor(l, None, None)
                 msg = "/Operation not supported/"

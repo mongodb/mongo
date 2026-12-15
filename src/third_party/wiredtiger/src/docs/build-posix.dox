@@ -146,6 +146,13 @@ WiredTiger to use POSIX 1003.1c pthread mutexes configured to be
 adaptive (where that functionality is available), or \c gcc (which
 configures WiredTiger to use gcc-based spinlocks).
 
+@par \c -DREAD_WRITE_LOCK_TYPE[=wiredtiger, pthread]
+Configure WiredTiger to use a specific read/write lock implementation;
+options are \c wiredtiger (the default, WiredTiger's own read/write lock),
+or \c pthread. The \c pthread implementation is intended for testing with TSan,
+which does not recognize WiredTiger's own lock. Another difference is that pthread read/write
+lock must be released by the thread that acquired it.
+
 @section posix_compiler Changing compiler or loader options
 
 By default CMake will use your default system compiler (\c cc). Select a specific compiler by setting the \c CC and \c CXX environment variables before invoking CMake.

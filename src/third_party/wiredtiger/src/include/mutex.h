@@ -52,12 +52,9 @@ struct __wt_semaphore {
 #define READ_WRITE_LOCK_WIREDTIGER 0
 #define READ_WRITE_LOCK_PTHREAD 1
 
+/* The build chooses the implementation; builds that don't choose get the WiredTiger lock. */
 #ifndef READ_WRITE_LOCK_TYPE
-#ifdef TSAN_BUILD
-#define READ_WRITE_LOCK_TYPE READ_WRITE_LOCK_PTHREAD
-#else
 #define READ_WRITE_LOCK_TYPE READ_WRITE_LOCK_WIREDTIGER
-#endif
 #endif
 
 #if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_PTHREAD
