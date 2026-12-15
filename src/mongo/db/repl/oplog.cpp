@@ -68,6 +68,7 @@
 #include "mongo/db/replicated_fast_count/init_replicated_fast_count_oplog_entry_gen.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_enabled.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_manager.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_op_observer.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_uncommitted_changes.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_validator.h"
@@ -1598,41 +1599,52 @@ const StringMap<ApplyOpMetadata> kOpsMap = {
           }
           const auto parsedO2 = InitReplicatedFastCountO2::parse(*op->getObject2());
 
-          if (parsedO2.getFastCountMetadataStoreIdent() ==
-              parsedO2.getFastCountMetadataStoreTimestampsIdent()) {
+          if (parsedO2.getFastCountMetadataStoreIdent() != ident::kFastCountMetadataStore) {
               return Status(ErrorCodes::BadValue,
-                            "initReplicatedFastCount metadata and timestamps idents must differ");
+                            fmt::format("Invalid fast count metadata ident: {} (expected {})",
+                                        parsedO2.getFastCountMetadataStoreIdent(),
+                                        ident::kFastCountMetadataStore));
+          }
+          if (parsedO2.getFastCountMetadataStoreTimestampsIdent() !=
+              ident::kFastCountMetadataStoreTimestamps) {
+              return Status(ErrorCodes::BadValue,
+                            fmt::format("Invalid fast count timestamps ident: {} (expected {})",
+                                        parsedO2.getFastCountMetadataStoreTimestampsIdent(),
+                                        ident::kFastCountMetadataStoreTimestamps));
           }
 
-          // KeyFormats are not validated in the RecordStore create path so we validate them here
-          // before attempting creation.
-          auto getKeyFormat = [](std::string_view ident,
-                                 int keyFormatInt) -> StatusWith<KeyFormat> {
-              auto keyFormat = static_cast<KeyFormat>(keyFormatInt);
-              if (keyFormatInt != static_cast<int>(KeyFormat::Long) &&
-                  keyFormatInt != static_cast<int>(KeyFormat::String)) {
-                  return Status(ErrorCodes::BadValue,
-                                fmt::format("Invalid keyFormat value: {} for ident: {}",
-                                            keyFormatInt,
-                                            ident));
+          // KeyFormats are not validated in the RecordStore create path, and
+          // ReplicatedFastCountManager requires a StringKeyedContainer for metadata and an
+          // IntegerKeyedContainer for timestamps. Validate them here before attempting creation.
+          auto validateKeyFormat =
+              [](std::string_view ident, int keyFormatInt, KeyFormat expected) -> Status {
+              if (keyFormatInt != static_cast<int>(expected)) {
+                  return Status(
+                      ErrorCodes::BadValue,
+                      fmt::format("Invalid keyFormat value: {} for ident: {} (expected {})",
+                                  keyFormatInt,
+                                  ident,
+                                  static_cast<int>(expected)));
               }
-              return keyFormat;
+              return Status::OK();
           };
 
-          auto metadataKeyFormatWS = getKeyFormat(parsedO2.getFastCountMetadataStoreIdent(),
-                                                  parsedO2.getFastCountMetadataStoreKeyFormat());
-          if (!metadataKeyFormatWS.isOK()) {
-              return metadataKeyFormatWS.getStatus();
+          if (auto status = validateKeyFormat(parsedO2.getFastCountMetadataStoreIdent(),
+                                              parsedO2.getFastCountMetadataStoreKeyFormat(),
+                                              KeyFormat::String);
+              !status.isOK()) {
+              return status;
           }
-          KeyFormat metadataKeyFormat = metadataKeyFormatWS.getValue();
+          constexpr KeyFormat metadataKeyFormat = KeyFormat::String;
 
-          auto timestampsKeyFormatWS =
-              getKeyFormat(parsedO2.getFastCountMetadataStoreTimestampsIdent(),
-                           parsedO2.getFastCountMetadataStoreTimestampsKeyFormat());
-          if (!timestampsKeyFormatWS.isOK()) {
-              return timestampsKeyFormatWS.getStatus();
+          if (auto status =
+                  validateKeyFormat(parsedO2.getFastCountMetadataStoreTimestampsIdent(),
+                                    parsedO2.getFastCountMetadataStoreTimestampsKeyFormat(),
+                                    KeyFormat::Long);
+              !status.isOK()) {
+              return status;
           }
-          KeyFormat timestampsKeyFormat = timestampsKeyFormatWS.getValue();
+          constexpr KeyFormat timestampsKeyFormat = KeyFormat::Long;
 
           auto status =
               createInternalFastCountContainers(opCtx,
@@ -1666,10 +1678,16 @@ const StringMap<ApplyOpMetadata> kOpsMap = {
               LOGV2(12309401,
                     "Both replicated fast count idents still exist on disk after drop attempts. "
                     "They can both be re-used");
-              return Status::OK();
+          } else if (!status.isOK()) {
+              return status;
           }
 
-          return status;
+          auto& manager =
+              replicated_fast_count::ReplicatedFastCountManager::get(opCtx->getServiceContext());
+          manager.initializeContainerStores(opCtx);
+          shard_role_details::getRecoveryUnit(opCtx)->abandonSnapshot();
+
+          return Status::OK();
       },
       {}}}};
 

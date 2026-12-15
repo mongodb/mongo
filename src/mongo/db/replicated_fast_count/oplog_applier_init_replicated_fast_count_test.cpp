@@ -8,6 +8,7 @@
 #include "mongo/db/record_id.h"
 #include "mongo/db/repl/oplog_applier_impl_test_fixture.h"
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_manager.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/ident.h"
@@ -38,14 +39,21 @@ BSONObj makeInitReplicatedFastCountO2(std::string_view metadataIdent,
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesRecordStores) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Verify idents do not exist before applying the oplog entry.
     {
         auto ru = storageEngine->newRecoveryUnit();
         EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
         EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+    }
+
+    auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+    {
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
     }
 
     auto op =
@@ -59,18 +67,24 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesRecordStores) {
 
     ASSERT_OK(runOpSteadyState(op));
 
-    // Verify both idents now exist.
+    // Verify both idents now exist and the container stores are bound on
+    // ReplicatedFastCountManager.
     {
         auto ru = storageEngine->newRecoveryUnit();
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
     }
+    {
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_TRUE(sizeCountStore);
+        EXPECT_TRUE(timestampStore);
+    }
 }
 
-TEST_F(OplogApplierImplTest, InitReplicatedFastCountWithKeyFormatLong) {
+TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsNonStringMetadataKeyFormat) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     auto op =
         makeCommandOplogEntry(nextOpTime(),
@@ -81,17 +95,25 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountWithKeyFormatLong) {
                                                             timestampsIdent,
                                                             static_cast<int>(KeyFormat::Long)));
 
-    ASSERT_OK(runOpSteadyState(op));
+    ASSERT_NOT_OK(runOpSteadyState(op));
 
-    auto ru = storageEngine->newRecoveryUnit();
-    EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
-    EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+    {
+        auto ru = storageEngine->newRecoveryUnit();
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+    }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
-TEST_F(OplogApplierImplTest, InitReplicatedFastCountWithKeyFormatString) {
+TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsNonLongTimestampsKeyFormat) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     auto op =
         makeCommandOplogEntry(nextOpTime(),
@@ -102,17 +124,25 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountWithKeyFormatString) {
                                                             timestampsIdent,
                                                             static_cast<int>(KeyFormat::String)));
 
-    ASSERT_OK(runOpSteadyState(op));
+    ASSERT_NOT_OK(runOpSteadyState(op));
 
-    auto ru = storageEngine->newRecoveryUnit();
-    EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
-    EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+    {
+        auto ru = storageEngine->newRecoveryUnit();
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+    }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountSucceedsWhenEmptyIdentsAlreadyExist) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create the idents before applying the oplog entry.
     {
@@ -157,12 +187,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountSucceedsWhenEmptyIdentsAlrea
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
     }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_TRUE(sizeCountStore);
+        EXPECT_TRUE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesTimestampsWhenOnlyEmptyMetadataExists) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create only the metadata ident to simulate partial state.
     {
@@ -174,7 +210,7 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesTimestampsWhenOnlyEmp
             ru,
             NamespaceString::kAdminCommandNamespace,
             metadataIdent,
-            RecordStore::Options{.keyFormat = KeyFormat::Long}));
+            RecordStore::Options{.keyFormat = KeyFormat::String}));
         wuow.commit();
     }
 
@@ -189,7 +225,7 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesTimestampsWhenOnlyEmp
                               NamespaceString::makeCommandNamespace(DatabaseName::kAdmin),
                               BSON("initReplicatedFastCount" << 1),
                               makeInitReplicatedFastCountO2(metadataIdent,
-                                                            static_cast<int>(KeyFormat::Long),
+                                                            static_cast<int>(KeyFormat::String),
                                                             timestampsIdent,
                                                             static_cast<int>(KeyFormat::Long)));
 
@@ -202,12 +238,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesTimestampsWhenOnlyEmp
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
     }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_TRUE(sizeCountStore);
+        EXPECT_TRUE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesMetadataWhenOnlyEmptyTimestampsExists) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create only the timestamps ident to simulate partial state.
     {
@@ -234,7 +276,7 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesMetadataWhenOnlyEmpty
                               NamespaceString::makeCommandNamespace(DatabaseName::kAdmin),
                               BSON("initReplicatedFastCount" << 1),
                               makeInitReplicatedFastCountO2(metadataIdent,
-                                                            static_cast<int>(KeyFormat::Long),
+                                                            static_cast<int>(KeyFormat::String),
                                                             timestampsIdent,
                                                             static_cast<int>(KeyFormat::Long)));
 
@@ -247,12 +289,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountCreatesMetadataWhenOnlyEmpty
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
         EXPECT_TRUE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
     }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_TRUE(sizeCountStore);
+        EXPECT_TRUE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenBothIdentsExistAndNonEmpty) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create both idents.
     {
@@ -315,12 +363,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenBothIdentsExistAndN
 
     // Application should fail because both idents are non-empty.
     ASSERT_NOT_OK(runOpSteadyState(op));
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenOnlyMetadataExistsAndNonEmpty) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create only the metadata ident.
     {
@@ -370,12 +424,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenOnlyMetadataExistsA
 
     // Application should fail because the existing metadata ident is non-empty.
     ASSERT_NOT_OK(runOpSteadyState(op));
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenOnlyTimestampsExistsAndNonEmpty) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // Pre-create only the timestamps ident.
     {
@@ -423,12 +483,18 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountFailsWhenOnlyTimestampsExist
 
     // Application should fail because the existing timestamps ident is non-empty.
     ASSERT_NOT_OK(runOpSteadyState(op));
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsInvalidMetadataKeyFormat) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
     // keyFormat value 99 is not a valid KeyFormat enum value.
     auto op = makeCommandOplogEntry(
@@ -448,16 +514,16 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsInvalidMetadataKeyFor
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsInvalidTimestampsKeyFormat) {
     auto storageEngine = serviceContext->getStorageEngine();
-    const std::string metadataIdent = storageEngine->generateNewInternalIdent();
-    const std::string timestampsIdent = storageEngine->generateNewInternalIdent();
+    constexpr auto metadataIdent = ident::kFastCountMetadataStore;
+    constexpr auto timestampsIdent = ident::kFastCountMetadataStoreTimestamps;
 
-    // metadata keyFormat is valid, but timestamps keyFormat value -1 is invalid.
+    // metadata keyFormat is valid, but timestamps keyFormat value 100 is invalid.
     auto op = makeCommandOplogEntry(
         nextOpTime(),
         NamespaceString::makeCommandNamespace(DatabaseName::kAdmin),
         BSON("initReplicatedFastCount" << 1),
         makeInitReplicatedFastCountO2(
-            metadataIdent, static_cast<int>(KeyFormat::Long), timestampsIdent, 100));
+            metadataIdent, static_cast<int>(KeyFormat::String), timestampsIdent, 100));
 
     ASSERT_NOT_OK(runOpSteadyState(op));
 
@@ -465,6 +531,63 @@ TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsInvalidTimestampsKeyF
     auto ru = storageEngine->newRecoveryUnit();
     EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, metadataIdent));
     EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, timestampsIdent));
+}
+
+TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsNonDefaultMetadataIdent) {
+    auto storageEngine = serviceContext->getStorageEngine();
+    const std::string bogusMetadataIdent = storageEngine->generateNewInternalIdent();
+
+    auto op = makeCommandOplogEntry(
+        nextOpTime(),
+        NamespaceString::makeCommandNamespace(DatabaseName::kAdmin),
+        BSON("initReplicatedFastCount" << 1),
+        makeInitReplicatedFastCountO2(bogusMetadataIdent,
+                                      static_cast<int>(KeyFormat::String),
+                                      ident::kFastCountMetadataStoreTimestamps,
+                                      static_cast<int>(KeyFormat::Long)));
+
+    ASSERT_EQ(runOpSteadyState(op).code(), ErrorCodes::BadValue);
+
+    {
+        auto ru = storageEngine->newRecoveryUnit();
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, bogusMetadataIdent));
+        EXPECT_FALSE(
+            storageEngine->getEngine()->hasIdent(*ru, ident::kFastCountMetadataStoreTimestamps));
+    }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
+}
+
+TEST_F(OplogApplierImplTest, InitReplicatedFastCountRejectsNonDefaultTimestampsIdent) {
+    auto storageEngine = serviceContext->getStorageEngine();
+    const std::string bogusTimestampsIdent = storageEngine->generateNewInternalIdent();
+
+    auto op =
+        makeCommandOplogEntry(nextOpTime(),
+                              NamespaceString::makeCommandNamespace(DatabaseName::kAdmin),
+                              BSON("initReplicatedFastCount" << 1),
+                              makeInitReplicatedFastCountO2(ident::kFastCountMetadataStore,
+                                                            static_cast<int>(KeyFormat::String),
+                                                            bogusTimestampsIdent,
+                                                            static_cast<int>(KeyFormat::Long)));
+
+    ASSERT_EQ(runOpSteadyState(op).code(), ErrorCodes::BadValue);
+
+    {
+        auto ru = storageEngine->newRecoveryUnit();
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, ident::kFastCountMetadataStore));
+        EXPECT_FALSE(storageEngine->getEngine()->hasIdent(*ru, bogusTimestampsIdent));
+    }
+    {
+        auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(serviceContext);
+        auto [sizeCountStore, timestampStore] = manager.getSizeCountStores_ForTest();
+        EXPECT_FALSE(sizeCountStore);
+        EXPECT_FALSE(timestampStore);
+    }
 }
 
 TEST_F(OplogApplierImplTest, InitReplicatedFastCountMissingO2Field) {

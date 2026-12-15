@@ -64,18 +64,7 @@ void setUpReplicatedFastCount(OperationContext* opCtx) {
         massertStatusOK(status);
     }
 
-    auto* engine = opCtx->getServiceContext()->getStorageEngine()->getEngine();
-    auto metadataRS = engine->getRecordStore(opCtx,
-                                             NamespaceString::kAdminCommandNamespace,
-                                             ident::kFastCountMetadataStore,
-                                             RecordStore::Options{.keyFormat = KeyFormat::String},
-                                             /*uuid=*/boost::none);
-    auto timestampsRS = engine->getRecordStore(opCtx,
-                                               NamespaceString::kAdminCommandNamespace,
-                                               ident::kFastCountMetadataStoreTimestamps,
-                                               RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                               /*uuid=*/boost::none);
-    manager.initializeContainerStores(std::move(metadataRS), std::move(timestampsRS));
+    manager.initializeContainerStores(opCtx);
 
     manager.startup(opCtx);
 

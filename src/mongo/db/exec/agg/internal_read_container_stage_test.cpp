@@ -52,19 +52,8 @@ boost::intrusive_ptr<exec::agg::Stage> makeInternalReadContainerStage(
 // `setUpReplicatedFastCount()` does in production.
 void initializeStoresAndManager(OperationContext* opCtx) {
     test_helpers::createContainerFastCountStores(opCtx);
-    auto* engine = opCtx->getServiceContext()->getStorageEngine()->getEngine();
     replicated_fast_count::ReplicatedFastCountManager::get(opCtx->getServiceContext())
-        .initializeContainerStores(
-            engine->getRecordStore(opCtx,
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none),
-            engine->getRecordStore(opCtx,
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none));
+        .initializeContainerStores(opCtx);
 }
 
 std::vector<Document> runStage(const boost::intrusive_ptr<exec::agg::Stage>& stage) {

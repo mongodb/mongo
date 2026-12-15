@@ -1899,20 +1899,7 @@ void InitialSyncer::_seedFastCountFromInitialSync(WithLock) {
                                                           ident::kFastCountMetadataStoreTimestamps,
                                                           KeyFormat::Long,
                                                           /*writeToOplog=*/false));
-        auto* engine = opCtxPtr->getServiceContext()->getStorageEngine()->getEngine();
-        auto metadataRS =
-            engine->getRecordStore(opCtxPtr,
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none);
-        auto timestampsRS =
-            engine->getRecordStore(opCtxPtr,
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none);
-        mgr.initializeContainerStores(std::move(metadataRS), std::move(timestampsRS));
+        mgr.initializeContainerStores(opCtxPtr);
 
         // The secondary is in INITIAL_SYNC state and rejects regular Write intent. Take a
         // global IX lock with LocalWrite intent so populateFromInitialSync's writes don't

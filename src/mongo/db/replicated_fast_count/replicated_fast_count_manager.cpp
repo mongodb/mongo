@@ -85,18 +85,39 @@ void ReplicatedFastCountManager::initializeFastCountCommitFn() {
     });
 }
 
-void ReplicatedFastCountManager::initializeContainerStores(
-    std::unique_ptr<RecordStore> metadataRS, std::unique_ptr<RecordStore> timestampsRS) {
-    LOGV2(12231710, "Initializing container stores");
-    invariant(metadataRS, "metadata RecordStore must not be null");
-    invariant(timestampsRS, "timestamps RecordStore must not be null");
-
-    if (_sizeCountStore || _timestampStore) {
-        invariant(_sizeCountStore && _timestampStore,
-                  "Replicated fast count stores must be initialized together");
-        LOGV2(13337200, "Replicated fast count container stores are already initialized; skipping");
+void ReplicatedFastCountManager::initializeContainerStores(OperationContext* opCtx) {
+    std::lock_guard lock(_containerStoresMutex);
+    if (_areContainerStoresInitialized(lock)) {
+        LOGV2(14094300, "Replicated fast count container stores are already initialized; skipping");
         return;
     }
+
+    auto* engine = opCtx->getServiceContext()->getStorageEngine()->getEngine();
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+    const bool hasMetadataStore = engine->hasIdent(ru, ident::kFastCountMetadataStore);
+    const bool hasTimestampStore = engine->hasIdent(ru, ident::kFastCountMetadataStoreTimestamps);
+    if (!hasTimestampStore) {
+        LOGV2_WARNING(12743500,
+                      "Internal fastcount Timestamps container did not exist during "
+                      "initialization");
+    }
+    if (!hasMetadataStore || !hasTimestampStore) {
+        return;
+    }
+
+    LOGV2(12231710, "Initializing container stores");
+    auto metadataRS = engine->getRecordStore(opCtx,
+                                             NamespaceString::kAdminCommandNamespace,
+                                             ident::kFastCountMetadataStore,
+                                             RecordStore::Options{.keyFormat = KeyFormat::String},
+                                             /*uuid=*/boost::none);
+    massert(12231700, "Storage engine returned a null RecordStore", metadataRS);
+    auto timestampsRS = engine->getRecordStore(opCtx,
+                                               NamespaceString::kAdminCommandNamespace,
+                                               ident::kFastCountMetadataStoreTimestamps,
+                                               RecordStore::Options{.keyFormat = KeyFormat::Long},
+                                               /*uuid=*/boost::none);
+    massert(12580002, "Storage engine returned a null RecordStore for timestamps", timestampsRS);
 
     _sizeCountStore =
         std::make_unique<replicated_fast_count::SizeCountStore>(std::move(metadataRS));
@@ -104,7 +125,23 @@ void ReplicatedFastCountManager::initializeContainerStores(
         std::make_unique<replicated_fast_count::SizeCountTimestampStore>(std::move(timestampsRS));
 }
 
+bool ReplicatedFastCountManager::_areContainerStoresInitialized(WithLock) const {
+    if (_sizeCountStore || _timestampStore) {
+        invariant(_sizeCountStore && _timestampStore,
+                  "Replicated fast count stores must be initialized together");
+        return true;
+    }
+    return false;
+}
+
+std::pair<SizeCountStore*, SizeCountTimestampStore*> ReplicatedFastCountManager::_getStores()
+    const {
+    std::lock_guard lock(_containerStoresMutex);
+    return {_sizeCountStore.get(), _timestampStore.get()};
+}
+
 void ReplicatedFastCountManager::startup(OperationContext* opCtx) {
+    auto [sizeCountStore, timestampStore] = _getStores();
     const UUID oplogUuid = [&] {
         AutoGetOplogFastPath oplogRead(opCtx, OplogAccessMode::kRead);
         const auto& oplogColl = oplogRead.getCollection();
@@ -114,7 +151,7 @@ void ReplicatedFastCountManager::startup(OperationContext* opCtx) {
 
     const Timestamp lastPersistedCheckpointTS = [&] {
         Lock::GlobalLock readLock(opCtx, MODE_IS, {.skipRSTLLock = opCtx->isLockFreeReadsOp()});
-        return _timestampStore->read(opCtx).value_or(Timestamp{});
+        return timestampStore->read(opCtx).value_or(Timestamp{});
     }();
 
     // Scan from the persisted valid-as-of timestamp. If 'skipReplicatedMetadataStartupOplogScan' is
@@ -139,7 +176,7 @@ void ReplicatedFastCountManager::startup(OperationContext* opCtx) {
 
     LOGV2(12051100, "Starting up ReplicatedFastCountManager checkpoint coordinator");
     _checkpointer = std::make_unique<SizeCountCheckpointCoordinator>(
-        *_sizeCountStore, *_timestampStore, oplogUuid, startCheckpointingAfterTS);
+        *sizeCountStore, *timestampStore, oplogUuid, startCheckpointingAfterTS);
     if (!_isUnderTest) {
         _checkpointer->startup(opCtx->getServiceContext());
     }
@@ -220,30 +257,15 @@ void ReplicatedFastCountManager::initializeMetadata(OperationContext* opCtx,
     SizeCountAccumulator accumulator;
 
     Lock::GlobalLock readLock(opCtx, MODE_IS, {.skipRSTLLock = opCtx->isLockFreeReadsOp()});
+    initializeContainerStores(opCtx);
+
     {
         // Initialize the in-memory map by loading all persisted container size/count information.
         const auto startTime = Date_t::now();
-        int numRecordsScanned = 0;
-
-        if (_sizeCountStore) {
-            numRecordsScanned =
-                _hydrateMetadataFromContainer(opCtx, accumulator, _sizeCountStore->getContainer());
-        } else {
-            auto* storageEngine = opCtx->getServiceContext()->getStorageEngine();
-            auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
-            if (storageEngine->getEngine()->hasIdent(ru, ident::kFastCountMetadataStore)) {
-                // Only one RecordStore may exist per ident.
-                auto recordStore = storageEngine->getEngine()->getRecordStore(
-                    opCtx,
-                    NamespaceString::kAdminCommandNamespace,
-                    ident::kFastCountMetadataStore,
-                    RecordStore::Options{.keyFormat = KeyFormat::String},
-                    /*uuid=*/boost::none);
-                massert(12231700, "Storage engine returned a null RecordStore", recordStore);
-                numRecordsScanned =
-                    _hydrateMetadataFromContainer(opCtx, accumulator, recordStore->getContainer());
-            }
-        }
+        auto [sizeCountStore, _] = _getStores();
+        const int numRecordsScanned = sizeCountStore
+            ? _hydrateMetadataFromContainer(opCtx, accumulator, sizeCountStore->getContainer())
+            : 0;
 
         LOGV2(11648801,
               "ReplicatedFastCountManager persisted size/count information read complete",
@@ -252,29 +274,7 @@ void ReplicatedFastCountManager::initializeMetadata(OperationContext* opCtx,
               "duration"_attr = Date_t::now() - startTime);
     }
 
-    // Startup precedes container-store initialization.
-    const boost::optional<Timestamp> persistedTimestamp = [&]() -> boost::optional<Timestamp> {
-        if (_timestampStore) {
-            return _timestampStore->read(opCtx);
-        }
-        auto* storageEngine = opCtx->getServiceContext()->getStorageEngine();
-        auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
-        if (!storageEngine->getEngine()->hasIdent(ru, ident::kFastCountMetadataStoreTimestamps)) {
-            LOGV2_WARNING(12743500,
-                          "Internal fastcount Timestamps container did not exist during "
-                          "initialization");
-            return boost::none;
-        }
-        auto timestampRS = storageEngine->getEngine()->getRecordStore(
-            opCtx,
-            NamespaceString::kAdminCommandNamespace,
-            ident::kFastCountMetadataStoreTimestamps,
-            RecordStore::Options{.keyFormat = KeyFormat::Long},
-            /*uuid=*/boost::none);
-        massert(12580002, "Storage engine returned a null RecordStore for timestamps", timestampRS);
-        SizeCountTimestampStore tempStore(std::move(timestampRS));
-        return tempStore.read(opCtx);
-    }();
+    const boost::optional<Timestamp> persistedTimestamp = findPersistedTimestampStoreTs(opCtx);
 
     invariant(!recoverThrough || !persistedTimestamp || *recoverThrough >= *persistedTimestamp,
               "Recovery endpoint must not precede the persisted valid-as-of timestamp");
@@ -381,11 +381,12 @@ void ReplicatedFastCountManager::initializeMetadata(OperationContext* opCtx,
 
 void ReplicatedFastCountManager::finalizeMetadataFromInitialSync(OperationContext* opCtx) {
     Lock::GlobalLock readLock(opCtx, MODE_IS, {.skipRSTLLock = opCtx->isLockFreeReadsOp()});
+    auto [sizeCountStore, timestampStore] = _getStores();
 
     // The bound _timestampStore reflects the donor's checkpoint timestamp seeded during initial
     // sync. All seeded per-collection entries are consistent as of this timestamp, so it is the
     // correct point to begin accumulating oplog deltas from.
-    const boost::optional<Timestamp> persistedTimestamp = _timestampStore->read(opCtx);
+    const boost::optional<Timestamp> persistedTimestamp = timestampStore->read(opCtx);
     const Timestamp seekAfterTimestamp = persistedTimestamp.value_or(Timestamp::min());
 
     // Scan the oplog once, accumulating size/count deltas per UUID since the checkpoint. Done in a
@@ -431,7 +432,7 @@ void ReplicatedFastCountManager::finalizeMetadataFromInitialSync(OperationContex
             }
             const auto& uuid = coll->uuid();
             auto recordStore = coll->getRecordStore();
-            const auto persisted = _sizeCountStore->read(opCtx, uuid);
+            const auto persisted = sizeCountStore->read(opCtx, uuid);
             // The persisted entry is authoritative as of the checkpoint timestamp; add every oplog
             // delta since then to obtain the final count, avoiding a full collection scan. If there
             // is no persisted entry, that collection's size and count haven't been flushed yet so
@@ -480,10 +481,11 @@ void ReplicatedFastCountManager::commit(OperationContext* opCtx,
 
 boost::optional<std::pair<CollectionReplicatedMetadata, Timestamp>>
 ReplicatedFastCountManager::findPersisted(OperationContext* opCtx, UUID uuid) const {
-    if (!_sizeCountStore) {
+    auto [sizeCountStore, _] = _getStores();
+    if (!sizeCountStore) {
         return boost::none;
     }
-    const auto entry = _sizeCountStore->read(opCtx, uuid);
+    const auto entry = sizeCountStore->read(opCtx, uuid);
     if (!entry) {
         return boost::none;
     }
@@ -496,26 +498,29 @@ ReplicatedFastCountManager::findPersisted(OperationContext* opCtx, UUID uuid) co
 
 boost::optional<Timestamp> ReplicatedFastCountManager::findPersistedTimestampStoreTs(
     OperationContext* opCtx) const {
-    if (!_timestampStore) {
+    auto [_, timestampStore] = _getStores();
+    if (!timestampStore) {
         return boost::none;
     }
-    return _timestampStore->read(opCtx);
+    return timestampStore->read(opCtx);
 }
 
 std::unique_ptr<StringKeyedContainer::Cursor> ReplicatedFastCountManager::getSizeCountStoreCursor(
     OperationContext* opCtx) const {
-    if (!_sizeCountStore) {
+    auto [sizeCountStore, _] = _getStores();
+    if (!sizeCountStore) {
         return nullptr;
     }
-    return _sizeCountStore->getCursor(opCtx);
+    return sizeCountStore->getCursor(opCtx);
 }
 
 std::unique_ptr<IntegerKeyedContainer::Cursor> ReplicatedFastCountManager::getTimestampStoreCursor(
     OperationContext* opCtx) const {
-    if (!_timestampStore) {
+    auto [_, timestampStore] = _getStores();
+    if (!timestampStore) {
         return nullptr;
     }
-    return _timestampStore->getCursor(opCtx);
+    return timestampStore->getCursor(opCtx);
 }
 
 void ReplicatedFastCountManager::populateFromInitialSync(
@@ -526,17 +531,18 @@ void ReplicatedFastCountManager::populateFromInitialSync(
           "Populating replicated fast count stores from initial sync",
           "numEntries"_attr = entries.size(),
           "timestampStoreTs"_attr = timestampStoreTs);
+    auto [sizeCountStore, timestampStore] = _getStores();
     {
         // Use writeToTable() rather than write() here: this node is still in INITIAL_SYNC, so it
         // cannot accept replicated writes and these entries are seeded locally without going
         // through the oplog.
         WriteUnitOfWork wuow(opCtx);
         for (const auto& [uuid, entry] : entries) {
-            _sizeCountStore->writeToTable(
+            sizeCountStore->writeToTable(
                 opCtx, uuid, SizeCountStore::Entry{entry.timestamp, entry.size, entry.count});
         }
         if (timestampStoreTs) {
-            _timestampStore->writeToTable(opCtx, *timestampStoreTs);
+            timestampStore->writeToTable(opCtx, *timestampStoreTs);
         }
         wuow.commit();
     }
@@ -560,7 +566,7 @@ bool ReplicatedFastCountManager::isRunning_ForTest() {
 
 std::pair<SizeCountStore*, SizeCountTimestampStore*>
 ReplicatedFastCountManager::getSizeCountStores_ForTest() const {
-    return {_sizeCountStore.get(), _timestampStore.get()};
+    return _getStores();
 }
 
 UUID ReplicatedFastCountManager::_UUIDForKey(const RecordId key) const {

@@ -26,12 +26,15 @@
 #include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/storage/storage_oplog_manager.h"
 #include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/stdx/thread.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/fail_point.h"
 #include "mongo/util/time_support.h"
 
+#include <latch>
 #include <limits>
 
 namespace mongo::replicated_fast_count {
@@ -60,19 +63,7 @@ protected:
                                                     /*writeToOplog=*/false));
 
         manager = std::make_unique<ReplicatedFastCountManager>();
-
-        KVEngine* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
-        manager->initializeContainerStores(
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none),
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none));
+        manager->initializeContainerStores(operationContext());
     }
 
     /**
@@ -136,7 +127,6 @@ protected:
     void setUp() override {
         CatalogTestFixture::setUp();
         _opCtx = operationContext();
-        _engine = _opCtx->getServiceContext()->getStorageEngine()->getEngine();
 
         ASSERT_OK(createInternalFastCountContainers(_opCtx,
                                                     NamespaceString::kAdminCommandNamespace,
@@ -151,25 +141,7 @@ protected:
         registerOpObserverForTest(getServiceContext());
     }
 
-    // Returns freshly opened RecordStores for the container idents created in setUp().
-    std::pair<std::unique_ptr<RecordStore>, std::unique_ptr<RecordStore>> makeContainerStores() {
-        auto metadataRS =
-            _engine->getRecordStore(_opCtx,
-                                    NamespaceString::kAdminCommandNamespace,
-                                    ident::kFastCountMetadataStore,
-                                    RecordStore::Options{.keyFormat = KeyFormat::String},
-                                    /*uuid=*/boost::none);
-        auto timestampsRS =
-            _engine->getRecordStore(_opCtx,
-                                    NamespaceString::kAdminCommandNamespace,
-                                    ident::kFastCountMetadataStoreTimestamps,
-                                    RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                    /*uuid=*/boost::none);
-        return {std::move(metadataRS), std::move(timestampsRS)};
-    }
-
     OperationContext* _opCtx;
-    KVEngine* _engine;
     test_helpers::NsAndUUID _coll = {
         .nss = NamespaceString::createNamespaceString_forTest("rebind_container_test", "coll"),
         .uuid = UUID::gen()};
@@ -179,10 +151,8 @@ TEST_F(ReplicatedFastCountManagerRebindContainerTest,
        InitializeContainerStoresIsIdempotentWhenAlreadyContainerBacked) {
     // Bind the manager to container-backed stores and start the checkpoint coordinator with live
     // background threads.
-    auto [metadataRS, timestampsRS] = makeContainerStores();
-    auto manager = std::make_unique<ReplicatedFastCountManager>(
-        std::make_unique<SizeCountStore>(std::move(metadataRS)),
-        std::make_unique<SizeCountTimestampStore>(std::move(timestampsRS)));
+    auto manager = std::make_unique<ReplicatedFastCountManager>();
+    manager->initializeContainerStores(_opCtx);
     manager->startup(_opCtx);
     ASSERT_TRUE(manager->isRunning_ForTest());
 
@@ -191,9 +161,8 @@ TEST_F(ReplicatedFastCountManagerRebindContainerTest,
 
     // Calling initializeContainerStores() again while the stores are already container-backed is a
     // no-op: the coordinator keeps running against the same store objects rather than being stopped
-    // and the stores replaced. The freshly opened RecordStores passed in are dropped.
-    auto [metadataRS2, timestampsRS2] = makeContainerStores();
-    manager->initializeContainerStores(std::move(metadataRS2), std::move(timestampsRS2));
+    // and the stores replaced.
+    manager->initializeContainerStores(_opCtx);
 
     ASSERT_TRUE(manager->isRunning_ForTest());
     ASSERT_EQ(manager->getSizeCountStores_ForTest().first, boundSizeCountStore);
@@ -209,10 +178,8 @@ TEST_F(ReplicatedFastCountManagerRebindContainerTest,
 // freed store pointers.
 TEST_F(ReplicatedFastCountManagerRebindContainerTest,
        InitializeContainerStoresIdempotentDuringInFlightFlush) {
-    auto [metadataRS, timestampsRS] = makeContainerStores();
-    auto manager = std::make_unique<ReplicatedFastCountManager>(
-        std::make_unique<SizeCountStore>(std::move(metadataRS)),
-        std::make_unique<SizeCountTimestampStore>(std::move(timestampsRS)));
+    auto manager = std::make_unique<ReplicatedFastCountManager>();
+    manager->initializeContainerStores(_opCtx);
     manager->startup(_opCtx);
     ASSERT_TRUE(manager->isRunning_ForTest());
 
@@ -231,8 +198,7 @@ TEST_F(ReplicatedFastCountManagerRebindContainerTest,
     // The flusher is now parked holding pointers to the bound stores. A repeated
     // initializeContainerStores() returns immediately without touching the stores or the
     // coordinator; the flusher resumes against the same live store objects.
-    auto [metadataRS2, timestampsRS2] = makeContainerStores();
-    manager->initializeContainerStores(std::move(metadataRS2), std::move(timestampsRS2));
+    manager->initializeContainerStores(_opCtx);
 
     ASSERT_TRUE(manager->isRunning_ForTest());
     ASSERT_EQ(manager->getSizeCountStores_ForTest().first, boundSizeCountStore);
@@ -642,22 +608,8 @@ protected:
                                                     ident::kFastCountMetadataStoreTimestamps,
                                                     KeyFormat::Long,
                                                     /*writeToOplog=*/false));
-        auto* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
-        auto metadataRS =
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none);
-        auto timestampsRS =
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none);
-        manager = std::make_unique<ReplicatedFastCountManager>(
-            std::make_unique<SizeCountStore>(std::move(metadataRS)),
-            std::make_unique<SizeCountTimestampStore>(std::move(timestampsRS)));
+        manager = std::make_unique<ReplicatedFastCountManager>();
+        manager->initializeContainerStores(operationContext());
     }
 
     unittest::ServerParameterGuard _ffFastCount{"featureFlagReplicatedFastCount", true};
@@ -1225,6 +1177,137 @@ TEST_F(ReplicatedFastCountManagerColdBootTest, InitializeScansOplogWhenContainer
     checkCommittedSizeCount(_opCtx, _coll2.uuid, {.size = 100, .count = 1});
 }
 
+TEST_F(ReplicatedFastCountManagerColdBootTest,
+       InitializeSkipsHydrationAndAvoidsDoubleCountWhenTimestampsContainerIsMissing) {
+    unittest::ServerParameterGuard ffFastCount("featureFlagReplicatedFastCount", true);
+
+    auto* storageEngine = _opCtx->getServiceContext()->getStorageEngine();
+    auto* engine = storageEngine->getEngine();
+    auto& ru = *shard_role_details::getRecoveryUnit(_opCtx);
+
+    // Create both containers, then drop the timestamps container so only the metadata container
+    // exists on disk.
+    ASSERT_OK(createInternalFastCountContainers(_opCtx,
+                                                NamespaceString::kAdminCommandNamespace,
+                                                ident::kFastCountMetadataStore,
+                                                KeyFormat::String,
+                                                ident::kFastCountMetadataStoreTimestamps,
+                                                KeyFormat::Long,
+                                                /*writeToOplog=*/false));
+    storageEngine->addDropPendingIdent(
+        StorageEngine::Immediate{},
+        std::make_shared<Ident>(std::string(ident::kFastCountMetadataStoreTimestamps)));
+    ASSERT_OK(storageEngine->immediatelyCompletePendingDrop(
+        _opCtx, ident::kFastCountMetadataStoreTimestamps));
+
+    ASSERT_TRUE(engine->hasIdent(ru, ident::kFastCountMetadataStore));
+    ASSERT_FALSE(engine->hasIdent(ru, ident::kFastCountMetadataStoreTimestamps));
+
+    // Persist a size/count entry in the metadata container and write the same insert to the oplog.
+    // Without the timestamps container, we cannot know which oplog entries are already included in
+    // the persisted metadata. Skipping hydration avoids double-counting when scanning from
+    // Timestamp::min().
+    {
+        auto metadataRS =
+            engine->getRecordStore(_opCtx,
+                                   NamespaceString::kAdminCommandNamespace,
+                                   ident::kFastCountMetadataStore,
+                                   RecordStore::Options{.keyFormat = KeyFormat::String},
+                                   /*uuid=*/boost::none);
+        auto containerVariant = metadataRS->getContainer();
+        auto& container =
+            std::get<std::reference_wrapper<StringKeyedContainer>>(containerVariant).get();
+        const BSONObj entryBson = test_helpers::makeEntryBson(/*count=*/1, /*size=*/10);
+
+        WriteUnitOfWork wuow(_opCtx);
+        ASSERT_OK(container.insert(ru,
+                                   test_helpers::uuidSpan(_coll1.uuid),
+                                   test_helpers::bsonSpan(entryBson),
+                                   container::ExistingKeyPolicy::reject));
+        wuow.commit();
+    }
+
+    const Timestamp afterSetup = storageInterface()->getLatestOplogTimestamp(_opCtx);
+    const Timestamp ts1(afterSetup.getSecs(), afterSetup.getInc() + 1);
+    test_helpers::writeToOplog(
+        _opCtx,
+        test_helpers::makeOplogEntry(ts1, _coll1, repl::OpTypeEnum::kInsert, /*sizeDelta=*/10));
+
+    _fastCountManager->initializeMetadata(_opCtx);
+
+    // Stores must remain unbound when only one container ident exists, and the collection count
+    // must reflect only the oplog entry.
+    EXPECT_EQ(_fastCountManager->getSizeCountStores_ForTest().first, nullptr);
+    EXPECT_EQ(_fastCountManager->getSizeCountStores_ForTest().second, nullptr);
+    checkCommittedSizeCount(_opCtx, _coll1.uuid, {.size = 10, .count = 1});
+}
+
+TEST_F(ReplicatedFastCountManagerColdBootTest,
+       InitializeReplaysAllOplogDeltasWhenMetadataContainerIsMissing) {
+    unittest::ServerParameterGuard ffFastCount("featureFlagReplicatedFastCount", true);
+
+    auto* storageEngine = _opCtx->getServiceContext()->getStorageEngine();
+    auto* engine = storageEngine->getEngine();
+    auto& ru = *shard_role_details::getRecoveryUnit(_opCtx);
+
+    // Create both containers, then drop the metadata container so only the timestamps container
+    // exists on disk.
+    ASSERT_OK(createInternalFastCountContainers(_opCtx,
+                                                NamespaceString::kAdminCommandNamespace,
+                                                ident::kFastCountMetadataStore,
+                                                KeyFormat::String,
+                                                ident::kFastCountMetadataStoreTimestamps,
+                                                KeyFormat::Long,
+                                                /*writeToOplog=*/false));
+    storageEngine->addDropPendingIdent(
+        StorageEngine::Immediate{},
+        std::make_shared<Ident>(std::string(ident::kFastCountMetadataStore)));
+    ASSERT_OK(
+        storageEngine->immediatelyCompletePendingDrop(_opCtx, ident::kFastCountMetadataStore));
+
+    ASSERT_FALSE(engine->hasIdent(ru, ident::kFastCountMetadataStore));
+    ASSERT_TRUE(engine->hasIdent(ru, ident::kFastCountMetadataStoreTimestamps));
+
+    const Timestamp afterSetup = storageInterface()->getLatestOplogTimestamp(_opCtx);
+    const Timestamp ts1(afterSetup.getSecs(), afterSetup.getInc() + 1);
+    const Timestamp ts2(afterSetup.getSecs(), afterSetup.getInc() + 2);
+
+    // Persist an orphan timestamp in the timestamps container. Without the metadata container,
+    // initializeMetadata() must leave both stores unbound and replay all oplog deltas rather than
+    // seeking past the orphan timestamp.
+    {
+        auto timestampsRS =
+            engine->getRecordStore(_opCtx,
+                                   NamespaceString::kAdminCommandNamespace,
+                                   ident::kFastCountMetadataStoreTimestamps,
+                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
+                                   /*uuid=*/boost::none);
+        auto containerVariant = timestampsRS->getContainer();
+        auto& container =
+            std::get<std::reference_wrapper<IntegerKeyedContainer>>(containerVariant).get();
+        const BSONObj tsVal = BSON(kValidAsOfKey << ts1);
+        const std::span<const char> valSpan{tsVal.objdata(), static_cast<size_t>(tsVal.objsize())};
+        WriteUnitOfWork wuow(_opCtx);
+        ASSERT_OK(container.insert(ru, int64_t{0}, valSpan, container::ExistingKeyPolicy::reject));
+        wuow.commit();
+    }
+
+    test_helpers::writeToOplog(
+        _opCtx,
+        test_helpers::makeOplogEntry(ts1, _coll1, repl::OpTypeEnum::kInsert, /*sizeDelta=*/10));
+    test_helpers::writeToOplog(
+        _opCtx,
+        test_helpers::makeOplogEntry(ts2, _coll1, repl::OpTypeEnum::kInsert, /*sizeDelta=*/20));
+
+    _fastCountManager->initializeMetadata(_opCtx);
+
+    // Stores must remain unbound when only one container ident exists, and both oplog entries
+    // (including ts1) must be replayed.
+    EXPECT_EQ(_fastCountManager->getSizeCountStores_ForTest().first, nullptr);
+    EXPECT_EQ(_fastCountManager->getSizeCountStores_ForTest().second, nullptr);
+    checkCommittedSizeCount(_opCtx, _coll1.uuid, {.size = 30, .count = 2});
+}
+
 // Regression test for SERVER-127435: initializeMetadata() in container mode used to always scan
 // the oplog from Timestamp::min() because _timestampStore->read() returned boost::none
 // (the collection-backed implementation was still in place before initializeContainerStores()).
@@ -1321,23 +1404,8 @@ protected:
                                                     KeyFormat::Long,
                                                     /*writeToOplog=*/false));
 
-        auto* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
-        auto metadataRS =
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none);
-        auto timestampsRS =
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none);
-
-        manager = std::make_unique<ReplicatedFastCountManager>(
-            std::make_unique<SizeCountStore>(std::move(metadataRS)),
-            std::make_unique<SizeCountTimestampStore>(std::move(timestampsRS)));
+        manager = std::make_unique<ReplicatedFastCountManager>();
+        manager->initializeContainerStores(operationContext());
     }
 
     std::unique_ptr<ReplicatedFastCountManager> manager;
@@ -1440,6 +1508,146 @@ TEST_F(ReplicatedFastCountManagerTest,
     Lock::GlobalLock readLock(operationContext(), MODE_IS);
     EXPECT_FALSE(
         uninitializedManager.findPersistedTimestampStoreTs(operationContext()).has_value());
+}
+
+TEST_F(ReplicatedFastCountManagerInitializeMetadataTest,
+       InitializeMetadataBindsContainerStoresWhenIdentsExist) {
+    test_helpers::insertSizeCountEntry(
+        operationContext(),
+        *sizeCountStore(),
+        collA.uuid,
+        SizeCountStore::Entry{
+            .timestamp = Timestamp(7, 7), .size = 42, .count = 3, .hash = CollectionHash{99}});
+    test_helpers::insertSizeCountTimestamp(
+        operationContext(), *sizeCountTimestampStore(), Timestamp(8, 8));
+
+    ASSERT_EQ(manager->getSizeCountStores_ForTest().first, nullptr);
+    ASSERT_EQ(manager->getSizeCountStores_ForTest().second, nullptr);
+
+    manager->initializeMetadata(operationContext());
+
+    EXPECT_NE(manager->getSizeCountStores_ForTest().first, nullptr);
+    EXPECT_NE(manager->getSizeCountStores_ForTest().second, nullptr);
+
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    const auto persistedEntry = manager->findPersisted(operationContext(), collA.uuid);
+    ASSERT_TRUE(persistedEntry.has_value());
+    EXPECT_EQ(persistedEntry->first.sizeCount, (CollectionSizeCount{.size = 42, .count = 3}));
+    EXPECT_EQ(persistedEntry->first.hash, CollectionHash{99});
+    EXPECT_EQ(persistedEntry->second, Timestamp(7, 7));
+
+    const auto persistedTs = manager->findPersistedTimestampStoreTs(operationContext());
+    ASSERT_TRUE(persistedTs.has_value());
+    EXPECT_EQ(*persistedTs, Timestamp(8, 8));
+}
+
+TEST_F(ReplicatedFastCountManagerInitializeMetadataTest,
+       InitializeContainerStoresAndConcurrentReadersAreSynchronized) {
+    test_helpers::insertSizeCountEntry(
+        operationContext(),
+        *sizeCountStore(),
+        collA.uuid,
+        SizeCountStore::Entry{
+            .timestamp = Timestamp(7, 7), .size = 42, .count = 3, .hash = CollectionHash{99}});
+    test_helpers::insertSizeCountTimestamp(
+        operationContext(), *sizeCountTimestampStore(), Timestamp(8, 8));
+
+    ASSERT_EQ(manager->getSizeCountStores_ForTest().first, nullptr);
+    ASSERT_EQ(manager->getSizeCountStores_ForTest().second, nullptr);
+
+    unittest::LogCaptureGuard logs;
+    std::latch readersStarted(2);
+
+    // Simulate background/client readers (e.g. oplog truncation, listCollections,
+    // $_internalReadContainer) reading under MODE_IS while initializeContainerStores() binds the
+    // stores concurrently (e.g. from initReplicatedFastCount oplog application or live setFCV).
+    // Each reader performs an initial read before releasing the writer, then keeps reading until it
+    // observes the initialized stores so both readers are guaranteed to exercise the transition.
+    auto runReader = [&](std::string name, bool& sawUninitialized, bool& sawInitialized) {
+        auto client = getServiceContext()->getService()->makeClient(std::move(name));
+        auto opCtx = client->makeOperationContext();
+        bool signaledWriter = false;
+        while (!sawInitialized) {
+            Lock::GlobalLock readLock(opCtx.get(), MODE_IS);
+            const auto entry = manager->findPersisted(opCtx.get(), collA.uuid);
+            const auto ts = manager->findPersistedTimestampStoreTs(opCtx.get());
+            auto metaCursor = manager->getSizeCountStoreCursor(opCtx.get());
+            auto tsCursor = manager->getTimestampStoreCursor(opCtx.get());
+
+            if (!entry && !ts && !metaCursor && !tsCursor) {
+                sawUninitialized = true;
+            }
+            if (entry) {
+                EXPECT_EQ(entry->first.sizeCount, (CollectionSizeCount{.size = 42, .count = 3}));
+                EXPECT_EQ(entry->first.hash, CollectionHash{99});
+                EXPECT_EQ(entry->second, Timestamp(7, 7));
+            }
+            if (ts) {
+                EXPECT_EQ(*ts, Timestamp(8, 8));
+            }
+            if (metaCursor) {
+                EXPECT_TRUE(metaCursor->next().has_value());
+            }
+            if (tsCursor) {
+                EXPECT_TRUE(tsCursor->next().has_value());
+            }
+            if (entry && ts && metaCursor && tsCursor) {
+                sawInitialized = true;
+            }
+
+            if (!signaledWriter) {
+                signaledWriter = true;
+                readersStarted.count_down();
+            }
+        }
+    };
+
+    bool reader1SawUninitialized = false;
+    bool reader1SawInitialized = false;
+    bool reader2SawUninitialized = false;
+    bool reader2SawInitialized = false;
+
+    stdx::thread readerThread1(
+        [&] { runReader("fastCountReader1", reader1SawUninitialized, reader1SawInitialized); });
+    stdx::thread readerThread2(
+        [&] { runReader("fastCountReader2", reader2SawUninitialized, reader2SawInitialized); });
+
+    stdx::thread writerThread([&] {
+        auto client = getServiceContext()->getService()->makeClient("fastCountWriter");
+        auto opCtx = client->makeOperationContext();
+        readersStarted.wait();
+        manager->initializeContainerStores(opCtx.get());
+    });
+
+    writerThread.join();
+    readerThread1.join();
+    readerThread2.join();
+    logs.stop();
+
+    EXPECT_TRUE(reader1SawUninitialized);
+    EXPECT_TRUE(reader1SawInitialized);
+    EXPECT_TRUE(reader2SawUninitialized);
+    EXPECT_TRUE(reader2SawInitialized);
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 12231710)), 1);
+
+    const auto boundStores = manager->getSizeCountStores_ForTest();
+    EXPECT_NE(boundStores.first, nullptr);
+    EXPECT_NE(boundStores.second, nullptr);
+
+    // Subsequent initialization must be a no-op and preserve the bound store pointers.
+    manager->initializeContainerStores(operationContext());
+    EXPECT_EQ(manager->getSizeCountStores_ForTest(), boundStores);
+
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    const auto persistedEntry = manager->findPersisted(operationContext(), collA.uuid);
+    ASSERT_TRUE(persistedEntry.has_value());
+    EXPECT_EQ(persistedEntry->first.sizeCount, (CollectionSizeCount{.size = 42, .count = 3}));
+    EXPECT_EQ(persistedEntry->first.hash, CollectionHash{99});
+    EXPECT_EQ(persistedEntry->second, Timestamp(7, 7));
+
+    const auto persistedTs = manager->findPersistedTimestampStoreTs(operationContext());
+    ASSERT_TRUE(persistedTs.has_value());
+    EXPECT_EQ(*persistedTs, Timestamp(8, 8));
 }
 
 }  // namespace

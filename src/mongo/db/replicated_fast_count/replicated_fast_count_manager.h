@@ -18,6 +18,7 @@
 #include "mongo/db/storage/container.h"
 #include "mongo/db/storage/flush_all_files_observer.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/uuid.h"
 
 #include <memory>
@@ -52,15 +53,6 @@ namespace mongo::replicated_fast_count {
  */
 class [[MONGO_MOD_PUBLIC]] ReplicatedFastCountManager : public FlushAllFilesObserver {
 public:
-    [[MONGO_MOD_PRIVATE]] ReplicatedFastCountManager(
-        std::unique_ptr<SizeCountStore> sizeCountStore,
-        std::unique_ptr<SizeCountTimestampStore> timestampStore)
-        : _sizeCountStore(std::move(sizeCountStore)), _timestampStore(std::move(timestampStore)) {
-        invariant(_sizeCountStore);
-        invariant(_timestampStore);
-        initializeFastCountCommitFn();
-    }
-
     static ReplicatedFastCountManager& get(ServiceContext* svcCtx);
 
     ReplicatedFastCountManager() {
@@ -68,15 +60,12 @@ public:
     }
 
     /**
-     * Initializes the stores in container mode with the given RecordStores. Ownership of each
-     * RecordStore is transferred into the corresponding SizeCount[Timestamp]Store member. Must be
-     * called before startup().
+     * Opens and binds the metadata and timestamp RecordStores if the container stores are not yet
+     * initialized and both container idents exist on disk. Must be called before startup().
      *
-     * This function is idempotent: if the stores are already container-backed, this is a no-op and
-     * the given RecordStores are dropped.
+     * This function is idempotent and a no-op if either container ident is missing on disk.
      */
-    void initializeContainerStores(std::unique_ptr<RecordStore> metadataRS,
-                                   std::unique_ptr<RecordStore> timestampsRS);
+    void initializeContainerStores(OperationContext* opCtx);
 
     /**
      * Registers the fast count commit function that will be called on commit to apply the changes
@@ -105,7 +94,9 @@ public:
 
     /**
      * Initializes the in-memory collection size/count information stored in each collection's
-     * `RecordStore`.
+     * `RecordStore`, and binds `_sizeCountStore` and `_timestampStore` via
+     * `initializeContainerStores()` if they are not yet initialized and the container idents exist
+     * on disk.
      *
      * This function combines the persisted size/count for each collection with any additional
      * size/count updates in the oplog since the last checkpoint.
@@ -139,8 +130,7 @@ public:
 
     /**
      * Returns the persisted singleton timestamp from the timestamp store, or boost::none if the
-     * store is uninitialized or has no entry. Used by initial sync to read the donor's checkpoint
-     * timestamp.
+     * store is uninitialized or has no entry.
      *
      * This returns an optional because it is possible that we try find the timestamp before the
      * first flush persists one to disk.
@@ -261,6 +251,24 @@ private:
      * Used to force synchronous writes in tests.
      */
     bool _isUnderTest = false;
+
+    /**
+     * Returns true if both `_sizeCountStore` and `_timestampStore` are initialized. Must be called
+     * while holding `_containerStoresMutex`.
+     */
+    bool _areContainerStoresInitialized(WithLock) const;
+
+    /**
+     * Returns raw pointers to `_sizeCountStore` and `_timestampStore` (or `{nullptr, nullptr}` if
+     * uninitialized) under `_containerStoresMutex`. Once bound, the stores live for the lifetime
+     * of the manager.
+     */
+    std::pair<SizeCountStore*, SizeCountTimestampStore*> _getStores() const;
+
+    /**
+     * Guards initialization and lookup of _sizeCountStore and _timestampStore.
+     */
+    mutable std::mutex _containerStoresMutex;
 
     /**
      * Interface for reads / writes to the fast count metadata store.

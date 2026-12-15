@@ -52,18 +52,7 @@ public:
                                                     /*writeToOplog=*/false));
 
         auto& manager = replicated_fast_count::ReplicatedFastCountManager::get(getServiceContext());
-        auto* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
-        manager.initializeContainerStores(
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStore,
-                                   RecordStore::Options{.keyFormat = KeyFormat::String},
-                                   /*uuid=*/boost::none),
-            engine->getRecordStore(operationContext(),
-                                   NamespaceString::kAdminCommandNamespace,
-                                   ident::kFastCountMetadataStoreTimestamps,
-                                   RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                   /*uuid=*/boost::none));
+        manager.initializeContainerStores(operationContext());
     }
 
     void setPersistedTimestamp(Timestamp ts) {

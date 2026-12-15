@@ -2506,19 +2506,8 @@ protected:
                                                     KeyFormat::Long,
                                                     /*writeToOplog=*/false));
 
-        KVEngine* engine = operationContext()->getServiceContext()->getStorageEngine()->getEngine();
         replicated_fast_count::ReplicatedFastCountManager::get(getServiceContext())
-            .initializeContainerStores(
-                engine->getRecordStore(operationContext(),
-                                       NamespaceString::kAdminCommandNamespace,
-                                       ident::kFastCountMetadataStore,
-                                       RecordStore::Options{.keyFormat = KeyFormat::String},
-                                       /*uuid=*/boost::none),
-                engine->getRecordStore(operationContext(),
-                                       NamespaceString::kAdminCommandNamespace,
-                                       ident::kFastCountMetadataStoreTimestamps,
-                                       RecordStore::Options{.keyFormat = KeyFormat::Long},
-                                       /*uuid=*/boost::none));
+            .initializeContainerStores(operationContext());
 
         // validate() requires an inactive recovery unit when it sets its prepare conflict
         // behavior, and the setup above leaves a snapshot open.
