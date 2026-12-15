@@ -38,6 +38,7 @@
 #include "mongo/db/transaction/transaction_runtime_context_gen.h"
 #include "mongo/idl/mutable_observer_registry.h"
 #include "mongo/logv2/attribute_storage.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/future.h"
@@ -351,10 +352,12 @@ public:
 
         /**
          * Returns if this TransactionParticipant instance can be reaped. Always true unless there
-         * is an open transaction on this session.
+         * is an open transaction on this session or an operation has yielded the session and has
+         * not unyielded it yet. We cannot reap the instance in that case or the unyield would
+         * check out a different TransactionParticipant than it yielded.
          */
         auto canBeReaped() const {
-            return !transactionIsOpen();
+            return !transactionIsOpen() && (!o().activeYields || o().activeYields->load() == 0);
         }
 
         /**
@@ -667,6 +670,14 @@ public:
          */
         SharedSemiFuture<void> onConflictingInternalTransactionCompletion(
             OperationContext* opCtx) const;
+
+        /**
+         * Registers that the operation on 'opCtx' is yielding the session this participant belongs
+         * to, which keeps the session from being reaped until the operation releases the yield with
+         * 'releaseSessionYield', or is destroyed. Must be called while the session is still checked
+         * out, before it is checked in with 'CheckInReason::kYield'.
+         */
+        void registerSessionYield(OperationContext* opCtx);
 
         /**
          * Transfers management of transaction resources from the currently checked-out
@@ -1271,6 +1282,13 @@ public:
         friend class RetryableWriteTransactionParticipantCatalog;
     };  // class Participant
 
+    /**
+     * Releases the yield registered on 'opCtx' by 'Participant::registerSessionYield', if any. Safe
+     * to call without the session checked out. If the operation never re-checks out its session,
+     * the registration is released when the OperationContext is destroyed.
+     */
+    static void releaseSessionYield(OperationContext* opCtx);
+
     static Participant get(OperationContext* opCtx) {
         return Participant(opCtx);
     }
@@ -1406,6 +1424,15 @@ private:
 
         // Specifies whether the session information needs to be refreshed from storage
         bool isValid{false};
+
+        // How many operations that checked out this participant's session have currently yielded
+        // it. A yielded session still has operations holding references to this participant, so it
+        // cannot be reaped while this is above 0. Null until the first yield.
+        //
+        // The count is shared with the yielding operations, which release their yield without
+        // holding the session and may outlive it (e.g. the session catalog is reset while an
+        // operation that abandoned its yield is still alive), so they must not point into it.
+        std::shared_ptr<Atomic<int32_t>> activeYields;
 
         // Set to true if incomplete history is detected. For example, when the oplog to a write was
         // truncated because it was too old.

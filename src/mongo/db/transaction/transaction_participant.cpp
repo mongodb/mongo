@@ -139,6 +139,28 @@ MONGO_FAIL_POINT_DEFINE(hangInCommitSplitPreparedTxnOnPrimary);
 
 const auto getTransactionParticipant = Session::declareDecoration<TransactionParticipant>();
 
+// Tracks the session yield registered by an operation. The operation that yielded a session may
+// never check it back out (e.g. it was interrupted), so the yield is released when the operation is
+// destroyed at the latest. A yielded session is checked in, so other operations can check it out
+// and yield it too, which is why the participant counts yields rather than tracking a single one.
+// The operation shares ownership of the count because it can outlive the session.
+struct SessionYieldRegistration {
+    ~SessionYieldRegistration() {
+        release();
+    }
+
+    void release() {
+        if (auto yields = std::exchange(activeYields, nullptr)) {
+            yields->fetchAndSubtract(1);
+        }
+    }
+
+    std::shared_ptr<Atomic<int32_t>> activeYields;
+};
+
+const auto getSessionYieldRegistration =
+    OperationContext::declareDecoration<SessionYieldRegistration>();
+
 const auto retryableWriteTransactionParticipantCatalogDecoration =
     Session::declareDecoration<RetryableWriteTransactionParticipantCatalog>();
 
@@ -1709,6 +1731,30 @@ void TransactionParticipant::Participant::_stashActiveTransaction(OperationConte
     o(lk).txnResourceStash = TxnResources(lk, opCtx, stashStyle);
 }
 
+
+void TransactionParticipant::Participant::registerSessionYield(OperationContext* opCtx) {
+    auto& registration = getSessionYieldRegistration(opCtx);
+
+    std::shared_ptr<Atomic<int32_t>> activeYields;
+    {
+        std::lock_guard<Client> lk(*opCtx->getClient());
+        if (!o(lk).activeYields) {
+            o(lk).activeYields = std::make_shared<Atomic<int32_t>>(0);
+        }
+        activeYields = o(lk).activeYields;
+    }
+
+    if (registration.activeYields == activeYields) {
+        return;
+    }
+    registration.release();
+    activeYields->fetchAndAdd(1);
+    registration.activeYields = std::move(activeYields);
+}
+
+void TransactionParticipant::releaseSessionYield(OperationContext* opCtx) {
+    getSessionYieldRegistration(opCtx).release();
+}
 
 void TransactionParticipant::Participant::stashTransactionResources(OperationContext* opCtx) {
     if (opCtx->getClient()->isInDirectClient()) {
