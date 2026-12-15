@@ -134,7 +134,7 @@ namespace {
 bool containsUnsupportedIndexScan(const QuerySolutionNode& qsn) {
     if (qsn.getType() == STAGE_IXSCAN) {
         const auto& index = static_cast<const IndexScanNode&>(qsn).index;
-        if (index.filterExpr || ce::requiresKeystringEstimation(&index)) {
+        if (index.filterExpr || ce::requiresKeystringEstimation(&index) || index.multikey) {
             return true;
         }
     }
@@ -202,9 +202,9 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
 
     if (containsUnsupportedIndexScan(*rootQsn)) {
         // CBR can cost these indexes, but the join cost model cannot model them faithfully.
-        return Status(
-            ErrorCodes::NoQueryExecutionPlans,
-            "winning single-table plan uses a hashed, wildcard, collated or partial index");
+        return Status(ErrorCodes::NoQueryExecutionPlans,
+                      "winning single-table plan uses a hashed, wildcard, collated, partial or "
+                      "multikey index");
     }
 
     // CBR also accepts a plan it cannot estimate, leaving it to the multi-planner. As the sole

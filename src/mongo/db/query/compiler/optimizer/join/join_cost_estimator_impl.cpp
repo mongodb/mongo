@@ -45,17 +45,16 @@ JoinCostEstimate JoinCostEstimatorImpl::costIndexScanFragment(NodeId nodeId,
     // This represents the 'T' parameter in the Mackert-Lohman formula.
     double numPagesAccessedColl = estimateYaoDistinctPages(numPagesColl, numDocsOutput.toDouble());
 
-    // By default (e.g. for multikey indexes or when no sampling estimator is available), treat
-    // every fetched document as a logical page request.
+    // By default (when no sampling estimator is available), treat every fetched document as a
+    // logical page request.
     double numLogicalPageRequests = numDocsOutput.toDouble();
 
-    // For non-multikey indexes, entries sharing the same index key are stored in RID order, so
-    // fetches for the same key perform sort-sparse IO rather than independent random IOs. We
-    // therefore use the NDV of the index key fields (scaled by the scan's selectivity) as the
-    // number of logical page requests instead of numDocsOutput. The NDV from estimateNDV() is for
-    // the entire collection; multiplying by (numDocsOutput / collCard) gives the number of distinct
-    // key groups actually accessed by this scan.
-    // TODO SERVER-123532: extend this to multikey indexes once NDV estimation supports them.
+    // Entries sharing the same index key are stored in RID order, so fetches for the same key
+    // perform sort-sparse IO rather than independent random IOs. We therefore use the NDV of the
+    // index key fields (scaled by the scan's selectivity) as the number of logical page requests
+    // instead of numDocsOutput. The NDV from estimateNDV() is for the entire collection;
+    // multiplying by (numDocsOutput / collCard) gives the number of distinct key groups actually
+    // accessed by this scan.
     if (_jCtx.samplingEstimators) {
         const auto* cq = _jCtx.joinGraph.accessPathAt(nodeId);
         const auto& qsn = _jCtx.singleTableAccess.cbrCqQsns.at(cq);
@@ -63,20 +62,18 @@ JoinCostEstimate JoinCostEstimatorImpl::costIndexScanFragment(NodeId nodeId,
         auto [ixScanNodePtr, _] = qsn->getFirstNodeByType(STAGE_IXSCAN);
         tassert(12291601, "expected plan fragment to contain IndexScan QSN", ixScanNodePtr);
         const auto* ixNode = static_cast<const IndexScanNode*>(ixScanNodePtr);
-        if (!ixNode->index.multikey) {
-            std::vector<ce::FieldPathAndEqSemantics> fields;
-            for (auto&& elt : ixNode->index.keyPattern) {
-                fields.push_back({.path = std::string(elt.fieldName())});
-            }
-            const auto& samplingEstimator = _jCtx.samplingEstimators->at(nss);
-            auto ndv = samplingEstimator->estimateNDV(fields);
-            double collCard = _jCtx.singleTableAccess.collCardinalities[nodeId].toDouble();
-            // Scale NDV by selectivity of the scan.
-            // Guard against division by 0 and 0 NDV, in both cases fallback to estimating a random
-            // IO per output document.
-            if (cost_based_ranker::exactGt(ndv, cost_based_ranker::zeroCE) && collCard > 0) {
-                numLogicalPageRequests = ndv.toDouble() * numDocsOutput.toDouble() / collCard;
-            }
+        std::vector<ce::FieldPathAndEqSemantics> fields;
+        for (auto&& elt : ixNode->index.keyPattern) {
+            fields.push_back({.path = std::string(elt.fieldName())});
+        }
+        const auto& samplingEstimator = _jCtx.samplingEstimators->at(nss);
+        auto ndv = samplingEstimator->estimateNDV(fields);
+        double collCard = _jCtx.singleTableAccess.collCardinalities[nodeId].toDouble();
+        // Scale NDV by selectivity of the scan.
+        // Guard against division by 0 and 0 NDV, in both cases fallback to estimating a random
+        // IO per output document.
+        if (cost_based_ranker::exactGt(ndv, cost_based_ranker::zeroCE) && collCard > 0) {
+            numLogicalPageRequests = ndv.toDouble() * numDocsOutput.toDouble() / collCard;
         }
     }
 

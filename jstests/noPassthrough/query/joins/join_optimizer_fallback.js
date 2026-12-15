@@ -1121,6 +1121,34 @@ assertResultsStableAndJoinOptUsed(
     }
 }
 
+{
+    const baseColl = conn.getDB(db1)[jsTestName() + "_mk_left"];
+    baseColl.drop();
+    assert.commandWorked(
+        baseColl.insertMany(Array.from({length: 10}, (_, i) => ({_id: i, a: [i, 1000 + i], b: i}))),
+    );
+    assert.commandWorked(baseColl.createIndex({a: 1}));
+    assert.commandWorked(baseColl.createIndex({b: 1, a: 1}));
+
+    runTestCaseIneligiblePipeline({
+        coll: baseColl,
+        pipeline: [
+            {$match: {a: 2000}},
+            {
+                $lookup: {
+                    from: collRight.getName(),
+                    localField: "b",
+                    foreignField: "rk",
+                    as: "test",
+                },
+            },
+            {$unwind: "$test"},
+        ],
+        expectedCount: 0,
+        expectedFallbackReason: "failedToGetSingleTableAccessViaCBR",
+    });
+}
+
 // SBE cannot produce document metadata, such as the sort key that $rank needs, so a join node that
 // depends on it must fall back.
 {

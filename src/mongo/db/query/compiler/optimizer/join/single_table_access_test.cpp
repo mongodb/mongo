@@ -277,4 +277,33 @@ TEST_F(SingleTableAccessTestFixture, EmptyFilterCollScanAllowedUnderNoTableScanW
     ASSERT_TRUE(outcome.usesCollScan);
 }
 
+TEST_F(SingleTableAccessTestFixture, MultikeyIndexScanPlanFails) {
+    auto opCtx = operationContext();
+    auto nss = NamespaceString::createNamespaceString_forTest("test", "coll");
+
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < 10; ++i) {
+        docs.push_back(BSON("_id" << i << "a" << BSON_ARRAY(i)));
+    }
+    ce::createCollAndInsertDocuments(opCtx, nss, docs);
+
+    {
+        auto mca = multipleCollectionAccessor(opCtx, {nss});
+        createIndex(mca.lookupCollection(nss)->uuid(), fromjson("{a: 1}"), "a_1");
+    }
+
+    auto mca = multipleCollectionAccessor(opCtx, {nss});
+    SamplingEstimatorMap estimators;
+    estimators[nss] = samplingEstimator(mca, nss, 1.0);
+
+    MutableJoinGraph mgraph;
+    auto node = mgraph.addNode(nss, makeCanonicalQuery(nss, fromjson("{a: 42}")), boost::none);
+    ASSERT(node);
+
+    JoinGraph graph(std::move(mgraph));
+    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;
+    auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
+    ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, swRes.getStatus().code());
+}
+
 }  // namespace mongo::join_ordering

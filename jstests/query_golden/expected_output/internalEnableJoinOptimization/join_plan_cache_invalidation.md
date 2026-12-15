@@ -561,7 +561,7 @@
 > Cache did not kick in at all
 
 
-### TODO(SERVER-130790): Making the single-table predicate index multikey
+### Making the single-table predicate index multikey
 ```json
 [
 	{
@@ -589,7 +589,7 @@
 ]
 ```
 > [!INFO]
-> As expected, the cache entry was correctly invalidated.
+> Cache did not kick in at all
 
 
 ### Making an index unique on the base collection

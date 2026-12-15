@@ -674,7 +674,7 @@ const cacheInvalidationExpected = [
     },
 
     {
-        case: "TODO(SERVER-130790): Making the single-table predicate index multikey",
+        case: "Making the single-table predicate index multikey",
         indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
