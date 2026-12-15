@@ -93,20 +93,20 @@ private:
 class EphemeralForTestRecordStore::Cursor final : public SeekableRecordCursor {
 public:
     Cursor(OperationContext* opCtx, const EphemeralForTestRecordStore& rs)
-        : _records(rs._data->records), _isCapped(rs.isCapped()) {}
+        : _data(rs._data), _isCapped(rs.isCapped()) {}
 
     boost::optional<Record> next(size_t) final {
-        if (_needFirstSeek) {
-            _needFirstSeek = false;
-            _it = _records.begin();
-        } else if (!_lastMoveWasRestore && _it != _records.end()) {
-            ++_it;
-        }
-        _lastMoveWasRestore = false;
-
-        if (_it == _records.end())
+        if (_eof) {
             return {};
-        return {{_it->first, _it->second.toRecordData()}};
+        }
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        auto it = _lastId ? _data->records.upper_bound(*_lastId) : _data->records.begin();
+        if (it == _data->records.end()) {
+            _eof = true;
+            return {};
+        }
+        _lastId = it->first;
+        return {{it->first, it->second.toRecordData().getOwned()}};
     }
 
     boost::optional<Record> seek(const RecordId& start, BoundInclusion boundInclusion) override {
@@ -115,34 +115,33 @@ public:
     }
 
     boost::optional<Record> seekExact(const RecordId& id) final {
-        _lastMoveWasRestore = false;
-        _needFirstSeek = false;
-        _it = _records.find(id);
-        if (_it == _records.end())
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        auto it = _data->records.find(id);
+        if (it == _data->records.end()) {
+            _eof = true;
             return {};
-        return {{_it->first, _it->second.toRecordData()}};
+        }
+        _eof = false;
+        _lastId = id;
+        return {{it->first, it->second.toRecordData().getOwned()}};
     }
 
-    void save() final {
-        if (!_needFirstSeek && !_lastMoveWasRestore)
-            _savedId = _it == _records.end() ? RecordId() : _it->first;
-    }
+    void save() final {}
 
     void saveUnpositioned() final {
-        _savedId = RecordId();
+        if (_lastId) {
+            _lastId = boost::none;
+            _eof = true;
+        }
     }
 
     bool restore(RecoveryUnit& ru, bool tolerateCappedRepositioning) final {
-        if (_savedId.isNull()) {
-            _it = _records.end();
+        // Capped iterators die on invalidation rather than advancing.
+        if (!_isCapped || _eof || !_lastId) {
             return true;
         }
-
-        _it = _records.lower_bound(_savedId);
-        _lastMoveWasRestore = _it == _records.end() || _it->first != _savedId;
-
-        // Capped iterators die on invalidation rather than advancing.
-        return !(_isCapped && _lastMoveWasRestore);
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        return _data->records.contains(*_lastId);
     }
 
     void detachFromOperationContext() final {}
@@ -150,32 +149,32 @@ public:
     void setSaveStorageCursorOnDetachFromOperationContext(bool) override {}
 
 private:
-    Records::const_iterator _it;
-    bool _needFirstSeek = true;
-    bool _lastMoveWasRestore = false;
-    RecordId _savedId;  // Location to restore() to. Null means EOF.
-
-    const EphemeralForTestRecordStore::Records& _records;
+    Data* const _data;
     const bool _isCapped;
+    bool _eof = false;
+    // The position is kept as a key rather than an iterator, since another thread may erase the
+    // node an iterator points to. Unset until the first successful next() or seekExact().
+    boost::optional<RecordId> _lastId;
 };
 
 class EphemeralForTestRecordStore::ReverseCursor final : public SeekableRecordCursor {
 public:
     ReverseCursor(OperationContext* opCtx, const EphemeralForTestRecordStore& rs)
-        : _records(rs._data->records), _isCapped(rs.isCapped()) {}
+        : _data(rs._data), _isCapped(rs.isCapped()) {}
 
     boost::optional<Record> next(size_t) final {
-        if (_needFirstSeek) {
-            _needFirstSeek = false;
-            _it = _records.rbegin();
-        } else if (!_lastMoveWasRestore && _it != _records.rend()) {
-            ++_it;
-        }
-        _lastMoveWasRestore = false;
-
-        if (_it == _records.rend())
+        if (_eof) {
             return {};
-        return {{_it->first, _it->second.toRecordData()}};
+        }
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        auto it = _lastId ? _data->records.lower_bound(*_lastId) : _data->records.end();
+        if (it == _data->records.begin()) {
+            _eof = true;
+            return {};
+        }
+        --it;
+        _lastId = it->first;
+        return {{it->first, it->second.toRecordData().getOwned()}};
     }
 
     boost::optional<Record> seek(const RecordId& start, BoundInclusion boundInclusion) override {
@@ -184,47 +183,33 @@ public:
     }
 
     boost::optional<Record> seekExact(const RecordId& id) final {
-        _lastMoveWasRestore = false;
-        _needFirstSeek = false;
-
-        auto forwardIt = _records.find(id);
-        if (forwardIt == _records.end()) {
-            _it = _records.rend();
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        auto it = _data->records.find(id);
+        if (it == _data->records.end()) {
+            _eof = true;
             return {};
         }
-
-        // The reverse_iterator will point to the preceding element, so increment the base
-        // iterator to make it point past the found element.
-        ++forwardIt;
-        _it = Records::const_reverse_iterator(forwardIt);
-        dassert(_it != _records.rend());
-        dassert(_it->first == id);
-        return {{_it->first, _it->second.toRecordData()}};
+        _eof = false;
+        _lastId = id;
+        return {{it->first, it->second.toRecordData().getOwned()}};
     }
 
-    void save() final {
-        if (!_needFirstSeek && !_lastMoveWasRestore)
-            _savedId = _it == _records.rend() ? RecordId() : _it->first;
-    }
+    void save() final {}
 
     void saveUnpositioned() final {
-        _savedId = RecordId();
+        if (_lastId) {
+            _lastId = boost::none;
+            _eof = true;
+        }
     }
 
     bool restore(RecoveryUnit& ru, bool tolerateCappedRepositioning) final {
-        if (_savedId.isNull()) {
-            _it = _records.rend();
+        // Capped iterators die on invalidation rather than advancing.
+        if (!_isCapped || _eof || !_lastId) {
             return true;
         }
-
-        // Note: upper_bound returns the first entry > _savedId and reverse_iterators
-        // dereference to the element before their base iterator. This combine to make this
-        // dereference to the first element <= _savedId which is what we want here.
-        _it = Records::const_reverse_iterator(_records.upper_bound(_savedId));
-        _lastMoveWasRestore = _it == _records.rend() || _it->first != _savedId;
-
-        // Capped iterators die on invalidation rather than advancing.
-        return !(_isCapped && _lastMoveWasRestore);
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
+        return _data->records.contains(*_lastId);
     }
 
     void detachFromOperationContext() final {}
@@ -232,12 +217,12 @@ public:
     void setSaveStorageCursorOnDetachFromOperationContext(bool) override {}
 
 private:
-    Records::const_reverse_iterator _it;
-    bool _needFirstSeek = true;
-    bool _lastMoveWasRestore = false;
-    RecordId _savedId;  // Location to restore() to. Null means EOF.
-    const EphemeralForTestRecordStore::Records& _records;
+    Data* const _data;
     const bool _isCapped;
+    bool _eof = false;
+    // The position is kept as a key rather than an iterator, since another thread may erase the
+    // node an iterator points to. Unset until the first successful next() or seekExact().
+    boost::optional<RecordId> _lastId;
 };
 
 
