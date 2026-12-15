@@ -185,6 +185,31 @@ def _container_path(path: pathlib.Path | str, system: str | None = None) -> str:
     return container_paths.container_path(path, windows=system == "Windows")
 
 
+def _resolve_macos_toolchain_mount(
+    path: pathlib.Path, name: str, host_home: pathlib.Path | None
+) -> pathlib.Path:
+    """Only mount the root of a macOS cross toolchain or SDK."""
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError(f"{name} must name an existing absolute directory: {path}")
+    resolved = path.resolve()
+    for mount_path in (path, resolved):
+        try:
+            container_paths.validate_toolchain_mount(mount_path)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+    if host_home is not None and host_home.resolve().is_relative_to(resolved):
+        raise ValueError(f"{name} cannot mount the host home directory or a parent: {path}")
+
+    if name == "MACOS_SDK_PATH":
+        if not all(
+            (resolved / relative).is_dir() for relative in ("usr/include", "usr/lib", "System")
+        ):
+            raise ValueError(f"{name} must name a macOS SDK root: {path}")
+    elif not (resolved / "bin/clang").is_file() or not (resolved / "lib/clang").is_dir():
+        raise ValueError(f"{name} must name an LLVM toolchain root: {path}")
+    return resolved
+
+
 def _path_volume(
     path: pathlib.Path,
     read_only: bool = False,
@@ -281,8 +306,19 @@ def _collect_volumes(
             ]
         )
     for var_name in [*WINDOWS_CROSS_PATH_ENVS, *MACOS_CROSS_PATH_ENVS]:
+        if var_name == "LLVM_PATH" and env.get("MONGO_MACOS_CROSS_LLVM_PATH"):
+            continue
         if env.get(var_name):
             path = pathlib.Path(env[var_name])
+            if var_name in MACOS_CROSS_PATH_ENVS and system != "Windows":
+                source = _resolve_macos_toolchain_mount(path, var_name, host_home)
+                if source != path or not _is_relative_to(path, hermetic_container_state):
+                    volume_paths.append((source, True, _container_path(path, system)))
+                continue
+            try:
+                container_paths.validate_toolchain_mount(path, windows=system == "Windows")
+            except ValueError as exc:
+                raise ValueError(f"{var_name}: {exc}") from exc
             if not _is_relative_to(path, hermetic_container_state):
                 volume_paths.append((path, True, None))
 

@@ -9,9 +9,10 @@ import json
 import os
 import pathlib
 import platform
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
-from .constants import REPO_ROOT
+from .bazelrc import _bazel_effective_options, _repo_env_overrides_from_args
+from .constants import MACOS_CROSS_PATH_ENVS, REPO_ROOT
 from .distro import (
     DockerImage,
     _linux_host_container_supported,
@@ -75,6 +76,8 @@ def build_hermetic_container_config(
     containers: Mapping[str, Mapping[str, str]] | None = None,
     system: str | None = None,
     docker_command: str | None = None,
+    *,
+    bazel_args: Sequence[str] = (),
 ) -> HermeticContainerConfig:
     system = system or platform.system()
     if system == "Linux" and not _linux_host_container_supported():
@@ -108,6 +111,22 @@ def build_hermetic_container_config(
     hermetic_container_state = _hermetic_container_state_dir(repo_root)
     run_file = hermetic_container_state / f"{instance_name}.run"
 
+    volume_env = env
+    if bazel_args and system != "Windows":
+        rc_env = (
+            {**env, "HOME": str(hermetic_container_state / "home")} if system == "Darwin" else env
+        )
+        container_rc = env.get("HERMETIC_CONTAINER_BAZEL_RC_FILE")
+        rc_args = [f"--bazelrc={container_rc}", *bazel_args] if container_rc else bazel_args
+        options = _bazel_effective_options(
+            rc_args, rc_env, repo_root, platform_specific_config="linux"
+        )
+        overrides = _repo_env_overrides_from_args(options)
+        volume_env = {
+            **env,
+            **{name: overrides[name] for name in MACOS_CROSS_PATH_ENVS if name in overrides},
+        }
+
     return HermeticContainerConfig(
         distro=distro,
         docker_image=docker_image,
@@ -117,7 +136,7 @@ def build_hermetic_container_config(
         bazel_user_output_root=output_root,
         hermetic_container_run_file=str(run_file),
         user=_container_user(system),
-        volumes=_collect_volumes(repo_root, bazel_mount, output_root, env, system=system),
+        volumes=_collect_volumes(repo_root, bazel_mount, output_root, volume_env, system=system),
         env_vars=_collect_env_vars(env, hermetic_container_state, system=system),
         platform=env.get("MONGO_HERMETIC_CONTAINER_DOCKER_PLATFORM", ""),
         privileged=_env_is_true(env.get("MONGO_HERMETIC_CONTAINER_PRIVILEGED")),

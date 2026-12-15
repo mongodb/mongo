@@ -804,17 +804,11 @@ try-import %workspace%/.bazelrc.git
 #
 # Cross-compile for macOS arm64
 build:macos-cross-arm64 --platforms=//bazel/platforms:macos_arm64_cross
-# The rust-based allocator_library bundles the full Rust stdlib into its .a;
-# on Mach-O, ld64.lld then sees the same CGUs in both liballocator_library.a and
-# libstd.a and fails with duplicate-symbol errors. Fall back to the c-based
-# allocator shim for macOS cross links.
-build:macos-cross-arm64 --@rules_rust//rust/settings:experimental_use_allocator_libraries_with_mangled_symbols=false
 common:macos-cross-arm64 --remote_download_outputs=toplevel
 common:macos-cross-arm64 --remote_download_regex=.*\.(dylib|a|dSYM|plist|json|txt|tar|tgz|gz|zip)$
 
 # Cross-compile for macOS x86_64
 build:macos-cross-x86_64 --platforms=//bazel/platforms:macos_x86_64_cross
-build:macos-cross-x86_64 --@rules_rust//rust/settings:experimental_use_allocator_libraries_with_mangled_symbols=false
 common:macos-cross-x86_64 --remote_download_outputs=toplevel
 common:macos-cross-x86_64 --remote_download_regex=.*\.(dylib|a|dSYM|plist|json|txt|tar|tgz|gz|zip)$
 

@@ -547,7 +547,7 @@
     },
     "//bazel/toolchains/cc/mongo_apple_cross:mongo_apple_cross_toolchain.bzl%setup_mongo_apple_cross_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "a27luE1VE6+sMlq9REkYcsv1lVKUGdLjR9K0XdcELcg=",
+        "bzlTransitiveDigest": "Zb4RBc+MAdLrW4BT0t1+FYKfvBhIFt7KrUsPO0Y1AXQ=",
         "usagesDigest": "TQUXr7YdBAoCOVEWALiX3xd9BVKg3TqqAlCTgEhYK/8=",
         "recordedInputs": [
           "REPO_MAPPING:,build_bazel_apple_support apple_support+"

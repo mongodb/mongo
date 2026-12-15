@@ -21,19 +21,31 @@ bazel_evergreen_shutils::activate_and_cd_src
 bazel_evergreen_shutils::export_ssl_paths_if_needed
 
 # These tasks publish outputs checked by "check task group artifacts" in Evergreen.
-if [[ -n "${prebuilt_bazel_outputs:-}" ]]; then
+if [[ "${prebuilt_bazel_outputs:-}" =~ [^[:space:]] ]]; then
     exit 0
 fi
 
-if [[ -n "${windows_cross_flags:-}" ]]; then
+if [[ -n "${windows_cross_flags:-}" && ! -d .tmp/windows-cross-sysroot ]]; then
+    echo "Missing pinned Windows cross sysroot; run publish_windows_cross_sysroot." >&2
+    exit 1
+fi
+
+# Use the same pinned Linux runner for either macOS target.
+case "${macos_linux_cross_arch:-}" in
+"" | arm64 | x86_64) ;;
+*)
+    echo "Unsupported macOS cross target: ${macos_linux_cross_arch}" >&2
+    exit 1
+    ;;
+esac
+
+PINNED_CROSS_BUILD_IMAGE=""
+EXPECTED_CROSS_BUILD_RECEIPT=""
+if [[ -n "${windows_cross_flags:-}" || -n "${macos_linux_cross_arch:-}" ]]; then
     export MONGO_HERMETIC_CONTAINER_DISTRO=ubuntu24
     export MONGO_LINUX_CONTAINER_ACTIONS=1
     unset MONGO_HERMETIC_CONTAINER_IMAGE
-    if [[ ! -d .tmp/windows-cross-sysroot ]]; then
-        echo "Missing pinned Windows cross sysroot; run publish_windows_cross_sysroot." >&2
-        exit 1
-    fi
-    WINDOWS_RELEASE_BUILD_IMAGE="$(
+    PINNED_CROSS_BUILD_IMAGE="$(
         "${python:-python3}" -c '
 import sys
 
@@ -42,12 +54,16 @@ from bazel.wrapper_hook.hermetic_container.distro import load_remote_execution_c
 print(load_remote_execution_containers()[sys.argv[1]]["container-url"].removeprefix("docker://"))
 ' "$MONGO_HERMETIC_CONTAINER_DISTRO"
     )"
-    if [[ ! "$WINDOWS_RELEASE_BUILD_IMAGE" =~ ^[^[:space:]]+@sha256:[[:xdigit:]]{64}$ ]]; then
+    if [[ ! "$PINNED_CROSS_BUILD_IMAGE" =~ ^[^[:space:]]+@sha256:[[:xdigit:]]{64}$ ]]; then
         echo "No digest-pinned Linux build container configured for $MONGO_HERMETIC_CONTAINER_DISTRO." >&2
         exit 1
     fi
-    # Only the wrapper can confirm it used the build container. Build event
-    # keywords are telemetry and can also be supplied with the build flags.
+    EXPECTED_CROSS_BUILD_RECEIPT="$PINNED_CROSS_BUILD_IMAGE"
+    if [[ -n "${macos_linux_cross_arch:-}" ]]; then
+        EXPECTED_CROSS_BUILD_RECEIPT="macos-cross-toolchain $PINNED_CROSS_BUILD_IMAGE"
+    fi
+    # Only the wrapper can confirm the container policy. Build event keywords
+    # are telemetry and can also be supplied with the build flags.
     MONGO_LINUX_CONTAINER_BUILD_RECEIPT="$(mktemp)"
     export MONGO_LINUX_CONTAINER_BUILD_RECEIPT
     trap 'rm -f -- "$MONGO_LINUX_CONTAINER_BUILD_RECEIPT"' EXIT
@@ -66,6 +82,7 @@ fi
 # leftover copies before deciding whether this compile should create one.
 rm -f .bazel_provenance_build_invocation .bazel_crypt_build_invocation \
     .bazel_provenance_build_invocation.distro_id .bazel_crypt_build_invocation.distro_id \
+    .bazel_provenance_build_invocation.producer .bazel_crypt_build_invocation.producer \
     .bazel_toolchain_provenance.json
 
 # if build_patch_id is passed, try to download binaries from specified
@@ -81,7 +98,7 @@ if [[ -n "${build_patch_id}" && ("${is_patch:-}" != "true" || "${is_release:-fal
         ;;
     esac
 fi
-if [[ -n "${build_patch_id}" && -z "${windows_cross_flags:-}" ]]; then
+if [[ -n "${build_patch_id}" && -z "$PINNED_CROSS_BUILD_IMAGE" ]]; then
     echo "build_patch_id detected, trying to skip task"
 
     # On windows we change the extension to zip
@@ -182,12 +199,17 @@ BEP_FULL="build_events_full.json"
 BEP_OUT="build_events.json"
 BASE_FLAGS="--verbose_failures ${LOCAL_ARG} ${MONGO_VERSION_ARG} ${bazel_args:-}"
 BASE_FLAGS+=" ${bazel_compile_flags:-} ${task_compile_flags:-} ${patch_compile_flags:-}"
-if [[ -n "${windows_cross_flags:-}" ]]; then
+if [[ -n "$PINNED_CROSS_BUILD_IMAGE" ]]; then
     # Do not upload stale build events if this build fails before producing them.
     rm -f "$BEP_FULL" "$BEP_OUT"
+fi
+if [[ -n "${windows_cross_flags:-}" ]]; then
     # The selected platform sets Clang for Linux tools without changing the
     # clang-cl configuration of the Windows target binaries.
     BASE_FLAGS+=" ${windows_cross_flags} --repo_env=MONGO_WINDOWS_CROSS_SYSROOT_PATH=$(pwd)/.tmp/windows-cross-sysroot"
+fi
+if [[ -n "${macos_linux_cross_arch:-}" ]]; then
+    BASE_FLAGS+=" --config=macos-cross-${macos_linux_cross_arch} --config=local --//bazel/config:remote_link=False --//bazel/config:compress_debug_compile=False"
 fi
 if bazel_evergreen_shutils::is_windows; then
     # compile_all_but_not_unittests requests GNU's -s to skip unused executable symbols.
@@ -232,7 +254,16 @@ if [[ "${SHOULD_ENFORCE_RELEASE_LOCAL_BUILD}" == "true" ]]; then
     fi
 fi
 
-if [[ -n "${windows_cross_flags:-}" ]]; then
+if [[ -n "$PINNED_CROSS_BUILD_IMAGE" ]]; then
+    # Keep the producing task's log with the artifacts that macOS will sign.
+    case "${task_name:-}" in
+    build_macos_release_archives)
+        RELEASE_EXECUTION_LOG_FLAGS="--execution_log_compact_file=.bazel_release_execution_log.binpb.zst"
+        ;;
+    build_macos_release_crypt)
+        RELEASE_EXECUTION_LOG_FLAGS="--execution_log_compact_file=release_execution_log.binpb.zst"
+        ;;
+    esac
     # Local release policy also applies to patch validation on this build path.
     RELEASE_LOCAL_SAFETY_FLAGS="--remote_cache= --experimental_remote_downloader= --disk_cache= $RELEASE_LOCAL_SAFETY_SUFFIX"
 fi
@@ -284,10 +315,14 @@ fi
 
 set -o errexit
 
-if [[ "$RET" == "0" && -n "${windows_cross_flags:-}" ]] &&
+if [[ "$RET" == "0" && -n "$EXPECTED_CROSS_BUILD_RECEIPT" ]] &&
     [[ ! -s "$MONGO_LINUX_CONTAINER_BUILD_RECEIPT" ||
-        "$(<"$MONGO_LINUX_CONTAINER_BUILD_RECEIPT")" != "$WINDOWS_RELEASE_BUILD_IMAGE" ]]; then
-    echo "Release cross-compilation did not use the pinned Linux build container." >&2
+        "$(<"$MONGO_LINUX_CONTAINER_BUILD_RECEIPT")" != "$EXPECTED_CROSS_BUILD_RECEIPT" ]]; then
+    if [[ -n "${macos_linux_cross_arch:-}" ]]; then
+        echo "Release cross-compilation is missing the pinned macOS cross-toolchain container receipt." >&2
+    else
+        echo "Release cross-compilation did not use the pinned Linux build container." >&2
+    fi
     exit 1
 fi
 

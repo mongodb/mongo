@@ -95,6 +95,16 @@ load(":python_genrule.bzl", "python_genrule")
 
 package(default_visibility = ["//visibility:public"])
 
+filegroup(name = "empty_dsymutil")
+
+alias(
+    name = "macos_cross_host_dsymutil",
+    actual = select({
+        "//bazel/platforms:use_mongo_apple_cross_toolchain": "@mongo_apple_cross_toolchain_files//:linux_host_dsymutil",
+        "//conditions:default": ":empty_dsymutil",
+    }),
+)
+
 toolchain_provenance(
     name = "toolchain_provenance",
     cpp_linkflags = MONGO_GLOBAL_LINKFLAGS,

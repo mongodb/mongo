@@ -98,6 +98,86 @@ class HermeticContainerConfigTest(unittest.TestCase):
             config.env_vars,
         )
 
+    def test_full_container_mounts_effective_macos_toolchain_overrides(self):
+        containers = {"rhel9": {"container-url": "docker://quay.io/mongodb/bazel@sha256:abc123"}}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir).resolve()
+            repo_root = root / "repo"
+            repo_root.mkdir()
+            preferred_llvm, legacy_llvm, rc_sdk, cli_sdk = (
+                root / name for name in ("preferred-llvm", "legacy-llvm", "rc-sdk", "cli-sdk")
+            )
+            for path in (preferred_llvm, legacy_llvm, rc_sdk, cli_sdk):
+                path.mkdir()
+            (preferred_llvm / "bin").mkdir()
+            (preferred_llvm / "bin/clang").touch()
+            (preferred_llvm / "lib/clang").mkdir(parents=True)
+            for relative in ("usr/lib", "usr/include", "System"):
+                (cli_sdk / relative).mkdir(parents=True)
+            llvm_alias = root / "llvm-alias"
+            llvm_alias.symlink_to(preferred_llvm, target_is_directory=True)
+            (repo_root / ".bazelrc").write_text(
+                f"build:local-toolchain --repo_env=MONGO_MACOS_CROSS_LLVM_PATH={llvm_alias}\n"
+                f"build:local-toolchain --repo_env=MACOS_SDK_PATH={rc_sdk}\n",
+                encoding="utf-8",
+            )
+            bazel_real = repo_root / "bazel-real"
+            bazel_real.touch()
+            config = config_module.build_hermetic_container_config(
+                str(bazel_real),
+                env={
+                    "MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9",
+                    "LLVM_PATH": str(legacy_llvm),
+                    "HERMETIC_CONTAINER_BAZEL_USER_OUTPUT_ROOT": str(root / "output"),
+                },
+                repo_root=repo_root,
+                containers=containers,
+                system="Linux",
+                bazel_args=[
+                    "--nohome_rc",
+                    "build",
+                    "--config=local-toolchain",
+                    "--repo_env",
+                    f"MACOS_SDK_PATH={cli_sdk}",
+                ],
+            )
+            self.assertIn(f"{preferred_llvm}:{llvm_alias}:ro", config.volumes)
+            self.assertIn(f"{cli_sdk}:{cli_sdk}:ro", config.volumes)
+            for path in (legacy_llvm, rc_sdk):
+                self.assertFalse(any(volume.startswith(f"{path}:") for volume in config.volumes))
+
+    def test_full_container_rejects_non_toolchain_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir).resolve()
+            home = root / "home"
+            home.mkdir()
+            home_alias = root / "home-alias"
+            home_alias.symlink_to(home, target_is_directory=True)
+            unrelated = home / "notes"
+            unrelated.mkdir()
+            regular_file = unrelated / "notes.txt"
+            regular_file.touch()
+            for path, diagnostic in (
+                (home_alias, "cannot mount the host home"),
+                (unrelated, "must name a macOS SDK root"),
+                (regular_file, "must name an existing absolute directory"),
+            ):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, diagnostic):
+                    config_module.build_hermetic_container_config(
+                        str(root / "bazel-real"),
+                        env={
+                            "HOME": str(home),
+                            "MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9",
+                            "HERMETIC_CONTAINER_BAZEL_USER_OUTPUT_ROOT": str(root / "cache"),
+                        },
+                        repo_root=root,
+                        containers={
+                            "rhel9": {"container-url": "docker://example.com/bazel:latest"}
+                        },
+                        system="Linux",
+                        bazel_args=["build", f"--repo_env=MACOS_SDK_PATH={path}"],
+                    )
+
     def test_linux_full_container_config_accepts_s390x_host_arch(self):
         containers = {
             "amazon_linux_2023": {
@@ -167,7 +247,7 @@ class HermeticContainerConfigTest(unittest.TestCase):
         }
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            repo_root = pathlib.Path(temp_dir)
+            repo_root = pathlib.Path(temp_dir).resolve()
             bazel_real = repo_root / "bazel-darwin"
             bazel_real.write_text("", encoding="utf-8")
             linux_bazel = repo_root / "bazel-linux"
@@ -175,8 +255,13 @@ class HermeticContainerConfigTest(unittest.TestCase):
             output_root = repo_root / "cache" / "_bazel_user"
             llvm_path = repo_root / "llvm"
             sdk_path = repo_root / "MacOSX15.2.sdk"
-            llvm_path.mkdir()
-            sdk_path.mkdir()
+            host_sdk = repo_root / "host-sdk"
+            (llvm_path / "bin").mkdir(parents=True)
+            (llvm_path / "bin/clang").touch()
+            (llvm_path / "lib/clang").mkdir(parents=True)
+            for relative in ("usr/lib", "usr/include", "System"):
+                (sdk_path / relative).mkdir(parents=True)
+            host_sdk.mkdir()
             env = {
                 "MONGO_HERMETIC_CONTAINER_DISTRO": "amazon_linux_2023",
                 "HERMETIC_CONTAINER_BAZEL_USER_OUTPUT_ROOT": str(output_root),
@@ -184,7 +269,7 @@ class HermeticContainerConfigTest(unittest.TestCase):
                 "LLVM_PATH": str(llvm_path),
                 "MACOS_SDK_PATH": str(sdk_path),
                 "MACOS_MIN_VERSION": "14.0",
-                "SDKROOT": "/Applications/Xcode.app/SDKs/MacOSX.sdk",
+                "SDKROOT": str(host_sdk),
             }
 
             config = config_module.build_hermetic_container_config(
@@ -202,7 +287,8 @@ class HermeticContainerConfigTest(unittest.TestCase):
             self.assertIn(f"LLVM_PATH={llvm_path}", config.env_vars)
             self.assertIn(f"MACOS_SDK_PATH={sdk_path}", config.env_vars)
             self.assertIn("MACOS_MIN_VERSION=14.0", config.env_vars)
-            self.assertNotIn("SDKROOT=/Applications/Xcode.app/SDKs/MacOSX.sdk", config.env_vars)
+            self.assertNotIn(f"SDKROOT={host_sdk}", config.env_vars)
+            self.assertFalse(any(volume.startswith(f"{host_sdk}:") for volume in config.volumes))
             self.assertEqual(config.docker_image.repository, "mongo-hermetic_container-local")
             self.assertTrue(
                 config.docker_image.image_name.startswith("bazel-remote-execution-git:")

@@ -13,7 +13,9 @@ import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 
-from ..bazelrc import _bazel_output_base
+from bazel.hermetic_container.container_paths import validate_toolchain_mount
+
+from ..bazelrc import _bazel_effective_options, _bazel_output_base, _repo_env_overrides_from_args
 from ..constants import REPO_ROOT
 from ..distro import _safe_name
 from ..env import (
@@ -24,7 +26,13 @@ from ..env import (
     _consume_option_value,
     _info,
 )
-from ..fsutil import _container_user, _hermetic_container_home_dir, _hermetic_container_state_dir
+from ..fsutil import (
+    _container_user,
+    _hermetic_container_home_dir,
+    _hermetic_container_state_dir,
+    _host_home,
+)
+from ..volumes import _resolve_macos_toolchain_mount
 
 CROSS_HOST_ACTION_CONFIG_FILENAME = "mongo_cross_host_action.json"
 
@@ -92,7 +100,33 @@ def _macos_cross_linux_python_options(arch: str) -> list[str]:
     ]
 
 
-def _cross_host_action_runtime_environment(env: Mapping[str, str], system: str) -> dict[str, str]:
+def _macos_cross_path_overrides(
+    args: Sequence[str],
+    env: Mapping[str, str],
+    repo_root: pathlib.Path,
+    *,
+    platform_config: str,
+) -> dict[str, str]:
+    options = _bazel_effective_options(
+        args, env, repo_root, platform_specific_config=platform_config
+    )
+    values = {**env, **_repo_env_overrides_from_args(options)}
+    llvm_env = (
+        "MONGO_MACOS_CROSS_LLVM_PATH" if values.get("MONGO_MACOS_CROSS_LLVM_PATH") else "LLVM_PATH"
+    )
+    overrides = {}
+    for key, name in (("llvm_path", llvm_env), ("macos_sdk_path", "MACOS_SDK_PATH")):
+        if not (value := values.get(name)):
+            continue
+        overrides[key] = str(
+            _resolve_macos_toolchain_mount(pathlib.Path(value), name, _host_home(env))
+        )
+    return overrides
+
+
+def _cross_host_action_runtime_environment(
+    env: Mapping[str, str], system: str, args: Sequence[str] = ()
+) -> dict[str, str]:
     """Returns host-local settings for the cross-action wrapper.
 
     These values are deliberately kept out of Bazel's action environment. Most of them are
@@ -115,20 +149,22 @@ def _cross_host_action_runtime_environment(env: Mapping[str, str], system: str) 
             "MONGO_HERMETIC_CONTAINER_DOCKER_PLATFORM"
         ]
 
-    path_env_map = (
-        {
+    if system == "Windows":
+        for source, destination in {
             "MONGO_WINDOWS_CROSS_LLVM_PATH": "LLVM_PATH",
             "MONGO_WINDOWS_CROSS_SYSROOT_PATH": "MACOS_SDK_PATH",
-        }
-        if system == "Windows"
-        else {
-            "LLVM_PATH": "LLVM_PATH",
-            "MACOS_SDK_PATH": "MACOS_SDK_PATH",
-        }
-    )
-    for source, destination in path_env_map.items():
-        if env.get(source):
-            runtime_env[destination] = env[source]
+        }.items():
+            if env.get(source):
+                validate_toolchain_mount(env[source], windows=True)
+                runtime_env[destination] = env[source]
+    else:
+        overrides = _macos_cross_path_overrides(args, env, REPO_ROOT, platform_config="macos")
+        for source, destination in (
+            ("llvm_path", "LLVM_PATH"),
+            ("macos_sdk_path", "MACOS_SDK_PATH"),
+        ):
+            if source in overrides:
+                runtime_env[destination] = overrides[source]
 
     for var_name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
         if env.get(var_name):
@@ -148,7 +184,7 @@ def _write_cross_host_action_config(
         json.dumps(
             {
                 "version": 1,
-                "environment": _cross_host_action_runtime_environment(env, system),
+                "environment": _cross_host_action_runtime_environment(env, system, args),
             },
             indent=2,
             sort_keys=True,

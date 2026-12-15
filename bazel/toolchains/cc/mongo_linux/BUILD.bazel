@@ -36,7 +36,10 @@ py_test(
     ],
     data = ["scripts/action.sh"],
     main = "linux_container_action_wrapper_test.py",
-    deps = ["//bazel/toolchains/cc:container_action"],
+    deps = [
+        "//bazel:container_paths",
+        "//bazel/toolchains/cc:container_action",
+    ],
 )
 
 py_binary(

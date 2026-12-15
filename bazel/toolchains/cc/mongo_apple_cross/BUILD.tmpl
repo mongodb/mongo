@@ -34,6 +34,7 @@ filegroup(
         "tools/clang++",
         "tools/clang-*",
         "include/**",
+        "lib/clang/**",
         "sysroot/usr/include/**",
         "sysroot/System/Library/Frameworks/**/*.h",
         "sysroot/System/Library/Frameworks/**/*.modulemap",
@@ -47,7 +48,9 @@ filegroup(
         "tools/clang++",
         "tools/ld.lld",
         "tools/ld64.lld",
+        "tools/ld64/ld64.lld",
         "tools/lld",
+        "lib/clang/**",
         "sysroot/usr/lib/**",
         "sysroot/System/Library/Frameworks/**/*.tbd",
     ]),
@@ -61,6 +64,11 @@ filegroup(
 filegroup(
     name = "strip_files",
     srcs = glob(["tools/llvm-strip"]),
+)
+
+filegroup(
+    name = "linux_host_dsymutil",
+    srcs = ["tools/dsymutil"] if %{is_linux_host} else [],
 )
 
 filegroup(
@@ -144,9 +152,9 @@ feature_attrs = get_common_features_attrs()
         target_libc = "macosx",
         abi_version = arch,
         abi_libc_version = arch,
-        llvm_version = "%{llvm_version}",
-        min_macos_version = "%{min_macos_version}",
-        execroot_prefix = "%{execroot_prefix}",
+        llvm_version = %{llvm_version},
+        min_macos_version = %{min_macos_version},
+        execroot_prefix = %{execroot_prefix},
         tool_paths = {
             "ar": "tools/llvm-ar",
             "cpp": "tools/clang-cpp",
@@ -164,6 +172,10 @@ feature_attrs = get_common_features_attrs()
         },
         optimization_level = feature_attrs[FEATURES_ATTR_NAMES.OPT_LEVEL],
         debug_level = DEBUG_LEVEL,
+        debug_symbols_enabled = select({
+            "@//bazel/config:debug_symbols_disabled": False,
+            "//conditions:default": True,
+        }),
         supports_start_end_lib = False,
         internal_thin_lto_enabled = INTERNAL_THIN_LTO_ENABLED,
         coverage_enabled = COVERAGE_ENABLED,
@@ -184,9 +196,9 @@ feature_attrs = get_common_features_attrs()
         target_libc = "macosx",
         abi_version = arch,
         abi_libc_version = arch,
-        llvm_version = "%{llvm_version}",
-        min_macos_version = "%{min_macos_version}",
-        execroot_prefix = "%{execroot_prefix}",
+        llvm_version = %{llvm_version},
+        min_macos_version = %{min_macos_version},
+        execroot_prefix = %{execroot_prefix},
         tool_paths = {
             "ar": "wrappers/llvm-ar",
             "cpp": "wrappers/clang-cpp",
@@ -204,6 +216,10 @@ feature_attrs = get_common_features_attrs()
         },
         optimization_level = feature_attrs[FEATURES_ATTR_NAMES.OPT_LEVEL],
         debug_level = DEBUG_LEVEL,
+        debug_symbols_enabled = select({
+            "@//bazel/config:debug_symbols_disabled": False,
+            "//conditions:default": True,
+        }),
         supports_start_end_lib = False,
         internal_thin_lto_enabled = INTERNAL_THIN_LTO_ENABLED,
         coverage_enabled = COVERAGE_ENABLED,

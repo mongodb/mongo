@@ -17,15 +17,19 @@ from collections.abc import Mapping, Sequence
 
 from .. import container_actions
 from ..bazelrc import (
+    _bazel_effective_options,
     _bazel_output_base,
     _effective_config_values,
     _remote_execution_disabled_by_args,
     _remote_link_requested,
+    _repo_env_overrides_from_args,
 )
 from ..constants import (
     DOCKER_DAEMON_CHECK_TIMEOUT_SECONDS,
     HERMETIC_CONTAINER_DISABLED_VALUES,
     LINUX_HOST_CONTAINER_NO_RUNTIME_COMMANDS,
+    MACOS_CROSS_PATH_ENVS,
+    RELEASE_LOCAL_SAFETY_SUFFIX,
     REPO_ROOT,
 )
 from ..distro import (
@@ -71,7 +75,7 @@ from ..podman_common import (
 from ..podman_common import (
     is_podman_docker_shim as _is_podman_docker_shim,
 )
-from .common import _macos_cross_linux_python_options
+from .common import _macos_cross_linux_python_options, _macos_cross_path_overrides
 
 LINUX_CONTAINER_ACTIONS_ENV = "MONGO_LINUX_CONTAINER_ACTIONS"
 
@@ -99,6 +103,19 @@ LINUX_CONTAINER_ACTION_WRAPPER_SCRIPT = (
 
 
 LINUX_DYNAMIC_CONTAINER_MNEMONICS = ("CppCompile", "Rustc", "RustcMetadata")
+
+# This is the scope of the macOS cross-toolchain receipt. Bazel and supporting
+# actions outside this list may still run on the Linux host.
+MACOS_REQUIRED_CONTAINER_MNEMONICS = (
+    *LINUX_DYNAMIC_CONTAINER_MNEMONICS,
+    "CppLink",
+    "CppArchive",
+    "CppArchiveDist",
+    "CppLTOIndexing",
+    "CcLtoBackendCompile",
+    "ExtractDebugInfo",
+    "StripDebugInfo",
+)
 
 
 LINUX_LOCAL_CONTAINER_MNEMONICS = ("HistoricRuntime",)
@@ -964,9 +981,13 @@ def _write_linux_container_actions_config_unlocked(
     env: Mapping[str, str],
     repo_root: pathlib.Path = REPO_ROOT,
     machine: str | None = None,
+    *,
+    macos_cross: bool = False,
 ) -> tuple[pathlib.Path, dict[str, str]]:
     """Writes the container action config; the caller must hold the output-base lock."""
     config = _linux_host_container_config(env, machine=machine, repo_root=repo_root)
+    if macos_cross:
+        config.update(_macos_cross_path_overrides(args, env, repo_root, platform_config="linux"))
     output_base = _bazel_output_base(args, env, repo_root=repo_root)
     config["sandbox_base"] = str(_linux_action_sandbox_base(output_base))
     # Native MongoInstallRule actions publish outside their declared outputs. Use the same
@@ -1041,12 +1062,49 @@ def _linux_host_container_action_args(
     repo_root: pathlib.Path = REPO_ROOT,
     remote_compile_only: bool = False,
     force_local: bool = False,
+    require_macos_container: bool = False,
 ) -> list[str]:
     # These commands only analyze the graph or fetch repositories. They do not run
     # local actions, and Bazel's query-family commands reject action-only options
     # (including --sandbox_base and persistent-container strategy flags).
     if _bazel_command(args) in LINUX_HOST_CONTAINER_NO_RUNTIME_COMMANDS:
         return list(args)
+
+    if require_macos_container:
+        effective = _bazel_effective_options(args, env, repo_root, platform_specific_config="linux")
+        option_names = {arg.partition("=")[0] for arg in effective}
+        # Indirect flags are not all visible to the wrapper. Keep them out of receipt builds.
+        if any(
+            arg.split("=", 1)[0] == "--flagfile"
+            or (arg.startswith("@") and not re.match(r"^@@?[^/]*//", arg))
+            for arg in effective
+        ):
+            raise ValueError(
+                "Flag files cannot be used for a container-required macOS build; pass flags directly"
+            )
+        if "--strategy_regexp" in option_names:
+            raise ValueError(
+                "--strategy_regexp cannot be used for a container-required macOS build"
+            )
+        # Overrides can replace either the toolchain repository or its dependencies.
+        if repository_overrides := option_names & {
+            "--override_repository",
+            "--override_module",
+            "--inject_repository",
+        }:
+            raise ValueError(
+                "Repository overrides cannot be used for a container-required macOS build: "
+                + ", ".join(sorted(repository_overrides))
+            )
+        repo_env = _repo_env_overrides_from_args(effective)
+        if overrides := [
+            name for name in MACOS_CROSS_PATH_ENVS if env.get(name) or name in repo_env
+        ]:
+            raise ValueError(
+                "Toolchain path overrides cannot be used for a container-required macOS build: "
+                + ", ".join(overrides)
+            )
+        force_local = True
 
     remote_link_requested = (
         False
@@ -1215,6 +1273,23 @@ def _linux_host_container_action_args(
                 ],
             ]
         )
+    if require_macos_container:
+        options.extend(
+            f"--strategy={mnemonic}=persistent-container"
+            for mnemonic in MACOS_REQUIRED_CONTAINER_MNEMONICS
+        )
+        options.extend(
+            [
+                "--remote_cache=",
+                "--experimental_remote_downloader=",
+                "--disk_cache=",
+                "--nouse_action_cache",
+                # The running Bazel server can otherwise reuse in-memory action results.
+                "--notrack_incremental_state",
+            ]
+        )
+        if tuple(args[-len(RELEASE_LOCAL_SAFETY_SUFFIX) :]) != RELEASE_LOCAL_SAFETY_SUFFIX:
+            options.extend(RELEASE_LOCAL_SAFETY_SUFFIX)
     if remote_compile_only or force_local:
         # Cross-RBE arguments are generated before this helper runs. Put the action
         # policy after those generated/config options so a later cross config cannot

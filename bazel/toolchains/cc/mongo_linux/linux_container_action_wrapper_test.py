@@ -266,6 +266,20 @@ class LinuxContainerActionWrapperTest(unittest.TestCase):
             sources = [source for source, _, _ in wrapper._mount_specs(config, output_base)]
             self.assertIn(outside, sources)
 
+    def test_mount_specs_include_read_only_cross_llvm_override(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir).resolve()
+            config, output_base = self._mount_config(root)
+            llvm_path = root / "llvm"
+            llvm_path.mkdir()
+            config["llvm_path"] = str(llvm_path)
+
+            self.assertIn((llvm_path, llvm_path, True), wrapper._mount_specs(config, output_base))
+
+    def test_volume_rejects_unrepresentable_path(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Container bind mount paths must not contain"):
+            wrapper._volume(pathlib.Path("/toolchains/macOS:SDK"), read_only=True)
+
     def test_container_name_changes_when_the_mount_set_changes(self) -> None:
         """A container whose mounts no longer match the host must not keep its name."""
         with tempfile.TemporaryDirectory() as temp_dir:

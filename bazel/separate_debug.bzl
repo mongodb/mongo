@@ -457,6 +457,47 @@ def linux_extraction(ctx, cc_toolchain, inputs):
 
     return provided_info
 
+def macos_debug_inputs(targets):
+    """Collect the objects and archives referenced by Mach-O debug maps."""
+    files = []
+    transitive = []
+    linker_inputs = []
+    for target in targets:
+        if OutputGroupInfo in target and "compilation_outputs" in target[OutputGroupInfo]:
+            transitive.append(target[OutputGroupInfo].compilation_outputs)
+        if CcInfo in target:
+            linker_inputs.append(target[CcInfo].linking_context.linker_inputs)
+    for linker_input in depset(transitive = linker_inputs).to_list():
+        for library in linker_input.libraries:
+            for archive in [library.static_library, library.pic_static_library]:
+                if archive:
+                    files.append(archive)
+            files.extend(library.objects or [])
+            files.extend(library.pic_objects or [])
+    return depset(files, transitive = transitive)
+
+def macos_extract_debug_actions(ctx, cc_toolchain, input_bin, output_bin, debug_info, debug_inputs, dsymutil = None):
+    ctx.actions.run(
+        executable = dsymutil or "dsymutil",
+        outputs = [debug_info],
+        inputs = depset([input_bin], transitive = [debug_inputs]),
+        arguments = [
+            "-num-threads",
+            "1",
+            input_bin.path,
+            "-o",
+            debug_info.path,
+        ],
+        mnemonic = "ExtractDebugInfo",
+    )
+    ctx.actions.run(
+        executable = cc_toolchain.strip_executable,
+        outputs = [output_bin],
+        inputs = depset([input_bin], transitive = [cc_toolchain.all_files]),
+        arguments = ["-S", "-o", output_bin.path, input_bin.path],
+        mnemonic = "StripDebugInfo",
+    )
+
 def macos_extraction(ctx, cc_toolchain, inputs):
     outputs = []
     unstripped_static_bin = None
@@ -465,32 +506,12 @@ def macos_extraction(ctx, cc_toolchain, inputs):
 
     if input_bin:
         if ctx.attr.enabled:
-            ctx.actions.run(
-                executable = "dsymutil",
-                outputs = [debug_info],
-                inputs = [input_bin],
-                arguments = [
-                    "-num-threads",
-                    "1",
-                    input_bin.path,
-                    "-o",
-                    debug_info.path,
-                ],
-                mnemonic = "ExtractDebugInfo",
-            )
-
-            ctx.actions.run(
-                executable = cc_toolchain.strip_executable,
-                outputs = [output_bin],
-                inputs = depset([debug_info]),
-                arguments = [
-                    "-S",
-                    "-o",
-                    output_bin.path,
-                    input_bin.path,
-                ],
-                mnemonic = "StripDebugInfo",
-            )
+            debug_targets = [ctx.attr.binary_with_debug] + ctx.attr.deps
+            if ctx.attr.cc_shared_library != None:
+                debug_targets.append(ctx.attr.cc_shared_library)
+            debug_inputs = macos_debug_inputs(debug_targets)
+            tools = ctx.files._macos_cross_host_dsymutil
+            macos_extract_debug_actions(ctx, cc_toolchain, input_bin, output_bin, debug_info, debug_inputs, tools[0] if tools else None)
             outputs += [output_bin, debug_info]
         else:
             ctx.actions.symlink(
@@ -773,6 +794,7 @@ extract_debuginfo = rule(
         "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
         "_linux_constraint": attr.label(default = "@platforms//os:linux"),
         "_macos_constraint": attr.label(default = "@platforms//os:macos"),
+        "_macos_cross_host_dsymutil": attr.label(default = "//bazel/config:macos_cross_host_dsymutil"),
         "_windows_constraint": attr.label(default = "@platforms//os:windows"),
         "_wasi_constraint": attr.label(default = "@platforms//cpu:wasm32"),
     },
@@ -822,6 +844,7 @@ extract_debuginfo_binary = rule(
         "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
         "_linux_constraint": attr.label(default = "@platforms//os:linux"),
         "_macos_constraint": attr.label(default = "@platforms//os:macos"),
+        "_macos_cross_host_dsymutil": attr.label(default = "//bazel/config:macos_cross_host_dsymutil"),
         "_windows_constraint": attr.label(default = "@platforms//os:windows"),
         "_wasi_constraint": attr.label(default = "@platforms//cpu:wasm32"),
     },
@@ -871,6 +894,7 @@ extract_debuginfo_test = rule(
         "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
         "_linux_constraint": attr.label(default = "@platforms//os:linux"),
         "_macos_constraint": attr.label(default = "@platforms//os:macos"),
+        "_macos_cross_host_dsymutil": attr.label(default = "//bazel/config:macos_cross_host_dsymutil"),
         "_windows_constraint": attr.label(default = "@platforms//os:windows"),
         "_wasi_constraint": attr.label(default = "@platforms//cpu:wasm32"),
         # Required for `bazel coverage` to invoke the C++ coverage collection

@@ -140,10 +140,10 @@ bazel_evergreen_shutils::should_disable_gdb_index() {
 bazel_evergreen_shutils::get_provenance_build_invocation_file() {
     local task_name_to_check="${1:-}"
     case "${task_name_to_check}" in
-    archive_dist_test | archive_dist_test_future_git_tag_multiversion | package)
+    archive_dist_test | archive_dist_test_future_git_tag_multiversion | package | build_macos_release_archives)
         echo ".bazel_provenance_build_invocation"
         ;;
-    crypt_create_lib)
+    crypt_create_lib | build_macos_release_crypt)
         echo ".bazel_crypt_build_invocation"
         ;;
     esac

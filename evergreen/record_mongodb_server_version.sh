@@ -21,7 +21,16 @@ fi
 # convenience symlink cannot be recreated after a persistent container action. Prefer that
 # declared output for this metadata-only probe instead of failing the entire debug archive task.
 # Explicit archive paths must fail if missing, rather than recording a different local build.
-if [[ "$binary" == "./bazel-bin/install/bin/mongod" && ! -e "$binary" ]]; then
+version_dir="$(mktemp -d "${TMPDIR:-/tmp}/mongodb-version.XXXXXX")"
+trap 'rm -rf -- "$version_dir"' EXIT
+stderr_file="$version_dir/stderr"
+if [[ -n "${macos_release_archive_dir:-}" && "$binary" == "./bazel-bin/install/bin/mongod" ]]; then
+    # This task runs on the target Mac after archive_dist_test notarizes the Linux build.
+    archive_dir="$version_dir/extracted"
+    mkdir "$archive_dir"
+    tar -xzf "$macos_release_archive_dir/dist-test-stripped.tgz" -C "$archive_dir"
+    binary="$archive_dir/dist-test/bin/mongod"
+elif [[ "$binary" == "./bazel-bin/install/bin/mongod" && ! -e "$binary" ]]; then
     for fallback_binary in \
         "./bazel-bin/install-dist-test/bin/mongod" \
         "./bazel-bin/install-dist-test-debug/bin/mongod" \
@@ -34,8 +43,6 @@ if [[ "$binary" == "./bazel-bin/install/bin/mongod" && ! -e "$binary" ]]; then
         fi
     done
 fi
-stderr_file="$(mktemp "${TMPDIR:-/tmp}/mongodb-version-stderr.XXXXXX")"
-trap 'rm -f "$stderr_file"' EXIT
 
 status=0
 "$binary" --version >"$output_file" 2>"$stderr_file" || status=$?

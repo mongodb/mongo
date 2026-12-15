@@ -87,6 +87,41 @@ class RecordMongoDBServerVersionTest(unittest.TestCase):
 
                 self.assertEqual(f"{version}\n", (src / "version_info_mongod.txt").read_text())
 
+    def test_macos_release_records_version_from_staged_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            src = root / "src"
+            evergreen_dir = src / "evergreen"
+            evergreen_dir.mkdir(parents=True)
+            shutil.copy2(SCRIPT, evergreen_dir)
+            (evergreen_dir / "prelude.sh").write_text("", encoding="utf-8")
+            archived_binary = root / "mongod"
+            archived_binary.write_text(
+                '#!/bin/sh\necho "9.0.0"\necho "version diagnostic" >&2\n', encoding="utf-8"
+            )
+            archived_binary.chmod(0o755)
+            release_dir = src / ".tmp/macos-release-server"
+            release_dir.mkdir(parents=True)
+            with tarfile.open(release_dir / "dist-test-stripped.tgz", "w:gz") as contents:
+                contents.add(archived_binary, arcname="dist-test/bin/mongod")
+
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(evergreen_dir / SCRIPT.name),
+                    "./bazel-bin/install/bin/mongod",
+                    "version.txt",
+                ],
+                cwd=root,
+                env={**os.environ, "macos_release_archive_dir": str(release_dir)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("version diagnostic", result.stderr.splitlines())
+            self.assertEqual((src / "version.txt").read_text(), "9.0.0\n")
+
     def test_missing_archived_binary_does_not_use_stale_bazel_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

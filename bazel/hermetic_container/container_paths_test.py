@@ -24,6 +24,23 @@ class ContainerPathsTest(unittest.TestCase):
     def test_posix_paths_preserve_literal_backslashes(self):
         self.assertEqual(container_paths.container_path(r"/repo/a\b"), r"/repo/a\b")
 
+    def test_toolchain_mount_allows_versioned_directories(self):
+        container_paths.validate_toolchain_mount("/opt/mongodbtoolchain/v5")
+        container_paths.validate_toolchain_mount(r"C:\toolchains\llvm", windows=True)
+
+    def test_toolchain_mount_rejects_system_directories(self):
+        for path in ("/", "/usr", "/usr/bin", "/etc"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "system directory"):
+                container_paths.validate_toolchain_mount(path)
+
+    def test_toolchain_mount_reports_invalid_delimiters(self):
+        for path, windows in (("/toolchains/llvm:old", False), (r"C:\toolchains\llvm:old", True)):
+            with (
+                self.subTest(path=path),
+                self.assertRaisesRegex(ValueError, "must not contain ':'"),
+            ):
+                container_paths.validate_toolchain_mount(path, windows=windows)
+
     def test_wsl_source_accepts_explicit_prefix_without_environment(self):
         self.assertEqual(
             container_paths.wsl_volume_source(r"Z:\output base\repo", "/drives"),

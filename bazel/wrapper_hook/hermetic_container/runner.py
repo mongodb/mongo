@@ -231,12 +231,20 @@ def select_integration_mode(
             return IntegrationMode.WINDOWS_CROSS_HOST
         return IntegrationMode.DIRECT
 
-    # macOS cross configurations retain their original Linux-hosted setup for now. In
-    # particular, do not enable the generic Linux persistent-container layer or replace their
-    # existing Python/toolchain selection.
+    arch = normalize_arch(machine)
+
+    # Keep the existing Linux-hosted macOS cross builds unchanged unless the caller
+    # explicitly requires the pinned local action container. The macOS cross LLVM
+    # binaries run on Linux ARM64, regardless of the target architecture.
     if _macos_cross_config_requested(args, env=env, repo_root=repo_root):
-        _warn_native_fallback("macOS cross configurations retain their original setup")
-        return IntegrationMode.DIRECT
+        if not (
+            arch == "aarch64"
+            and _bazel_command(args) == "build"
+            and env.get(LINUX_CONTAINER_BUILD_RECEIPT_ENV)
+            and _env_is_true(env.get(LINUX_CONTAINER_ACTIONS_ENV))
+            and _remote_execution_disabled_by_args(args, env=env, repo_root=repo_root)
+        ):
+            return IntegrationMode.DIRECT
 
     if _linux_cross_rbe_config(args, env=env, repo_root=repo_root) is not None:
         return IntegrationMode.LINUX_CROSS_HOST_RBE
@@ -254,7 +262,6 @@ def select_integration_mode(
     if _env_is_false(env.get(LINUX_CONTAINER_ACTIONS_ENV)):
         return IntegrationMode.DIRECT
 
-    arch = normalize_arch(machine)
     if not _linux_host_container_supported(arch):
         _warn_native_fallback(f"host architecture {arch!r} is unsupported")
         return IntegrationMode.DIRECT
@@ -695,8 +702,18 @@ def run_hermetic_container(
         return _run_direct(bazel_real, host_args, env=cross_process_env)
 
     if mode == IntegrationMode.LINUX_HOST_CONTAINER:
+        # Put the local action strategies after any Evergreen or patch configs
+        # that might override them. Keep the release safety suffix last.
+        macos_cross = _macos_cross_config_requested(args, env=env, repo_root=REPO_ROOT)
+        require_macos_container = bool(build_receipt) and macos_cross
+        try:
+            host_args = _linux_host_container_action_args(
+                args, env, require_macos_container=require_macos_container
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") == "1":
-            host_args = _linux_host_container_action_args(args, env)
             host_args = _replace_bazel_startup_option(
                 host_args,
                 "--output_base",
@@ -751,16 +768,20 @@ def run_hermetic_container(
                 container_required=bool(build_receipt),
             )
 
-        host_args = _linux_host_container_action_args(args, env)
         output_base = _bazel_output_base(args, env)
         # Publish the atomic action config and establish the container mount under the
         # output-base lock. The config and container are then stable for this invocation;
         # do not hold the lock while Bazel runs or nested Bazel invocations can deadlock.
         with container_actions.lock(output_base):
-            config_path, container_config = _write_linux_container_actions_config_unlocked(
-                args,
-                {**env, "HERMETIC_CONTAINER_DOCKER_COMMAND": container_command},
-            )
+            try:
+                config_path, container_config = _write_linux_container_actions_config_unlocked(
+                    args,
+                    {**env, "HERMETIC_CONTAINER_DOCKER_COMMAND": container_command},
+                    macos_cross=macos_cross,
+                )
+            except ValueError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 1
             host_args = _replace_bazel_startup_option(
                 host_args,
                 "--output_base",
@@ -807,9 +828,12 @@ def run_hermetic_container(
         if f"--symlink_prefix={HERMETIC_CONTAINER_SYMLINK_PREFIX}" in host_args:
             _publish_linux_host_convenience_symlinks(env)
         if rc == 0 and build_receipt:
+            # For macOS, attest only to the toolchain action policy. The Bazel
+            # server and other actions can still run directly on the Linux host.
+            scope = "macos-cross-toolchain " if require_macos_container else ""
             try:
                 pathlib.Path(build_receipt).write_text(
-                    f"{container_config['image']}\n", encoding="utf-8"
+                    f"{scope}{container_config['image']}\n", encoding="utf-8"
                 )
             except OSError as exc:
                 print(f"ERROR: Could not record the Linux build container: {exc}", file=sys.stderr)
@@ -985,17 +1009,6 @@ def run_hermetic_container(
             _print_docker_daemon_error(docker_command, docker_detail, system)
             return 1
 
-    config = build_hermetic_container_config(
-        bazel_real,
-        env=env,
-        system=system,
-        docker_command=(
-            None if env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") == "1" else docker_command
-        ),
-    )
-    _info(
-        f"running hermetic_container with {config.distro} container {config.docker_image.full_name}"
-    )
     macos_host_test_plan = (
         _macos_cross_host_test_plan(args, env)
         if _macos_cross_host_test_requested(args, env, system)
@@ -1010,6 +1023,27 @@ def run_hermetic_container(
         _windows_cross_host_run_plan(args)
         if _windows_cross_host_run_requested(args, env, system)
         else None
+    )
+    if macos_host_test_plan is not None:
+        hermetic_container_args = macos_host_test_plan.build_args
+    elif macos_host_run_plan is not None:
+        hermetic_container_args = macos_host_run_plan.build_args
+    elif windows_host_run_plan is not None:
+        hermetic_container_args = windows_host_run_plan.build_args
+    else:
+        hermetic_container_args = list(args)
+
+    config = build_hermetic_container_config(
+        bazel_real,
+        env=env,
+        system=system,
+        bazel_args=hermetic_container_args,
+        docker_command=(
+            None if env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") == "1" else docker_command
+        ),
+    )
+    _info(
+        f"running hermetic_container with {config.distro} container {config.docker_image.full_name}"
     )
 
     if env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") == "1":
@@ -1104,14 +1138,6 @@ def run_hermetic_container(
                 return rc
             run_file.write_text(f"{fingerprint}\n", encoding="utf-8")
 
-        if macos_host_test_plan is not None:
-            hermetic_container_args = macos_host_test_plan.build_args
-        elif macos_host_run_plan is not None:
-            hermetic_container_args = macos_host_run_plan.build_args
-        elif windows_host_run_plan is not None:
-            hermetic_container_args = windows_host_run_plan.build_args
-        else:
-            hermetic_container_args = list(args)
         with _temporary_hermetic_container_engflow_bazelrc(
             config.credential_helper, system=system
         ) as bazelrc_file:
@@ -1155,6 +1181,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = parser.parse_args(argv)
     try:
         return run_hermetic_container(parsed.bazel_real, parsed.bazel_args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("ERROR: interrupted", file=sys.stderr)
         return 130

@@ -31,6 +31,7 @@ from bazel.wrapper_hook.hermetic_container import config as config_module
 from bazel.wrapper_hook.hermetic_container import distro as distro_module
 from bazel.wrapper_hook.hermetic_container import docker as docker_module
 from bazel.wrapper_hook.hermetic_container import env as env_module
+from bazel.wrapper_hook.hermetic_container.constants import RELEASE_LOCAL_SAFETY_SUFFIX
 from bazel.wrapper_hook.hermetic_container.cross import linux as cross_linux
 
 HERMETIC_CONTAINER_PATH = (
@@ -201,6 +202,30 @@ class LinuxHostContainerTest(unittest.TestCase):
             self._mode(
                 env={"MONGO_HERMETIC_CONTAINER_DISTRO": "amazon_linux_2023"},
                 args=["build", "--config=macos-cross-arm64", "install-devcore"],
+                machine="aarch64",
+            ),
+            config_module.IntegrationMode.DIRECT,
+        )
+
+    def test_macos_cross_release_container_requires_arm64_and_local_execution(self):
+        env = {
+            "MONGO_HERMETIC_CONTAINER_DISTRO": "ubuntu24",
+            "MONGO_LINUX_CONTAINER_ACTIONS": "1",
+            "MONGO_LINUX_CONTAINER_BUILD_RECEIPT": "/tmp/build-receipt",
+        }
+        args = ["build", "--config=macos-cross-x86_64", "--config=local", "archive-dist-stripped"]
+        self.assertEqual(
+            self._mode(env=env, args=args, machine="aarch64"),
+            config_module.IntegrationMode.LINUX_HOST_CONTAINER,
+        )
+        self.assertEqual(
+            self._mode(env=env, args=args, machine="x86_64"),
+            config_module.IntegrationMode.DIRECT,
+        )
+        self.assertEqual(
+            self._mode(
+                env=env,
+                args=[*args, "--remote_executor=grpcs://example.invalid"],
                 machine="aarch64",
             ),
             config_module.IntegrationMode.DIRECT,
@@ -419,6 +444,145 @@ class LinuxHostContainerTest(unittest.TestCase):
         self.assertIn("--strategy=CppCompile=dynamic", args)
         self.assertIn("--strategy=CargoBuildScriptRun=remote,persistent-container,local", args)
         self.assertIn("--internal_spawn_scheduler", args)
+
+    def test_receipt_required_macos_actions_cannot_fall_back_to_host(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            args = cross_linux._linux_host_container_action_args(
+                ["build", "--config=macos-cross-x86_64", "--strategy=CppCompile=local"],
+                {},
+                repo_root=pathlib.Path(temp_dir),
+                require_macos_container=True,
+            )
+
+        for mnemonic in ("CppCompile", "CppLink", "ExtractDebugInfo", "StripDebugInfo"):
+            strategies = [arg for arg in args if arg.startswith(f"--strategy={mnemonic}=")]
+            self.assertEqual(strategies[-1], f"--strategy={mnemonic}=persistent-container")
+
+    def test_receipt_required_macos_rejects_strategy_regexp_from_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            (repo_root / ".bazelrc").write_text(
+                "build:override --strategy_regexp=./=local\n", encoding="utf-8"
+            )
+            for arg in ("--config=override", "--strategy_regexp=./=local"):
+                with self.subTest(arg=arg), self.assertRaisesRegex(ValueError, "--strategy_regexp"):
+                    cross_linux._linux_host_container_action_args(
+                        ["build", arg], {}, repo_root=repo_root, require_macos_container=True
+                    )
+
+    def test_receipt_required_macos_rejects_opaque_command_flags(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            (repo_root / ".bazelrc").write_text(
+                "build:local-flags --flagfile=extra.flags\n", encoding="utf-8"
+            )
+            for flags in (
+                ["--flagfile=extra.flags"],
+                ["--flagfile", "extra.flags"],
+                ["--config=local-flags"],
+                ["@extra.flags"],
+            ):
+                with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "Flag files"):
+                    cross_linux._linux_host_container_action_args(
+                        ["--nohome_rc", "build", *flags],
+                        {},
+                        repo_root=repo_root,
+                        require_macos_container=True,
+                    )
+            label = "@tools//:build_target"
+            args = cross_linux._linux_host_container_action_args(
+                ["--nohome_rc", "build", label],
+                {},
+                repo_root=repo_root,
+                require_macos_container=True,
+            )
+            self.assertIn(label, args)
+
+    def test_receipt_required_macos_rejects_local_toolchain_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            (repo_root / ".bazelrc").write_text(
+                "build:local-toolchain --repo_env MONGO_MACOS_CROSS_LLVM_PATH=/toolchain/llvm\n",
+                encoding="utf-8",
+            )
+            for flags, env, rejected in (
+                ([], {"LLVM_PATH": "/toolchain/llvm"}, "LLVM_PATH"),
+                (["--repo_env=MACOS_SDK_PATH=/toolchain/sdk"], {}, "MACOS_SDK_PATH"),
+                (["--config=local-toolchain"], {}, "MONGO_MACOS_CROSS_LLVM_PATH"),
+            ):
+                with self.subTest(rejected=rejected), self.assertRaisesRegex(ValueError, rejected):
+                    cross_linux._linux_host_container_action_args(
+                        ["--nohome_rc", "build", *flags],
+                        env,
+                        repo_root=repo_root,
+                        require_macos_container=True,
+                    )
+
+    def test_receipt_required_macos_rejects_repository_overrides(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            for option in ("--override_repository", "--override_module", "--inject_repository"):
+                (repo_root / ".bazelrc").write_text(
+                    f"build:dev {option} sample=/path/to/local/sample\n", encoding="utf-8"
+                )
+                for flags in ([f"{option}=sample=/path/to/local/sample"], ["--config=dev"]):
+                    with (
+                        self.subTest(option=option, flags=flags),
+                        self.assertRaisesRegex(ValueError, option),
+                    ):
+                        cross_linux._linux_host_container_action_args(
+                            ["--nohome_rc", "build", *flags],
+                            {},
+                            repo_root=repo_root,
+                            require_macos_container=True,
+                        )
+
+    def test_receipt_required_macos_checks_continued_options_in_active_rc_files(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            custom_rc = repo_root / "custom.bazelrc"
+            custom_rc.write_text(
+                "build:dev --override_module=" + "\\" + "\nsample=/path/to/local/sample\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "--override_module"):
+                cross_linux._linux_host_container_action_args(
+                    [
+                        "--nohome_rc",
+                        f"--bazelrc={custom_rc}",
+                        "--bazelrc=/dev/null",
+                        "build",
+                        "--config=dev",
+                    ],
+                    {},
+                    repo_root=repo_root,
+                    require_macos_container=True,
+                )
+
+    def test_receipt_required_macos_disables_all_action_cache_sources(self):
+        overrides = {
+            "--use_action_cache": "--nouse_action_cache",
+            "--track_incremental_state": "--notrack_incremental_state",
+            "--disk_cache=/tmp/dev-cache": "--disk_cache=",
+            "--remote_cache=grpc://localhost:8980": "--remote_cache=",
+            "--remote_executor=grpc://localhost:8980": "--remote_executor=",
+            "--remote_accept_cached": "--noremote_accept_cached",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for suffix in ((), RELEASE_LOCAL_SAFETY_SUFFIX):
+                with self.subTest(suffix=suffix):
+                    args = cross_linux._linux_host_container_action_args(
+                        ["--nohome_rc", "build", *overrides, "//:sample", *suffix],
+                        {},
+                        repo_root=pathlib.Path(temp_dir),
+                        require_macos_container=True,
+                    )
+                    for supplied, enforced in overrides.items():
+                        self.assertGreater(args.index(enforced), args.index(supplied))
+                    self.assertEqual(
+                        tuple(args[-len(RELEASE_LOCAL_SAFETY_SUFFIX) :]),
+                        RELEASE_LOCAL_SAFETY_SUFFIX,
+                    )
 
     def test_container_config_uses_pinned_host_distro_image(self):
         containers = {
@@ -1716,6 +1880,12 @@ class LinuxHostContainerTest(unittest.TestCase):
         )
 
     def test_reports_background_container_image_digest(self):
+        self._assert_container_receipt(macos_cross=False)
+
+    def test_macos_container_receipt_is_scoped_to_cross_toolchain(self):
+        self._assert_container_receipt(macos_cross=True)
+
+    def _assert_container_receipt(self, *, macos_cross: bool):
         stderr = StringIO()
         container_config = {
             "image": "quay.io/mongodb/rbe@sha256:abc123",
@@ -1736,7 +1906,9 @@ class LinuxHostContainerTest(unittest.TestCase):
 
         with (
             mock.patch.object(platform, "system", return_value="Linux"),
-            mock.patch.object(platform, "machine", return_value="x86_64"),
+            mock.patch.object(
+                platform, "machine", return_value="arm64" if macos_cross else "x86_64"
+            ),
             mock.patch.object(
                 runner,
                 "_docker_daemon_status",
@@ -1781,15 +1953,21 @@ class LinuxHostContainerTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp_dir,
         ):
             receipt = pathlib.Path(temp_dir) / "container-build"
+            configs = ["--config=macos-cross-x86_64", "--config=local"] if macos_cross else []
             rc = runner.run_hermetic_container(
                 "/usr/bin/bazel",
-                ["build", "install-dist-test"],
+                ["build", *configs, "install-dist-test"],
                 env={
-                    "MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9",
+                    "MONGO_HERMETIC_CONTAINER_DISTRO": "ubuntu24" if macos_cross else "rhel9",
+                    "MONGO_BAZEL_USE_HERMETIC_CONTAINER": "1",
+                    "MONGO_LINUX_CONTAINER_ACTIONS": "1",
                     "MONGO_LINUX_CONTAINER_BUILD_RECEIPT": str(receipt),
                 },
             )
-            self.assertEqual(container_config["image"] + "\n", receipt.read_text(encoding="utf-8"))
+            scope = "macos-cross-toolchain " if macos_cross else ""
+            self.assertEqual(
+                f"{scope}{container_config['image']}\n", receipt.read_text(encoding="utf-8")
+            )
 
         self.assertEqual(rc, 0)
         self.assertEqual(lock_events, ["lock_enter", "lock_exit", "run"])
@@ -2450,6 +2628,33 @@ class LinuxHostContainerOutputBaseTest(unittest.TestCase):
                 on_disk["container_name"],
                 r"^mongo_linux_action_rhel9_x86_64_[0-9a-f]{12}_[0-9a-f]{12}$",
             )
+
+    def test_macos_container_config_mounts_effective_llvm_override(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir).resolve()
+            repo_root = root / "repo"
+            repo_root.mkdir()
+            llvm = root / "preferred-llvm"
+            (llvm / "bin").mkdir(parents=True)
+            (llvm / "bin/clang").touch()
+            (llvm / "lib/clang").mkdir(parents=True)
+            host_sdk = root / "host-sdk"
+            host_sdk.mkdir()
+            output_base = root / "output-base"
+            (repo_root / ".bazelrc").write_text(
+                f"build:custom --repo_env=MONGO_MACOS_CROSS_LLVM_PATH={llvm}\n"
+                f"build:custom --repo_env=SDKROOT={host_sdk}\n",
+                encoding="utf-8",
+            )
+            _, config = cross_linux._write_linux_container_actions_config_unlocked(
+                [f"--output_base={output_base}", "build", "--config=custom"],
+                env={"MONGO_HERMETIC_CONTAINER_DISTRO": "ubuntu24", "LLVM_PATH": "/legacy/llvm"},
+                repo_root=repo_root,
+                machine="arm64",
+                macos_cross=True,
+            )
+            self.assertEqual(config["llvm_path"], str(llvm))
+            self.assertNotIn("macos_sdk_path", config)
 
     def test_writes_container_actions_config_with_atomic_replacement(self):
         with tempfile.TemporaryDirectory() as temp_dir:

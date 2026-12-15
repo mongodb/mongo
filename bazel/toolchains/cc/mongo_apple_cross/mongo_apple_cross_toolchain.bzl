@@ -7,7 +7,7 @@ Two repos are created:
 
   2. `mongo_apple_cross_toolchain_files` — lazily fetched (only when Bazel selects
      the macOS cross-compilation toolchain).  Downloads LLVM + macOS SDK from S3
-     (or uses local overrides via LLVM_PATH / MACOS_SDK_PATH env vars), then
+     (or uses MONGO_MACOS_CROSS_LLVM_PATH / MACOS_SDK_PATH overrides), then
      generates cc_toolchain / cc_toolchain_config targets.
 
 This split ensures that normal Linux builds never pay the download cost.
@@ -24,6 +24,13 @@ _S3_PREFIX = "macos_cross_compile"
 # LLVM toolchain archive (stripped to only what cross-compilation needs)
 _LLVM_S3_PREFIX = "toolchains"
 _LLVM_SHA256 = "d6a582ed956f94774909542c4d0ccdc0fe818caf8c2c9d2c9ae10a091c900fb2"
+
+# The trimmed cross compiler archive omits these tools. Use the matching
+# upstream Linux ARM64 release and extract only the missing tools.
+_LLVM_DEBUG_ARCHIVE = "clang+llvm-19.1.7-aarch64-linux-gnu"
+_LLVM_DEBUG_URL = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/" + _LLVM_DEBUG_ARCHIVE + ".tar.xz"
+_LLVM_DEBUG_SHA256 = "a73d9326e5d756e3937df6a9f621664d76403b59119f741901106b387e53a6ae"
+_LLVM_DEBUG_TOOLS = ["dsymutil", "llvm-dwarfdump"]
 
 # macOS SDK archive
 _MACOS_SDK_URL = _S3_BUCKET + "/" + _S3_PREFIX + "/macos-sdk-15.2.tar.xz"
@@ -127,44 +134,48 @@ def _download_macos_sdk(repository_ctx):
     return str(repository_ctx.path("sdk"))
 
 def _get_llvm_path(repository_ctx):
-    """Gets the LLVM path: uses LLVM_PATH env var if set, otherwise downloads from S3."""
-    llvm_path = repository_ctx.os.environ.get("LLVM_PATH", "")
+    """Gets the override or downloads the cross toolchain from S3."""
+    llvm_path = repository_ctx.getenv("MONGO_MACOS_CROSS_LLVM_PATH") or repository_ctx.getenv("LLVM_PATH")
     if llvm_path:
-        return llvm_path, None, False
+        return str(repository_ctx.path(llvm_path).realpath), None, False
 
-    # Download from S3 (statically-linked LLVM with all needed tools)
+    # Download the trimmed cross compiler from S3.
     path = _download_llvm(repository_ctx)
     return path, None, True
 
 def _get_apple_sdk_path(repository_ctx):
     """Gets the Apple SDK path: uses MACOS_SDK_PATH env var if set, otherwise downloads from S3."""
-    sdk_path = repository_ctx.os.environ.get("MACOS_SDK_PATH", "")
+    sdk_path = repository_ctx.getenv("MACOS_SDK_PATH")
     if sdk_path:
-        return sdk_path, None, False
-
-    sdk_path = repository_ctx.os.environ.get("SDKROOT", "")
-    if sdk_path:
-        return sdk_path, None, False
+        return str(repository_ctx.path(sdk_path).realpath), None, False
 
     # Download from S3 as default
     path = _download_macos_sdk(repository_ctx)
     return path, None, True
 
 def _get_llvm_version(repository_ctx, llvm_path, downloaded):
-    """Gets the LLVM version number."""
+    """Gets the LLVM version without running the Linux compiler."""
     if downloaded:
         return production_llvm_version(repository_ctx, "macOS/arm64").split(".")[0]
 
-    result = repository_ctx.execute([llvm_path + "/bin/clang", "--version"])
-    if result.return_code == 0:
-        for line in result.stdout.split("\n"):
-            if "version" in line.lower():
-                parts = line.split(" ")
-                for i, part in enumerate(parts):
-                    if part.lower() == "version" and i + 1 < len(parts):
-                        version_str = parts[i + 1]
-                        return version_str.split(".")[0]
-    return "14"  # Default fallback
+    resource_root = repository_ctx.path(llvm_path + "/lib/clang")
+    resources = [
+        path.basename
+        for path in resource_root.readdir()
+        if path.get_child("include").is_dir
+    ] if resource_root.is_dir else []
+    if len(resources) != 1:
+        fail("Expected one Clang resource directory with builtin headers under %s, found %s" % (
+            resource_root,
+            sorted(resources),
+        ))
+    version = resources[0]
+    if not all([component.isdigit() for component in version.split(".")]):
+        fail("Expected a numeric Clang resource directory version under %s, found %r" % (
+            resource_root,
+            version,
+        ))
+    return version
 
 # LLVM tool binaries to symlink into the repo for hermetic builds
 _LLVM_TOOLS = [
@@ -172,12 +183,12 @@ _LLVM_TOOLS = [
     "clang++",
     "clang-cpp",
     "ld.lld",
-    "ld64.lld",
     "lld",
     "llvm-ar",
     "llvm-nm",
     "llvm-objcopy",
     "llvm-objdump",
+    "llvm-symbolizer",
     "llvm-strip",
     "llvm-dwp",
     "llvm-profdata",
@@ -215,6 +226,35 @@ python="${{MONGO_MACOS_CROSS_ACTION_PYTHON:-python3}}"
 exec "${{python}}" "${{wrapper}}" "${{real_tool}}" "$@"
 """
 
+_MACHO_LINKER_WRAPPER = """#!/bin/bash
+# LLD resolves -oso_prefix through realpath, but uses PWD to make object paths
+# absolute. Bazel's /proc/self/cwd spelling would prevent the prefix from matching.
+unset PWD
+exec "${BASH_SOURCE[0]%/*}/ld64/ld64.lld" "$@"
+"""
+
+def _configure_linux_debug_tools(repository_ctx, llvm_path):
+    missing = []
+    for tool in _LLVM_DEBUG_TOOLS:
+        path = repository_ctx.path(llvm_path + "/bin/" + tool)
+        if path.exists:
+            repository_ctx.symlink(path.realpath, "tools/" + tool)
+        else:
+            missing.append(tool)
+    if not missing:
+        return
+
+    repository_ctx.report_progress("Downloading LLVM tools for macOS debug archives")
+    archive = "llvm-debug-tools.tar.xz"
+    repository_ctx.download(url = _LLVM_DEBUG_URL, output = archive, sha256 = _LLVM_DEBUG_SHA256)
+    result = repository_ctx.execute(
+        ["tar", "-xJf", archive, "-C", "tools", "--strip-components=2"] +
+        [_LLVM_DEBUG_ARCHIVE + "/bin/" + tool for tool in missing],
+    )
+    if result.return_code != 0:
+        fail("Failed to extract macOS debug tools: " + result.stderr)
+    repository_ctx.delete(archive)
+
 def _symlink_toolchain_files(repository_ctx, llvm_path, llvm_version, sdk_path):
     """Symlinks LLVM tools, headers, and SDK into the repo for hermetic builds."""
 
@@ -222,16 +262,17 @@ def _symlink_toolchain_files(repository_ctx, llvm_path, llvm_version, sdk_path):
     for tool in _LLVM_TOOLS:
         src = llvm_path + "/bin/" + tool
         if repository_ctx.execute(["test", "-e", src]).return_code == 0:
-            repository_ctx.symlink(src, "tools/" + tool)
+            repository_ctx.symlink(repository_ctx.path(src).realpath, "tools/" + tool)
 
     # Ensure ld64.lld exists — clang looks for it (not ld.lld) when targeting
     # macOS with -fuse-ld=lld.  LLD is a multi-format linker; it picks the
     # Mach-O backend automatically when invoked as "ld64.lld".
-    ld64_lld = repository_ctx.path("tools/ld64.lld")
+    ld64_lld = repository_ctx.path(llvm_path + "/bin/ld64.lld")
     if not ld64_lld.exists:
-        lld = repository_ctx.path("tools/lld")
-        if lld.exists:
-            repository_ctx.symlink(lld, "tools/ld64.lld")
+        ld64_lld = repository_ctx.path(llvm_path + "/bin/lld")
+    if ld64_lld.exists:
+        repository_ctx.symlink(ld64_lld.realpath, "tools/ld64/ld64.lld")
+        repository_ctx.file("tools/ld64.lld", _MACHO_LINKER_WRAPPER, executable = True)
 
     # Symlink clang as a versioned name too (some internal lookups need it)
     repository_ctx.symlink(llvm_path + "/bin/clang", "tools/clang-" + llvm_version)
@@ -245,11 +286,8 @@ def _symlink_toolchain_files(repository_ctx, llvm_path, llvm_version, sdk_path):
         enable_libcxx_vendor_availability(repository_ctx.read(llvm_path + "/include/c++/v1/__config_site")),
     )
 
-    # Symlink Clang builtin headers (needed for stddef.h, stdarg.h, etc.)
-    repository_ctx.symlink(
-        llvm_path + "/lib/clang/" + llvm_version + "/include",
-        "include/clang",
-    )
+    # Keep Clang's resource path execroot-relative in remote and local sandboxes.
+    repository_ctx.symlink(llvm_path + "/lib/clang/" + llvm_version, "lib/clang/" + llvm_version)
 
     # Symlink macOS SDK directories
     repository_ctx.symlink(sdk_path + "/usr/include", "sysroot/usr/include")
@@ -298,6 +336,9 @@ def _configure_cross_toolchain(repository_ctx):
     # Symlink LLVM tools, headers, and SDK into the repo for hermetic builds.
     repository_ctx.report_progress("Symlinking LLVM tools and macOS SDK for hermetic toolchain")
     _symlink_toolchain_files(repository_ctx, llvm_path, llvm_version, sdk_path)
+    is_linux_host = "linux" in repository_ctx.os.name.lower()
+    if is_linux_host:
+        _configure_linux_debug_tools(repository_ctx, llvm_path)
     _write_host_wrapper_scripts(repository_ctx)
 
     # Compute the execroot-relative path prefix for this external repository.
@@ -310,9 +351,10 @@ def _configure_cross_toolchain(repository_ctx):
         build_file,
         build_template,
         {
-            "%{llvm_version}": llvm_version,
-            "%{min_macos_version}": min_macos_version,
-            "%{execroot_prefix}": execroot_prefix,
+            "%{llvm_version}": repr(llvm_version),
+            "%{min_macos_version}": repr(min_macos_version),
+            "%{execroot_prefix}": repr(execroot_prefix),
+            "%{is_linux_host}": repr(is_linux_host),
         },
     )
 
@@ -337,15 +379,15 @@ def _apple_cross_toolchain_files_impl(repository_ctx):
 
 # To enable macOS cross-compilation, either:
 # 1. Just run: bazel build --config=macos-cross-arm64 (downloads LLVM + SDK from S3)
-# 2. Or override with local paths: set LLVM_PATH and/or MACOS_SDK_PATH env vars
+# 2. Or set MONGO_MACOS_CROSS_LLVM_PATH and/or MACOS_SDK_PATH to local paths
 """.format(error_msg.replace("\n", "\n# ")),
         )
 
 mongo_apple_cross_toolchain_files_config = repository_rule(
     environ = [
+        "MONGO_MACOS_CROSS_LLVM_PATH",
         "LLVM_PATH",
         "MACOS_SDK_PATH",
-        "SDKROOT",
         "MACOS_MIN_VERSION",
     ],
     implementation = _apple_cross_toolchain_files_impl,

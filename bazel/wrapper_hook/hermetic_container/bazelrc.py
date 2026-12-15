@@ -237,8 +237,6 @@ def _bazelrc_paths(
         return []
 
     bazelrc_values = _startup_option_values(args, "--bazelrc")
-    if "/dev/null" in bazelrc_values:
-        return []
 
     paths = []
     if _startup_boolean_option(args, "system_rc", True):
@@ -263,6 +261,8 @@ def _bazelrc_paths(
             paths.append(home / ".bazelrc")
 
     for value in bazelrc_values:
+        if value == "/dev/null":
+            break
         paths.append(_resolve_bazelrc_path(value, repo_root, repo_root))
     return paths
 
@@ -277,7 +277,8 @@ def _bazelrc_tokens(
     """Reads an rc file and its in-place import/try-import directives."""
     try:
         resolved = path.resolve()
-        lines = path.read_text(encoding="utf-8").splitlines()
+        # Bazel removes backslash-newline pairs before tokenizing an RC file.
+        lines = path.read_text(encoding="utf-8").replace("\\\n", "").splitlines()
     except OSError:
         return []
 
@@ -287,12 +288,9 @@ def _bazelrc_tokens(
     active_paths.add(resolved)
     result = []
     try:
-        for raw_line in lines:
-            line = raw_line.split("#", 1)[0].strip()
-            if not line:
-                continue
+        for line in lines:
             try:
-                tokens = shlex.split(line)
+                tokens = shlex.split(line, comments=True)
             except ValueError:
                 continue
             if tokens and tokens[0] in {"import", "try-import"} and len(tokens) == 2:

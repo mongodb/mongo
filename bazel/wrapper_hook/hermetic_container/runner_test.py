@@ -56,6 +56,17 @@ class HermeticContainerEntryPointTest(unittest.TestCase):
 
         run.assert_called_once_with("/tmp/bazel", args)
 
+    def test_main_reports_invalid_toolchain_path(self) -> None:
+        problem = "MACOS_SDK_PATH must name an existing absolute directory: sdk"
+        with (
+            mock.patch.object(runner, "run_hermetic_container", side_effect=ValueError(problem)),
+            mock.patch.object(sys, "stderr") as stderr,
+        ):
+            self.assertEqual(runner.main(["/tmp/bazel", "build", "//:target"]), 1)
+        self.assertEqual(
+            "".join(call.args[0] for call in stderr.write.call_args_list), f"ERROR: {problem}\n"
+        )
+
 
 class HermeticContainerWorkspaceDiscoveryTest(unittest.TestCase):
     def test_finds_all_supported_workspace_markers(self):

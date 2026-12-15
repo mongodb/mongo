@@ -35,6 +35,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4]))
+from bazel.hermetic_container.container_paths import validate_toolchain_mount
 from bazel.toolchains.cc.container_action import safe_name as _safe_name
 
 
@@ -500,8 +501,11 @@ def _volume(
     *,
     read_only: bool = False,
 ) -> list[str]:
+    target = target or path
+    if ":" in str(path) or ":" in str(target):
+        raise ValueError(f"Container bind mount paths must not contain ':': {path} -> {target}")
     mode = ":ro" if read_only else ""
-    return ["-v", f"{path}:{target or path}{mode}"]
+    return ["-v", f"{path}:{target}{mode}"]
 
 
 def _external_tool_mount_targets(
@@ -617,6 +621,13 @@ def _mount_specs(
         )
         if path is not None
     ]
+    for key in ("llvm_path", "macos_sdk_path"):
+        if config.get(key):
+            path = _configured_path(config, key)
+            validate_toolchain_mount(path)
+            if not any(path.is_relative_to(parent) for parent in covered):
+                specs.append((path, path, True))
+                covered.append(path)
     specs.extend(
         (target, target, True) for target in _external_tool_mount_targets(output_base, covered)
     )

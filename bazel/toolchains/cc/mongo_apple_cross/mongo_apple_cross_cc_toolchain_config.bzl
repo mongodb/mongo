@@ -112,7 +112,17 @@ def _impl(ctx):
 
     # Paths to key directories within the repo (execroot-relative)
     libcxx_include = prefix + "/include/c++/v1"
-    clang_builtin_include = prefix + "/include/clang"
+
+    # Clang's resource directory (execroot-relative). Passing it explicitly keeps the builtin
+    # headers and runtime libraries clang reports inside the execroot; otherwise clang derives
+    # the directory from its resolved executable, which is outside the execroot for local actions.
+    resource_dir = prefix + "/lib/clang/" + ctx.attr.llvm_version
+
+    # Use the resource directory's own include path for the explicit builtin -isystem. clang also
+    # adds <resource-dir>/include implicitly, and only drops that duplicate when the paths match;
+    # a second path to the same headers makes builtin wrappers such as stdatomic.h
+    # include_next themselves and define nothing.
+    clang_builtin_include = resource_dir + "/include"
     sdk_include = prefix + "/sysroot/usr/include"
     sdk_lib = prefix + "/sysroot/usr/lib"
     sdk_frameworks = prefix + "/sysroot/System/Library/Frameworks"
@@ -145,6 +155,8 @@ def _impl(ctx):
     # (libc++ headers before clang builtins before SDK headers).
     cross_compile_flags = [
         "--target=" + target_triple + ctx.attr.min_macos_version,
+        "-resource-dir",
+        resource_dir,
         "-isysroot",
         sysroot,
         "-mmacosx-version-min=" + ctx.attr.min_macos_version,
@@ -185,17 +197,34 @@ def _impl(ctx):
     # Cross-compilation specific link flags
     cross_link_flags = [
         "--target=" + target_triple + ctx.attr.min_macos_version,
+        "-resource-dir",
+        resource_dir,
         "-isysroot",
         sysroot,
         "-mmacosx-version-min=" + ctx.attr.min_macos_version,
         "-L" + sdk_lib,
         "-F" + sdk_frameworks,
         "-lc++",
+        # System libraries every mongo binary needs, as the native macOS toolchain adds them
+        # (macos_general_link_flags and macos_mongo_frameworks). Without libresolv, binaries
+        # link but abort at startup: "symbol not found in flat namespace '_res_9_nclose'".
+        "-lresolv",
+        "-framework",
+        "CoreFoundation",
+        "-framework",
+        "Security",
         # Use lld linker with macOS flavor.  -B adds the tools dir to clang's
         # program search path so it finds ld64.lld there (clang resolves its
         # own symlink and otherwise only searches next to the real binary).
         "-B" + prefix + "/tools",
         "-fuse-ld=lld",
+        # LLD emits duplicate unwind entries for empty __text sections, which can
+        # hide the following function's unwind information (LLVM issue 226786).
+        # Removing unused sections eliminates these zero-length atoms.
+        "-Wl,-dead_strip",
+        # Record objects and archives relative to the execroot so host dsymutil
+        # can find them after the link sandbox is removed.
+        "-Wl,-oso_prefix,.",
         "-Wl,-platform_version,macos," + ctx.attr.min_macos_version + ",14.0",
     ] + MACOS_LLD_LINK_FLAGS
 
@@ -392,7 +421,7 @@ def _impl(ctx):
             flag_set(
                 actions = all_compile_actions,
                 flag_groups = [
-                    flag_group(flags = ["-g", "-O0"]),
+                    flag_group(flags = ["-O0"]),
                 ],
             ),
         ],
@@ -411,6 +440,21 @@ def _impl(ctx):
             ),
         ],
         implies = ["common"],
+    )
+
+    # Optimized release builds also need DWARF for dsymutil. Keep debug
+    # information independent of the Bazel compilation mode.
+    debug_info_feature = feature(
+        name = "debug_info",
+        enabled = True,
+        flag_sets = [
+            flag_set(
+                actions = all_compile_actions,
+                flag_groups = [
+                    flag_group(flags = ["-g" + str(ctx.attr.debug_level if ctx.attr.debug_symbols_enabled else 0)]),
+                ],
+            ),
+        ],
     )
 
     # Common feature
@@ -678,6 +722,7 @@ def _impl(ctx):
         dependency_file_feature,
         dbg_feature,
         opt_feature,
+        debug_info_feature,
         sysroot_feature,
         framework_paths_feature,
         asan_feature,
@@ -746,6 +791,7 @@ mongo_apple_cross_cc_toolchain_config = rule(
         "supports_start_end_lib": attr.bool(default = False),
         "optimization_level": attr.string(mandatory = False),
         "debug_level": attr.int(mandatory = False),
+        "debug_symbols_enabled": attr.bool(default = True),
         "internal_thin_lto_enabled": attr.bool(default = False, mandatory = False),
         "coverage_enabled": attr.bool(default = False, mandatory = False),
         "compress_debug_enabled": attr.bool(default = False, mandatory = False),

@@ -930,6 +930,53 @@ assert result['status'] == 'fail'
             ):
                 provenance = under_test.make_release_binary_provenance(command, Path("unused"))
             self.assertEqual("release-build-host", provenance["distro_id"])
+
+    def test_macos_release_provenance_matches_linux_compile_dependency(self) -> None:
+        identity = {"build_id": "build", "version_id": "version", "build_variant": "macos"}
+        api = mock.Mock()
+        producer = types.SimpleNamespace(
+            **identity,
+            task_id="linux-compile",
+            display_name="build_macos_release_archives",
+            distro_id="release-ubuntu2404-arm64-m8g-4xlarge",
+            execution=1,
+            depends_on=[],
+        )
+        archive = types.SimpleNamespace(
+            **identity,
+            task_id="mac-archive",
+            display_name="archive_dist_test",
+            distro_id="release-macos-15",
+            depends_on=[{"id": producer.task_id}],
+        )
+        publisher = types.SimpleNamespace(
+            **identity,
+            task_id="mac-package",
+            display_name="package",
+            distro_id=archive.distro_id,
+            depends_on=[{"id": archive.task_id}],
+            _api=api,
+        )
+        tasks = {task.task_id: task for task in (producer, archive, publisher)}
+        api.task_by_id.side_effect = lambda task_id: tasks[task_id]
+        provenance = {
+            "task_id": publisher.task_id,
+            "distro_id": producer.distro_id,
+            "compile_task": {"task_id": producer.task_id, "execution": 1},
+        }
+        under_test.validate_release_binary_provenance_distro(provenance, publisher)
+        with self.assertRaisesRegex(ValueError, "does not match the publisher's dependency"):
+            under_test.validate_release_binary_provenance_distro(
+                {**provenance, "compile_task": {"task_id": "unrelated", "execution": 1}}, publisher
+            )
+        with self.assertRaisesRegex(ValueError, "does not match the publisher's dependency"):
+            under_test.validate_release_binary_provenance_distro(
+                {**provenance, "compile_task": {"task_id": producer.task_id, "execution": 2}},
+                publisher,
+            )
+        producer.distro_id = "release-ubuntu2404-xlarge"
+        with self.assertRaisesRegex(ValueError, "requires a Linux ARM64 release host"):
+            under_test.validate_release_binary_provenance_distro(provenance, publisher)
             self.assertEqual("version", provenance["version_id"])
 
     def test_provenance_creation_rejects_missing_or_regular_captured_distro(self) -> None:

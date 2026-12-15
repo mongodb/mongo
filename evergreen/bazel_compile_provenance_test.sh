@@ -148,6 +148,35 @@ reject_cross_receipt malformed_receipt 'unrelated output'
 reject_cross_receipt wrong_digest "${pinned_image%@*}@${alternate_image##*@}"
 [[ -z "$(cat "${test_root}/windows_cross/container-image-override.txt")" ]]
 
+CAPTURE_TEST_CONTAINER_BUILD="macos-cross-toolchain $pinned_image" macos_linux_cross_arch=x86_64 \
+    run_compile macos_cross archive-dist-debug '--remote_executor=grpcs://example.invalid' 0 0 false
+[[ "$result" == 0 ]]
+read_commands "${test_root}/macos_cross/commands.txt"
+[[ "${#commands[@]}" == 2 ]]
+[[ "${commands[0]}" == *'--config=macos-cross-x86_64 --config=local --//bazel/config:remote_link=False'* ]]
+[[ "${commands[0]}" == *'--//bazel/config:compress_debug_compile=False'* ]]
+[[ "${commands[0]}" == *" --remote_cache= --experimental_remote_downloader= --disk_cache= $suffix" ]]
+
+CAPTURE_TEST_CONTAINER_BUILD="macos-cross-toolchain $pinned_image" macos_linux_cross_arch=arm64 \
+    run_compile macos_cross_arm64 archive-dist-stripped '' 0 0 false
+[[ "$result" == 0 ]]
+read_commands "${test_root}/macos_cross_arm64/commands.txt"
+[[ "${commands[0]}" == *'--config=macos-cross-arm64 --config=local'* ]]
+[[ "${commands[0]}" == *" --remote_cache= --experimental_remote_downloader= --disk_cache= $suffix" ]]
+
+macos_linux_cross_arch=unsupported run_compile invalid_macos_target archive-dist-debug '' 0 0 false
+[[ "$result" == 1 ]]
+grep -Fxq 'Unsupported macOS cross target: unsupported' "${test_root}/invalid_macos_target/log"
+
+CAPTURE_TEST_CONTAINER_BUILD=missing macos_linux_cross_arch=x86_64 \
+    run_compile macos_cross_missing_receipt archive-dist-debug '' 0 0 false
+[[ "$result" == 1 ]]
+grep -Fxq 'Release cross-compilation is missing the pinned macOS cross-toolchain container receipt.' "${test_root}/macos_cross_missing_receipt/log"
+
+CAPTURE_TEST_CONTAINER_BUILD="$pinned_image" macos_linux_cross_arch=x86_64 \
+    run_compile macos_cross_wrong_receipt_scope archive-dist-debug '' 0 0 false
+[[ "$result" == 1 ]]
+
 # The Evergreen setup command checks the handoff before the no-build path.
 checker="${workspace}/evergreen/functions/task_group_artifacts_check.sh"
 outputs=bazel-bin/dbtest.zip

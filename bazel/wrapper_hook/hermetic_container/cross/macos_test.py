@@ -228,14 +228,23 @@ class MacOSCrossActionWrapperTest(unittest.TestCase):
 class MacOSCrossHostTestTest(unittest.TestCase):
     def test_writes_host_paths_to_runtime_manifest_not_action_env(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            output_base = pathlib.Path(temp_dir) / "output-base"
+            root = pathlib.Path(temp_dir).resolve()
+            output_base = root / "output-base"
+            llvm = root / "llvm"
+            sdk = root / "sdk"
+            (llvm / "bin").mkdir(parents=True)
+            (llvm / "bin/clang").touch()
+            (llvm / "lib/clang").mkdir(parents=True)
+            for relative in ("usr/lib", "usr/include", "System"):
+                (sdk / relative).mkdir(parents=True)
             path = cross_common._write_cross_host_action_config(
                 [f"--output_base={output_base}", "build"],
                 {
                     "HERMETIC_CONTAINER_DOCKER_COMMAND": "/usr/local/bin/docker",
                     "DOCKER_HOST": "unix:///tmp/docker.sock",
-                    "LLVM_PATH": "/Users/example/llvm",
-                    "MACOS_SDK_PATH": "/Users/example/sdk",
+                    "LLVM_PATH": "/Users/example/legacy-llvm",
+                    "MONGO_MACOS_CROSS_LLVM_PATH": str(llvm),
+                    "MACOS_SDK_PATH": str(sdk),
                 },
                 "Darwin",
             )
@@ -247,8 +256,25 @@ class MacOSCrossHostTestTest(unittest.TestCase):
                 "/usr/local/bin/docker",
             )
             self.assertEqual(config["environment"]["DOCKER_HOST"], "unix:///tmp/docker.sock")
-            self.assertEqual(config["environment"]["LLVM_PATH"], "/Users/example/llvm")
-            self.assertEqual(config["environment"]["MACOS_SDK_PATH"], "/Users/example/sdk")
+            self.assertEqual(config["environment"]["LLVM_PATH"], str(llvm))
+            self.assertEqual(config["environment"]["MACOS_SDK_PATH"], str(sdk))
+
+    def test_sdk_override_must_be_an_existing_absolute_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = pathlib.Path(temp_dir)
+            for sdk in ("macosx", str(repo_root / "missing-sdk")):
+                with (
+                    self.subTest(sdk=sdk),
+                    self.assertRaisesRegex(
+                        ValueError, "MACOS_SDK_PATH must name an existing absolute directory"
+                    ),
+                ):
+                    cross_common._macos_cross_path_overrides(
+                        ["build", f"--repo_env=MACOS_SDK_PATH={sdk}"],
+                        {},
+                        repo_root,
+                        platform_config="macos",
+                    )
 
     def test_detects_macos_cross_host_bazel_test_mode(self):
         self.assertTrue(
