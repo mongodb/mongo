@@ -126,11 +126,12 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_SinglePath)(benchmark::State& stat
         }
     }
 }
+// Keep the default enabled sample intentionally small to fit the five-minute type-inference run
+// budget.
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_SinglePath)
     ->ArgNames({"depth", "fieldsPerObject", "componentBytes", "operation"})
-    ->ArgsProduct({{1, 2, 4, 8, 16, 32, 64}, {1}, {16}, {0, 1}})
-    ->ArgsProduct({{4}, {1}, {4, 16, 64, 128, 512}, {0, 1}})
-    ->ArgsProduct({{4}, {4, 16, 64, 256}, {16}, {0, 1}})
+    ->Args({4, 1, 16, 0})
+    ->Args({4, 1, 16, 1})
     ->Unit(benchmark::kMicrosecond);
 
 // Each child constrains the same path, keeping shape and path depth fixed.
@@ -146,19 +147,23 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_LogicalSamePath)(benchmark::State&
             ts::narrowType(ts::Type::anyObject(), match->getMatchExpression(), true));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_LogicalSamePath)
     ->ArgNames({"children", "operator"})
     ->ArgsProduct({{1, 2, 4, 8, 16, 32, 64, 128}, {0, 1}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 // Each branch narrows the same shared wide input, forcing copy-on-write and shape merges.
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_SharedBranchBoundary)(benchmark::State& state) {
     runSharedBranch(state);
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_SharedBranchBoundary)
     ->ArgNames({"fields", "depth", "pathBytes", "branches"})
     ->ArgsProduct({{31, 32, 33}, {7, 8, 9}, {127, 128, 129}, {7, 8, 9}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_SharedBranchScale)(benchmark::State& state) {
     runSharedBranch(state);
@@ -167,76 +172,73 @@ BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_SharedBranchScale)
     ->ArgNames({"fields", "depth", "pathBytes", "branches"})
     // Arguments are: represented fields (including common prefixes), path depth in components,
     // path length in bytes, and number of alternative branches.
-    // Keep three parameters fixed while varying the fourth.
-    ->Args({16, 8, 128, 8})
+    // The sample varies fields and branch count around the selected scale.
+    // ->Args({16, 8, 128, 8})
     ->Args({32, 8, 128, 8})
-    ->Args({64, 8, 128, 8})
-    ->Args({128, 8, 128, 8})
-    ->Args({32, 2, 128, 8})
-    ->Args({32, 4, 128, 8})
-    ->Args({32, 12, 128, 8})
-    ->Args({32, 16, 128, 8})
-    ->Args({32, 24, 128, 8})
-    ->Args({32, 8, 32, 8})
-    ->Args({32, 8, 64, 8})
-    ->Args({32, 8, 256, 8})
-    ->Args({32, 8, 512, 8})
-    ->Args({32, 8, 128, 1})
-    ->Args({32, 8, 128, 2})
-    ->Args({32, 8, 128, 4})
-    ->Args({32, 8, 128, 16})
-    // Sample around a provisional 1 ms per-inference reference, including combined growth.
-    ->Args({40, 8, 128, 8})
-    ->Args({48, 8, 128, 8})
-    ->Args({32, 8, 128, 10})
+    // ->Args({64, 8, 128, 8})
+    // ->Args({128, 8, 128, 8})
+    // ->Args({32, 2, 128, 8})
+    // ->Args({32, 4, 128, 8})
+    // ->Args({32, 12, 128, 8})
+    // ->Args({32, 16, 128, 8})
+    // ->Args({32, 24, 128, 8})
+    // ->Args({32, 8, 32, 8})
+    // ->Args({32, 8, 64, 8})
+    // ->Args({32, 8, 256, 8})
+    // ->Args({32, 8, 512, 8})
+    // ->Args({32, 8, 128, 1})
+    // ->Args({32, 8, 128, 2})
+    // ->Args({32, 8, 128, 4})
+    // ->Args({32, 8, 128, 16})
+    // ->Args({48, 8, 128, 8})
+    // ->Args({32, 8, 128, 10})
     ->Args({32, 8, 128, 12})
-    ->Args({40, 8, 128, 12})
-    ->Args({48, 8, 128, 12})
-    // Complete the fields-by-branches grid for an interpolated 1 ms contour.
-    ->Args({36, 8, 128, 8})
-    ->Args({36, 8, 128, 10})
-    ->Args({36, 8, 128, 12})
-    ->Args({40, 8, 128, 10})
-    ->Args({44, 8, 128, 8})
-    ->Args({44, 8, 128, 10})
-    ->Args({44, 8, 128, 12})
-    ->Args({48, 8, 128, 10})
-    // Broaden the plotted fields-by-branches region.
-    ->Args({16, 8, 128, 2})
-    ->Args({16, 8, 128, 4})
-    ->Args({16, 8, 128, 12})
-    ->Args({16, 8, 128, 16})
-    ->Args({24, 8, 128, 2})
-    ->Args({24, 8, 128, 4})
-    ->Args({24, 8, 128, 8})
-    ->Args({24, 8, 128, 12})
-    ->Args({24, 8, 128, 16})
-    ->Args({40, 8, 128, 2})
-    ->Args({40, 8, 128, 4})
-    ->Args({40, 8, 128, 16})
-    ->Args({48, 8, 128, 2})
-    ->Args({48, 8, 128, 4})
-    ->Args({48, 8, 128, 16})
-    ->Args({64, 8, 128, 2})
-    ->Args({64, 8, 128, 4})
-    ->Args({64, 8, 128, 12})
-    ->Args({64, 8, 128, 16})
-    ->Args({16, 8, 128, 1})
-    ->Args({16, 8, 128, 10})
-    ->Args({24, 8, 128, 1})
-    ->Args({24, 8, 128, 10})
-    ->Args({36, 8, 128, 1})
-    ->Args({36, 8, 128, 2})
-    ->Args({36, 8, 128, 4})
-    ->Args({36, 8, 128, 16})
-    ->Args({40, 8, 128, 1})
-    ->Args({44, 8, 128, 1})
-    ->Args({44, 8, 128, 2})
-    ->Args({44, 8, 128, 4})
-    ->Args({44, 8, 128, 16})
-    ->Args({48, 8, 128, 1})
-    ->Args({64, 8, 128, 1})
-    ->Args({64, 8, 128, 10})
+    ->Args({40, 8, 128, 8})
+    // ->Args({40, 8, 128, 12})
+    // ->Args({48, 8, 128, 12})
+    // ->Args({36, 8, 128, 8})
+    // ->Args({36, 8, 128, 10})
+    // ->Args({36, 8, 128, 12})
+    // ->Args({40, 8, 128, 10})
+    // ->Args({44, 8, 128, 8})
+    // ->Args({44, 8, 128, 10})
+    // ->Args({44, 8, 128, 12})
+    // ->Args({48, 8, 128, 10})
+    // ->Args({16, 8, 128, 2})
+    // ->Args({16, 8, 128, 4})
+    // ->Args({16, 8, 128, 12})
+    // ->Args({16, 8, 128, 16})
+    // ->Args({24, 8, 128, 2})
+    // ->Args({24, 8, 128, 4})
+    // ->Args({24, 8, 128, 8})
+    // ->Args({24, 8, 128, 12})
+    // ->Args({24, 8, 128, 16})
+    // ->Args({40, 8, 128, 2})
+    // ->Args({40, 8, 128, 4})
+    // ->Args({40, 8, 128, 16})
+    // ->Args({48, 8, 128, 2})
+    // ->Args({48, 8, 128, 4})
+    // ->Args({48, 8, 128, 16})
+    // ->Args({64, 8, 128, 2})
+    // ->Args({64, 8, 128, 4})
+    // ->Args({64, 8, 128, 12})
+    // ->Args({64, 8, 128, 16})
+    // ->Args({16, 8, 128, 1})
+    // ->Args({16, 8, 128, 10})
+    // ->Args({24, 8, 128, 1})
+    // ->Args({24, 8, 128, 10})
+    // ->Args({36, 8, 128, 1})
+    // ->Args({36, 8, 128, 2})
+    // ->Args({36, 8, 128, 4})
+    // ->Args({36, 8, 128, 16})
+    // ->Args({40, 8, 128, 1})
+    // ->Args({44, 8, 128, 1})
+    // ->Args({44, 8, 128, 2})
+    // ->Args({44, 8, 128, 4})
+    // ->Args({44, 8, 128, 16})
+    // ->Args({48, 8, 128, 1})
+    // ->Args({64, 8, 128, 1})
+    // ->Args({64, 8, 128, 10})
     ->Unit(benchmark::kMicrosecond);
 
 // Validator inference has no path filter and grows the shape from an unconstrained document.
@@ -248,10 +250,12 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_ValidatorInference)(benchmark::Sta
             ts::narrowType(ts::Type::anyObject(), match->getMatchExpression(), true));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_ValidatorInference)
     ->ArgNames({"fields", "branches"})
     ->ArgsProduct({{8, 16, 32, 64}, {1, 8}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_RepeatedPredicates)(benchmark::State& state) {
     auto testCase = makeBoundaryCase(32, 8, 128, state.range(0), state.range(1));
@@ -260,10 +264,12 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_RepeatedPredicates)(benchmark::Sta
         benchmark::DoNotOptimize(ts::narrowType(testCase.input, match->getMatchExpression(), true));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_RepeatedPredicates)
     ->ArgNames({"branches", "repeats"})
     ->ArgsProduct({{1, 8}, {1, 8, 32}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_NestedBranches)(benchmark::State& state) {
     auto testCase = makeBoundaryCase(32, 8, 128, 1);
@@ -276,12 +282,14 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_NestedBranches)(benchmark::State& 
         benchmark::DoNotOptimize(ts::narrowType(testCase.input, match->getMatchExpression(), true));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_NestedBranches)
     ->ArgNames({"depth"})
     ->Arg(1)
     ->Arg(4)
     ->Arg(8)
     ->Unit(benchmark::kMicrosecond);
+*/
 
 // Measure the cost of filtering unrelated predicates inside $expr.
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_ExprUnrelatedPredicates)(benchmark::State& state) {
@@ -299,12 +307,14 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_ExprUnrelatedPredicates)(benchmark
             ts::narrowType(ts::Type::anyObject(), match->getMatchExpression(), true, filter));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_ExprUnrelatedPredicates)
     ->ArgNames({"predicates"})
     ->Arg(32)
     ->Arg(128)
     ->Arg(512)
     ->Unit(benchmark::kMicrosecond);
+*/
 
 // Converting a constant recursively represents its object fields, even when only its BSON type
 // is subsequently needed.
@@ -322,10 +332,12 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_TypeFromObjectConstant)(benchmark:
         benchmark::DoNotOptimize(ts::Type::fromValue(value));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_TypeFromObjectConstant)
     ->ArgNames({"fields", "depth"})
     ->ArgsProduct({{32, 128, 512}, {1, 8}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_ExpressionObjectComparison)(benchmark::State& state) {
     BSONObjBuilder fields;
@@ -340,12 +352,14 @@ BENCHMARK_DEFINE_F(TypeInferenceBMFixture, BM_ExpressionObjectComparison)(benchm
         benchmark::DoNotOptimize(ts::narrowType(ts::Type::anyObject(), expression.get(), true));
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceBMFixture, BM_ExpressionObjectComparison)
     ->ArgNames({"fields"})
     ->Arg(32)
     ->Arg(128)
     ->Arg(512)
     ->Unit(benchmark::kMicrosecond);
+*/
 
 class TypeInferenceGraphBMFixture : public PipelineOptimizationBMFixture {
 public:
@@ -411,10 +425,8 @@ BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture, BM_GetPathType)(benchmark::State
 }
 BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_GetPathType)
     ->ArgNames({"depth", "typeInference", "children", "stages", "operator"})
-    ->ArgsProduct({{1, 2, 8, 16, 32}, {0, 1}, {8}, {1}, {0, 1}})
-    ->ArgsProduct({{4, 64}, {0}, {8}, {1}, {0, 1}})
-    ->ArgsProduct({{4}, {1}, {1, 2, 4, 8, 16, 32, 64}, {1}, {0, 1}})
-    ->ArgsProduct({{4}, {1}, {1}, {2, 4, 8, 16, 32, 64}, {0}})
+    ->Args({4, 0, 8, 1, 0})
+    ->Args({4, 1, 8, 1, 0})
     ->Unit(benchmark::kMicrosecond);
 
 // Compare the graph lookup with individual operations on the same path and input type.
@@ -465,10 +477,12 @@ BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture,
         }
     }
 }
+/*
 BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_GetPathTypeComponentLength)
     ->ArgNames({"componentBytes", "typeInference", "operation"})
     ->ArgsProduct({{4, 16, 64, 128, 512}, {1}, {0, 1, 2, 3}})
     ->Unit(benchmark::kMicrosecond);
+*/
 
 // Repeated renames trigger full type inference over the same branching match.
 BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture, BM_RepeatedWideInference)(benchmark::State& state) {
@@ -486,7 +500,7 @@ BENCHMARK_DEFINE_F(TypeInferenceGraphBMFixture, BM_RepeatedWideInference)(benchm
 }
 BENCHMARK_REGISTER_F(TypeInferenceGraphBMFixture, BM_RepeatedWideInference)
     ->ArgNames({"renames", "typeInference"})
-    ->ArgsProduct({{1, 8, 32, 100}, {0, 1}})
+    ->Args({8, 1})
     ->Unit(benchmark::kMicrosecond);
 
 BSONObj makeObjectConstant(int64_t fields) {
