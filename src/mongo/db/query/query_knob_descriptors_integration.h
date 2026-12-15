@@ -18,7 +18,7 @@
 #define MONGO_EXPAND_QUERY_KNOBS_INTEGRATION(KNOB)                \
     KNOB(kQueryStatsSampleRate,                                    \
          kQueryStatsSampleRateName,                                \
-         internalQueryStatsSampleRate,                             \
+         queryStatsSampleRate,                                     \
          getQueryStatsSampleRate)                                  \
     /* End MONGO_EXPAND_QUERY_KNOBS_INTEGRATION */
 // clang-format on

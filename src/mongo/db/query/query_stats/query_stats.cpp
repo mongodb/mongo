@@ -114,7 +114,7 @@ void configureRateLimiter(ServiceContext* serviceCtx) {
 
     const auto configuredRateLimit = internalQueryStatsRateLimit.load();
     const auto configuredSamplingRate =
-        RateLimiter::roundSampleRateToPerThousand(internalQueryStatsSampleRate.load());
+        RateLimiter::roundSampleRateToPerThousand(queryStatsSampleRate.load());
 
     if (configuredSamplingRate > 0) {
         limiter.configureSampleBased(configuredSamplingRate, SecureRandom().nextInt32());
@@ -135,7 +135,7 @@ void configureWriteCmdRateLimiter(ServiceContext* serviceCtx) {
     // only the cluster-wide policy.
 
     const auto configuredSamplingRate =
-        RateLimiter::roundSampleRateToPerThousand(internalQueryStatsWriteCmdSampleRate.load());
+        RateLimiter::roundSampleRateToPerThousand(queryStatsWriteCmdSampleRate.load());
     limiter.configureSampleBased(configuredSamplingRate, SecureRandom().nextInt32());
 }
 

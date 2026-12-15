@@ -213,7 +213,7 @@ TEST_F(QueryStatsTest, TestConfiguringQueryStatsViaServerParameters) {
     auto opCtx = makeOperationContext();
 
     {
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsSampleRate", 0.042);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsSampleRate", 0.042);
         auto& rateLimiter = QueryStatsStoreManager::getRateLimiter(opCtx->getServiceContext());
         ASSERT_EQ(rateLimiter.getPolicyType(), RateLimiter::kSampleBasedPolicy);
         ASSERT_EQ(rateLimiter.getSamplingRate(), 42);
@@ -221,7 +221,7 @@ TEST_F(QueryStatsTest, TestConfiguringQueryStatsViaServerParameters) {
 
     {  // Test that window-based rate limiting will be elected when sampling rate is set to 0.0
         unittest::ServerParameterGuard rateLimitCtrl("internalQueryStatsRateLimit", 10);
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsSampleRate", 0.0);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsSampleRate", 0.0);
 
         auto& rateLimiter = QueryStatsStoreManager::getRateLimiter(opCtx->getServiceContext());
         ASSERT_EQ(rateLimiter.getPolicyType(), RateLimiter::kWindowBasedPolicy);
@@ -231,7 +231,7 @@ TEST_F(QueryStatsTest, TestConfiguringQueryStatsViaServerParameters) {
     {  // Test that sampling-based rate limiting takes precedence over window-based policy when both
        // are enabled.
         unittest::ServerParameterGuard rateLimitCtrl("internalQueryStatsRateLimit", 10);
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsSampleRate", 0.042);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsSampleRate", 0.042);
 
         auto& rateLimiter = QueryStatsStoreManager::getRateLimiter(opCtx->getServiceContext());
         ASSERT_EQ(rateLimiter.getPolicyType(), RateLimiter::kSampleBasedPolicy);
@@ -239,7 +239,7 @@ TEST_F(QueryStatsTest, TestConfiguringQueryStatsViaServerParameters) {
     }
 
     {  // Test idempotency when both parameters are set but being set in different order.
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsSampleRate", 0.042);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsSampleRate", 0.042);
         unittest::ServerParameterGuard rateLimitCtrl("internalQueryStatsRateLimit", 10);
 
         auto& rateLimiter = QueryStatsStoreManager::getRateLimiter(opCtx->getServiceContext());
@@ -249,7 +249,7 @@ TEST_F(QueryStatsTest, TestConfiguringQueryStatsViaServerParameters) {
 
     {  // Test that query stats is disabled when both rate limit and sample rate are set to 0.
         unittest::ServerParameterGuard rateLimitCtrl("internalQueryStatsRateLimit", 0.0);
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsSampleRate", 0.0);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsSampleRate", 0.0);
 
         auto& rateLimiter = QueryStatsStoreManager::getRateLimiter(opCtx->getServiceContext());
         ASSERT_EQ(rateLimiter.getPolicyType(), RateLimiter::kWindowBasedPolicy);
@@ -263,8 +263,7 @@ TEST_F(QueryStatsTest, TestConfiguringWriteCmdRateLimiterViaServerParameters) {
     auto serviceCtx = opCtx->getServiceContext();
 
     {
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsWriteCmdSampleRate",
-                                                      0.042);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsWriteCmdSampleRate", 0.042);
 
         auto& limiter = QueryStatsStoreManager::getWriteCmdRateLimiter(serviceCtx);
         ASSERT_EQ(limiter.getPolicyType(), RateLimiter::kSampleBasedPolicy);
@@ -272,7 +271,7 @@ TEST_F(QueryStatsTest, TestConfiguringWriteCmdRateLimiterViaServerParameters) {
     }
 
     {  // Full sampling rate of 1.0 should yield a per-thousand rate of 1000.
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsWriteCmdSampleRate", 1.0);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsWriteCmdSampleRate", 1.0);
 
         auto& limiter = QueryStatsStoreManager::getWriteCmdRateLimiter(serviceCtx);
         ASSERT_EQ(limiter.getPolicyType(), RateLimiter::kSampleBasedPolicy);
@@ -280,7 +279,7 @@ TEST_F(QueryStatsTest, TestConfiguringWriteCmdRateLimiterViaServerParameters) {
     }
 
     {  // A rate of 0.0 should disable write command sampling.
-        unittest::ServerParameterGuard sampleRateCtrl("internalQueryStatsWriteCmdSampleRate", 0.0);
+        unittest::ServerParameterGuard sampleRateCtrl("queryStatsWriteCmdSampleRate", 0.0);
 
         auto& limiter = QueryStatsStoreManager::getWriteCmdRateLimiter(serviceCtx);
         ASSERT_EQ(limiter.getPolicyType(), RateLimiter::kSampleBasedPolicy);

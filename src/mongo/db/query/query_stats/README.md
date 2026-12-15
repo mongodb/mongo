@@ -710,33 +710,40 @@ following way:
 
 - `internalQueryStatsRateLimit`:
 
-  - The rate limit is an integer which imposes a maximum number of recordings per second. Default is
-    0 which has the effect of disabling query stats collection. Setting the parameter to -1 means
-    there will be no rate limit.
+  - The rate limit is an integer which imposes a maximum number of recordings per second. Default
+    is 0. While `queryStatsSampleRate` is positive, sampling-based rate limiting takes precedence
+    and this parameter has no effect; once `queryStatsSampleRate` is set to `0`, a rate limit of 0
+    disables query stats collection for reads. Setting the parameter to -1 means there will be no
+    rate limit.
 
-- `internalQueryStatsSampleRate`:
+- `queryStatsSampleRate`:
 
+  - Previously named `internalQueryStatsSampleRate`. The old name is still accepted as a deprecated
+    alias.
   - The sample rate is a floating-point number between 0.0 and 1.0, representing the fraction of
     queries for which stats will be recorded.
     - `0.0` - No query stats are recorded via sampling (0%).
     - `1.0` - All queries are recorded (100%).
-  - When both `internalQueryStatsSampleRate` and `internalQueryStatsRateLimit` are set to non-zero
-    values, the sampling-based policy (`internalQueryStatsSampleRate`) takes precedence over the
-    window-based rate limiter.
-  - The default value is `0`. When set to `0`, sampling-based rate limiting is disabled and query
-    stats rate limiting falls back to the window-based policy controlled by
+  - When both `queryStatsSampleRate` and `internalQueryStatsRateLimit` are set to non-zero values,
+    the sampling-based policy (`queryStatsSampleRate`) takes precedence over the window-based rate
+    limiter.
+  - The default value is `0.01` (1% of queries). When set to `0`, sampling-based rate limiting is
+    disabled and query stats rate limiting falls back to the window-based policy controlled by
     `internalQueryStatsRateLimit`.
+  - To disable query stats collection for reads, set both `queryStatsSampleRate` and
+    `internalQueryStatsRateLimit` to `0`.
 
-- `internalQueryStatsWriteCmdSampleRate`:
+- `queryStatsWriteCmdSampleRate`:
 
-  - This parameter is an integer number either 0 or 1. It controls whether query stats are collected
+  - Previously named `internalQueryStatsWriteCmdSampleRate`. The old name is still accepted as a
+    deprecated alias.
+  - This parameter is a floating-point number between 0.0 and 1.0, representing the fraction of
+    write commands for which stats will be recorded. Default is `0.01` (1% of write commands).
+    - `0.0` - No query stats are recorded for write commands (0%).
+    - `1.0` - All write commands are recorded (100%).
+  - This parameter is independent of `queryStatsSampleRate` and `internalQueryStatsRateLimit`, which
+    govern only query stats collection for reads. Setting it to `0` disables recording query stats
     for write commands.
-    - `0` - Disable recording write commands.
-    - `1` - Enable recording write commands.
-  - This parameter is only effective if query stats is already enabled via
-    `internalQueryStatsRateLimit` or `internalQueryStatsSampleRate`.
-  - This parameter may become a floating point value to support percentage-based sampling in the
-    future.
 
 - `logComponentVerbosity.queryStats`:
   - Controls the logging behavior for query stats. See [Logging](#logging) for details.

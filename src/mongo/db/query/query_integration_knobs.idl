@@ -97,7 +97,7 @@ server_parameters:
             This parameter does not affect how we collect query stats for writes. Use
             queryStatsWriteCmdSampleRate to rate-limit query stats collection for write commands.
         set_at: [startup, runtime]
-        cpp_varname: "internalQueryStatsSampleRate"
+        cpp_varname: "queryStatsSampleRate"
         cpp_vartype: Atomic<double>
         deprecated_name:
             - internalQueryStatsSampleRate
@@ -120,7 +120,7 @@ server_parameters:
             that query stats for write commands can only be rate-limited with the sample-based
             approach (window-based not supported).
         set_at: [startup, runtime]
-        cpp_varname: "internalQueryStatsWriteCmdSampleRate"
+        cpp_varname: "queryStatsWriteCmdSampleRate"
         cpp_vartype: Atomic<double>
         deprecated_name:
             - internalQueryStatsWriteCmdSampleRate
