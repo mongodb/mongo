@@ -57,6 +57,9 @@ export function joinPlanToString(stage, indent = 0) {
             case "$match":
             case "$sort":
             case "$group":
+            case "$addFields":
+            case "$cursor":
+            case "$limit":
                 result += `${classicalStageName}\n`;
                 break;
             case "$lookup":
