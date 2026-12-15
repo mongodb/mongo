@@ -399,9 +399,7 @@ function runSortedScanTests(testDb) {
     nonClusteredColl.drop();
 }
 
-const conn = MongoRunner.runMongod({
-    setParameter: {supportArbitraryClusterKeyIndex: true},
-});
+const conn = MongoRunner.runMongod();
 
 for (const multiRangeEnabled of [false, true]) {
     assert.commandWorked(
@@ -410,7 +408,7 @@ for (const multiRangeEnabled of [false, true]) {
             featureFlagClusteredCollScanMultiRange: multiRangeEnabled,
         }),
     );
-    runSortedScanTests(conn.getDB("local"));
+    runSortedScanTests(conn.getDB(jsTestName()));
 }
 
 MongoRunner.stopMongod(conn);

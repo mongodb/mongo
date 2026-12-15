@@ -446,6 +446,7 @@ public:
     BOOL_FIELD_BUILDER_FN(supportsCompaction)                                \
     BOOL_FIELD_BUILDER_FN(supportsCrossShardTransactions)                    \
     BOOL_FIELD_BUILDER_FN(supportsCursorReuseForExpressPathQueries)          \
+    BOOL_FIELD_BUILDER_FN(supportsFilesystemBackup)                          \
     BOOL_FIELD_BUILDER_FN(supportsFindAndModifyImageCollection)              \
     BOOL_FIELD_BUILDER_FN(supportsLocalCollections)                          \
     BOOL_FIELD_BUILDER_FN(supportsPersistentOplogCapMaintainerThread)        \

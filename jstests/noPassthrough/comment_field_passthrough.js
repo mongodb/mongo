@@ -11,6 +11,7 @@
 
 import {authCommandsLib} from "jstests/auth/lib/commands_lib.js";
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {PersistenceProviderUtil} from "jstests/libs/server-rss/persistence_provider_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {MongotMock} from "jstests/with_mongot/mongotmock/lib/mongotmock.js";
 
@@ -29,8 +30,25 @@ const denylistedTests = [
     "oidcRefreshKeys",
 ];
 
+let supportsLocalCollections = true;
+
 function runTests(tests, conn, impls, options) {
+    const adminDb = conn.getDB("admin");
+    supportsLocalCollections = PersistenceProviderUtil.allNodesHavePropertyWithValue(
+        adminDb,
+        "supportsLocalCollections",
+        true,
+    );
+    const supportsFilesystemBackup = PersistenceProviderUtil.allNodesHavePropertyWithValue(
+        adminDb,
+        "supportsFilesystemBackup",
+        true,
+    );
     for (const test of tests) {
+        // WiredTiger $backupCursor requires filesystem-level backup support, which disaggregated storage does not provide.
+        if (!supportsFilesystemBackup && test.testname === "aggregate_$backupCursor") {
+            continue;
+        }
         if (!denylistedTests.includes(test.testname)) {
             authCommandsLib.runOneTest(conn, test, impls, options);
         }
@@ -73,10 +91,14 @@ const impls = {
                 : testObj.command;
         command["comment"] = {comment: true};
         const res = cmdDb.runCommand(command);
+        // Persistence providers without local collection support reject writes to the local database with InvalidNamespace.
         const expectFail =
             testCase.expectFail ||
             (testCase.expectFailWithErrorCodes &&
-                testCase.expectFailWithErrorCodes.includes(res.code));
+                testCase.expectFailWithErrorCodes.includes(res.code)) ||
+            (!supportsLocalCollections &&
+                cmdDb.getName() === "local" &&
+                res.code === ErrorCodes.InvalidNamespace);
         assert(
             res.ok == 1 || expectFail || res.code == ErrorCodes.CommandNotSupported,
             tojson(res),

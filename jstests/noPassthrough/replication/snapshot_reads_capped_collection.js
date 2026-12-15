@@ -39,5 +39,7 @@ const session = primary.startSession({causalConsistency: false});
 const sessionDB = session.getDatabase("test");
 session.startTransaction({readConcern: {level: "snapshot"}});
 assert.commandWorked(sessionDB.runCommand({find: collName}));
+assert.commandWorked(session.commitTransaction_forTesting());
+session.endSession();
 
 replSet.stopSet();

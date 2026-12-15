@@ -8,6 +8,8 @@
  * by checking whether it supportsRecoveryTimestamp().
  *
  * @tags: [
+ *  # Tests standalone local.oplog.rs creation and drop.
+ *  requires_local_collections,
  *  requires_persistence,
  *  # Multiversion testing is not supported for tests running ReplSetTest as standalones.
  *  multiversion_incompatible,

@@ -7,47 +7,48 @@
 // Bad namespace at runtime
 // Missing collection
 
-import {
-    getParameter,
-    setParameter,
-    verifyGetDiagnosticData,
-    waitFailedToStart,
-} from "jstests/libs/ftdc.js";
+import {getParameter, setParameter, verifyGetDiagnosticData} from "jstests/libs/ftdc.js";
 
-// Validate we fail at startup on bad input
-let startFailed = MongoRunner.runMongod({
-    waitForConnect: false,
-    setParameter: "diagnosticDataCollectionStatsNamespaces=local",
-});
-waitFailedToStart(startFailed.pid, 2);
+// Validate we fail at startup on bad input.
+const startupErr = assert.throws(() =>
+    MongoRunner.runMongod({
+        setParameter: "diagnosticDataCollectionStatsNamespaces=local",
+    }),
+);
+assert.eq(startupErr.returnCode, MongoRunner.EXIT_BADOPTIONS);
 
 let m = MongoRunner.runMongod({
-    setParameter: "diagnosticDataCollectionStatsNamespaces=local.startup_log",
+    setParameter: "diagnosticDataCollectionStatsNamespaces=admin.system.version",
 });
 let adminDb = m.getDB("admin");
 
-assert.eq(getParameter(adminDb, "diagnosticDataCollectionStatsNamespaces"), ["local.startup_log"]);
+assert.eq(getParameter(adminDb, "diagnosticDataCollectionStatsNamespaces"), [
+    "admin.system.version",
+]);
 
 // Validate that collection stats are collected
 let doc;
 assert.soon(() => {
     doc = verifyGetDiagnosticData(adminDb);
     return (
-        doc.collectionStats.hasOwnProperty("local.startup_log") &&
-        doc.collectionStats["local.startup_log"].ns == "local.startup_log"
+        doc.collectionStats.hasOwnProperty("admin.system.version") &&
+        doc.collectionStats["admin.system.version"].ns == "admin.system.version"
     );
 });
 
 // Validate that incorrect changes have no effect
 assert.commandFailed(setParameter(adminDb, {"diagnosticDataCollectionStatsNamespaces": ["local"]}));
 
-assert.eq(getParameter(adminDb, "diagnosticDataCollectionStatsNamespaces"), ["local.startup_log"]);
+assert.eq(getParameter(adminDb, "diagnosticDataCollectionStatsNamespaces"), [
+    "admin.system.version",
+]);
 
 // Validate that collection stats are collected for runtime collections and that we do not crash
 // for a non-existent collection
+assert.commandWorked(m.getDB("test").createCollection("runtime_coll"));
 assert.commandWorked(
     setParameter(adminDb, {
-        "diagnosticDataCollectionStatsNamespaces": ["admin.system.version", "admin.does_not_exist"],
+        "diagnosticDataCollectionStatsNamespaces": ["test.runtime_coll", "admin.does_not_exist"],
     }),
 );
 assert.soon(() => {
@@ -55,8 +56,8 @@ assert.soon(() => {
     jsTestLog("Collected: " + tojson(result));
     let collectionStats = result.data.collectionStats;
     return (
-        collectionStats.hasOwnProperty("admin.system.version") &&
-        collectionStats["admin.system.version"].ns == "admin.system.version"
+        collectionStats.hasOwnProperty("test.runtime_coll") &&
+        collectionStats["test.runtime_coll"].ns == "test.runtime_coll"
     );
 });
 

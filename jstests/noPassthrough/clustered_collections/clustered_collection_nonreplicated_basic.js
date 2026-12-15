@@ -11,6 +11,8 @@
  *   does_not_support_causal_consistency,
  *   does_not_support_stepdowns,
  *   requires_fcv_53,
+ *   # Non-_id cluster keys are only supported on unreplicated local collections (clustered_collection_basic.js covers _id).
+ *   requires_local_collections,
  *   requires_non_retryable_commands,
  *   requires_non_retryable_writes,
  * ]

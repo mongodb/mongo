@@ -3,6 +3,8 @@
  *
  * @tags: [
  *   requires_fcv_53,
+ *   # Tests createIndexes with the clustered option on the local database (clustered_collection_create_index_clustered.js covers replicated).
+ *   requires_local_collections,
  *   # Does not support sharding
  *   assumes_against_mongod_not_mongos,
  *   assumes_unsharded_collection,

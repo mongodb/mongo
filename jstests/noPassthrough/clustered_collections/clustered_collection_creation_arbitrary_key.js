@@ -7,6 +7,8 @@
  *
  * @tags: [
  *   requires_fcv_53,
+ *   # Non-_id cluster keys are only supported on unreplicated local collections.
+ *   requires_local_collections,
  *   assumes_against_mongod_not_mongos,
  *   assumes_no_implicit_collection_creation_after_drop,
  *   does_not_support_stepdowns,

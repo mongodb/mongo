@@ -2,6 +2,8 @@
  * Verifies that collection drops that aren't replicated do not drop the ident until the catalog has
  * been checkpointed.
  * @tags: [
+ *    # Requires an unreplicated local collection to test untimestamped catalog drops.
+ *    requires_local_collections,
  *    requires_persistence,
  *    requires_replication,
  *    requires_wiredtiger,
