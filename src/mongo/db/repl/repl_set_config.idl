@@ -82,7 +82,12 @@ structs:
                 description:
                     "Number of seconds that the replica set members wait for a successful
                     heartbeat from each other"
-                validator: {gt: 0}
+                # This timeout becomes a request deadline whose remaining time is sent as
+                # maxTimeMSOpOnly, which the receiver rejects with BadValue above INT32_MAX + 100 ms
+                # (~2.147e6 s). Above that, every heartbeat fails while replSetGetStatus still shows
+                # members as healthy. 1000000 (~11.6 days) leaves about a 2x margin and also
+                # prevents int64 overflow when converting to ms.
+                validator: {gt: 0, lte: 1000000}
             electionTimeoutMillis:
                 type: smallExactInt64
                 default: 10000

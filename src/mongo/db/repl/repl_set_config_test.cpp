@@ -1240,6 +1240,30 @@ TEST(ReplSetConfig, HeartbeatTimeoutField) {
         DBException);
 }
 
+TEST(ReplSetConfig, HeartbeatTimeoutFieldUpperBound) {
+    constexpr long long kMaxHeartbeatTimeoutSecs = 1'000'000;
+
+    auto makeConfig = [](long long heartbeatTimeoutSecs) {
+        return BSON("_id" << "rs0"
+                          << "version" << 1 << "protocolVersion" << 1 << "members"
+                          << BSON_ARRAY(BSON("_id" << 0 << "host"
+                                                   << "localhost:12345"))
+                          << "settings" << BSON("heartbeatTimeoutSecs" << heartbeatTimeoutSecs));
+    };
+
+    // The maximum is accepted and converts to milliseconds without overflowing.
+    ReplSetConfig config(ReplSetConfig::parse(makeConfig(kMaxHeartbeatTimeoutSecs)));
+    ASSERT_OK(config.validate());
+    ASSERT_EQUALS(Seconds(kMaxHeartbeatTimeoutSecs), config.getHeartbeatTimeoutPeriod());
+    ASSERT_EQUALS(Milliseconds(kMaxHeartbeatTimeoutSecs * 1000),
+                  config.getHeartbeatTimeoutPeriodMillis());
+
+    // One above the maximum is rejected.
+    ASSERT_THROWS_CODE(ReplSetConfig::parse(makeConfig(kMaxHeartbeatTimeoutSecs + 1)),
+                       DBException,
+                       ErrorCodes::BadValue);
+}
+
 TEST(ReplSetConfig, toBSONRoundTripAbility) {
     ReplSetConfig configA;
     ReplSetConfig configB;
