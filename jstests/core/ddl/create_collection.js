@@ -239,10 +239,14 @@ function getCollectionName() {
     return "with_storage_tier" + storageTierCollIndex++;
 }
 
-if (
+// TODO SERVER-135970: Remove the mixed-binary guard once ColdCollectionsRollout is gone.
+const isMixedBinaryStepdownSuite = TestData.mixedBinVersions && TestData.runningWithStepdowns;
+if (TestData.isRunningFCVUpgradeDowngradeSuite || isMixedBinaryStepdownSuite) {
+    // The FCV or the primary's rollout flag can change between the check and the create command.
+    jsTest.log.info("Skipping storageTier checks in FCV-changing or mixed-binary stepdown suites");
+} else if (
     FeatureFlagUtil.isPresentAndEnabled(db, "CreateSupportsStorageTierOptions") &&
-    FeatureFlagUtil.isPresentAndEnabled(db, "ColdCollectionsRollout") &&
-    !TestData.isRunningFCVUpgradeDowngradeSuite
+    FeatureFlagUtil.isPresentAndEnabled(db, "ColdCollectionsRollout")
 ) {
     function getConfigString(collectionName) {
         const listCollResult = assert.commandWorked(
@@ -369,7 +373,7 @@ if (
             storageTier: {collection: "hot", indexes: {defaultTier: "lol"}},
         }),
     );
-} else if (!TestData.isRunningFCVUpgradeDowngradeSuite) {
+} else {
     assert.commandFailedWithCode(
         db.createCollection(getCollectionName(), {storageTier: {collection: "cold"}}),
         // We expect InvalidOptions when the storageTier option is known but
