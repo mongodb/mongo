@@ -4,6 +4,9 @@
 //   requires_getmore,
 //   # Getting 'Incomplete history detected for transaction' when this test runs with txns.
 //   does_not_support_retryable_writes,
+//   # The number of documents needed to exceed the sort memory limit on some shard is derived
+//   # from the number of shards in the cluster, which must not change during the test.
+//   assumes_stable_shard_list,
 // ]
 
 // TODO SERVER-92452: This test fails in burn-in with the 'inMemory' engine with the 'WT_CACHE_FULL'
@@ -21,7 +24,12 @@ let docs = Array.from({length: 100}, (_, i) => {
 });
 assert.commandWorked(t.insert(docs));
 
-const numShards = FixtureHelpers.numberOfShardsForCollection(t);
+// Size the data by the total number of shards in the cluster to allow for rebalancing.
+// Writing 120 large documents per shard guarantees (pigeonhole) that at least one shard still holds
+// enough of them to exceed the in memory sort limit.
+const numShards = FixtureHelpers.isSharded(t)
+    ? db.getSiblingDB("config").shards.countDocuments({})
+    : 1;
 const numLargeDocumentsToWrite = 120 * numShards;
 
 jsTestLog("numShards = " + numShards + "; numLargeDocumentsToWrite = " + numLargeDocumentsToWrite);
