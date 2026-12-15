@@ -4,6 +4,7 @@
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_coordinator.h"
 
 #include "mongo/db/client.h"
+#include "mongo/db/record_id_helpers.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_metrics.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
@@ -13,7 +14,9 @@
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
+#include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/db/topology/vector_clock/vector_clock_mutable.h"
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/stdx/thread.h"
@@ -316,14 +319,20 @@ protected:
         return oplogRead.getCollection()->uuid();
     }
 
-    // Runs one watermark-terminated tail-then-flush cycle: writes a no-op watermark at a fresh
-    // synthetic timestamp, tails the oplog so the buffer cuts the batch at it, then flushes.
-    // Returns the watermark's timestamp, which is the valid-as-of the flush persists.
+    // Runs one tail-then-flush cycle using the production flusher's watermark. Returns the
+    // watermark's timestamp, which is the valid-as-of the flush persists.
     Timestamp flush() {
-        const Timestamp watermarkTs = nextTs();
-        test_helpers::writeToOplog(_opCtx, test_helpers::makeWatermarkOplogEntry(watermarkTs));
-        waitForFlush(_opCtx, *_timestampStore, [&] { _coordinator->requestFlush(); });
-        return watermarkTs;
+        return waitForFlush(_opCtx, *_timestampStore, [&] { _coordinator->requestFlush(); });
+    }
+
+    int64_t oplogEntrySize(Timestamp ts) {
+        AutoGetOplogFastPath oplogRead(_opCtx, OplogAccessMode::kRead);
+        const RecordId rid =
+            unittest::assertGet(record_id_helpers::keyForOptime(ts, KeyFormat::Long));
+        RecordData data;
+        EXPECT_TRUE(oplogRead.getCollection()->getRecordStore()->findRecord(
+            _opCtx, *shard_role_details::getRecoveryUnit(_opCtx), rid, &data));
+        return data.size();
     }
 
     void writeOplogEntry(const repl::OplogEntry& entry) {
@@ -405,17 +414,10 @@ protected:
     std::unique_ptr<SizeCountTimestampStore> _timestampStore;
     std::unique_ptr<SizeCountCheckpointCoordinator> _coordinator;
 
-    // Monotonically increasing oplog timestamp allocation. Every entry the test writes — CRUD
-    // and watermarks alike — must be strictly greater than the previous one, mirroring real
-    // oplog slot allocation; the buffer's resume logic keys off these timestamps.
-    // The base seconds sit above the wall clock so that any watermark the flusher writes itself,
-    // whose timestamp is allocated from the clock, lands behind the tailer's cursor and is never
-    // consumed.
-    static constexpr uint32_t kTestOplogSecs = 2000000000;
-    uint32_t _nextInc = 0;
-
+    // Allocates monotonically increasing oplog timestamps from the service's VectorClock so every
+    // test entry and every flusher-written watermark advances strictly past the tailer's cursor.
     Timestamp nextTs() {
-        return Timestamp(kTestOplogSecs, ++_nextInc);
+        return VectorClockMutable::get(_opCtx)->tickClusterTime(1).asTimestamp();
     }
 };
 
@@ -858,8 +860,7 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, OplogTruncateRangeUpdatesPersiste
 
     const Timestamp validAsOf = flush();
 
-    const int64_t writtenBytes = truncate.getEntry().toBSON().objsize() +
-        test_helpers::makeWatermarkOplogEntry(validAsOf).getEntry().toBSON().objsize();
+    const int64_t writtenBytes = truncate.getEntry().toBSON().objsize() + oplogEntrySize(validAsOf);
     const SizeCountStore::Entry expected{.timestamp = validAsOf,
                                          .size = 1000 + setupSizeCount.size + writtenBytes - 120,
                                          .count = 10 + setupSizeCount.count + 2 - 3,
@@ -880,8 +881,7 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, PreimagesTruncateRangeDoesNotCrea
 
     EXPECT_FALSE(readSizeCount(_preimages.uuid).has_value());
     // Only the physical truncate and watermark records count; nothing is subtracted.
-    const int64_t writtenBytes = truncate.getEntry().toBSON().objsize() +
-        test_helpers::makeWatermarkOplogEntry(validAsOf).getEntry().toBSON().objsize();
+    const int64_t writtenBytes = truncate.getEntry().toBSON().objsize() + oplogEntrySize(validAsOf);
     const auto oplogEntry = readSizeCount(oplogUuid());
     ASSERT_TRUE(oplogEntry.has_value());
     EXPECT_EQ(oplogEntry->size, setupSizeCount.size + writtenBytes);
@@ -909,7 +909,7 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, OplogTruncateRangeWithUserCRUD) {
     }
 
     const Timestamp validAsOf = flush();
-    writtenBytes += test_helpers::makeWatermarkOplogEntry(validAsOf).getEntry().toBSON().objsize();
+    writtenBytes += oplogEntrySize(validAsOf);
 
     const auto userEntry = readSizeCount(_collA.uuid);
     ASSERT_TRUE(userEntry.has_value());
@@ -941,7 +941,7 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, PreimagesTruncateRangeWithUserCRU
     }
 
     const Timestamp validAsOf = flush();
-    writtenBytes += test_helpers::makeWatermarkOplogEntry(validAsOf).getEntry().toBSON().objsize();
+    writtenBytes += oplogEntrySize(validAsOf);
 
     const auto userEntry = readSizeCount(_collA.uuid);
     ASSERT_TRUE(userEntry.has_value());
