@@ -2197,6 +2197,88 @@ TEST_F(SBEBlockExpressionTest, BlockLogicAndOrTest) {
     }
 
     {
+        // N-ary test: every combination of 3 operands (including MonoBlocks in any position, so
+        // that short-circuiting happens at each step) must match the chained binary evaluation.
+        std::vector<value::SlotId> blockSlots{
+            blockLeftSlot, falseMonoBlockSlot, trueMonoBlockSlot, nothingMonoBlockSlot};
+        std::vector<std::vector<boost::optional<bool>>> kValues;
+        for (auto* b :
+             {leftBlock.get(), falseMonoBlock.get(), trueMonoBlock.get(), nothingMonoBlock.get()}) {
+            auto ext = b->extract();
+            std::vector<boost::optional<bool>> v;
+            for (size_t k = 0; k < ext.count(); ++k) {
+                v.push_back(ext.tags()[k] == value::TypeTags::Nothing
+                                ? boost::optional<bool>{}
+                                : boost::optional<bool>{value::bitcastTo<bool>(ext.vals()[k])});
+            }
+            kValues.push_back(std::move(v));
+        }
+
+        auto fold = [](bool isAnd, boost::optional<bool> l, boost::optional<bool> r) {
+            if (!l) {
+                return boost::optional<bool>{};
+            }
+            return (*l == isAnd) ? r : l;
+        };
+
+        for (bool isAnd : {true, false}) {
+            for (size_t i = 0; i < blockSlots.size(); ++i) {
+                for (size_t j = 0; j < blockSlots.size(); ++j) {
+                    for (size_t k = 0; k < blockSlots.size(); ++k) {
+                        auto expr = makeE<sbe::EFunction>(
+                            isAnd ? EFn::kValueBlockLogicalAnd : EFn::kValueBlockLogicalOr,
+                            sbe::makeEs(makeE<EVariable>(blockSlots[i]),
+                                        makeE<EVariable>(blockSlots[j]),
+                                        makeE<EVariable>(blockSlots[k])));
+                        auto compiledExpr = compileExpression(*expr);
+                        value::TagValueOwned res = value::TagValueOwned::fromRaw(
+                            runCompiledExpression(compiledExpr.get()));
+
+                        std::vector<boost::optional<bool>> expected;
+                        for (size_t n = 0; n < kValues[i].size(); ++n) {
+                            expected.push_back(fold(
+                                isAnd, fold(isAnd, kValues[i][n], kValues[j][n]), kValues[k][n]));
+                        }
+                        assertBlockOfBool(res.tag(), res.value(), expected);
+
+                        // When the combination of arguments ends up returning the last operand
+                        // value, check that it is returned without being manipulated.
+                        const auto& neutralValue = isAnd ? trueMonoBlockSlot : falseMonoBlockSlot;
+                        if (blockSlots[i] == neutralValue && blockSlots[j] == neutralValue &&
+                            blockSlots[k] == blockLeftSlot) {
+                            auto directRes =
+                                value::TagValueMaybeOwned::fromRaw(runExpression(*expr));
+                            ASSERT_FALSE(directRes.owned());
+                            ASSERT_EQ(directRes.tag(), value::TypeTags::valueBlock);
+                            ASSERT_EQ(directRes.value(),
+                                      value::bitcastFrom<value::ValueBlock*>(leftBlock.get()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify that owned stack values have their ownership properly transferred.
+    for (bool isAnd : {true, false}) {
+        for (bool shortCircuitAtMiddle : {true, false}) {
+            auto makeOwnedBlock = [](bool fill) {
+                return makeE<sbe::EFunction>(
+                    EFn::kValueBlockNewFill,
+                    sbe::makeEs(makeC(makeBool(fill)), makeC(makeInt32(4))));
+            };
+            auto expr = makeE<sbe::EFunction>(
+                isAnd ? EFn::kValueBlockLogicalAnd : EFn::kValueBlockLogicalOr,
+                sbe::makeEs(makeOwnedBlock(isAnd),
+                            makeOwnedBlock(shortCircuitAtMiddle ? !isAnd : isAnd),
+                            makeOwnedBlock(!isAnd)));
+            auto result = value::TagValueMaybeOwned::fromRaw(runExpression(*expr));
+            ASSERT_TRUE(result.owned());
+            assertBlockOfBool(result.tag(), result.value(), {!isAnd, !isAnd, !isAnd, !isAnd});
+        }
+    }
+
+    {
         // BoolBlock test
         value::ViewOfValueAccessor boolBlockAccessorLeft;
         value::ViewOfValueAccessor boolBlockAccessorRight;

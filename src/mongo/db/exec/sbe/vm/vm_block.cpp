@@ -2231,72 +2231,85 @@ value::TagValueMaybeOwned ByteCode::builtinValueBlockLogicalOperation(ArityType 
     static_assert(op >= 0 && op <= 1, "op should be either 0 or 1");
 
     tassert(11079908, "Unexpected arity value", arity >= 2);
-    auto leftInput = viewFromStack(0);
+    auto resultInput = viewFromStack(0);
     tassert(8625714,
             "Expected first argument to be of valueBlock type",
-            leftInput.tag == value::TypeTags::valueBlock);
+            resultInput.tag == value::TypeTags::valueBlock);
 
-    value::TagValueMaybeOwned leftValue(false, leftInput.tag, leftInput.value);
+    value::TagValueMaybeOwned resultValue(false, resultInput.tag, resultInput.value);
 
-    auto outputLeft = [](value::TypeTags lTag, value::Value lValue) -> bool {
+    auto outputResult = [](value::TypeTags lTag, value::Value lValue) -> bool {
         if constexpr (static_cast<int>(LogicalOp::AND) == op) {
             return (lTag == value::TypeTags::Boolean && !value::bitcastTo<bool>(lValue));
         } else if constexpr (static_cast<int>(LogicalOp::OR) == op) {
             return (lTag == value::TypeTags::Boolean && value::bitcastTo<bool>(lValue));
         }
     };
-    if (arity == 2) {
-        auto* leftValueBlock = value::bitcastTo<value::ValueBlock*>(leftValue.value());
-        if (auto leftMonoBlock = leftValueBlock->as<value::MonoBlock>(); leftMonoBlock) {
-            // If the first item is a Nothing, the answer is always Nothing.
-            if (leftMonoBlock->getTag() == value::TypeTags::Nothing ||
-                outputLeft(leftMonoBlock->getTag(), leftMonoBlock->getValue())) {
-                return moveMaybeOwnedFromStack(0);
-            } else {
-                return moveMaybeOwnedFromStack(1);
-            }
-        }
-    }
+    // While the accumulated result is still one of the stack arguments, 'resultIdx' is its
+    // position. Once a new block is computed, the accumulator is owned by 'resultValue' instead.
+    size_t resultIdx = 0;
+    bool resultOnStack = true;
+    auto returnResult = [&]() -> value::TagValueMaybeOwned {
+        return resultOnStack ? moveMaybeOwnedFromStack(resultIdx) : std::move(resultValue);
+    };
 
     // Process all the operands in sequence.
     for (size_t idx = 1; idx < arity; idx++) {
-        auto* leftValueBlock = value::bitcastTo<value::ValueBlock*>(leftValue.value());
-        auto rightInput = viewFromStack(idx);
+        auto* resultValueBlock = value::bitcastTo<value::ValueBlock*>(resultValue.value());
+        auto nextInput = viewFromStack(idx);
         tassert(8625715,
                 str::stream() << "Expected " << idx << " argument to be of valueBlock type",
-                rightInput.tag == value::TypeTags::valueBlock);
-        auto* rightValueBlock = value::bitcastTo<value::ValueBlock*>(rightInput.value);
+                nextInput.tag == value::TypeTags::valueBlock);
 
-        auto leftBlockSize = leftValueBlock->count();
-        auto rightBlockSize = rightValueBlock->count();
+        // Short-circuit: if the accumulated result is a MonoBlock, we can avoid processing it.
+        if (auto resultMonoBlock = resultValueBlock->as<value::MonoBlock>(); resultMonoBlock) {
+            // If the accumulated value is a Nothing, the answer is always Nothing; if it decides
+            // the output (false for AND, true for OR), the remaining operands are not needed.
+            if (resultMonoBlock->getTag() == value::TypeTags::Nothing ||
+                outputResult(resultMonoBlock->getTag(), resultMonoBlock->getValue())) {
+                return returnResult();
+            }
+            // Otherwise the result is the logical combination of the remaining operands, so the
+            // current operand becomes the new accumulator.
+            resultValue = value::TagValueMaybeOwned(false, nextInput.tag, nextInput.value);
+            resultIdx = idx;
+            resultOnStack = true;
+            continue;
+        }
 
-        tassert(8649600, "Mismatch on size", leftBlockSize == rightBlockSize);
-        tassert(8625712, "Expected bitmap vectors to be non-empty", leftBlockSize > 0);
+        auto* nextValueBlock = value::bitcastTo<value::ValueBlock*>(nextInput.value);
 
-        auto left = leftValueBlock->extract();
-        auto right = rightValueBlock->extract();
+        auto resultBlockSize = resultValueBlock->count();
+        auto nextBlockSize = nextValueBlock->count();
 
-        std::vector<value::TypeTags> tagsOut(leftBlockSize, value::TypeTags::Nothing);
-        std::vector<value::Value> valuesOut(leftBlockSize, 0);
+        tassert(8649600, "Mismatch on size", resultBlockSize == nextBlockSize);
+        tassert(8625712, "Expected bitmap vectors to be non-empty", resultBlockSize > 0);
 
-        for (size_t i = 0; i < leftBlockSize; ++i) {
-            if (left.tags()[i] == value::TypeTags::Nothing) {
+        auto result = resultValueBlock->extract();
+        auto next = nextValueBlock->extract();
+
+        std::vector<value::TypeTags> tagsOut(resultBlockSize, value::TypeTags::Nothing);
+        std::vector<value::Value> valuesOut(resultBlockSize, 0);
+
+        for (size_t i = 0; i < resultBlockSize; ++i) {
+            if (result.tags()[i] == value::TypeTags::Nothing) {
                 continue;
             }
-            auto [resTag, resVal] = outputLeft(left.tags()[i], left.vals()[i])
-                ? std::pair(left.tags()[i], left.vals()[i])
-                : value::copyValue(right.tags()[i], right.vals()[i]);
+            auto [resTag, resVal] = outputResult(result.tags()[i], result.vals()[i])
+                ? std::pair(result.tags()[i], result.vals()[i])
+                : value::copyValue(next.tags()[i], next.vals()[i]);
             tagsOut[i] = resTag;
             valuesOut[i] = resVal;
         }
 
         auto blockOut = buildBlockFromStorage(std::move(tagsOut), std::move(valuesOut));
-        leftValue =
+        resultValue =
             value::TagValueMaybeOwned(true,
                                       value::TypeTags::valueBlock,
                                       value::bitcastFrom<value::ValueBlock*>(blockOut.release()));
+        resultOnStack = false;
     }
-    return leftValue;
+    return returnResult();
 }
 
 value::TagValueMaybeOwned ByteCode::builtinValueBlockLogicalAnd(ArityType arity) {
