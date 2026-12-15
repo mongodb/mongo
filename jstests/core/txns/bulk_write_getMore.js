@@ -14,7 +14,9 @@
  *   requires_getmore,
  *   # network_error_and_txn_override does not append txnNumber to getMores.
  *   does_not_support_transactions,
- *   requires_fcv_80
+ *   requires_fcv_80,
+ *   # Batching behavior under test varies between versions
+ *   multiversion_incompatible
  * ]
  */
 import {
