@@ -34,13 +34,42 @@ using unittest::JoinThread;
 // expected to wait at all.
 constexpr auto kTimeoutForRacyWait = Seconds(1);
 
+/**
+ * Runs a thread that, after `delay`, stores `value` into `waitable` and wakes waiters (with
+ * `notifyOne` where the type supports it, otherwise `notifyAll`). The constructor returns only
+ * once the thread is running. Joins on destruction.
+ */
+template <typename W, typename T>
+class ModifierThread {
+public:
+    ModifierThread(W& waitable, T value, Milliseconds delay)
+        : _thread([this, &waitable, value, delay] {
+              _started.countDownAndWait();
+              sleepFor(delay);
+              waitable.store(value);
+              if constexpr (requires { waitable.notifyOne(); }) {
+                  waitable.notifyOne();
+              } else {
+                  waitable.notifyAll();
+              }
+          }) {
+        // Don't return until the thread is running, so `delay` is measured from a live thread
+        // rather than including thread-creation latency.
+        _started.countDownAndWait();
+    }
+
+    void join() {
+        _thread.join();
+    }
+
+private:
+    unittest::Barrier _started{2};  // Outlives the thread's use of it, since _thread joins first.
+    JoinThread _thread;             // Last, so it is joined before the other members are destroyed.
+};
+
 TEST(AtomicWaitableTests, WaitUntilValueChangedForAtomicInt) {
     BasicWaitableAtomic<int> sharedData(10);
-    JoinThread modifierThread([&]() {
-        sleepmillis(20);
-        sharedData.store(42);
-        sharedData.notifyOne();
-    });
+    ModifierThread modifierThread(sharedData, 42, Milliseconds(20));
 
     sharedData.wait(10);
     ASSERT_EQUALS(sharedData.load(), 42);
@@ -48,26 +77,26 @@ TEST(AtomicWaitableTests, WaitUntilValueChangedForAtomicInt) {
 
 TEST(AtomicWaitableTests, WaitWithDeadlineForAtomicInt) {
     BasicWaitableAtomic<int> sharedData(10);
-    JoinThread modifierThread([&]() {
-        sleepmillis(10);
-        sharedData.store(42);
-        sharedData.notifyOne();
-    });
+    ModifierThread modifierThread(sharedData, 42, Milliseconds(10));
 
     ASSERT_EQUALS(sharedData.waitUntil(10, Date_t::now() + kTimeoutForRacyWait), 42);
+}
+
+TEST(AtomicWaitableTests, WaitWithDeadlineAfterValueChangedForAtomicInt) {
+    BasicWaitableAtomic<int> sharedData(42);
     ASSERT_EQUALS(sharedData.waitUntil(42, Date_t::now()), boost::none);
     ASSERT_EQUALS(sharedData.waitUntil(10, Date_t::now() + Milliseconds(10)), 42);
 }
 
 TEST(AtomicWaitableTests, WaitWithTimeoutForAtomicInt) {
     BasicWaitableAtomic<int> sharedData(10);
-    JoinThread modifierThread([&]() {
-        sleepmillis(10);
-        sharedData.store(42);
-        sharedData.notifyOne();
-    });
+    ModifierThread modifierThread(sharedData, 42, Milliseconds(10));
 
     ASSERT_EQUALS(sharedData.waitFor(10, kTimeoutForRacyWait), 42);
+}
+
+TEST(AtomicWaitableTests, WaitWithTimeoutAfterValueChangedForAtomicInt) {
+    BasicWaitableAtomic<int> sharedData(42);
     ASSERT_EQUALS(sharedData.waitFor(42, Nanoseconds(1)), boost::none);
     ASSERT_EQUALS(sharedData.waitFor(10, Milliseconds(10)), 42);
 }
@@ -91,11 +120,7 @@ TEST(AtomicWaitableTests, WaitWithTimeInPastForInt) {
 
 TEST(AtomicWaitableTests, WaitUntilValueChangedForAtomicBool) {
     WaitableAtomic<bool> flag(false);
-    JoinThread t1([&]() {
-        sleepmillis(20);
-        flag.store(true);
-        flag.notifyAll();
-    });
+    ModifierThread modifierThread(flag, true, Milliseconds(20));
 
     flag.wait(false);
     ASSERT_TRUE(flag.load());
@@ -104,11 +129,7 @@ TEST(AtomicWaitableTests, WaitUntilValueChangedForAtomicBool) {
 TEST(AtomicWaitableTests, WaitWithDeadlineForAtomicBool) {
     WaitableAtomic<bool> flag(false);
     flag.store(false);
-    JoinThread t1([&]() {
-        sleepmillis(10);
-        flag.store(true);
-        flag.notifyAll();
-    });
+    ModifierThread modifierThread(flag, true, Milliseconds(10));
 
     ASSERT_TRUE(flag.waitUntil(false, Date_t::now() + kTimeoutForRacyWait));
 }
@@ -136,13 +157,9 @@ TEST(AtomicWaitableTests, WaitWithTimeInPastForBool) {
 
 TEST(AtomicWaitableTests, WaitUntilChangedFor64Bit) {
     WaitableAtomic<uint64_t> uval(0);
-    JoinThread t2([&]() {
-        sleepmillis(10);
-        uval.store(1);
-        uval.notifyAll();
-    });
+    ModifierThread modifierThread(uval, uint64_t{1}, Milliseconds(10));
     JoinThread t1([&]() { uval.wait(0); });
-    t2.join();
+    modifierThread.join();
     ASSERT_EQUALS(uval.load(), 1);
 }
 
