@@ -756,6 +756,11 @@ def _windows_cross_host_wrapper_action_args(
 ) -> list[str]:
     selection_env, arch, local_actions = _windows_cross_execution_selection(args, env, REPO_ROOT)
     arm_rbe = arch == "aarch64"
+    # Windows compile database replay needs the persistent container configuration.
+    rbe_with_native_zip = arm_rbe or (
+        env.get("EVERGREEN_REMOTE_EXEC") == "on"
+        and not _config_requested(args, "compiledb", env=env, repo_root=REPO_ROOT)
+    )
     if not local_actions and _config_requested(
         args, "windows_unittest", env=env, repo_root=REPO_ROOT
     ):
@@ -769,9 +774,9 @@ def _windows_cross_host_wrapper_action_args(
     exec_properties = _windows_cross_rbe_exec_properties(selection_env, containers=containers)
     platform_properties = dict(prop.split("=", 1) for prop in exec_properties)
     output_base = _bazel_output_base(args, env)
-    if local_actions:
+    if local_actions or rbe_with_native_zip:
         link_options = []
-    elif arm_rbe or _remote_link_requested(args, env=env, repo_root=REPO_ROOT):
+    elif _remote_link_requested(args, env=env, repo_root=REPO_ROOT):
         link_options = ["--//bazel/config:remote_link=True", "--strategy=CppLink=remote"]
     else:
         link_options = _windows_container_action_options(output_base)
@@ -873,9 +878,9 @@ def _windows_cross_host_wrapper_action_args(
                 "--strategy=TestRunner=standalone",
             ],
         )
-    if arm_rbe:
-        # The compiler and linker are Linux Arm64 binaries. Keep the native
-        # Windows ZIP action on the client and bypass the local x86 container.
+    elif rbe_with_native_zip:
+        # Evergreen builds and Arm64 cross builds link on Linux RBE.
+        # Use the native Windows ZIP action so neither step needs WSL2.
         host_args = _append_bazel_command_options_last(
             host_args,
             [
