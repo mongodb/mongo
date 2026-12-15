@@ -30,7 +30,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <ostream>
 #include <set>
 #include <string>
@@ -3048,9 +3047,9 @@ void TopologyCoordinator::processWinElection(Timestamp electionOpTime) {
     _currentPrimaryIndex = _selfIndex;
     clearSyncSource();
     _forceSyncSourceIndex = -1;
-    // Prevent last committed optime from updating until we finish draining.
-    _firstOpTimeOfMyTerm =
-        OpTime(Timestamp(std::numeric_limits<int>::max(), 0), std::numeric_limits<int>::max());
+    // Prevent last committed optime from updating until we finish draining. OpTime::max() compares
+    // greater than any real optime regardless of how large the term is.
+    _firstOpTimeOfMyTerm = OpTime::max();
 }
 
 void TopologyCoordinator::processLoseElection() {

@@ -57,6 +57,7 @@
 #include <deque>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <queue>
@@ -144,6 +145,54 @@ protected:
         OpTime dummyOpTime(Timestamp(1, 1), getTopoCoord().getTerm());
         setMyOpTime(dummyOpTime);
         getTopoCoord().completeTransitionToPrimary(dummyOpTime);
+    }
+
+    // Wins an election for the term after 'prevTerm' without completing the transition to
+    // primary, and checks that a commit point from 'prevTerm' is ignored until the first optime
+    // of the new term has been written. Otherwise a primary-elect could commit entries from a
+    // previous term by counting replicas, which a later primary may roll back.
+    void assertPrimaryElectIgnoresCommitPointFromPreviousTerm(long long prevTerm) {
+        updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                                << BSON_ARRAY(BSON("_id" << 0 << "host" << "host1:27017")
+                                              << BSON("_id" << 1 << "host" << "host2:27017")
+                                              << BSON("_id" << 2 << "host" << "host3:27017"))),
+                     0);
+        setSelfMemberState(MemberState::RS_SECONDARY);
+        ASSERT(TopologyCoordinator::UpdateTermResult::kUpdatedTerm ==
+               getTopoCoord().updateTerm(prevTerm, now()));
+
+        // The last optime this node has written is from the previous term.
+        const OpTime lastOpTimeOfPrevTerm(Timestamp(10, 7), prevTerm);
+        setMyOpTime(lastOpTimeOfPrevTerm);
+
+        // Win the election for the next term, but do not complete the transition to primary.
+        const long long newTerm = prevTerm + 1;
+        ASSERT(TopologyCoordinator::UpdateTermResult::kUpdatedTerm ==
+               getTopoCoord().updateTerm(newTerm, now()));
+        const Timestamp electionTime(11, 1);
+        getTopoCoord().changeMemberState_forTest(MemberState::RS_PRIMARY, electionTime);
+        getTopoCoord().setCurrentPrimary_forTest(getSelfIndex(), electionTime);
+        ASSERT_TRUE(TopologyCoordinator::Role::kLeader == getTopoCoord().getRole());
+        ASSERT_FALSE(getTopoCoord().canAcceptWrites());
+
+        // While draining, a commit point from the previous term must be ignored even though it
+        // has the same term as our last written optime.
+        ASSERT_FALSE(getTopoCoord().advanceLastCommittedOpTimeAndWallTime(
+            {lastOpTimeOfPrevTerm, now()}, /*fromSyncSource=*/false));
+        ASSERT_EQUALS(OpTime(), getTopoCoord().getLastCommittedOpTime());
+
+        // Once the first optime of our term has been written, the commit point can advance to it,
+        // but still not to an optime from the previous term.
+        const OpTime firstOpTimeOfMyTerm(electionTime, newTerm);
+        setMyOpTime(firstOpTimeOfMyTerm);
+        getTopoCoord().completeTransitionToPrimary(firstOpTimeOfMyTerm);
+        ASSERT_TRUE(getTopoCoord().canAcceptWrites());
+        ASSERT_FALSE(getTopoCoord().advanceLastCommittedOpTimeAndWallTime(
+            {lastOpTimeOfPrevTerm, now()}, /*fromSyncSource=*/false));
+        ASSERT_EQUALS(OpTime(), getTopoCoord().getLastCommittedOpTime());
+        ASSERT_TRUE(getTopoCoord().advanceLastCommittedOpTimeAndWallTime(
+            {firstOpTimeOfMyTerm, now()}, /*fromSyncSource=*/false));
+        ASSERT_EQUALS(firstOpTimeOfMyTerm, getTopoCoord().getLastCommittedOpTime());
     }
 
     void setMyOpTime(const OpTime& opTime, Date_t wallTime = Date_t()) {
@@ -4059,6 +4108,18 @@ TEST_F(TopoCoordTest, UpdateLastCommittedInPrevConfigSetsToLastCommittedOpTime) 
     topoCoordAdvanceLastCommittedOpTime(commitPoint2);
     getTopoCoord().updateLastCommittedInPrevConfig();
     ASSERT_EQ(commitPoint2, getTopoCoord().getLastCommittedInPrevConfig());
+}
+
+TEST_F(TopoCoordTest, PrimaryElectIgnoresCommitPointFromPreviousTerm) {
+    assertPrimaryElectIgnoresCommitPointFromPreviousTerm(/*prevTerm=*/1);
+}
+
+TEST_F(TopoCoordTest, PrimaryElectIgnoresCommitPointFromPreviousTermWhenTermExceedsIntMax) {
+    // Terms larger than INT_MAX have been seen in production after a term was corrupted. The
+    // sentinel that blocks commit point advancement while draining must not assume that a term
+    // fits in an int.
+    const long long prevTerm = static_cast<long long>(std::numeric_limits<int>::max()) + 1;
+    assertPrimaryElectIgnoresCommitPointFromPreviousTerm(prevTerm);
 }
 
 
