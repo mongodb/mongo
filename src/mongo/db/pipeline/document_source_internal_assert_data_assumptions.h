@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/bson/bsonelement.h"
+#include "mongo/bson/bsontypes.h"
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/expression_context.h"
@@ -12,6 +13,7 @@
 #include "mongo/db/pipeline/variables.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
 
+#include <map>
 #include <set>
 #include <string_view>
 
@@ -45,19 +47,26 @@ public:
 
 /**
  * $_internalAssertDataAssumptions is a test-only internal stage that validates the dependency
- * graph's arrayness analysis. It accepts a set of FieldPaths and for each input document, asserts
- * that none of those fields contain arrays. This stage is used in conjunction with the
- * internalEnableDependencyGraphValidation query knob and is automatically inserted by a pipeline
- * rewrite pass before stages where the dependency graph reports canPathBeArray() == false for
- * certain fields.
+ * graph's arrayness and type analysis. It accepts non-array paths in 'paths' and optional type
+ * assertions in 'types': [{path: "a.b", bsonTypes: ["int", "string"]}]. For each input document,
+ * it asserts that non-array paths do not contain arrays and present typed paths have an allowed
+ * BSON type. Missing fields always pass. Type checks do not inspect object shapes or array
+ * elements. An empty bsonTypes array permits only missing values. This stage is used in conjunction
+ * with the internalEnableDependencyGraphValidation query knob and is automatically inserted by a
+ * pipeline rewrite pass before stages where the dependency graph reports canPathBeArray() == false
+ * or getPathType() restricts the BSON types for certain fields.
  *
- * The purpose of this stage is to catch bugs in the dependency graph's arrayness tracking by
- * validating at runtime that fields claimed to be non-array actually do not contain arrays.
+ * The purpose of this stage is to catch bugs in the dependency graph's inferred assumptions by
+ * validating them at runtime.
  *
  * This is a passthrough stage that does not modify documents, it only validates them.
+ * It does not declare field dependencies, so upstream projection optimization may remove asserted
+ * fields before validation. Only fields present in the input to this stage are validated.
  */
 class DocumentSourceInternalAssertDataAssumptions final : public DocumentSource {
 public:
+    using PathTypes = std::map<FieldPath, std::set<BSONType>>;
+
     static constexpr std::string_view kStageName = "$_internalAssertDataAssumptions"sv;
 
     /**
@@ -68,13 +77,17 @@ public:
 
     /**
      * Creates a DocumentSourceInternalAssertDataAssumptions with the given set of field paths
-     * that must not contain arrays.
+     * that must not contain arrays and optional allowed BSON types for field paths.
      */
     static boost::intrusive_ptr<DocumentSourceInternalAssertDataAssumptions> create(
-        const boost::intrusive_ptr<ExpressionContext>& expCtx, std::set<FieldPath> nonArrayPaths);
+        const boost::intrusive_ptr<ExpressionContext>& expCtx,
+        std::set<FieldPath> nonArrayPaths,
+        PathTypes pathTypes = {});
 
     DocumentSourceInternalAssertDataAssumptions(
-        const boost::intrusive_ptr<ExpressionContext>& expCtx, std::set<FieldPath> nonArrayPaths);
+        const boost::intrusive_ptr<ExpressionContext>& expCtx,
+        std::set<FieldPath> nonArrayPaths,
+        PathTypes pathTypes = {});
 
     std::string_view getSourceName() const final {
         return kStageName;
@@ -114,9 +127,14 @@ public:
         return _nonArrayPaths;
     }
 
+    const PathTypes& getPathTypes() const {
+        return _pathTypes;
+    }
+
 private:
     // Set of field paths that must not contain arrays in any document
     std::set<FieldPath> _nonArrayPaths;
+    PathTypes _pathTypes;
 };
 
 }  // namespace mongo

@@ -110,5 +110,80 @@ TEST_F(InternalInternalAssertDataAssumptionsStageTest, MultipleFieldsValidation)
     ASSERT_TRUE(query->getNext().isEOF());
 }
 
+TEST_F(InternalInternalAssertDataAssumptionsStageTest, PresentTypesAndMissingFieldsPassValidation) {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        paths: ["a"],
+        types: [{path: "a", bsonTypes: ["int", "string"]},
+                {path: "b.c", bsonTypes: ["null", "object"]},
+                {path: "array", bsonTypes: ["array"]}]
+    }})");
+    auto source = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                              getExpCtx());
+    auto mockStage = exec::agg::MockStage::createForTest({"{a: 1, b: {c: null}, array: [1, 'x']}",
+                                                          "{a: 'x', b: {c: {nested: [1]}}}",
+                                                          "{}",
+                                                          "{b: 1}"},
+                                                         getExpCtx());
+    auto query = exec::agg::buildStageAndStitch(source, mockStage);
+
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(query->getNext().isAdvanced());
+    }
+    ASSERT_TRUE(query->getNext().isEOF());
+}
+
+DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
+             WrongTypeFailsValidation,
+             "field 'a.b'") {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a.b", bsonTypes: ["int", "string"]}]
+    }})");
+    auto source = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                              getExpCtx());
+    auto mockStage = exec::agg::MockStage::createForTest({"{a: {b: true}}"}, getExpCtx());
+    auto query = exec::agg::buildStageAndStitch(source, mockStage);
+    query->getNext();
+}
+
+DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
+             NumericTypesAreNotCoerced,
+             "type validation failed") {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: ["int"]}]
+    }})");
+    auto source = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                              getExpCtx());
+    auto mockStage = exec::agg::MockStage::createForTest({"{a: 1.5}"}, getExpCtx());
+    auto query = exec::agg::buildStageAndStitch(source, mockStage);
+    query->getNext();
+}
+
+DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
+             NullIsNotMissing,
+             "type validation failed") {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: ["int"]}]
+    }})");
+    auto source = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                              getExpCtx());
+    auto mockStage = exec::agg::MockStage::createForTest({"{a: null}"}, getExpCtx());
+    auto query = exec::agg::buildStageAndStitch(source, mockStage);
+    query->getNext();
+}
+
+DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
+             EmptyTypeSetRejectsPresentValues,
+             "type validation failed") {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: []}]
+    }})");
+    auto source = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                              getExpCtx());
+    auto mockStage = exec::agg::MockStage::createForTest({"{}", "{a: []}"}, getExpCtx());
+    auto query = exec::agg::buildStageAndStitch(source, mockStage);
+    ASSERT_TRUE(query->getNext().isAdvanced());
+    query->getNext();
+}
+
 }  // namespace
 }  // namespace mongo

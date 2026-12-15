@@ -60,6 +60,79 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, CreateFromBson) {
     ASSERT_TRUE(stage);
 }
 
+TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRoundTrip) {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        paths: ["a"],
+        types: [{path: "b.c", bsonTypes: ["string", "int"]},
+                {path: "missing", bsonTypes: []}]
+    }})");
+    auto stage = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                             getExpCtx());
+
+    query_shape::SerializationOptions opts;
+    opts.serializeForCloning = true;
+    auto serialized = stage->serialize(opts).getDocument().toBson();
+    ASSERT_BSONOBJ_EQ(serialized, spec);
+    auto reparsed = DocumentSourceInternalAssertDataAssumptions::createFromBson(
+        serialized.firstElement(), getExpCtx());
+    ASSERT_BSONOBJ_EQ(reparsed->serialize(opts).getDocument().toBson(), spec);
+}
+
+TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRedactOnlyPaths) {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a.b", bsonTypes: ["int"]}]
+    }})");
+    auto stage = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                             getExpCtx());
+    query_shape::SerializationOptions opts;
+    opts.transformIdentifiers = true;
+    opts.transformIdentifiersCallback = [](std::string_view s) {
+        return "HASH(" + std::string{s} + ")";
+    };
+
+    ASSERT_BSONOBJ_EQ(stage->serialize(opts).getDocument().toBson(),
+                      fromjson(R"json({$_internalAssertDataAssumptions: {
+                          paths: [],
+                          types: [{path: "HASH(a).HASH(b)", bsonTypes: ["int"]}]
+                      }})json"));
+}
+
+TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, RejectsMalformedTypeAssertions) {
+    for (auto spec : {
+             R"({types: {path: "a", bsonTypes: ["int"]}})",
+             R"({types: ["a"]})",
+             R"({types: [{path: 1, bsonTypes: ["int"]}]})",
+             R"({types: [{path: "a", bsonTypes: "int"}]})",
+             R"({types: [{path: "a", bsonTypes: [1]}]})",
+         }) {
+        auto stage = BSON("$_internalAssertDataAssumptions" << fromjson(spec));
+        ASSERT_THROWS_CODE(DocumentSourceInternalAssertDataAssumptions::createFromBson(
+                               stage.firstElement(), getExpCtx()),
+                           DBException,
+                           ErrorCodes::TypeMismatch);
+    }
+    for (auto spec : {
+             R"({types: [{bsonTypes: ["int"]}]})",
+             R"({types: [{path: "a"}]})",
+             R"({types: [{path: "a", bsonTypes: ["int"], typo: true}]})",
+             R"({types: [{path: "a", bsonTypes: ["int"]},
+                        {path: "a", bsonTypes: ["string"]}]})",
+         }) {
+        auto stage = BSON("$_internalAssertDataAssumptions" << fromjson(spec));
+        ASSERT_THROWS_CODE(DocumentSourceInternalAssertDataAssumptions::createFromBson(
+                               stage.firstElement(), getExpCtx()),
+                           DBException,
+                           ErrorCodes::FailedToParse);
+    }
+    auto stage = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: ["notAType"]}]
+    }})");
+    ASSERT_THROWS_CODE(DocumentSourceInternalAssertDataAssumptions::createFromBson(
+                           stage.firstElement(), getExpCtx()),
+                       DBException,
+                       ErrorCodes::BadValue);
+}
+
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, AutoInsertedWhenKnobEnabled) {
     unittest::ServerParameterGuard knob("internalEnableDependencyGraphValidation", true);
 

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/exec/agg/stage.h"
+#include "mongo/db/pipeline/document_source_internal_assert_data_assumptions.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/util/modules.h"
@@ -17,9 +18,11 @@ namespace mongo::exec::agg {
 
 class InternalAssertDataAssumptionsStage final : public Stage {
 public:
-    InternalAssertDataAssumptionsStage(std::string_view stageName,
-                                       const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
-                                       std::set<FieldPath> nonArrayPaths);
+    InternalAssertDataAssumptionsStage(
+        std::string_view stageName,
+        const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
+        std::set<FieldPath> nonArrayPaths,
+        DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes);
 
     bool isEOF() const final {
         return (pSource && pSource->isEOF());
@@ -29,6 +32,7 @@ private:
     GetNextResult doGetNext() final;
 
     std::set<FieldPath> _nonArrayPaths;
+    DocumentSourceInternalAssertDataAssumptions::PathTypes _pathTypes;
 };
 
 }  // namespace mongo::exec::agg

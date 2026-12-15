@@ -1,7 +1,5 @@
 /**
- * Tests for the $_internalAssertDataAssumptions stage. This internal stage validates that specified
- * field paths do not contain arrays, and is used to test the dependency graph's arrayness
- * analysis. In this test file we inject the stage directly to verify its behavior in various scenarios.
+ * Tests for the $_internalAssertDataAssumptions stage's arrayness assertions.
  *
  * @tags: [
  *   requires_fcv_90,

@@ -72,6 +72,7 @@ mongo_cc_unit_test(
     deps = [
         "//src/mongo/db/pipeline",
         "//src/mongo/db/pipeline:aggregation_context_fixture",
+        "//src/mongo/db/pipeline:document_source_mock",
         "//src/mongo/db/pipeline:expression_context_for_test",
         "//src/mongo/db/query/compiler/metadata:path_arrayness",
     ],

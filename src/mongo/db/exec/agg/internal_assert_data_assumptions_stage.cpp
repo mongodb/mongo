@@ -8,6 +8,8 @@
 #include "mongo/util/intrusive_counter.h"
 #include "mongo/util/str.h"
 
+#include <vector>
+
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo {
@@ -24,7 +26,8 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceInternalAssertDataAssumptio
     return make_intrusive<exec::agg::InternalAssertDataAssumptionsStage>(
         dsInternalAssertDataAssumptions->kStageName,
         dsInternalAssertDataAssumptions->getExpCtx(),
-        dsInternalAssertDataAssumptions->getNonArrayPaths());
+        dsInternalAssertDataAssumptions->getNonArrayPaths(),
+        dsInternalAssertDataAssumptions->getPathTypes());
 }
 
 namespace exec::agg {
@@ -36,8 +39,11 @@ REGISTER_AGG_STAGE_MAPPING(internalAssertDataAssumptionsStage,
 InternalAssertDataAssumptionsStage::InternalAssertDataAssumptionsStage(
     std::string_view stageName,
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
-    std::set<FieldPath> nonArrayPaths)
-    : Stage(stageName, expCtx), _nonArrayPaths(std::move(nonArrayPaths)) {}
+    std::set<FieldPath> nonArrayPaths,
+    DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes)
+    : Stage(stageName, expCtx),
+      _nonArrayPaths(std::move(nonArrayPaths)),
+      _pathTypes(std::move(pathTypes)) {}
 
 GetNextResult InternalAssertDataAssumptionsStage::doGetNext() {
     auto nextResult = pSource->getNext();
@@ -60,6 +66,23 @@ GetNextResult InternalAssertDataAssumptionsStage::doGetNext() {
                           << fieldPath.fullPath() << "' contains an array but canPathBeArray()"
                           << " returned false. Document: " << doc.toString()
                           << ". This indicates a bug in the dependency graph analysis.");
+        }
+    }
+
+    for (const auto& [fieldPath, allowedTypes] : _pathTypes) {
+        auto value = doc.getNestedField(fieldPath);
+        if (!value.missing() && !allowedTypes.contains(value.getType())) {
+            std::vector<Value> expectedTypes;
+            for (auto type : allowedTypes) {
+                expectedTypes.emplace_back(std::string_view{typeName(type)});
+            }
+            uasserted(14085001,
+                      str::stream() << "Dependency graph type validation failed: field '"
+                                    << fieldPath.fullPath() << "' has BSON type "
+                                    << typeName(value.getType()) << " but getPathType() allowed "
+                                    << Value(std::move(expectedTypes)).toString()
+                                    << ". Document: " << doc.toString()
+                                    << ". This indicates a bug in the dependency graph analysis.");
         }
     }
 

@@ -34,6 +34,7 @@ void insertArraynessValidationStages(Pipeline& pipeline) {
     struct ValidationInfo {
         size_t insertPosition;
         std::set<FieldPath> nonArrayPaths;
+        DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes;
     };
     std::vector<ValidationInfo> validationsToInsert;
 
@@ -59,14 +60,36 @@ void insertArraynessValidationStages(Pipeline& pipeline) {
         }
 
         std::set<FieldPath> nonArrayPaths;
+        DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes;
         for (const auto& fieldPath : deps.fields) {
             if (!graph.canPathBeArray(stage.get(), fieldPath)) {
                 nonArrayPaths.insert(FieldPath(fieldPath));
             }
+            auto inferredType = graph.getPathType(stage.get(), fieldPath);
+            std::set<BSONType> allowedTypes;
+            bool hasAdditionalTypeConstraint = false;
+            for (int typeCode = static_cast<int>(BSONType::minKey);
+                 typeCode <= static_cast<int>(BSONType::maxKey);
+                 ++typeCode) {
+                if (!isValidBSONType(typeCode) || typeCode == static_cast<int>(BSONType::eoo)) {
+                    continue;
+                }
+                auto type = static_cast<BSONType>(typeCode);
+                if (inferredType.hasType(type)) {
+                    allowedTypes.insert(type);
+                } else if (type != BSONType::array) {
+                    hasAdditionalTypeConstraint = true;
+                }
+            }
+            // Missing always passes, and non-array-only constraints are already checked by paths.
+            if (hasAdditionalTypeConstraint) {
+                pathTypes.emplace(FieldPath(fieldPath), std::move(allowedTypes));
+            }
         }
 
-        if (!nonArrayPaths.empty()) {
-            validationsToInsert.push_back({stageIndex, std::move(nonArrayPaths)});
+        if (!nonArrayPaths.empty() || !pathTypes.empty()) {
+            validationsToInsert.push_back(
+                {stageIndex, std::move(nonArrayPaths), std::move(pathTypes)});
         }
 
         ++stageIndex;
@@ -76,7 +99,7 @@ void insertArraynessValidationStages(Pipeline& pipeline) {
     if (!validationsToInsert.empty()) {
         for (auto it = validationsToInsert.rbegin(); it != validationsToInsert.rend(); ++it) {
             auto validationStage = DocumentSourceInternalAssertDataAssumptions::create(
-                pipeline.getContext(), std::move(it->nonArrayPaths));
+                pipeline.getContext(), std::move(it->nonArrayPaths), std::move(it->pathTypes));
             pipeline.addSourceAtPosition(validationStage, it->insertPosition);
         }
     }

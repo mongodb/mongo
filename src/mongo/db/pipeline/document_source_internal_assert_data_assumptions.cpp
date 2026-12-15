@@ -41,6 +41,7 @@ boost::intrusive_ptr<DocumentSource> DocumentSourceInternalAssertDataAssumptions
 
     BSONObj spec = elem.Obj();
     std::set<FieldPath> nonArrayPaths;
+    PathTypes pathTypes;
 
     // Parse the specification: expect an array of field paths in "paths" field
     if (auto pathsElem = spec["paths"]; !pathsElem.eoo()) {
@@ -80,14 +81,53 @@ boost::intrusive_ptr<DocumentSource> DocumentSourceInternalAssertDataAssumptions
         }
     }
 
-    return create(expCtx, std::move(nonArrayPaths));
+    if (auto typesElem = spec["types"]; !typesElem.eoo()) {
+        uassert(ErrorCodes::TypeMismatch,
+                str::stream() << kStageName << " 'types' field must be an array",
+                typesElem.type() == BSONType::array);
+        for (const auto& entry : typesElem.Obj()) {
+            uassert(ErrorCodes::TypeMismatch,
+                    str::stream() << kStageName << " 'types' entries must be objects",
+                    entry.type() == BSONType::object);
+            auto assertion = entry.Obj();
+            uassert(ErrorCodes::FailedToParse,
+                    str::stream() << kStageName
+                                  << " type assertions require exactly 'path' and 'bsonTypes'",
+                    assertion.nFields() == 2 && assertion.hasField("path") &&
+                        assertion.hasField("bsonTypes"));
+            auto pathElem = assertion["path"];
+            auto bsonTypesElem = assertion["bsonTypes"];
+            uassert(ErrorCodes::TypeMismatch,
+                    str::stream() << kStageName << " type assertion 'path' must be a string",
+                    pathElem.type() == BSONType::string);
+            uassert(ErrorCodes::TypeMismatch,
+                    str::stream() << kStageName << " 'bsonTypes' must be an array",
+                    bsonTypesElem.type() == BSONType::array);
+            std::set<BSONType> allowedTypes;
+            for (const auto& typeElem : bsonTypesElem.Obj()) {
+                uassert(ErrorCodes::TypeMismatch,
+                        str::stream() << kStageName << " 'bsonTypes' entries must be strings",
+                        typeElem.type() == BSONType::string);
+                allowedTypes.insert(typeFromName(typeElem.valueStringData()));
+            }
+            uassert(
+                ErrorCodes::FailedToParse,
+                str::stream() << kStageName << " duplicate type assertion for path '"
+                              << pathElem.String() << "'",
+                pathTypes.emplace(FieldPath(pathElem.String()), std::move(allowedTypes)).second);
+        }
+    }
+
+    return create(expCtx, std::move(nonArrayPaths), std::move(pathTypes));
 }
 
 boost::intrusive_ptr<DocumentSourceInternalAssertDataAssumptions>
 DocumentSourceInternalAssertDataAssumptions::create(
-    const boost::intrusive_ptr<ExpressionContext>& expCtx, std::set<FieldPath> nonArrayPaths) {
-    return make_intrusive<DocumentSourceInternalAssertDataAssumptions>(expCtx,
-                                                                       std::move(nonArrayPaths));
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    std::set<FieldPath> nonArrayPaths,
+    PathTypes pathTypes) {
+    return make_intrusive<DocumentSourceInternalAssertDataAssumptions>(
+        expCtx, std::move(nonArrayPaths), std::move(pathTypes));
 }
 
 DepsTracker::State DocumentSourceInternalAssertDataAssumptions::getDependencies(
@@ -96,8 +136,12 @@ DepsTracker::State DocumentSourceInternalAssertDataAssumptions::getDependencies(
 }
 
 DocumentSourceInternalAssertDataAssumptions::DocumentSourceInternalAssertDataAssumptions(
-    const boost::intrusive_ptr<ExpressionContext>& expCtx, std::set<FieldPath> nonArrayPaths)
-    : DocumentSource(kStageName, expCtx), _nonArrayPaths(std::move(nonArrayPaths)) {}
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    std::set<FieldPath> nonArrayPaths,
+    PathTypes pathTypes)
+    : DocumentSource(kStageName, expCtx),
+      _nonArrayPaths(std::move(nonArrayPaths)),
+      _pathTypes(std::move(pathTypes)) {}
 
 
 Value DocumentSourceInternalAssertDataAssumptions::serialize(
@@ -109,6 +153,20 @@ Value DocumentSourceInternalAssertDataAssumptions::serialize(
         paths.push_back(Value(opts.serializeFieldPath(path)));
     }
     spec["paths"] = Value(std::move(paths));
+    if (!_pathTypes.empty()) {
+        std::vector<Value> types;
+        types.reserve(_pathTypes.size());
+        for (const auto& [path, allowedTypes] : _pathTypes) {
+            std::vector<Value> bsonTypes;
+            bsonTypes.reserve(allowedTypes.size());
+            for (auto type : allowedTypes) {
+                bsonTypes.emplace_back(std::string_view{typeName(type)});
+            }
+            types.emplace_back(DOC("path" << opts.serializeFieldPath(path) << "bsonTypes"
+                                          << std::move(bsonTypes)));
+        }
+        spec["types"] = Value(std::move(types));
+    }
     return Value(DOC(getSourceName() << spec.freeze()));
 }
 

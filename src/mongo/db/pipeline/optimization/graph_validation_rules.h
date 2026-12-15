@@ -14,7 +14,8 @@ void removeArraynessValidationStages(Pipeline& pipeline);
 
 /**
  * Inserts $_internalAssertDataAssumptions stages before pipeline stages to validate the dependency
- * graph's arrayness analysis. This is a test-only feature controlled by the
+ * graph's arrayness and inferred BSON types. Missing fields are always allowed.
+ * This is a test-only feature controlled by the
  * internalEnableDependencyGraphValidation knob.
  */
 void insertArraynessValidationStages(Pipeline& pipeline);
