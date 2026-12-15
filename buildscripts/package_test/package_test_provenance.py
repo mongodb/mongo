@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import time
 import zipfile
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
@@ -291,11 +292,16 @@ def extract_file_from_tar_by_basename(
     raise RuntimeError(f"Could not find {artifact_basename} in {artifacts_path}")
 
 
-def fetch_release_binary_provenance_from_tasks(tasks: list[Any], task_display_name: str) -> str:
+def fetch_release_binary_provenance_from_tasks(
+    tasks: list[Any], task_display_name: str, *, refetch_task: Callable[[str], Any] | None = None
+) -> str:
     """Fetch release binary provenance from an Evergreen task list."""
 
     build_task = find_build_task(tasks, task_display_name)
-    provenance_text = fetch_task_artifact_text(build_task, RELEASE_BINARY_PROVENANCE_ARTIFACT_NAME)
+    refresh = partial(refetch_task, build_task.task_id) if refetch_task is not None else None
+    provenance_text = fetch_task_artifact_text(
+        build_task, RELEASE_BINARY_PROVENANCE_ARTIFACT_NAME, refresh
+    )
     validate_release_binary_provenance_identity(json.loads(provenance_text), build_task)
     return provenance_text
 
