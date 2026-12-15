@@ -13,6 +13,9 @@ filters:
   - "collation_expressions.js":
     approvers:
       - 10gen/query-execution
+  - "date_trunc_const_fold.js":
+    approvers:
+      - 10gen/query-execution
   - "internal_js*":
     approvers:
       - 10gen/query-integration-features
