@@ -385,6 +385,24 @@ class BazelCompileTest(unittest.TestCase):
                         self.assertEqual(0, result.returncode, result.stderr)
                         self.assertEqual(self.successful_build_log, log)
 
+    def test_macos_development_variant_builds_and_tests_packages_on_arm64_mac(self) -> None:
+        config = yaml.safe_load(
+            (
+                REPO_ROOT
+                / "etc/evergreen_yml_components/variants/macos/test_dev_master_branch_only.yml"
+            ).read_text()
+        )
+        variant = next(v for v in config["buildvariants"] if v["name"] == "enterprise-macos-arm64")
+        self.assertEqual(variant["run_on"], ["macos-15-arm64"])
+        self.assertEqual(variant["expansions"]["macos_package_test_arch"], "arm64")
+        self.assertEqual(variant["expansions"]["macos_package_test_edition"], "Enterprise")
+        flags = variant["expansions"]["bazel_compile_flags"].split()
+        self.assertIn("--config=macos-cross-arm64", flags)
+        self.assertIn("--config=no-remote-exec", flags)
+        names = {task["name"] for task in variant["tasks"]}
+        self.assertTrue({"compile_test_and_package_serial_TG", "test_packages_macos_TG"} <= names)
+        self.assertNotIn("compile_test_serial_TG", names)
+
     def test_ibm_builds_arm64_archives_before_running_native_tests(self) -> None:
         variants = yaml.safe_load(
             (REPO_ROOT / "etc/evergreen_yml_components/variants/ibm/test_release.yml").read_text()

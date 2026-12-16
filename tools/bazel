@@ -94,9 +94,27 @@ else
   os="unknown"
 fi
 
-# macOS keeps its native wrapper behavior. Windows defaults to cross-host
-# integration; fully native MSVC builds require an explicit opt-in.
-if [[ "$os" == "macos" ]]; then
+macos_cross_requested() {
+  case "$(printf '%s' "${MONGO_MACOS_CROSS_DEFAULT_CONFIG:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on) return 0 ;;
+  esac
+
+  local arg previous=""
+  for arg in "$@"; do
+    case "$arg" in
+      --) break ;;
+      --config=macos-cross-arm64|--config=macos-cross-x86_64) return 0 ;;
+      macos-cross-arm64|macos-cross-x86_64)
+        [[ "$previous" == "--config" ]] && return 0
+        ;;
+    esac
+    previous="$arg"
+  done
+  return 1
+}
+
+# Keep native execution as the default for unconfigured macOS invocations.
+if [[ "$os" == "macos" && -z "${MONGO_BAZEL_USE_HERMETIC_CONTAINER:-}" ]] && ! macos_cross_requested "$@"; then
   export MONGO_BAZEL_USE_HERMETIC_CONTAINER=0
 fi
 

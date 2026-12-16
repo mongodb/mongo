@@ -1,4 +1,4 @@
-"""Exercise the signed macOS server tarball in a private directory."""
+"""Exercise signed macOS release tarballs in a private directory."""
 
 import argparse
 import errno
@@ -16,13 +16,15 @@ import time
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import FrameType
+from typing import Literal
 
 from pymongo import MongoClient
 
 from buildscripts.package_test.package_test_archive import validate_top_level_directory
 from buildscripts.package_test.package_test_provenance import (
+    CRYPT_RELEASE_BINARY_NAMES,
     RELEASE_BINARY_NAMES,
     fetch_release_binary_provenance_from_tasks,
     hash_file,
@@ -41,6 +43,8 @@ SHUTDOWN_TIMEOUT_SECS = 30
 COMMAND_TIMEOUT_SECS = 15
 LISTENING_LOG_ID = 23016
 EVERGREEN_PROCESS_MARKERS = ("EVR_TASK_ID", "EVR_AGENT_PID")
+CRYPT_LIBRARY = PurePosixPath("lib/mongo_crypt_v1.dylib")
+CRYPT_HEADER = PurePosixPath("include/mongo_crypt/v1/mongo_crypt/mongo_crypt.h")
 
 
 def filter_package_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
@@ -70,6 +74,25 @@ def extract_package(archive: Path, scratch: Path, arch: str, edition: str) -> Pa
     return scratch / directory
 
 
+def extract_crypt_package(archive: Path, scratch: Path) -> Path:
+    required = {CRYPT_LIBRARY, CRYPT_HEADER}
+    pending = required.copy()
+    with tarfile.open(archive, "r:gz") as package:
+        for member in package:
+            path = PurePosixPath(member.name)
+            if path not in required:
+                continue
+            if path not in pending:
+                raise ValueError(f"Duplicate crypt package file: {path}")
+            if not member.isfile() or member.size == 0:
+                raise ValueError(f"Expected a nonempty regular file in the crypt package: {path}")
+            pending.remove(path)
+        if pending:
+            raise ValueError(f"Missing crypt package files: {', '.join(map(str, sorted(pending)))}")
+        package.extractall(scratch.resolve(), filter=filter_package_member)
+    return scratch / CRYPT_LIBRARY
+
+
 def validate_plist(path: Path) -> None:
     """Validate the service template without registering it with launchd."""
     if path.is_symlink() or not path.is_file():
@@ -96,7 +119,19 @@ def validate_binary(binary: Path, arch: str, env: dict[str, str]) -> None:
         raise ValueError(f"{binary.name} must contain {arch}, found {architectures}")
 
 
-def validate_package_provenance(binaries: Path, build_id: str, task_id: str) -> None:
+def validate_package_provenance(
+    binaries: Path,
+    build_id: str,
+    task_id: str,
+    *,
+    package_kind: Literal["server", "crypt_v1"] = "server",
+) -> None:
+    if (
+        os.environ.get("project") == "mongodb-mongo-master"
+        and os.environ.get("is_release", "false") == "false"
+    ):
+        print("Skipping release binary provenance validation for a development build.", flush=True)
+        return
     if skip_reason := release_binary_provenance_skip_reason():
         print(f"Skipping release binary provenance validation for {skip_reason}.", flush=True)
         return
@@ -105,11 +140,19 @@ def validate_package_provenance(binaries: Path, build_id: str, task_id: str) -> 
         auth=EvgAuth(os.environ["evergreen_api_user"], os.environ["evergreen_api_key"])
     )
     tasks = package_test_task_chain(api, task_id, build_id)
+    if package_kind == "crypt_v1":
+        package_task = "crypt_create_lib"
+        paths = {CRYPT_RELEASE_BINARY_NAMES[0]: binaries / CRYPT_LIBRARY.name}
+    else:
+        package_task = "package"
+        paths = {name: binaries / name for name in RELEASE_BINARY_NAMES}
     provenance = fetch_release_binary_provenance_from_tasks(
-        tasks, "package", refetch_task=api.task_by_id
+        tasks, package_task, refetch_task=api.task_by_id
     )
-    hashes = {name: {"sha256": hash_file(binaries / name)} for name in RELEASE_BINARY_NAMES}
-    validate_release_binary_provenance_hashes(provenance, hashes, build_id)
+    hashes = {name: {"sha256": hash_file(path)} for name, path in paths.items()}
+    validate_release_binary_provenance_hashes(
+        provenance, hashes, build_id, binary_names=tuple(paths)
+    )
 
 
 def child_environment(scratch: Path) -> dict[str, str]:
@@ -208,52 +251,107 @@ def test_server_lifecycle(mongod: Path, scratch: Path, env: dict[str, str]) -> N
     require_listener_closed(port)
 
 
+def test_crypt_package(
+    archive: Path, scratch: Path, arch: str, *, provenance: tuple[str, str] | None
+) -> None:
+    library = extract_crypt_package(archive, scratch)
+    env = child_environment(scratch)
+    validate_binary(library, arch, env)
+    if provenance is not None:
+        validate_package_provenance(library.parent, *provenance, package_kind="crypt_v1")
+    # Use a child process so the library cannot inherit the Evergreen API credentials.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import ctypes
+import sys
+
+version = ctypes.CDLL(sys.argv[1]).mongo_crypt_v1_get_version_str
+version.argtypes = []
+version.restype = ctypes.c_char_p
+value = version()
+if not value or not value.startswith(b"mongo_crypt_v1-"):
+    raise RuntimeError(f"Unexpected crypt_shared version: {value!r}")
+print(value.decode())
+""",
+            str(library),
+        ],
+        cwd=scratch,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        timeout=COMMAND_TIMEOUT_SECS,
+        check=True,
+    )
+
+
+def test_server_package(
+    archive: Path, scratch: Path, arch: str, edition: str, *, provenance: tuple[str, str] | None
+) -> None:
+    package = extract_package(archive, scratch, arch, edition)
+    validate_plist(package / "macos_mongodb.plist")
+    env = child_environment(scratch)
+    binaries = package / "bin"
+    for name in RELEASE_BINARY_NAMES:
+        validate_binary(binaries / name, arch, env)
+    if provenance is not None:
+        validate_package_provenance(binaries, *provenance)
+    subprocess.run(
+        [str(binaries / "mongos"), "--version"],
+        cwd=scratch,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        timeout=COMMAND_TIMEOUT_SECS,
+        check=True,
+    )
+    try:
+        test_server_lifecycle(binaries / "mongod", scratch, env)
+    except BaseException:
+        for log in sorted(scratch.glob("mongod-*.log")):
+            with log.open(encoding="utf-8", errors="replace") as output:
+                print(f"Last 200 lines of {log.name}:", file=sys.stderr)
+                sys.stderr.writelines(deque(output, maxlen=200))
+        raise
+
+
 def terminate_test(signum: int, _frame: FrameType | None) -> None:
     """Unwind the child process and scratch directory on Evergreen cancellation."""
     raise SystemExit(128 + signum)
+
+
+def initialize_package_test(arch: str) -> None:
+    if sys.platform != "darwin" or platform.machine() != arch:
+        raise ValueError(f"This test must run on native macOS {arch}")
+    if os.geteuid() == 0:
+        raise ValueError("This test must run as an unprivileged user")
+    signal.signal(signal.SIGTERM, terminate_test)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
+    parser.add_argument("--package-kind", choices=("server", "crypt_v1"), default="server")
     parser.add_argument("--edition", choices=("Community", "Enterprise"), required=True)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--scratch-parent", type=Path, required=True)
     args = parser.parse_args()
-    if sys.platform != "darwin" or platform.machine() != args.arch:
-        parser.error(f"This test must run on native macOS {args.arch}")
-    if os.geteuid() == 0:
-        parser.error("This test must run as an unprivileged user")
-
-    signal.signal(signal.SIGTERM, terminate_test)
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    try:
+        initialize_package_test(args.arch)
+    except ValueError as exc:
+        parser.error(str(exc))
+    provenance = (args.build_id, args.task_id)
     with tempfile.TemporaryDirectory(dir=args.scratch_parent) as temporary_directory:
         scratch = Path(temporary_directory).resolve()
-        package = extract_package(args.archive, scratch, args.arch, args.edition)
-        validate_plist(package / "macos_mongodb.plist")
-        env = child_environment(scratch)
-        binaries = package / "bin"
-        for name in RELEASE_BINARY_NAMES:
-            validate_binary(binaries / name, args.arch, env)
-        validate_package_provenance(binaries, args.build_id, args.task_id)
-        subprocess.run(
-            [str(binaries / "mongos"), "--version"],
-            cwd=scratch,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            timeout=COMMAND_TIMEOUT_SECS,
-            check=True,
-        )
-        try:
-            test_server_lifecycle(binaries / "mongod", scratch, env)
-        except BaseException:
-            for log in sorted(scratch.glob("mongod-*.log")):
-                with log.open(encoding="utf-8", errors="replace") as output:
-                    print(f"Last 200 lines of {log.name}:", file=sys.stderr)
-                    sys.stderr.writelines(deque(output, maxlen=200))
-            raise
+        if args.package_kind == "crypt_v1":
+            test_crypt_package(args.archive, scratch, args.arch, provenance=provenance)
+            print("macOS crypt_shared package checks passed.", flush=True)
+            return
+        test_server_package(args.archive, scratch, args.arch, args.edition, provenance=provenance)
     print("macOS package checks passed.", flush=True)
 
 

@@ -1,4 +1,4 @@
-"""Tests for the native macOS server package smoke test."""
+"""Tests for the native macOS package smoke tests."""
 
 import hashlib
 import io
@@ -13,6 +13,110 @@ from unittest import mock
 
 from buildscripts.package_test import package_test_macos
 from buildscripts.package_test.package_test_provenance import ArtifactNotFoundError
+
+
+class CryptPackageTestMacOSTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.scratch = Path(temporary_directory.name)
+
+    def write_archive(self, files: list[str]) -> Path:
+        archive = self.scratch / "crypt.tgz"
+        with tarfile.open(archive, "w:gz") as package:
+            for name in files:
+                member = tarfile.TarInfo(name)
+                member.size = 1
+                package.addfile(member, io.BytesIO(b"x"))
+        return archive
+
+    def test_extracts_crypt_library_and_public_header(self) -> None:
+        archive = self.write_archive(
+            ["./lib/mongo_crypt_v1.dylib", "include/mongo_crypt/v1/mongo_crypt/mongo_crypt.h"]
+        )
+        output = self.scratch / "extracted"
+        library = package_test_macos.extract_crypt_package(archive, output)
+        self.assertEqual(library, output / "lib/mongo_crypt_v1.dylib")
+        self.assertEqual(library.read_bytes(), b"x")
+        self.assertEqual(
+            (output / "include/mongo_crypt/v1/mongo_crypt/mongo_crypt.h").read_bytes(), b"x"
+        )
+
+    def test_requires_one_copy_of_each_crypt_file(self) -> None:
+        library = "lib/mongo_crypt_v1.dylib"
+        header = "include/mongo_crypt/v1/mongo_crypt/mongo_crypt.h"
+        for files, error in (
+            ([library], "Missing crypt package files.*mongo_crypt.h"),
+            ([header], "Missing crypt package files.*mongo_crypt_v1.dylib"),
+            ([header, library, f"./{library}"], "Duplicate crypt package file"),
+        ):
+            with self.subTest(files=files):
+                archive = self.write_archive(files)
+                with self.assertRaisesRegex(ValueError, error):
+                    package_test_macos.extract_crypt_package(archive, self.scratch / "extracted")
+
+    def test_crypt_package_checks_precede_the_library_load(self) -> None:
+        library = self.scratch / "lib/mongo_crypt_v1.dylib"
+        archive = self.scratch / "crypt.tgz"
+        calls = mock.Mock()
+        calls.validate_package_provenance.side_effect = ArtifactNotFoundError
+        with (
+            mock.patch.object(package_test_macos, "extract_crypt_package", return_value=library),
+            mock.patch.object(
+                package_test_macos, "child_environment", return_value={"PATH": "/bin"}
+            ),
+            mock.patch.object(package_test_macos, "validate_binary", calls.validate_binary),
+            mock.patch.object(
+                package_test_macos, "validate_package_provenance", calls.validate_package_provenance
+            ),
+            mock.patch.object(subprocess, "run", calls.run),
+        ):
+            with self.assertRaises(ArtifactNotFoundError):
+                package_test_macos.test_crypt_package(
+                    archive, self.scratch, "arm64", provenance=("build", "task")
+                )
+            calls.run.assert_not_called()
+            calls.reset_mock()
+            calls.validate_package_provenance.side_effect = None
+            package_test_macos.test_crypt_package(
+                archive, self.scratch, "arm64", provenance=("build", "task")
+            )
+        self.assertEqual(
+            [call[0] for call in calls.mock_calls],
+            ["validate_binary", "validate_package_provenance", "run"],
+        )
+        calls.validate_binary.assert_called_once_with(library, "arm64", {"PATH": "/bin"})
+        self.assertEqual(calls.run.call_args.args[0][-1], str(library))
+        self.assertEqual(calls.run.call_args.kwargs["env"], {"PATH": "/bin"})
+        self.assertTrue(calls.run.call_args.kwargs["check"])
+
+    @mock.patch.dict(
+        os.environ,
+        {"is_patch": "false", "evergreen_api_user": "test-user", "evergreen_api_key": "test-key"},
+    )
+    def test_crypt_provenance_uses_the_library_producer_and_canonical_name(self) -> None:
+        (self.scratch / "mongo_crypt_v1.dylib").write_bytes(b"crypt")
+        with (
+            mock.patch.object(package_test_macos, "RetryingEvergreenApi") as api,
+            mock.patch.object(package_test_macos, "package_test_task_chain") as task_chain,
+            mock.patch.object(
+                package_test_macos, "fetch_release_binary_provenance_from_tasks", return_value="{}"
+            ) as fetch,
+            mock.patch.object(
+                package_test_macos, "validate_release_binary_provenance_hashes"
+            ) as validate,
+        ):
+            package_test_macos.validate_package_provenance(
+                self.scratch, "build", "task", package_kind="crypt_v1"
+            )
+        task_chain.assert_called_once_with(api.get_api.return_value, "task", "build")
+        self.assertEqual(fetch.call_args.args, (task_chain.return_value, "crypt_create_lib"))
+        validate.assert_called_once_with(
+            "{}",
+            {"mongo_crypt_v1.so": {"sha256": hashlib.sha256(b"crypt").hexdigest()}},
+            "build",
+            binary_names=("mongo_crypt_v1.so",),
+        )
 
 
 class PackageTestMacOSTest(unittest.TestCase):
@@ -69,6 +173,15 @@ class PackageTestMacOSTest(unittest.TestCase):
 
     @mock.patch.dict(
         os.environ,
+        {"project": "mongodb-mongo-master", "is_patch": "false", "is_release": "false"},
+    )
+    def test_development_package_skips_release_provenance_lookup(self) -> None:
+        with mock.patch.object(package_test_macos, "RetryingEvergreenApi") as api:
+            package_test_macos.validate_package_provenance(self.scratch, "build", "task")
+        api.get_api.assert_not_called()
+
+    @mock.patch.dict(
+        os.environ,
         {
             "is_patch": "false",
             "is_release": "false",
@@ -116,6 +229,7 @@ class PackageTestMacOSTest(unittest.TestCase):
                 "mongos": {"sha256": hashlib.sha256(b"mongos").hexdigest()},
             },
             "build",
+            binary_names=("mongod", "mongos"),
         )
 
     @mock.patch.dict(

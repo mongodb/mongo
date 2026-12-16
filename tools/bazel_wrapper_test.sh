@@ -236,22 +236,46 @@ env \
     "$repo_root/tools/bazel" build //:format || bazel_exit=$?
 [[ "$bazel_exit" -eq 23 ]]
 
-rm -f "$marker"
-for simulated_ostype in darwin23; do
-    integration_marker="$test_root/${simulated_ostype}-integration-called"
+integration_marker="$test_root/darwin-integration-called"
+run_darwin_bazel() {
+    local container="$1" default_config="$2"
+    shift 2
+    rm -f "$marker" "$integration_marker"
     env \
-        OSTYPE="$simulated_ostype" \
+        OSTYPE=darwin23 \
         BAZELISK_SKIP_WRAPPER=1 \
         BAZEL_REAL="$fake_bin/bazel-real" \
         FAKE_BAZEL_MARKER="$marker" \
         FAKE_INTEGRATION_MARKER="$integration_marker" \
         FAKE_PYTHON_VERSION_OK=0 \
-        MONGO_BAZEL_USE_HERMETIC_CONTAINER=1 \
+        MONGO_BAZEL_USE_HERMETIC_CONTAINER="$container" \
+        MONGO_MACOS_CROSS_DEFAULT_CONFIG="$default_config" \
         PATH="$fake_bin:$PATH" \
-        "$repo_root/tools/bazel" build //:format
-    grep -qx "$native_build_args" "$marker"
-    [[ ! -e "$integration_marker" ]]
-done
+        "$repo_root/tools/bazel" "$@"
+}
+
+run_darwin_bazel "" "" build //:format
+grep -qx "$native_build_args" "$marker"
+[[ ! -e "$integration_marker" ]]
+
+run_darwin_bazel "" "" build --config=macos-cross-arm64 //:format
+grep -qx -- "--config=macos-cross-arm64" "$integration_marker"
+grep -qx "build --config=macos-cross-arm64 //:format" "$marker"
+
+run_darwin_bazel "" "" build --config macos-cross-x86_64 //:format
+grep -qx "macos-cross-x86_64" "$integration_marker"
+
+run_darwin_bazel "" 1 build //:format
+grep -qx "build" "$integration_marker"
+
+run_darwin_bazel 1 "" build //:format
+grep -qx "build" "$integration_marker"
+
+run_darwin_bazel 0 1 build --config=macos-cross-arm64 //:format
+[[ ! -e "$integration_marker" ]]
+
+run_darwin_bazel "" "" run //:format -- --config=macos-cross-arm64
+[[ ! -e "$integration_marker" ]]
 
 integration_marker="$test_root/msys-integration-called"
 rm -f "$marker" "$integration_marker"

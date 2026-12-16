@@ -134,6 +134,14 @@ The cross toolchain ignores `SDKROOT`. Use `MACOS_SDK_PATH` when overriding the 
 an existing LLVM toolchain or macOS SDK, with an absolute path that contains no `:`. These read-only
 mounts cannot include the home directory or its parents.
 
+## Evergreen Development Builds
+
+The Enterprise ARM64 development variant in `mongodb-mongo-master` runs `archive_dist_test` →
+`package` → `test_packages_macos` on Apple Silicon. Bazel runs on the Mac, and
+`--config=macos-cross-arm64 --config=no-remote-exec` routes compilation through the Mac's local
+Linux container. The package test runs natively against the distribution tarball produced by
+`package`.
+
 ## Nightly Release Builds
 
 The Community and Enterprise release variants use `release-ubuntu2404-arm64-m8g-4xlarge` for

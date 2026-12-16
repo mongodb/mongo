@@ -42,6 +42,7 @@ py_test(
         "bazel_evergreen_shutils.sh",
         "//etc:evergreen_yml_components/tasks/compile_tasks.yml",
         "//etc:evergreen_yml_components/variants/ibm/test_release.yml",
+        "//etc:evergreen_yml_components/variants/macos/test_dev_master_branch_only.yml",
     ],
     deps = [
         "//bazel/wrapper_hook:release_distro",
