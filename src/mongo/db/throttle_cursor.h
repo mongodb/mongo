@@ -94,6 +94,7 @@ public:
 
     boost::optional<IndexKeyEntry> next(OperationContext* opCtx);
     boost::optional<KeyStringEntry> nextKeyString(OperationContext* opCtx);
+    SortedDataKeyValueView nextKeyValueView(OperationContext* opCtx, size_t maxBatch);
 
     void save() {
         _cursor->save();

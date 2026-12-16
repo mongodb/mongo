@@ -40,6 +40,7 @@
 #include "mongo/util/testing_proctor.h"
 #include "mongo/util/uuid.h"
 
+#include <algorithm>
 #include <cstdint>
 
 #include <absl/container/node_hash_map.h>
@@ -85,6 +86,34 @@ BSONObj _rehydrateKey(const BSONObj& keyPattern, const BSONObj& indexKey) {
     }
 
     return b.obj();
+}
+
+// Keys built in a shared pool pin the whole pool block, so anything retained past the traversal
+// gets a copy sized to the key alone.
+key_string::Value ownedCopy(const key_string::Value& ks) {
+    return key_string::Value::makeValue(
+        ks.getVersion(), ks.getViewWithoutRecordId(), ks.getRecordIdView(), ks.getTypeBitsView());
+}
+
+KeyStringEntry copyToPool(const SortedDataKeyValueView& view, SharedBufferFragmentBuilder& pool) {
+    const auto ks = view.getKeyStringWithoutRecordIdView();
+    const auto rid = view.getRecordIdView();
+    const auto typeBits = view.getTypeBitsView();
+    const size_t size = ks.size() + rid.size() + typeBits.size();
+
+    const RecordId* id = view.getRecordId();
+    tassert(11910100, "Index cursor view is missing its RecordId", id && id->isValid());
+
+    pool.start(size);
+    char* out = std::copy(ks.begin(), ks.end(), pool.get());
+    out = std::copy(rid.begin(), rid.end(), out);
+    std::copy(typeBits.begin(), typeBits.end(), out);
+
+    return KeyStringEntry(key_string::Value(view.getVersion(),
+                                            static_cast<int32_t>(ks.size() + rid.size()),
+                                            static_cast<int32_t>(rid.size()),
+                                            pool.finish(size)),
+                          *id);
 }
 
 }  // namespace
@@ -441,7 +470,7 @@ void KeyStringIndexConsistency::addDocKey(OperationContext* opCtx,
     } else if (lower.indexKeyCount || upper.indexKeyCount) {
         // Found a document key for a hash bucket that had mismatches.
         // Cannot have duplicate KeyStrings during the document scan phase for the same index.
-        invariant(_missingIndexEntries.insert({{&indexInfo, ks}, recordId}).second);
+        invariant(_missingIndexEntries.insert({{&indexInfo, ownedCopy(ks)}, recordId}).second);
     }
 }
 
@@ -513,7 +542,7 @@ void KeyStringIndexConsistency::addIndexKey(OperationContext* opCtx,
             }
 
             // We may have multiple extra index entries for a given KeyString.
-            _extraIndexEntries[key].emplace_back(recordId);
+            _extraIndexEntries[IndexKey{&indexInfo, ownedCopy(ks)}].emplace_back(recordId);
         } else {
             _missingIndexEntries.erase(key);
         }
@@ -769,6 +798,9 @@ int64_t KeyStringIndexConsistency::traverseIndex(OperationContext* opCtx,
     // Warn about unique indexes with keys in old format (without record id).
     bool foundOldUniqueIndexKeys = false;
 
+    // Repairs commit writes between cursor advances, which would expire a batch of buffered keys.
+    const size_t maxBatch = _validateState->getOptions().fixErrors() ? 0 : kIndexKeyBatchSize;
+    SharedBufferFragmentBuilder keyPool(key_string::HeapBuilder::kHeapAllocatorDefaultBytes);
     while (indexEntry) {
         if (prevIndexKeyStringEntry) {
             _validateKeyOrder(opCtx, index, *indexEntry, *prevIndexKeyStringEntry, indexResults);
@@ -804,7 +836,8 @@ int64_t KeyStringIndexConsistency::traverseIndex(OperationContext* opCtx,
         if (_phase == Phase::kFirst) {
             indexResults.addKeyBytesTraversed(indexEntry->keyString.getSize());
         }
-        prevIndexKeyStringEntry = indexEntry;
+        std::swap(prevIndexKeyStringEntry, indexEntry);
+        indexEntry.reset();
 
         if (numKeys % kInterruptIntervalNumRecords == 0) {
             // Periodically checks for interrupts and yields.
@@ -817,7 +850,11 @@ int64_t KeyStringIndexConsistency::traverseIndex(OperationContext* opCtx,
                 throw ExceptionFor<ErrorCodes::TemporarilyUnavailable>(
                     Status(ErrorCodes::TemporarilyUnavailable, "Mocked error"));
             }
-            indexEntry = indexCursor->nextKeyString(opCtx);
+            const auto view = indexCursor->nextKeyValueView(opCtx, maxBatch);
+            if (!view.isEmpty()) {
+                indexEntry.emplace(copyToPool(view, keyPool));
+            }
+            keyPool.freeUnused();
         } catch (const DBException& ex) {
             if (TestingProctor::instance().isEnabled() && ex.code() != ErrorCodes::WriteConflict &&
                 ex.code() != ErrorCodes::TemporarilyUnavailable &&

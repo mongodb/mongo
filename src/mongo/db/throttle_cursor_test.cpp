@@ -438,6 +438,50 @@ TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorOn) {
     }
 }
 
+TEST_F(ThrottleCursorTest, TestSortedDataInterfaceThrottleCursorKeyValueView) {
+    auto opCtx = operationContext();
+    AutoGetCollection autoColl(opCtx, kNss, MODE_X);
+    const CollectionPtr& coll = *autoColl;
+
+    // Smaller than the 10 records, so the traversal crosses several batches.
+    constexpr size_t kMaxBatch = 4;
+
+    setDataThrottle(getTime());
+    setMaxMbPerSec(0);
+    {
+        SortedDataInterfaceThrottleCursor entryCursor = getIdIndex(coll);
+        SortedDataInterfaceThrottleCursor viewCursor = getIdIndex(coll);
+
+        int numRecords = 0;
+        while (auto entry = entryCursor.nextKeyString(opCtx)) {
+            const auto view = viewCursor.nextKeyValueView(opCtx, kMaxBatch);
+            ASSERT_FALSE(view.isEmpty());
+            ASSERT_EQ(entry->keyString, view.getValueCopy());
+            ASSERT(view.getRecordId());
+            ASSERT_EQ(entry->loc, *view.getRecordId());
+            numRecords++;
+        }
+        EXPECT_TRUE(viewCursor.nextKeyValueView(opCtx, kMaxBatch).isEmpty());
+        EXPECT_EQ(numRecords, 10);
+    }
+
+    // We have 10 records, each of which is 0.5MB courtesy of the fail point. Using a throttle with
+    // a limit of 5MB per second, all operations should take exactly 1 second.
+    FailPointEnableBlock failPoint("fixedCursorDataSizeOf512KBForDataThrottle");
+    Date_t start = getTime();
+    setDataThrottle(start);
+    SortedDataInterfaceThrottleCursor cursor = getIdIndex(coll);
+    setMaxMbPerSec(5);
+
+    int numRecords = 0;
+    while (!cursor.nextKeyValueView(opCtx, kMaxBatch).isEmpty()) {
+        numRecords++;
+    }
+
+    EXPECT_EQ(numRecords, 10);
+    EXPECT_EQ(getTime() - start, Milliseconds(1000));
+}
+
 TEST_F(ThrottleCursorTest, TestMixedCursorsWithSharedThrottleOff) {
     auto opCtx = operationContext();
     AutoGetCollection autoColl(opCtx, kNss, MODE_X);

@@ -91,6 +91,7 @@ public:
     using IndexInconsistencyMap = std::map<IndexKey, T, AlphabeticalByIndexNameComparator>;
 
     static constexpr int64_t kInterruptIntervalNumRecords = 4096;
+    static constexpr size_t kIndexKeyBatchSize = 128;
     static constexpr size_t kNumHashBuckets = 1U << 16;
     enum class Phase { kFirst, kSecond };
 

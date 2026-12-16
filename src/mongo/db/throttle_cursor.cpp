@@ -114,6 +114,19 @@ boost::optional<KeyStringEntry> SortedDataInterfaceThrottleCursor::nextKeyString
     return entry;
 }
 
+SortedDataKeyValueView SortedDataInterfaceThrottleCursor::nextKeyValueView(OperationContext* opCtx,
+                                                                           size_t maxBatch) {
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+    SortedDataKeyValueView view = _cursor->nextKeyValueView(ru, maxBatch);
+    if (!view.isEmpty()) {
+        const int64_t dataSize = view.getKeyStringWithoutRecordIdView().size() +
+            view.getRecordIdView().size() + sizeof(RecordId);
+        _dataThrottle->awaitIfNeeded(opCtx, dataSize);
+    }
+
+    return view;
+}
+
 void DataThrottle::awaitIfNeeded(OperationContext* opCtx, const int64_t dataSize) {
     int64_t currentMillis = opCtx->fastClockSource().now().toMillisSinceEpoch();
 
