@@ -41,5 +41,10 @@ TEST(AttachedPersistenceProviderTest, SupportsVersionCursors) {
     ASSERT_TRUE(provider.supportsVersionCursor());
 }
 
+TEST(AttachedPersistenceProviderTest, SupportsStepUpStepDownEvictionInterruption) {
+    rss::AttachedPersistenceProvider provider;
+    ASSERT_TRUE(provider.supportsStepUpStepDownEvictionInterruption());
+}
+
 }  // namespace
 }  // namespace mongo

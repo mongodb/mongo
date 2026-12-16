@@ -349,6 +349,12 @@ public:
     virtual Seconds getDefaultStepDownSecondaryCatchUpPeriod(Seconds stepDownPeriod) const {
         return Seconds(10);
     }
+
+    /**
+     * If true, the provider supports interrupting WiredTiger eviction for replica step-up or
+     * step-down.
+     */
+    virtual bool supportsStepUpStepDownEvictionInterruption() const = 0;
 };
 
 }  // namespace rss

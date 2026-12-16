@@ -263,4 +263,8 @@ bool AttachedPersistenceProvider::supportsGetDiagnosticDataExternalCall() const 
     return true;
 }
 
+bool AttachedPersistenceProvider::supportsStepUpStepDownEvictionInterruption() const {
+    return true;
+}
+
 }  // namespace mongo::rss

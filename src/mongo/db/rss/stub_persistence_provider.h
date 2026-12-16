@@ -316,6 +316,12 @@ public:
                   "StubPersistenceProvider::supportsGetDiagnosticDataExternalCall() method not "
                   "implemented");
     }
+
+    bool supportsStepUpStepDownEvictionInterruption() const override {
+        uasserted(mongo::ErrorCodes::NotImplemented,
+                  "StubPersistenceProvider::supportsStepUpStepDownEvictionInterruption() method "
+                  "not implemented");
+    }
 };
 
 }  // namespace mongo::rss

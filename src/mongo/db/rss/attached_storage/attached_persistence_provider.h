@@ -276,6 +276,11 @@ public:
      * Attached storage supports external usage of getDiagnosticData.
      */
     bool supportsGetDiagnosticDataExternalCall() const override;
+
+    /**
+     * Attached storage supports interrupting WiredTiger eviction for replica state changes.
+     */
+    bool supportsStepUpStepDownEvictionInterruption() const override;
 };
 
 }  // namespace mongo::rss
