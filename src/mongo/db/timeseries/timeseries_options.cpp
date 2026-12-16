@@ -84,7 +84,7 @@ Status checkBucketingParameters(TimeseriesOptions& timeseriesOptions,
                     break;
                 case MissingParameterTolerance::kError:
                     return {ErrorCodes::InvalidOptions,
-                            "Time-series 'bucketRoundingSeconds' is missing"};
+                            "Time-series 'bucketMaxSpanSeconds' is missing"};
             }
         }
     } else if (maxSpanSeconds || roundingSeconds) {
@@ -219,9 +219,7 @@ Status isTimeseriesGranularityValidAndUnchanged(const TimeseriesOptions& current
         currentOptions.getBucketMaxSpanSeconds().value_or(getMaxSpanSecondsFromGranularity(
             currentGranularity.value_or(BucketGranularityEnum::Seconds)));
 
-    int32_t currentBucketRoundingSeconds = currentOptions.getBucketRoundingSeconds().value_or(
-        timeseries::getBucketRoundingSecondsFromGranularity(
-            currentGranularity.value_or(BucketGranularityEnum::Seconds)));
+    int32_t currentBucketRoundingSeconds = getEffectiveBucketRoundingSeconds(currentOptions);
 
     // Check if we are trying to set the bucketing parameters to the existing values. If so, we do
     // not need to update any existing options.
@@ -326,7 +324,62 @@ BSONObj generateViewPipeline(const TimeseriesOptions& options, bool asArray) {
                                                   << "bucketMaxSpanSeconds" << maxSpanSeconds)));
 }
 
-bool optionsAreEqual(const TimeseriesOptions& option1, const TimeseriesOptions& option2) {
+namespace {
+
+bool fixedBucketingStatesMatch(const TimeseriesOptions& option1, const TimeseriesOptions& option2) {
+    // The fixedBucketing option must match exactly. Treat unset, false, and true as three distinct
+    // states.
+    // NOTE: in practice, calling code normalizes the 'unset' case for brand-new collections, but
+    // legacy timeseries collections still have 'unset'.
+    // TODO(SERVER-127534): assert that 'fixedBucketing' is never unset once support for legacy
+    // timeseries is fully removed (NOTE: some malformed legacy timeseries can survive in FCV 9.0)
+    if (option1.getFixedBucketing().has_value() != option2.getFixedBucketing().has_value()) {
+        return false;
+    }
+    if (bool(option1.getFixedBucketing()) != bool(option2.getFixedBucketing())) {
+        return false;
+    }
+    return true;
+}
+
+// Resolves the bucketing parameters of 'opts' the way collection creation does when non-overlapping
+// defaults are in effect: a granularity-only or empty spec becomes {maxSpan, rounding} with
+// rounding equal to maxSpan and no stored granularity, while old-format options (granularity plus
+// explicit maxSpan) are kept as is. Returns boost::none for combinations creation would reject.
+// TODO(SERVER-139739): Replace with the shared defaults logic once checkBucketingParameters
+// supports non-overlapping defaults.
+boost::optional<TimeseriesOptions> resolveBucketingWithNonOverlappingDefaults(
+    TimeseriesOptions opts) {
+    const auto granularity = opts.getGranularity();
+    const auto maxSpan = opts.getBucketMaxSpanSeconds();
+    const auto rounding = opts.getBucketRoundingSeconds();
+
+    if (granularity) {
+        const auto defaultMaxSpan = getMaxSpanSecondsFromGranularity(*granularity);
+        if (rounding || (maxSpan && *maxSpan != defaultMaxSpan)) {
+            return boost::none;
+        }
+        if (!maxSpan) {
+            opts.setGranularity(boost::none);
+            opts.setBucketMaxSpanSeconds(defaultMaxSpan);
+            opts.setBucketRoundingSeconds(defaultMaxSpan);
+        }
+    } else if (maxSpan || rounding) {
+        if (maxSpan != rounding) {
+            return boost::none;
+        }
+    } else {
+        const auto defaultMaxSpan =
+            getMaxSpanSecondsFromGranularity(BucketGranularityEnum::Seconds);
+        opts.setBucketMaxSpanSeconds(defaultMaxSpan);
+        opts.setBucketRoundingSeconds(defaultMaxSpan);
+    }
+    return opts;
+}
+
+// TODO(SERVER-139741): Remove this dead body once the flag enabling non-overlapping defaults is
+// removed and optionsAreEqual calls optionsAreEqualFixedBucketing directly.
+bool legacyOptionsAreEqual(const TimeseriesOptions& option1, const TimeseriesOptions& option2) {
     // The time field for both options must match.
     if (option1.getTimeField() != option2.getTimeField()) {
         return false;
@@ -354,30 +407,73 @@ bool optionsAreEqual(const TimeseriesOptions& option1, const TimeseriesOptions& 
     }
 
     const auto option1BucketRounding = option1.getBucketRoundingSeconds().get_value_or(
-        getBucketRoundingSecondsFromGranularity(granularity1));
+        getLegacyBucketRoundingSecondsFromGranularity(granularity1));
     const auto option2BucketRounding = option2.getBucketRoundingSeconds().get_value_or(
-        getBucketRoundingSecondsFromGranularity(granularity2));
+        getLegacyBucketRoundingSecondsFromGranularity(granularity2));
     if (option1BucketRounding != option2BucketRounding) {
         return false;
     }
 
-    // The fixedBucketing option must match exactly. Treat unset, false, and true as three distinct
-    // states.
-    // NOTE: in practice, calling code normalizes the 'unset' case for brand-new collections, but
-    // legacy timeseries collections still have 'unset'.
-    // TODO(SERVER-127534): assert that 'fixedBucketing' is never unset once support for legacy
-    // timeseries is fully removed (NOTE: some malformed legacy timeseries can survive in FCV 9.0)
-    if (option1.getFixedBucketing().has_value() != option2.getFixedBucketing().has_value()) {
-        return false;
-    }
-    if (bool(option1.getFixedBucketing()) != bool(option2.getFixedBucketing())) {
+    if (!fixedBucketingStatesMatch(option1, option2)) {
         return false;
     }
 
     return true;
 }
 
-int getBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity) {
+}  // namespace
+
+bool optionsAreEqual(const TimeseriesOptions& option1, const TimeseriesOptions& option2) {
+    // TODO(SERVER-139739): Dispatch to optionsAreEqualFixedBucketing when the flag enabling
+    // non-overlapping defaults is on.
+    // TODO(SERVER-139741): Remove this forwarder and legacyOptionsAreEqual once the flag is gone.
+    return legacyOptionsAreEqual(option1, option2);
+}
+
+bool optionsAreEqualFixedBucketing(const TimeseriesOptions& option1,
+                                   const TimeseriesOptions& option2) {
+    if (option1.getTimeField() != option2.getTimeField() ||
+        option1.getMetaField() != option2.getMetaField()) {
+        return false;
+    }
+
+    // Options that creation would reject have no resolved form and are never equal.
+    auto resolved1 = resolveBucketingWithNonOverlappingDefaults(option1);
+    auto resolved2 = resolveBucketingWithNonOverlappingDefaults(option2);
+    if (!resolved1 || !resolved2) {
+        return false;
+    }
+
+    if (resolved1->getBucketMaxSpanSeconds() != resolved2->getBucketMaxSpanSeconds() ||
+        getEffectiveBucketRoundingSeconds(*resolved1) !=
+            getEffectiveBucketRoundingSeconds(*resolved2)) {
+        return false;
+    }
+
+    return fixedBucketingStatesMatch(option1, option2);
+}
+
+boost::optional<BucketGranularityEnum> inferGranularityFromBucketingParameters(
+    const TimeseriesOptions& opts) {
+    if (auto g = opts.getGranularity()) {
+        return g;
+    }
+    auto maxSpan = opts.getBucketMaxSpanSeconds();
+    auto rounding = opts.getBucketRoundingSeconds();
+    if (!maxSpan || !rounding || *maxSpan != *rounding) {
+        return boost::none;
+    }
+    for (auto g : {BucketGranularityEnum::Seconds,
+                   BucketGranularityEnum::Minutes,
+                   BucketGranularityEnum::Hours}) {
+        if (*maxSpan == getMaxSpanSecondsFromGranularity(g)) {
+            return g;
+        }
+    }
+    return boost::none;
+}
+
+int getLegacyBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity) {
     switch (granularity) {
         case BucketGranularityEnum::Seconds:
             // Round down to nearest minute.
@@ -392,17 +488,22 @@ int getBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity) {
     MONGO_UNREACHABLE;
 }
 
-Date_t roundTimestampToGranularity(const Date_t& time, const TimeseriesOptions& options) {
-    long long roundingSeconds = 0;
-    auto granularity = options.getGranularity();
-    if (granularity) {
-        roundingSeconds = getBucketRoundingSecondsFromGranularity(granularity.get());
-    } else {
-        roundingSeconds = options.getBucketRoundingSeconds().get_value_or(
-            getBucketRoundingSecondsFromGranularity(BucketGranularityEnum::Seconds));
-    }
+// TODO(SERVER-139739): Dispatch to getMaxSpanSecondsFromGranularity when the flag enabling
+// non-overlapping defaults is on.
+int getBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity) {
+    return getLegacyBucketRoundingSecondsFromGranularity(granularity);
+}
 
-    return roundTimestampBySeconds(time, roundingSeconds);
+int32_t getEffectiveBucketRoundingSeconds(const TimeseriesOptions& options) {
+    if (auto rounding = options.getBucketRoundingSeconds()) {
+        return *rounding;
+    }
+    return getLegacyBucketRoundingSecondsFromGranularity(
+        options.getGranularity().value_or(BucketGranularityEnum::Seconds));
+}
+
+Date_t roundTimestampToGranularity(const Date_t& time, const TimeseriesOptions& options) {
+    return roundTimestampBySeconds(time, getEffectiveBucketRoundingSeconds(options));
 }
 
 Date_t roundTimestampBySeconds(const Date_t& time, const long long roundingSeconds) {

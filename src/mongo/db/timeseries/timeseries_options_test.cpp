@@ -534,4 +534,230 @@ TEST(TimeseriesOptionsTest, ValidateAndSetBucketingParametersLegacyDefaults) {
     }
 }
 
+TEST(TimeseriesOptionsTest, InferGranularityFromBucketingParameters) {
+    // Granularity already set: return it directly.
+    {
+        TimeseriesOptions opts;
+        opts.setGranularity(BucketGranularityEnum::Minutes);
+        ASSERT_EQ(*timeseries::inferGranularityFromBucketingParameters(opts),
+                  BucketGranularityEnum::Minutes);
+    }
+    // maxSpan == rounding == canonical granularity value: infer granularity.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        opts.setBucketRoundingSeconds(3600);
+        ASSERT_EQ(*timeseries::inferGranularityFromBucketingParameters(opts),
+                  BucketGranularityEnum::Seconds);
+    }
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(86400);
+        opts.setBucketRoundingSeconds(86400);
+        ASSERT_EQ(*timeseries::inferGranularityFromBucketingParameters(opts),
+                  BucketGranularityEnum::Minutes);
+    }
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(2592000);
+        opts.setBucketRoundingSeconds(2592000);
+        ASSERT_EQ(*timeseries::inferGranularityFromBucketingParameters(opts),
+                  BucketGranularityEnum::Hours);
+    }
+    // maxSpan != rounding: cannot infer.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        opts.setBucketRoundingSeconds(60);
+        ASSERT_FALSE(timeseries::inferGranularityFromBucketingParameters(opts).has_value());
+    }
+    // maxSpan == rounding but not a canonical value: cannot infer.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(120);
+        opts.setBucketRoundingSeconds(120);
+        ASSERT_FALSE(timeseries::inferGranularityFromBucketingParameters(opts).has_value());
+    }
+    // Only one of the two parameters set: cannot infer.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        ASSERT_FALSE(timeseries::inferGranularityFromBucketingParameters(opts).has_value());
+    }
+}
+
+namespace {
+TimeseriesOptions makeEqualityOptions(boost::optional<BucketGranularityEnum> granularity,
+                                      boost::optional<int32_t> maxSpan,
+                                      boost::optional<int32_t> rounding) {
+    TimeseriesOptions opts{"t"};
+    opts.setGranularity(granularity);
+    opts.setBucketMaxSpanSeconds(maxSpan);
+    opts.setBucketRoundingSeconds(rounding);
+    return opts;
+}
+
+void assertEqualFixedBucketing(const TimeseriesOptions& a, const TimeseriesOptions& b) {
+    ASSERT_TRUE(timeseries::optionsAreEqualFixedBucketing(a, b));
+    ASSERT_TRUE(timeseries::optionsAreEqualFixedBucketing(b, a));
+}
+
+void assertNotEqualFixedBucketing(const TimeseriesOptions& a, const TimeseriesOptions& b) {
+    ASSERT_FALSE(timeseries::optionsAreEqualFixedBucketing(a, b));
+    ASSERT_FALSE(timeseries::optionsAreEqualFixedBucketing(b, a));
+}
+}  // namespace
+
+TEST(TimeseriesOptionsTest, OptionsAreEqualFixedBucketingBareSpecVsNewFormat) {
+    // A bare spec resolves to the new-format defaults {3600, 3600}.
+    assertEqualFixedBucketing(makeEqualityOptions(boost::none, boost::none, boost::none),
+                              makeEqualityOptions(boost::none, 3600, 3600));
+    assertNotEqualFixedBucketing(makeEqualityOptions(boost::none, boost::none, boost::none),
+                                 makeEqualityOptions(boost::none, 86400, 86400));
+}
+
+TEST(TimeseriesOptionsTest, OptionsAreEqualFixedBucketingBareGranularityVsNewFormat) {
+    // A granularity-only spec resolves to new-format with rounding == the granularity's max span.
+    for (auto g : {BucketGranularityEnum::Seconds,
+                   BucketGranularityEnum::Minutes,
+                   BucketGranularityEnum::Hours}) {
+        const auto span = timeseries::getMaxSpanSecondsFromGranularity(g);
+        assertEqualFixedBucketing(makeEqualityOptions(g, boost::none, boost::none),
+                                  makeEqualityOptions(boost::none, span, span));
+    }
+}
+
+TEST(TimeseriesOptionsTest, OptionsAreEqualFixedBucketingOldFormat) {
+    for (auto g : {BucketGranularityEnum::Seconds,
+                   BucketGranularityEnum::Minutes,
+                   BucketGranularityEnum::Hours}) {
+        const auto span = timeseries::getMaxSpanSecondsFromGranularity(g);
+        const auto oldFormat = makeEqualityOptions(g, span, boost::none);
+
+        // Old format equals itself, but is distinct from the new format with rounding == maxSpan,
+        // because their bucketing behavior differs.
+        assertEqualFixedBucketing(oldFormat, oldFormat);
+        assertNotEqualFixedBucketing(oldFormat, makeEqualityOptions(boost::none, span, span));
+    }
+}
+
+TEST(TimeseriesOptionsTest, OptionsAreEqualFixedBucketingInvalidSpecsAreNeverEqual) {
+    // Combinations that creation rejects have no resolved form, even compared with themselves.
+    const std::vector<TimeseriesOptions> invalid{
+        // Rounding alongside granularity.
+        makeEqualityOptions(BucketGranularityEnum::Seconds, boost::none, 60),
+        makeEqualityOptions(BucketGranularityEnum::Seconds, 3600, 3600),
+        // maxSpan that differs from the granularity default.
+        makeEqualityOptions(BucketGranularityEnum::Seconds, 7200, boost::none),
+        // Only one of the pair without granularity, or an unequal pair.
+        makeEqualityOptions(boost::none, 3600, boost::none),
+        makeEqualityOptions(boost::none, boost::none, 3600),
+        makeEqualityOptions(boost::none, 3600, 60),
+    };
+    // Note: the explicit pair {3600, 60} is in this list even though it spells out the legacy
+    // seconds rounding. Without a granularity, creation requires rounding == maxSpan.
+    const auto valid = makeEqualityOptions(boost::none, 3600, 3600);
+    for (const auto& opts : invalid) {
+        assertNotEqualFixedBucketing(opts, opts);
+        assertNotEqualFixedBucketing(opts, valid);
+    }
+}
+
+TEST(TimeseriesOptionsTest, OptionsAreEqualFixedBucketingComparesOtherFields) {
+    auto base = makeEqualityOptions(boost::none, 3600, 3600);
+
+    auto differentTime = base;
+    differentTime.setTimeField("other");
+    assertNotEqualFixedBucketing(base, differentTime);
+
+    auto withMeta = base;
+    withMeta.setMetaField(std::string("m"));
+    assertNotEqualFixedBucketing(base, withMeta);
+
+    // fixedBucketing: unset, false and true are three distinct states.
+    auto fixedTrue = base;
+    fixedTrue.setFixedBucketing(true);
+    auto fixedFalse = base;
+    fixedFalse.setFixedBucketing(false);
+    assertEqualFixedBucketing(fixedTrue, fixedTrue);
+    assertNotEqualFixedBucketing(base, fixedTrue);
+    assertNotEqualFixedBucketing(base, fixedFalse);
+    assertNotEqualFixedBucketing(fixedTrue, fixedFalse);
+}
+
+TEST(TimeseriesOptionsTest, EffectiveBucketRoundingSeconds) {
+    const std::vector<std::pair<BucketGranularityEnum, int32_t>> legacy{
+        {BucketGranularityEnum::Seconds, 60},
+        {BucketGranularityEnum::Minutes, 60 * 60},
+        {BucketGranularityEnum::Hours, 60 * 60 * 24}};
+
+    // Explicit bucketRoundingSeconds wins, with or without a stored granularity.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        opts.setBucketRoundingSeconds(120);
+        ASSERT_EQ(timeseries::getEffectiveBucketRoundingSeconds(opts), 120);
+        opts.setGranularity(BucketGranularityEnum::Hours);
+        ASSERT_EQ(timeseries::getEffectiveBucketRoundingSeconds(opts), 120);
+    }
+    for (auto [granularity, expected] : legacy) {
+        // Old format: granularity and maxSpan, no rounding -> legacy per-granularity value.
+        TimeseriesOptions oldFormat;
+        oldFormat.setGranularity(granularity);
+        oldFormat.setBucketMaxSpanSeconds(
+            timeseries::getMaxSpanSecondsFromGranularity(granularity));
+        ASSERT_EQ(timeseries::getEffectiveBucketRoundingSeconds(oldFormat), expected);
+
+        // Granularity only -> still the legacy value, not the max span.
+        TimeseriesOptions granularityOnly;
+        granularityOnly.setGranularity(granularity);
+        ASSERT_EQ(timeseries::getEffectiveBucketRoundingSeconds(granularityOnly), expected);
+    }
+    // Nothing set -> legacy seconds default.
+    ASSERT_EQ(timeseries::getEffectiveBucketRoundingSeconds(TimeseriesOptions{}), 60);
+}
+
+TEST(TimeseriesOptionsTest, RoundTimestampToGranularityUsesEffectiveRounding) {
+    auto parse = [](const char* s) {
+        return dateFromISOString(s).getValue();
+    };
+    auto roundedTo = [&](const TimeseriesOptions& opts, const char* ts) {
+        return dateToISOStringUTC(timeseries::roundTimestampToGranularity(parse(ts), opts));
+    };
+
+    // Explicit rounding (new format, no granularity).
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        opts.setBucketRoundingSeconds(3600);
+        ASSERT_EQ(roundedTo(opts, "2021-01-01T01:30:00.000Z"), "2021-01-01T01:00:00.000Z");
+    }
+    // Explicit custom rounding.
+    {
+        TimeseriesOptions opts;
+        opts.setBucketMaxSpanSeconds(3600);
+        opts.setBucketRoundingSeconds(120);
+        ASSERT_EQ(roundedTo(opts, "2021-01-01T01:03:45.000Z"), "2021-01-01T01:02:00.000Z");
+    }
+    // Old format: legacy per-granularity rounding (seconds -> minute).
+    {
+        TimeseriesOptions opts;
+        opts.setGranularity(BucketGranularityEnum::Seconds);
+        opts.setBucketMaxSpanSeconds(3600);
+        ASSERT_EQ(roundedTo(opts, "2021-01-01T01:30:45.000Z"), "2021-01-01T01:30:00.000Z");
+    }
+}
+
+TEST(TimeseriesOptionsTest, LegacyBucketRoundingSecondsFromGranularity) {
+    ASSERT_EQ(
+        timeseries::getLegacyBucketRoundingSecondsFromGranularity(BucketGranularityEnum::Seconds),
+        60);
+    ASSERT_EQ(
+        timeseries::getLegacyBucketRoundingSecondsFromGranularity(BucketGranularityEnum::Minutes),
+        60 * 60);
+    ASSERT_EQ(
+        timeseries::getLegacyBucketRoundingSecondsFromGranularity(BucketGranularityEnum::Hours),
+        60 * 60 * 24);
+}
+
 }  // namespace mongo

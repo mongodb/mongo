@@ -52,9 +52,45 @@ BSONObj generateViewPipeline(const TimeseriesOptions& options, bool asArray);
 bool optionsAreEqual(const TimeseriesOptions& option1, const TimeseriesOptions& option2);
 
 /**
+ * Like optionsAreEqual, but compares options as they would be resolved with non-overlapping
+ * defaults: a granularity-only or empty spec is equal to the explicit {maxSpan, rounding} options
+ * (rounding == maxSpan) it would resolve to, and old-format options (granularity plus explicit
+ * maxSpan) use the legacy per-granularity rounding. Options that creation would reject compare
+ * unequal to everything.
+ *
+ * TODO(SERVER-139739): Not yet used by optionsAreEqual; to be wired in when the flag that enables
+ * non-overlapping defaults is on.
+ */
+bool optionsAreEqualFixedBucketing(const TimeseriesOptions& option1,
+                                   const TimeseriesOptions& option2);
+
+/**
  * Returns the number of seconds used to round down the bucket ID and control.min timestamp.
+ * TODO(SERVER-139739): Dispatch to getMaxSpanSecondsFromGranularity when the flag enabling
+ * non-overlapping defaults is on.
  */
 int getBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity);
+
+/**
+ * Returns the legacy per-granularity rounding seconds used by old-format
+ * collections that store granularity without an explicit bucketRoundingSeconds.
+ */
+int getLegacyBucketRoundingSecondsFromGranularity(BucketGranularityEnum granularity);
+
+/**
+ * Returns the number of seconds used to round down the bucket ID and control.min timestamp for the
+ * given (already resolved) options. An explicit bucketRoundingSeconds wins; otherwise the legacy
+ * per-granularity value for the stored granularity is used, defaulting to seconds granularity.
+ */
+int32_t getEffectiveBucketRoundingSeconds(const TimeseriesOptions& options);
+
+/**
+ * Infers the granularity from bucketMaxSpanSeconds and bucketRoundingSeconds when they match a
+ * standard granularity value (both equal getMaxSpanSecondsFromGranularity). Returns the granularity
+ * if already set or if it can be inferred; otherwise returns boost::none.
+ */
+boost::optional<BucketGranularityEnum> inferGranularityFromBucketingParameters(
+    const TimeseriesOptions& opts);
 
 /**
  * Rounds down timestamp to the specified granularity.
