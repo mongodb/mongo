@@ -724,6 +724,7 @@ const CoordinatorPostConstraint kSessionReleased{
         }
         return Status::OK();
     }};
+
 const CoordinatorPostConstraint kCoordinatorDocWrittenFulfilled{
     "coordinatorDocWrittenFulfilled", [](const CoordinatorPostTransitionInput& in) -> Status {
         if (in.facts.coordinatorDocWrittenFulfilled) {
@@ -732,6 +733,44 @@ const CoordinatorPostConstraint kCoordinatorDocWrittenFulfilled{
         return transitionViolation("coordinator document written promise is not fulfilled");
     }};
 
+bool isMoveCollectionProvenance(const ReshardingCoordinatorDocument& doc) {
+    const auto& provenance = doc.getCommonReshardingMetadata().getProvenance();
+    return provenance &&
+        (*provenance == ReshardingProvenanceEnum::kMoveCollection ||
+         *provenance == ReshardingProvenanceEnum::kBalancerMoveCollection);
+}
+
+/**
+ * Migrations are stopped when either allowMigrations or allowChunkOperations is false.
+ * moveCollection is not subject to migrations.
+ */
+Status checkMigrationsAllowed(const CoordinatorPostTransitionInput& in, bool expectAllowed) {
+    if (isMoveCollectionProvenance(in.proposed)) {
+        return Status::OK();
+    }
+    const auto& coll = in.facts.originalColl;
+    if (!coll) {
+        return transitionViolation("original collection is missing");
+    }
+    const bool allowed = coll->getAllowMigrations() && coll->getAllowChunkOperations();
+    if (allowed == expectAllowed) {
+        return Status::OK();
+    }
+    return transitionViolation(str::stream()
+                               << "migrations are still " << (expectAllowed ? "stopped" : "allowed")
+                               << ": allowMigrations=" << coll->getAllowMigrations()
+                               << ", allowChunkOperations=" << coll->getAllowChunkOperations());
+}
+
+const CoordinatorPostConstraint kMigrationsStopped{
+    "migrationsStopped", [](const CoordinatorPostTransitionInput& in) -> Status {
+        return checkMigrationsAllowed(in, false);
+    }};
+
+const CoordinatorPostConstraint kMigrationsResumed{
+    "migrationsResumed", [](const CoordinatorPostTransitionInput& in) -> Status {
+        return checkMigrationsAllowed(in, true);
+    }};
 
 /**
  * Every edge requires the durable document to exist (or be gone after done) and match what the
@@ -757,6 +796,7 @@ ConstraintResult validatePostPreparingToDonate(const CoordinatorPostTransitionIn
         .require(kTempCollectionCreated)
         .require(kTempChunksCreated)
         .require(kTempZonesCreated)
+        .require(kMigrationsStopped)
         .result();
 }
 
@@ -765,11 +805,16 @@ ConstraintResult validatePostCommitting(const CoordinatorPostTransitionInput& in
         .require(kOriginalCollectionReplaced)
         .require(kTempCollectionRemoved)
         .require(kTempZonesRemoved)
+        .require(kMigrationsStopped)
         .result();
 }
 
 ConstraintResult validatePostSuccessExit(const CoordinatorPostTransitionInput& in) {
-    return postCheck(in).require(kSourceChunksRemoved).require(kSessionReleased).result();
+    return postCheck(in)
+        .require(kSourceChunksRemoved)
+        .require(kSessionReleased)
+        .require(kMigrationsResumed)
+        .result();
 }
 
 ConstraintResult validatePostAbortExit(const CoordinatorPostTransitionInput& in) {
@@ -779,6 +824,7 @@ ConstraintResult validatePostAbortExit(const CoordinatorPostTransitionInput& in)
         .require(kTempChunksRemoved)
         .require(kTempZonesRemoved)
         .require(kSessionReleased)
+        .require(kMigrationsResumed)
         .result();
 }
 

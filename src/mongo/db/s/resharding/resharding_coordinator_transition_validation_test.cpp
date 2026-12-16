@@ -246,10 +246,17 @@ PostState postStateFor(const ReshardingCoordinatorDocument& before,
                                              metadata.getReshardingKey());
         post.facts.tempChunksExist = true;
         post.facts.tempTagsCount = facts.expectedTempZoneCount.value_or(0);
+
+        post.facts.originalColl = makeCollection(
+            metadata.getSourceNss(), metadata.getSourceUUID(), KeyPattern(BSON("_id" << 1)));
+        post.facts.originalColl->setAllowChunkOperations(false);
     }
     if (from == kCommitting || to == kCommitting) {
         post.facts.originalColl = makeCollection(
             metadata.getSourceNss(), metadata.getReshardingUUID(), metadata.getReshardingKey());
+        if (to == kCommitting) {
+            post.facts.originalColl->setAllowChunkOperations(false);
+        }
     }
     if ((from == kInitializing || from == kAborting) && (to == kQuiesced || to == kDone)) {
         post.facts.originalColl =
@@ -933,6 +940,7 @@ TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsUnreshardedOrigin
     const auto& metadata = proposed.getCommonReshardingMetadata();
     post.facts.originalColl = makeCollection(
         metadata.getSourceNss(), metadata.getSourceUUID(), metadata.getReshardingKey());
+    post.facts.originalColl->setAllowChunkOperations(false);
 
     assertPostViolated({"originalCollectionReplaced"}, validatePost(before, proposed, post));
 }
@@ -972,7 +980,8 @@ TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsMissingOriginalAf
     auto post = postStateFor(before, proposed);
     post.facts.originalColl = boost::none;
 
-    assertPostViolated({"originalCollectionUnchanged"}, validatePost(before, proposed, post));
+    assertPostViolated({"originalCollectionUnchanged", "migrationsResumed"},
+                       validatePost(before, proposed, post));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempCollectionAfterCommit) {
@@ -1075,6 +1084,72 @@ TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresCoordinatorDocWr
 
     assertPostViolated({"coordinatorDocWrittenFulfilled"},
                        validatePost(docAt(kUnused), docAt(kInitializing), facts));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresMigrationsStopped) {
+    const auto before = docAt(kInitializing);
+    const auto proposed = docAt(kPreparingToDonate);
+    const auto facts = factsFor(kPreparingToDonate);
+    auto post = postStateFor(before, proposed, facts);
+    post.facts.originalColl->setAllowChunkOperations(true);
+    post.facts.originalColl->setAllowMigrations(true);
+
+    assertPostViolated({"migrationsStopped"}, validatePost(before, proposed, post));
+
+    const auto commitBefore = docAt(kBlockingWrites);
+    const auto commitProposed = docAt(kCommitting);
+    auto commitPost = postStateFor(commitBefore, commitProposed);
+    commitPost.facts.originalColl->setAllowChunkOperations(true);
+    commitPost.facts.originalColl->setAllowMigrations(true);
+
+    assertPostViolated({"migrationsStopped"},
+                       validatePost(commitBefore, commitProposed, commitPost));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresMigrationsResumed) {
+    const auto [before, proposed] = successExitPair(kQuiesced);
+    auto post = postStateFor(before, proposed);
+    post.facts.originalColl->setAllowChunkOperations(false);
+
+    assertPostViolated({"migrationsResumed"}, validatePost(before, proposed, post));
+
+    const auto [abortBefore, abortProposed] = abortExitPair(kAborting, kDone);
+    auto abortPost = postStateFor(abortBefore, abortProposed);
+    abortPost.facts.originalColl->setAllowMigrations(false);
+
+    assertPostViolated({"migrationsResumed"}, validatePost(abortBefore, abortProposed, abortPost));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     MigrationsStoppedAppliesToUnsplittableOriginal) {
+    const auto before = docAt(kBlockingWrites);
+    auto proposed = docAt(kCommitting);
+    proposed.setProvenance(ReshardingProvenanceEnum::kUnshardCollection);
+    auto post = postStateFor(before, proposed);
+    post.facts.originalColl->setAllowChunkOperations(true);
+    post.facts.originalColl->setAllowMigrations(true);
+    post.facts.originalColl->setUnsplittable(true);
+
+    assertPostViolated({"migrationsStopped"}, validatePost(before, proposed, post));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, MigrationsRulesSkipMoveCollectionProvenance) {
+    const auto before = docAt(kInitializing);
+    auto proposed = docAt(kPreparingToDonate);
+    proposed.setProvenance(ReshardingProvenanceEnum::kMoveCollection);
+    const auto facts = factsFor(kPreparingToDonate);
+    auto post = postStateFor(before, proposed, facts);
+    post.facts.originalColl = boost::none;
+
+    ASSERT_OK(validatePost(before, proposed, post).status);
+
+    const auto [exitBefore, exitProposed] = successExitPair(kQuiesced);
+    auto moveExitProposed = exitProposed;
+    moveExitProposed.setProvenance(ReshardingProvenanceEnum::kBalancerMoveCollection);
+    auto exitPost = postStateFor(exitBefore, moveExitProposed);
+    exitPost.facts.originalColl = boost::none;
+
+    ASSERT_OK(validatePost(exitBefore, moveExitProposed, exitPost).status);
 }
 
 const std::map<ShardId, int64_t> kFetchedDocumentsToCopy{{ShardId("donor0"), 10},
