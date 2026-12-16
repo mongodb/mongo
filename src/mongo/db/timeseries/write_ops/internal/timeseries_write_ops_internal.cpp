@@ -1011,7 +1011,7 @@ Status performAtomicTimeseriesWrites(
         auto& update = op.getUpdates().front();
 
         invariant(coll.getCollectionPtr()->isClustered());
-        auto recordId = record_id_helpers::keyForOID(update.getQ()["_id"].OID());
+        auto recordId = record_id_helpers::keyForElem(update.getQ()["_id"]);
 
         auto original = coll.getCollectionPtr()->docFor(opCtx, recordId);
 
@@ -1112,6 +1112,86 @@ Status performAtomicTimeseriesWrites(
     throw;
 } catch (const DBException& ex) {
     return ex.toStatus();
+}
+
+Status commitMetaSortedTimeseriesBucketsAtomically(
+    OperationContext* opCtx,
+    const mongo::write_ops::InsertCommandRequest& request,
+    const CollectionPreConditions& preConditions,
+    std::vector<std::shared_ptr<bucket_catalog::MetaSortedWriteBatch>>& batches,
+    boost::optional<repl::OpTime>* opTime,
+    boost::optional<OID>* electionId) {
+    // TODO: Error handling is future work. Unlike commitTimeseriesBucketsAtomically(), this does
+    // not yet handle stale router info, failed writes (aborting prepared batches), or bucket
+    // compression failures.
+    auto& bucketCatalog = bucket_catalog::GlobalBucketCatalog::get(opCtx->getServiceContext());
+
+    if (batches.empty()) {
+        return Status::OK();
+    }
+
+    // Prepare the batches in a consistent order.
+    std::sort(batches.begin(), batches.end(), [](const auto& left, const auto& right) {
+        return left->partitionedId.id < right->partitionedId.id;
+    });
+
+    std::vector<mongo::write_ops::InsertCommandRequest> insertOps;
+    std::vector<mongo::write_ops::UpdateCommandRequest> updateOps;
+
+    // Explicitly hold a reference to the CollectionCatalog, such that the corresponding
+    // Collection instances remain valid, and the collator is not invalidated.
+    std::shared_ptr<const CollectionCatalog> catalog;
+    NamespaceString nss;
+    const CollatorInterface* collator = nullptr;
+    {
+        // TODO SERVER-122139: This code has a race condition with concurrent collection catalog
+        // operations. The returned collection may be an opened collection since it's taken with
+        // a MODE_IS locking mode, therefore it ends up becoming a lock-free operation. This can
+        // result in a use-after-free error. We temporarily exclude this in order to make
+        // testing happy, but it should nonetheless be fixed.
+        ExcludeTestOnlyCollectionInstantiation exclusion(opCtx);
+
+        // The associated collection must be acquired before we check for the presence of
+        // buckets collection. This ensures that a potential ShardVersion mismatch can be
+        // detected, before checking for other errors. Moreover, since e.g.
+        // 'prepareMetaSortedCommit()' might block waiting for other batches to complete, limiting
+        // the scope of the collectionAcquisition is necessary to prevent deadlocks due to ticket
+        // exhaustion.
+        const auto bucketsAq = acquireAndValidateBucketsCollection(
+            opCtx,
+            preConditions,
+            CollectionAcquisitionRequest::fromOpCtx(
+                opCtx, internal::ns(request), AcquisitionPrerequisites::kRead),
+            MODE_IS);
+
+        // We want to ensure that the catalog instance after the scope of the acquisition is the
+        // same as before the acquisition. Acquiring the collection involves stashing the
+        // current catalog instance, so assigning the catalog in this scope ensures that we have a
+        // consistent catalog with the acquisition.
+        catalog = CollectionCatalog::get(opCtx);
+
+        nss = bucketsAq.nss();
+        collator = bucketsAq.getCollectionPtr()->getDefaultCollator();
+    }
+
+    for (auto& batch : batches) {
+        bucket_catalog::prepareMetaSortedCommit(bucketCatalog, batch, collator);
+        write_ops_utils::makeMetaSortedWriteRequestFromBatch(batch, nss, &insertOps, &updateOps);
+    }
+
+    auto result = performAtomicTimeseriesWrites(opCtx, preConditions, insertOps, updateOps);
+    if (!result.isOK()) {
+        return result;
+    }
+
+    getOpTimeAndElectionId(opCtx, opTime, electionId);
+
+    for (auto& batch : batches) {
+        bucket_catalog::finishMetaSorted(bucketCatalog, batch);
+        batch.reset();
+    }
+
+    return Status::OK();
 }
 
 commit_result::Result commitTimeseriesBucketForBatch(

@@ -11,6 +11,7 @@
 #include "mongo/db/storage/record_store.h"
 #include "mongo/db/storage/record_store_write_conflict_fail_points.h"
 #include "mongo/db/timeseries/bucket_catalog/bucket_catalog.h"
+#include "mongo/db/timeseries/bucket_catalog/bucket_catalog_internal.h"
 #include "mongo/db/timeseries/bucket_catalog/global_bucket_catalog.h"
 #include "mongo/db/timeseries/bucket_catalog/write_batch.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
@@ -535,6 +536,102 @@ TEST_F(TimeseriesWriteOpsInternalTest, CommitSurvivesWriteConflictOnBucketInsert
     ASSERT(record);
     const auto control = record->data.toBson().getObjectField(timeseries::kBucketControlFieldName);
     EXPECT_EQ(1, control[timeseries::kBucketControlCountFieldName].numberInt());
+}
+
+TEST_F(TimeseriesWriteOpsInternalTest, CommitMetaSortedBucketsAtomicallyInsertsThenUpdates) {
+    // TODO SERVER-141978: Collection validation does not yet understand meta-sorted bucket
+    // documents.
+    _collections.erase(_ns1);
+
+    auto& bucketCatalog = bucket_catalog::GlobalBucketCatalog::get(_opCtx->getServiceContext());
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+
+    // Stages one measurement into the (possibly newly created) eligible meta-sorted bucket.
+    const auto stage = [&](Date_t time) {
+        const std::vector<BSONObj> measurements{
+            BSON(_metaField << _metaValue << _timeField << time)};
+        std::vector<bucket_catalog::WriteStageErrorAndIndex> errors;
+        auto contexts = bucket_catalog::buildBatchedInsertContexts(bucketCatalog,
+                                                                   _uuid1,
+                                                                   tsOptions,
+                                                                   measurements,
+                                                                   /*startIndex=*/0,
+                                                                   measurements.size(),
+                                                                   /*indices=*/{},
+                                                                   errors);
+        ASSERT_TRUE(errors.empty());
+        ASSERT_EQ(contexts.size(), 1U);
+        auto& context = contexts[0];
+        auto& stripe = *bucketCatalog.stripes[context.stripeNumber];
+        std::lock_guard stripeLock{stripe.mutex};
+        bool bucketOpenedDueToMetadata = true;
+        auto& bucket = bucket_catalog::getEligibleMetaSortedBucket(bucketCatalog,
+                                                                   stripe,
+                                                                   stripeLock,
+                                                                   context.key,
+                                                                   time,
+                                                                   context.options,
+                                                                   _getCollator(_ns1),
+                                                                   context.stats,
+                                                                   bucketOpenedDueToMetadata);
+        size_t curPosition = 0;
+        auto batch =
+            bucket_catalog::internal::stageInsertBatchIntoEligibleBucket(bucketCatalog,
+                                                                         _opCtx->getOpID(),
+                                                                         _getCollator(_ns1),
+                                                                         context,
+                                                                         stripeLock,
+                                                                         _storageCacheSizeBytes,
+                                                                         bucket,
+                                                                         curPosition);
+        ASSERT_TRUE(batch);
+        return batch;
+    };
+
+    const auto request = _createInsertCommandRequest(
+        _ns1, {BSON(_metaField << _metaValue << _timeField << windowStart)});
+    auto [preConditions, _] = timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
+        _opCtx, _ns1, request, /*expectedUUID=*/boost::none);
+
+    // The first commit inserts a new bucket document.
+    std::vector<std::shared_ptr<bucket_catalog::MetaSortedWriteBatch>> batches{stage(windowStart)};
+    const auto partitionedId = batches[0]->partitionedId;
+    boost::optional<repl::OpTime> opTime;
+    boost::optional<OID> electionId;
+    ASSERT_OK(commitMetaSortedTimeseriesBucketsAtomically(
+        _opCtx, request, preConditions, batches, &opTime, &electionId));
+    ASSERT_FALSE(batches[0]);
+    {
+        AutoGetCollection bucketsColl(_opCtx, _resolveTimeseriesNss(_ns1), MODE_IS);
+        ASSERT(bucketsColl);
+        EXPECT_EQ(1, bucketsColl->numRecords(_opCtx));
+    }
+
+    // The second commit updates the same bucket rather than inserting a new one.
+    batches = {stage(windowStart + Minutes{1})};
+    ASSERT_EQ(batches[0]->partitionedId, partitionedId);
+    ASSERT_OK(commitMetaSortedTimeseriesBucketsAtomically(
+        _opCtx, request, preConditions, batches, &opTime, &electionId));
+    {
+        AutoGetCollection bucketsColl(_opCtx, _resolveTimeseriesNss(_ns1), MODE_IS);
+        EXPECT_EQ(1, bucketsColl->numRecords(_opCtx));
+        auto cursor = bucketsColl->getRecordStore()->getCursor(
+            _opCtx, *shard_role_details::getRecoveryUnit(_opCtx));
+        auto record = cursor->next();
+        ASSERT(record);
+        const auto bucketDoc = record->data.toBson();
+
+        // Meta-sorted bucket _ids are order-preserving int64s, not OIDs. The update path has to
+        // build its RecordId from the generic _id element rather than assuming an OID.
+        BSONObjBuilder expectedId;
+        partitionedId.id.appendToBuilder(&expectedId, "_id");
+        ASSERT_EQ(bucketDoc["_id"].type(), BSONType::numberLong);
+        ASSERT_BSONELT_EQ(bucketDoc["_id"], expectedId.obj()["_id"]);
+
+        const auto control = bucketDoc.getObjectField(timeseries::kBucketControlFieldName);
+        EXPECT_EQ(2, control[timeseries::kBucketControlCountFieldName].numberInt());
+    }
 }
 
 TEST_F(TimeseriesWriteOpsInternalTest, CompressionFailureReportsUserBatchIndexForPartialBatch) {

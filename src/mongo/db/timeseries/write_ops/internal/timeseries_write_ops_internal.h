@@ -84,6 +84,21 @@ Status performAtomicTimeseriesWrites(
     const std::vector<mongo::write_ops::UpdateCommandRequest>& updateOps);
 
 /**
+ * Commits 'batches' of meta-sorted buckets as a single atomic write to the time-series
+ * collection. This is the meta-sorted counterpart of commitTimeseriesBucketsAtomically(), limited
+ * to the minimal write path: the batches must have been staged into the bucket catalog and are
+ * committed through prepareMetaSortedCommit() and finishMetaSorted(). Returns the status of the
+ * storage write.
+ */
+Status commitMetaSortedTimeseriesBucketsAtomically(
+    OperationContext* opCtx,
+    const mongo::write_ops::InsertCommandRequest& request,
+    const CollectionPreConditions& preConditions,
+    std::vector<std::shared_ptr<bucket_catalog::MetaSortedWriteBatch>>& batches,
+    boost::optional<repl::OpTime>* opTime,
+    boost::optional<OID>* electionId);
+
+/**
  * Given a WriteBatch, will commit the write batch and perform a write to the
  * underlying system.buckets collection for a time-series collection.
  *
