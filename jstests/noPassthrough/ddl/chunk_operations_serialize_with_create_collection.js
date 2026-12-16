@@ -11,6 +11,7 @@
  * ]
  */
 import {configureFailPoint, configureFailPointForRS} from "jstests/libs/fail_point_util.js";
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {after, afterEach, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
@@ -41,6 +42,17 @@ const kBlockedWindowMS = 3000;
 describe("chunk operations serialize with the create collection critical section", function () {
     before(() => {
         this.st = new ShardingTest({shards: 1});
+        // The flag defaults to on, but the fixture can start below its required FCV.
+        if (
+            !FeatureFlagUtil.isPresentAndEnabled(
+                this.st.rs0.getPrimary().getDB("admin"),
+                "CreateRenameNewSetAllowChunkOperationsBehavior",
+            )
+        ) {
+            jsTest.log.info("Skipping: CreateRenameNewSetAllowChunkOperationsBehavior is disabled");
+            this.st.stop();
+            quit();
+        }
         this.dbName = "serialize_with_create_db";
 
         // Let mergeAllChunksOnShard merge chunks no matter how recently they were created;
