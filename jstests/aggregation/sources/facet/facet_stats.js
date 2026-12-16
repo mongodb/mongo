@@ -13,7 +13,9 @@
 //  # oplog queries could affect the statistics
 //  assumes_standalone_mongod,
 //  # Test asserts on serverStatus().metrics, which requires a completely undisturbed mongod
-//  does_not_support_config_fuzzer
+//  does_not_support_config_fuzzer,
+//  # TODO SERVER-136423: Re-enable with parallel query.
+//  does_not_support_parallel_query,
 // ]
 
 const testDB = db.getSiblingDB("facet_stats");

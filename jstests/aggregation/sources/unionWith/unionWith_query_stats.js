@@ -14,6 +14,8 @@
  *     # The config fuzzer can enable logical session refresh, which will
  *     # increment serverStatus metrics with system.sessions operations.
  *     does_not_support_config_fuzzer,
+ *     # TODO SERVER-136423: Re-enable with parallel query.
+ *     does_not_support_parallel_query,
  * ]
  */
 const testDB = db.getSiblingDB("union_with_query_stats");

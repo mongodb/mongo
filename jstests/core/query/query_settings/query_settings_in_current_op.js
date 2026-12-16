@@ -14,6 +14,8 @@
  *   exclude_from_timeseries_crud_passthrough,
  *   # Views bypass the find failpoint, and implicit view redirects change the cursor namespace.
  *   incompatible_with_views,
+ *   # TODO SERVER-136423: Re-enable with parallel query.
+ *   does_not_support_parallel_query,
  * ]
  */
 
