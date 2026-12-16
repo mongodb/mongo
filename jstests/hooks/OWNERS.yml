@@ -14,7 +14,7 @@ filters:
       - 10gen/server-initial-sync
   - "run_inject_hello_failures.js":
     approvers:
-      - 10gen/server-hello
+      - 10gen/server-replication-rfc
   - "run_reconfig_background.js":
     approvers:
       - 10gen/server-jstest-infra
@@ -26,7 +26,7 @@ filters:
       - 10gen/server-jstest-infra
   - "run_cleanup_hello_failures.js":
     approvers:
-      - 10gen/server-hello
+      - 10gen/server-replication-rfc
   - "run_check_repl_dbhash*.js":
     approvers:
       - 10gen/server-dbhash

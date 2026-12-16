@@ -39,10 +39,10 @@ filters:
       - 10gen/server-recovery
   - "*replica_set_aware_service*":
     approvers:
-      - 10gen/server-rs-aware-service
+      - 10gen/server-replication-rfc
   - "*primary_only_service*":
     approvers:
-      - 10gen/server-rs-aware-service
+      - 10gen/server-replication-rfc
   - "*replication_coordinator*":
     approvers:
       - 10gen/server-replication-coordinator
