@@ -399,9 +399,8 @@ private:
     // Blocks until all the jobs tracked by 'futures' have completed, and propagates the first
     // failure. The producers need to take the same locks held by this thread, so they can be
     // queued behind a conflicting request that is in turn waiting for this thread's locks: to avoid
-    // a deadlock, if 'canYield' is set this thread periodically checks for interrupts and yields
-    // while waiting.
-    void waitForProducers(std::vector<Future<void>> futures, bool canYield);
+    // a deadlock this thread periodically checks for interrupts and yields while waiting.
+    Status waitForProducers(std::vector<Future<void>> futures);
 
     // Called at the end of prepare(): each producer acquires its collections and prepares its plan
     // on its own thread, while this thread goes on preparing the rest of the plan.

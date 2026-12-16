@@ -280,7 +280,7 @@ void ExchangeGather::waitForProducerPreparation() {
     try {
         // The jobs record their own failures, so an error here comes from this thread, e.g. an
         // interrupt or a failed restore after yielding.
-        waitForProducers(std::move(_prepareFutures), /*canYield=*/true);
+        uassertStatusOK(waitForProducers(std::move(_prepareFutures)));
         // The wait doesn't check for interrupts if the producers were done before it started.
         if (_opCtx) {
             _opCtx->checkForInterrupt();
@@ -395,7 +395,7 @@ void ExchangeGather::open(bool reOpen) {
     }
 
     // Wait for all the open() calls to finish, propagating the first exception if any.
-    waitForProducers(std::move(futures), /*canYield=*/true);
+    uassertStatusOK(waitForProducers(std::move(futures)));
 }
 
 void ExchangeGather::killProducers(ErrorCodes::Error killCode) {
@@ -408,12 +408,11 @@ void ExchangeGather::killProducers(ErrorCodes::Error killCode) {
     }
 }
 
-void ExchangeGather::waitForProducers(std::vector<Future<void>> futures, bool canYield) {
+Status ExchangeGather::waitForProducers(std::vector<Future<void>> futures) {
     if (!_opCtx) {
         // If we don't have an OperationContext connected we can't be interrupted and we cannot
         // yield to avoid deadlocking other threads, so just wait for the close() calls to finish.
-        whenAllSucceed(std::move(futures)).get();
-        return;
+        return whenAllSucceed(std::move(futures)).getNoThrow();
     }
 
     Notification<void> done;
@@ -426,31 +425,6 @@ void ExchangeGather::waitForProducers(std::vector<Future<void>> futures, bool ca
 
     boost::optional<Status> interruption;
     while (!done) {
-        if (!canYield) {
-            // This is used while closing the plan, which must not be interrupted. If the producers
-            // don't finish right away they may be stuck acquiring the locks held by this thread, so
-            // release them while waiting, and take them back afterwards.
-            const bool ready = _opCtx->runWithoutInterruptionExceptAtGlobalShutdown([&] {
-                return done.waitFor(_opCtx, duration_cast<Milliseconds>(kMaxWaitBeforeYield));
-            });
-            if (!ready) {
-                if (shard_role_details::getLocker(_opCtx)->canSaveLockState()) {
-                    auto yielded = yieldTransactionResourcesFromOperationContext(_opCtx);
-                    done.get();
-                    UninterruptibleLockGuard noInterrupt(_opCtx);  // NOLINT
-                    try {
-                        restoreTransactionResourcesToOperationContext(_opCtx, std::move(yielded));
-                    } catch (const DBException&) {
-                        // The plan is being closed and nothing will use the resources again: if
-                        // they can't be restored (e.g. the collection was dropped in the
-                        // meantime) they are released, and there is nothing else to do.
-                    }
-                } else {
-                    done.get();
-                }
-            }
-            break;
-        }
         // Wake up periodically, so that we can check for interrupts and release the locks if
         // needed. Never leave while the producers are still running.
         try {
@@ -466,7 +440,7 @@ void ExchangeGather::waitForProducers(std::vector<Future<void>> futures, bool ca
             break;
         }
     }
-    uassertStatusOK(interruption ? *interruption : result);
+    return interruption.get_value_or(result);
 }
 
 void ExchangeGather::doSaveState() {}
@@ -684,8 +658,8 @@ void ExchangeGather::close() {
         }));
     }
 
-    // Wait for all the close() calls to finish, propagating the first exception if any.
-    waitForProducers(std::move(futures), /*canYield=*/false);
+    // Wait for all the close() calls to finish, ignoring any failure that could be generated.
+    auto success = waitForProducers(std::move(futures));
 
     _readyQueue.clear();
     _started = false;
