@@ -11,6 +11,8 @@
  *  assumes_stable_shard_list,
  *  # resharding can't run during FCV transitions
  *  cannot_run_during_upgrade_downgrade,
+ *  # Asserts exact chunk placement after reshardCollection
+ *  assumes_balancer_off,
  * ]
  */
 

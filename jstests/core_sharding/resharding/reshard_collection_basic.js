@@ -4,6 +4,8 @@
  *  uses_atclustertime,
  *  # This test performs explicit calls to shardCollection
  *  assumes_unsharded_collection,
+ *  # This test asserts specific chunk placements.
+ *  assumes_balancer_off,
  *  # TODO(SERVER-114426) Remove incompatible_aubsan tag
  *  incompatible_aubsan,
  *  # resharding can't run during FCV transitions
