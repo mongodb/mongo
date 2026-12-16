@@ -1720,6 +1720,52 @@ TEST_F(ReshardingOplogFetcherTest, ReadPreferenceBeforeAfterCriticalSection_NotT
     executor->join();
 }
 
+TEST_F(ReshardingOplogFetcherTest, ReadPreferenceOverride) {
+    const NamespaceString outputCollectionNss =
+        NamespaceString::createNamespaceString_forTest("dbtests.outputCollection");
+    const NamespaceString dataCollectionNss =
+        NamespaceString::createNamespaceString_forTest("dbtests.runFetchIteration");
+
+    create(outputCollectionNss);
+    create(dataCollectionNss);
+
+    const auto& collectionUUID = [&] {
+        AutoGetCollection dataColl(_opCtx, dataCollectionNss, LockMode::MODE_IX);
+        return dataColl->uuid();
+    }();
+
+    FailPointEnableBlock fp("reshardingDonorReadPreferenceOverride", BSON("mode" << "secondary"));
+
+    ReshardingOplogFetcher fetcher(makeFetcherEnv(),
+                                   _reshardingUUID,
+                                   collectionUUID,
+                                   {_fetchTimestamp, _fetchTimestamp},
+                                   _donorShard,
+                                   _destinationShard,
+                                   outputCollectionNss,
+                                   /*storeProgress=*/true,
+                                   makeTestFom());
+    auto executor = makeExecutor();
+    executor->startup();
+    auto fetcherFuture = fetcher.schedule(executor, CancellationToken::uncancelable());
+
+    onCommand([&](const executor::RemoteCommandRequest& request) -> StatusWith<BSONObj> {
+        // The override replaces the default read preference in full, including
+        // maxStalenessSeconds.
+        assertAggregateReadPreference(request,
+                                      ReadPreferenceSetting{ReadPreference::SecondaryOnly});
+
+        auto postBatchResumeToken = _fetchTimestamp + 1;
+        auto oplogEntries = BSON_ARRAY(
+            makeFinalNoopOplogEntry(dataCollectionNss, collectionUUID, postBatchResumeToken));
+        return makeMockAggregateResponse(postBatchResumeToken, oplogEntries, /*cursorId=*/0);
+    });
+
+    ASSERT_OK(fetcherFuture.getNoThrow());
+    executor->shutdown();
+    executor->join();
+}
+
 TEST_F(ReshardingOplogFetcherTest, PrepareForCriticalSectionBeforeScheduling) {
     const NamespaceString outputCollectionNss =
         NamespaceString::createNamespaceString_forTest("dbtests.outputCollection");

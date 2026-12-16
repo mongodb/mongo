@@ -487,11 +487,12 @@ AggregateCommandRequest ReshardingOplogFetcher::_makeAggregateCommandRequest(
         aggRequest.setReadConcern(readConcernArgs);
     }
 
-    auto readPref = _isPreparingForCriticalSection.load() &&
-            resharding::gReshardingOplogFetcherTargetPrimaryDuringCriticalSection.load()
-        ? ReadPreferenceSetting{ReadPreference::PrimaryOnly}
-        : ReadPreferenceSetting{ReadPreference::Nearest,
-                                ReadPreferenceSetting::kMinimalMaxStalenessValue};
+    auto readPref = resharding::getDonorReadPreference(
+        _isPreparingForCriticalSection.load() &&
+                resharding::gReshardingOplogFetcherTargetPrimaryDuringCriticalSection.load()
+            ? ReadPreferenceSetting{ReadPreference::PrimaryOnly}
+            : ReadPreferenceSetting{ReadPreference::Nearest,
+                                    ReadPreferenceSetting::kMinimalMaxStalenessValue});
     aggRequest.setUnwrappedReadPref(BSON("$readPreference" << readPref.toInnerBSON()));
 
     aggRequest.setWriteConcern(WriteConcernOptions());
