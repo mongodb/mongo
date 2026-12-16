@@ -1615,6 +1615,10 @@ ExecutorFuture<void> ReshardingCoordinator::_verifyClonedCollection(
             auto opCtx = _makeOperationContext();
             auto updatedCoordinatorDoc =
                 _coordinatorDao.updateNumberOfDocsToCopy(opCtx.get(), documentsToCopy);
+            if (_shouldValidateTransitions()) {
+                tassertNoThrow(validateCoordinatorDocumentsToCopyWrite(
+                    _coordinatorDoc, updatedCoordinatorDoc, documentsToCopy));
+            }
             _installCoordinatorDoc(updatedCoordinatorDoc);
 
             LOGV2(9858106,
@@ -1831,6 +1835,10 @@ void ReshardingCoordinator::_persistRecipientDocumentsDelta(
 
     auto updatedCoordinatorDoc =
         _coordinatorDao.updateRecipientDocumentsFinal(opCtx, recipientDocumentsFinal);
+    if (_shouldValidateTransitions()) {
+        tassertNoThrow(validateCoordinatorRecipientDocumentsFinalWrite(
+            _coordinatorDoc, updatedCoordinatorDoc, recipientDelta));
+    }
     _installCoordinatorDoc(updatedCoordinatorDoc);
 
     LOGV2(12723406,
@@ -1846,7 +1854,7 @@ void ReshardingCoordinator::_persistDonorDocumentsDelta(OperationContext* opCtx,
         return;
     }
 
-    auto& donorShards = _coordinatorDoc.getDonorShards();
+    const auto& donorShards = _coordinatorDoc.getDonorShards();
     std::map<ShardId, int64_t> documentsFinal;
     tassert(10324202,
             str::stream() << "Number of shards from documentsFinal does not "
@@ -1870,6 +1878,10 @@ void ReshardingCoordinator::_persistDonorDocumentsDelta(OperationContext* opCtx,
 
     auto updatedCoordinatorDoc =
         _coordinatorDao.updateNumberOfDocsCopiedFinal(opCtx, documentsFinal);
+    if (_shouldValidateTransitions()) {
+        tassertNoThrow(validateCoordinatorDonorDocumentsFinalWrite(
+            _coordinatorDoc, updatedCoordinatorDoc, documentsDelta));
+    }
     _installCoordinatorDoc(updatedCoordinatorDoc);
 
     LOGV2(1003583,

@@ -761,6 +761,113 @@ ConstraintResult validatePostAbortExit(const CoordinatorPostTransitionInput& in)
         .result();
 }
 
+/**
+ * Checks that each entry's documentsFinal is its unchanged base count plus its delta. Entries are
+ * matched to `before` by shard id, so every shard is checked even if the participant list changed.
+ */
+template <typename Entry, typename GetBase>
+Status checkDocumentsFinal(const char* role,
+                           const char* baseField,
+                           const std::vector<Entry>& before,
+                           const std::vector<Entry>& after,
+                           const std::map<ShardId, int64_t>& deltas,
+                           GetBase getBase) {
+    ViolationList violations;
+    const auto findEntry = [](const std::vector<Entry>& entries, const ShardId& id) {
+        return std::find_if(entries.begin(), entries.end(), [&](const Entry& entry) {
+            return entry.getId() == id;
+        });
+    };
+
+    for (const auto& [shardId, delta] : deltas) {
+        if (findEntry(after, shardId) == after.end()) {
+            violations.add(str::stream()
+                           << "delta map has an entry for unknown " << role << " " << shardId);
+        }
+    }
+
+    for (const auto& entry : after) {
+        const std::string shard = str::stream() << role << " " << entry.getId();
+        const boost::optional<int64_t> base = getBase(entry);
+        // An entry missing from `before` is reported by the participant ids check.
+        if (const auto beforeEntry = findEntry(before, entry.getId());
+            beforeEntry != before.end()) {
+            violations.add(
+                checkUnchanged((shard + " " + baseField).c_str(), getBase(*beforeEntry), base));
+        }
+        if (!base) {
+            violations.add(str::stream() << shard << " " << baseField << " is unset");
+        }
+        const auto delta = deltas.find(entry.getId());
+        if (delta == deltas.end()) {
+            violations.add(shard + " is missing from the delta map");
+        }
+        const auto& documentsFinal = entry.getDocumentsFinal();
+        violations.add(checkNonNegative((shard + " documentsFinal").c_str(), documentsFinal));
+        if (!base || delta == deltas.end() || !documentsFinal) {
+            continue;
+        }
+        const int64_t expected = *base + delta->second;
+        if (*documentsFinal != expected) {
+            violations.add(str::stream()
+                           << shard << " documentsFinal " << *documentsFinal << " != " << baseField
+                           << " " << *base << " + delta " << delta->second);
+        }
+    }
+    return violations.toStatus();
+}
+
+/**
+ * Count writes happen only with verification on, in coordinator state `state`, after every
+ * recipient reached `minRecipientState`. Donors are not checked: their kBlockingWrites report can
+ * land after these writes, and the donor delta is fetched only once the donor has blocked writes.
+ */
+Status checkCountWriteContext(const ReshardingCoordinatorDocument& before,
+                              const ReshardingCoordinatorDocument& after,
+                              CoordinatorStateEnum state,
+                              RecipientStateEnum minRecipientState) {
+    ViolationList violations;
+    violations.add(checkParticipantIdsUnchanged(before, after));
+    const bool verifiedBefore = before.getPerformVerification();
+    const bool verifiedAfter = after.getPerformVerification();
+    if (!verifiedAfter) {
+        violations.add("performVerification is not set");
+    }
+    if (verifiedBefore != verifiedAfter) {
+        violations.add(str::stream() << "performVerification changed from " << verifiedBefore
+                                     << " to " << verifiedAfter);
+    }
+    if (before.getState() != state || after.getState() != state) {
+        violations.add(str::stream() << "coordinator state is " << idl::serialize(before.getState())
+                                     << " -> " << idl::serialize(after.getState()) << ", expected "
+                                     << idl::serialize(state));
+    }
+    if (!anyParticipantAborted(after)) {
+        violations.add(
+            checkParticipantsAtLeast("recipient", after.getRecipientShards(), minRecipientState));
+    }
+    return violations.toStatus();
+}
+
+Status checkDocumentsToCopy(const ReshardingCoordinatorDocument& after,
+                            const std::map<ShardId, int64_t>& expected) {
+    ViolationList violations;
+    for (const auto& donor : after.getDonorShards()) {
+        const std::string field = str::stream() << "donor " << donor.getId() << " documentsToCopy";
+        const auto& documentsToCopy = donor.getDocumentsToCopy();
+        violations.add(checkNonNegative(field.c_str(), documentsToCopy));
+        const auto it = expected.find(donor.getId());
+        if (it == expected.end()) {
+            violations.add(str::stream() << "donor " << donor.getId()
+                                         << " is missing from the fetched documentsToCopy map");
+        } else if (documentsToCopy && *documentsToCopy != it->second) {
+            violations.add(str::stream()
+                           << field << " " << *documentsToCopy << " != fetched " << it->second);
+        }
+    }
+    return violations.toStatus();
+}
+
 using CoordinatorTransitionEdge = std::pair<CoordinatorStateEnum, CoordinatorStateEnum>;
 using CoordinatorPreTransitionValidator =
     ConstraintResult (*)(const CoordinatorPreTransitionInput&);
@@ -828,6 +935,49 @@ ConstraintResult validateCoordinatorPostTransition(const CoordinatorPostTransiti
                                     ErrorCodes::ReshardingPostconditionFailure);
     }
     return it->second.post(input);
+}
+
+Status validateCoordinatorDocumentsToCopyWrite(const ReshardingCoordinatorDocument& before,
+                                               const ReshardingCoordinatorDocument& after,
+                                               const std::map<ShardId, int64_t>& documentsToCopy) {
+    ViolationList violations;
+    violations.add(checkCountWriteContext(before, after, kCloning, RecipientStateEnum::kApplying));
+    violations.add(checkDocumentsToCopy(after, documentsToCopy));
+    return violations.toStatus().withContext("documentsToCopy write violated");
+}
+
+Status validateCoordinatorDonorDocumentsFinalWrite(const ReshardingCoordinatorDocument& before,
+                                                   const ReshardingCoordinatorDocument& after,
+                                                   const std::map<ShardId, int64_t>& deltas) {
+    ViolationList violations;
+    violations.add(checkCountWriteContext(
+        before, after, kBlockingWrites, RecipientStateEnum::kStrictConsistency));
+    violations.add(checkDocumentsFinal(
+        "donor",
+        "documentsToCopy",
+        before.getDonorShards(),
+        after.getDonorShards(),
+        deltas,
+        [](const DonorShardEntry& donor) { return donor.getDocumentsToCopy(); }));
+    return violations.toStatus().withContext("donor documentsFinal write violated");
+}
+
+Status validateCoordinatorRecipientDocumentsFinalWrite(const ReshardingCoordinatorDocument& before,
+                                                       const ReshardingCoordinatorDocument& after,
+                                                       const std::map<ShardId, int64_t>& deltas) {
+    ViolationList violations;
+    violations.add(checkCountWriteContext(
+        before, after, kBlockingWrites, RecipientStateEnum::kStrictConsistency));
+    violations.add(
+        checkDocumentsFinal("recipient",
+                            "numDocumentsCloned",
+                            before.getRecipientShards(),
+                            after.getRecipientShards(),
+                            deltas,
+                            [](const RecipientShardEntry& recipient) {
+                                return recipient.getMutableState().getNumDocumentsCloned();
+                            }));
+    return violations.toStatus().withContext("recipient documentsFinal write violated");
 }
 
 }  // namespace mongo

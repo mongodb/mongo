@@ -9,6 +9,7 @@
 #include "mongo/db/s/resharding/resharding_transition_check.h"
 
 #include <cstdint>
+#include <map>
 
 #include <boost/optional.hpp>
 
@@ -46,5 +47,21 @@ struct CoordinatorPostTransitionInput {
 ConstraintResult validateCoordinatorPreTransition(const CoordinatorPreTransitionInput& input);
 
 ConstraintResult validateCoordinatorPostTransition(const CoordinatorPostTransitionInput& input);
+
+/**
+ * Count fields are written by DAO calls that are not state transitions. These validate the
+ * post-image the DAO wrote; `before` is the document held before the write.
+ */
+Status validateCoordinatorDocumentsToCopyWrite(const ReshardingCoordinatorDocument& before,
+                                               const ReshardingCoordinatorDocument& after,
+                                               const std::map<ShardId, int64_t>& documentsToCopy);
+
+Status validateCoordinatorDonorDocumentsFinalWrite(const ReshardingCoordinatorDocument& before,
+                                                   const ReshardingCoordinatorDocument& after,
+                                                   const std::map<ShardId, int64_t>& deltas);
+
+Status validateCoordinatorRecipientDocumentsFinalWrite(const ReshardingCoordinatorDocument& before,
+                                                       const ReshardingCoordinatorDocument& after,
+                                                       const std::map<ShardId, int64_t>& deltas);
 
 }  // namespace mongo

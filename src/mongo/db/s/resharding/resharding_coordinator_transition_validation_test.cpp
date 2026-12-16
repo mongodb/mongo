@@ -157,6 +157,51 @@ ReshardingCoordinatorDocument withParticipantsDone(ReshardingCoordinatorDocument
     return doc;
 }
 
+ReshardingCoordinatorDocument withDocumentsToCopy(ReshardingCoordinatorDocument doc,
+                                                  const std::vector<int64_t>& values) {
+    auto donors = doc.getDonorShards();
+    for (size_t i = 0; i < donors.size(); ++i) {
+        donors[i].setDocumentsToCopy(values[i]);
+    }
+    doc.setDonorShards(std::move(donors));
+    return doc;
+}
+
+ReshardingCoordinatorDocument withDocumentsFinal(ReshardingCoordinatorDocument doc,
+                                                 const std::vector<int64_t>& values) {
+    auto donors = doc.getDonorShards();
+    for (size_t i = 0; i < donors.size(); ++i) {
+        donors[i].setDocumentsFinal(values[i]);
+    }
+    doc.setDonorShards(std::move(donors));
+    auto recipients = doc.getRecipientShards();
+    for (size_t i = 0; i < recipients.size(); ++i) {
+        recipients[i].setDocumentsFinal(values[i]);
+    }
+    doc.setRecipientShards(std::move(recipients));
+    return doc;
+}
+
+ReshardingCoordinatorDocument withNumDocumentsCloned(ReshardingCoordinatorDocument doc,
+                                                     const std::vector<int64_t>& values) {
+    auto recipients = doc.getRecipientShards();
+    for (size_t i = 0; i < recipients.size(); ++i) {
+        recipients[i].getMutableState().setNumDocumentsCloned(values[i]);
+    }
+    doc.setRecipientShards(std::move(recipients));
+    return doc;
+}
+
+/**
+ * The document a count write sees: verification is on, documentsToCopy is written once recipients
+ * finish cloning, and documentsFinal once they are strictly consistent.
+ */
+ReshardingCoordinatorDocument countWriteDocAt(CoordinatorStateEnum state) {
+    auto doc = withState(docAt(state == kCloning ? kApplying : kCommitting), state);
+    doc.setPerformVerification(true);
+    return doc;
+}
+
 ConstraintResult validate(const ReshardingCoordinatorDocument& before,
                           const ReshardingCoordinatorDocument& proposed,
                           CoordinatorTransitionFacts facts = {}) {
@@ -1010,6 +1055,218 @@ TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedRequiresDocum
     post.durable = proposed;
 
     assertPostViolated({"durableDocState"}, validatePost(before, proposed, post));
+}
+
+const std::map<ShardId, int64_t> kFetchedDocumentsToCopy{{ShardId("donor0"), 10},
+                                                         {ShardId("donor1"), 20}};
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DocumentsToCopyWriteStampsEveryDonor) {
+    const auto before = countWriteDocAt(kCloning);
+    const auto after = withDocumentsToCopy(before, {10, 20});
+
+    ASSERT_OK(validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DocumentsToCopyWriteRejectsUnstampedDonor) {
+    const auto before = countWriteDocAt(kCloning);
+    auto after = withDocumentsToCopy(before, {10, 20});
+    auto donors = after.getDonorShards();
+    donors[1].setDocumentsToCopy(boost::none);
+    after.setDonorShards(std::move(donors));
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy);
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor1 documentsToCopy is unset");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     DocumentsToCopyWriteRejectsWrongPositiveCounts) {
+    const auto before = countWriteDocAt(kCloning);
+    const auto after = withDocumentsToCopy(before, {20, 10});
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy);
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor0 documentsToCopy 20 != fetched 10");
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor1 documentsToCopy 10 != fetched 20");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     DocumentsToCopyWriteRejectsDonorMissingFromMap) {
+    const auto before = countWriteDocAt(kCloning);
+    const auto after = withDocumentsToCopy(before, {10, 20});
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, {{ShardId("donor0"), 10}});
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "donor donor1 is missing from the fetched documentsToCopy map");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DonorDocumentsFinalWriteMatchesDelta) {
+    const auto before = withDocumentsToCopy(countWriteDocAt(kBlockingWrites), {10, 20});
+    const auto after = withDocumentsFinal(before, {12, 25});
+    const std::map<ShardId, int64_t> deltas{{ShardId("donor0"), 2}, {ShardId("donor1"), 5}};
+
+    ASSERT_OK(validateCoordinatorDonorDocumentsFinalWrite(before, after, deltas));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DonorDocumentsFinalWriteRejectsWrongFinal) {
+    const auto before = withDocumentsToCopy(countWriteDocAt(kBlockingWrites), {10, 20});
+    const auto after = withDocumentsFinal(before, {12, 24});
+    const std::map<ShardId, int64_t> deltas{{ShardId("donor0"), 2}, {ShardId("donor1"), 5}};
+
+    const auto status = validateCoordinatorDonorDocumentsFinalWrite(before, after, deltas);
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "donor donor1 documentsFinal 24 != documentsToCopy 20 + delta 5");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DonorDocumentsFinalWriteRequiresFullDelta) {
+    const auto before = withDocumentsToCopy(countWriteDocAt(kBlockingWrites), {10, 20});
+    const auto after = withDocumentsFinal(before, {12, 20});
+    const std::map<ShardId, int64_t> deltas{{ShardId("donor0"), 2}};
+
+    const auto status = validateCoordinatorDonorDocumentsFinalWrite(before, after, deltas);
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor1 is missing from the delta map");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DocumentsToCopyWriteReportsEveryDonor) {
+    const auto before = countWriteDocAt(kCloning);
+    const auto after = withDocumentsToCopy(before, {-1, -2});
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy);
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor0 documentsToCopy is negative: -1");
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor1 documentsToCopy is negative: -2");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, DonorDocumentsFinalWriteReportsEveryViolation) {
+    const auto before = withDocumentsToCopy(countWriteDocAt(kBlockingWrites), {10, 20});
+    auto after = withDocumentsFinal(withDocumentsToCopy(before, {11, 20}), {13, 24});
+    const std::map<ShardId, int64_t> deltas{
+        {ShardId("donor0"), 2}, {ShardId("donor1"), 5}, {ShardId("donor9"), 1}};
+
+    const auto status = validateCoordinatorDonorDocumentsFinalWrite(before, after, deltas);
+    ASSERT_STRING_CONTAINS(status.reason(), "delta map has an entry for unknown donor donor9");
+    ASSERT_STRING_CONTAINS(status.reason(), "donor donor0 documentsToCopy changed from 10 to 11");
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "donor donor1 documentsFinal 24 != documentsToCopy 20 + delta 5");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     DocumentsFinalWriteChecksCountsWhenParticipantsChanged) {
+    const auto before = withNumDocumentsCloned(countWriteDocAt(kBlockingWrites), {10, 20});
+    auto swapped = before;
+    auto recipients = swapped.getRecipientShards();
+    std::swap(recipients[0], recipients[1]);
+    swapped.setRecipientShards(std::move(recipients));
+    const auto after = withDocumentsFinal(swapped, {12, 24});
+    const std::map<ShardId, int64_t> deltas{{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}};
+
+    const auto status = validateCoordinatorRecipientDocumentsFinalWrite(before, after, deltas);
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "recipientShards[0] changed from recipient0 to recipient1");
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "recipientShards[1] changed from recipient1 to recipient0");
+    ASSERT_STRING_CONTAINS(
+        status.reason(),
+        "recipient recipient1 documentsFinal 12 != numDocumentsCloned 20 + delta 5");
+    ASSERT_STRING_CONTAINS(
+        status.reason(),
+        "recipient recipient0 documentsFinal 24 != numDocumentsCloned 10 + delta 2");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, RecipientDocumentsFinalWriteMatchesDelta) {
+    const auto before = withNumDocumentsCloned(countWriteDocAt(kBlockingWrites), {10, 20});
+    const auto after = withDocumentsFinal(before, {12, 25});
+    const std::map<ShardId, int64_t> deltas{{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}};
+
+    ASSERT_OK(validateCoordinatorRecipientDocumentsFinalWrite(before, after, deltas));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, RecipientDocumentsFinalWriteRejectsWrongFinal) {
+    const auto before = withNumDocumentsCloned(countWriteDocAt(kBlockingWrites), {10, 20});
+    const auto after = withDocumentsFinal(before, {12, 24});
+    const std::map<ShardId, int64_t> deltas{{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}};
+
+    const auto status = validateCoordinatorRecipientDocumentsFinalWrite(before, after, deltas);
+    ASSERT_EQ(status.code(), ErrorCodes::InternalError);
+    ASSERT_STRING_CONTAINS(
+        status.reason(),
+        "recipient recipient1 documentsFinal 24 != numDocumentsCloned 20 + delta 5");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, CountWritesRequireVerification) {
+    const auto before = withNumDocumentsCloned(countWriteDocAt(kBlockingWrites), {10, 20});
+    auto after = withDocumentsFinal(before, {12, 25});
+    after.setPerformVerification(OptionalBool{});
+    const std::map<ShardId, int64_t> deltas{{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}};
+
+    const auto status = validateCoordinatorRecipientDocumentsFinalWrite(before, after, deltas);
+    ASSERT_STRING_CONTAINS(status.reason(), "performVerification is not set");
+    ASSERT_STRING_CONTAINS(status.reason(), "performVerification changed from");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, CountWritesRequireCoordinatorState) {
+    const auto before = countWriteDocAt(kCloning);
+    const auto after = withState(withDocumentsToCopy(before, {10, 20}), kApplying);
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy);
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "coordinator state is cloning -> applying, expected cloning");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     DocumentsToCopyWriteRequiresRecipientsFinishedCloning) {
+    const auto before = countWriteDocAt(kCloning);
+    auto after = withDocumentsToCopy(before, {10, 20});
+    auto recipients = after.getRecipientShards();
+    recipients[1].getMutableState().setState(RecipientStateEnum::kCloning);
+    after.setRecipientShards(std::move(recipients));
+
+    const auto status =
+        validateCoordinatorDocumentsToCopyWrite(before, after, kFetchedDocumentsToCopy);
+    ASSERT_STRING_CONTAINS(status.reason(),
+                           "recipient recipient1 is in state cloning, expected at least applying");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     DocumentsFinalWritesRequireStrictlyConsistentRecipients) {
+    const auto before = withNumDocumentsCloned(
+        withDocumentsToCopy(countWriteDocAt(kBlockingWrites), {10, 20}), {10, 20});
+    auto after = withDocumentsFinal(before, {12, 25});
+    auto recipients = after.getRecipientShards();
+    recipients[0].getMutableState().setState(RecipientStateEnum::kApplying);
+    after.setRecipientShards(std::move(recipients));
+    const std::string expected =
+        "recipient recipient0 is in state applying, expected at least strict-consistency";
+
+    ASSERT_STRING_CONTAINS(validateCoordinatorDonorDocumentsFinalWrite(
+                               before, after, {{ShardId("donor0"), 2}, {ShardId("donor1"), 5}})
+                               .reason(),
+                           expected);
+    ASSERT_STRING_CONTAINS(
+        validateCoordinatorRecipientDocumentsFinalWrite(
+            before, after, {{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}})
+            .reason(),
+        expected);
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest,
+     CountWriteRecipientRulesTolerateConcurrentAbort) {
+    const auto before = withNumDocumentsCloned(countWriteDocAt(kBlockingWrites), {10, 20});
+    auto after = withDocumentsFinal(before, {12, 25});
+    auto recipients = after.getRecipientShards();
+    recipients[0].getMutableState().setState(RecipientStateEnum::kError);
+    recipients[0].getMutableState().setAbortReason(kAbortReason);
+    after.setRecipientShards(std::move(recipients));
+
+    ASSERT_OK(validateCoordinatorRecipientDocumentsFinalWrite(
+        before, after, {{ShardId("recipient0"), 2}, {ShardId("recipient1"), 5}}));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, MetadataRoundTripsStably) {
