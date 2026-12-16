@@ -144,15 +144,16 @@ Linux container. The package test runs natively against the distribution tarball
 
 ## Nightly Release Builds
 
-The Community and Enterprise release variants use `release-ubuntu2404-arm64-m8g-4xlarge` for
-`build_macos_release_archives` and, in Enterprise, `build_macos_release_crypt`. Each variant selects
-its own `--config=macos-cross-arm64` or `--config=macos-cross-x86_64` target. Compiler, linker,
-archive, and debug-symbol actions are pinned to the Ubuntu ARM64 container. Receipt builds disable
-remote execution, remote and disk caches, and Bazel's local action cache and incremental state. The
-receipt covers the toolchain action policy; Bazel and supporting steps such as code generation and
-file copies can run on the Linux host. Builds that require a receipt reject indirect command flag
-files, repository and module overrides, and local compiler or SDK path overrides. The Linux tasks
-upload private, unsigned archives and compiler provenance to the same build.
+The Community and Enterprise release variants use `release-ubuntu2404-arm64-m8g-8xlarge` for
+`build_macos_release_archives` and, in Enterprise, `release-ubuntu2404-arm64-m8g-4xlarge` for
+`build_macos_release_crypt`. Each variant selects its own `--config=macos-cross-arm64` or
+`--config=macos-cross-x86_64` target. Compiler, linker, archive, and debug-symbol actions are pinned
+to the Ubuntu ARM64 container. Receipt builds disable remote execution, remote and disk caches, and
+Bazel's local action cache and incremental state. The receipt covers the toolchain action policy;
+Bazel and supporting steps such as code generation and file copies can run on the Linux host. Builds
+that require a receipt reject indirect command flag files, repository and module overrides, and
+local compiler or SDK path overrides. The Linux tasks upload private, unsigned archives and compiler
+provenance to the same build.
 
 The existing publishing tasks download those archives on the matching `release-macos-15-arm64` or
 `release-macos-15` host for signing and notarization, including the Enterprise `mongocryptd`
