@@ -7,6 +7,7 @@
 #include "mongo/db/exec/agg/change_stream_check_resumability_stage.h"
 #include "mongo/db/exec/agg/stage.h"
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/resume_token.h"
 #include "mongo/util/functional.h"
@@ -141,6 +142,15 @@ private:
 
     // The event a gap displaced; delivered first on the next call.
     boost::optional<GetNextResult> _inputDisplacedByGap;
+
+    // The counter for an error event (or gap) built by this handler and returning to the caller:
+    // counted when 'getNext()' returns it. An event swallowed while positioning clears it instead,
+    // and an event merely forwarded from a shard never sets it: that one is counted where it was
+    // built.
+    boost::optional<change_stream::ChangeStreamConvertedError> _pendingConvertedError;
+
+    // The counter for '_inputDisplacedByGap', if this handler built it; counted on delivery.
+    boost::optional<change_stream::ChangeStreamConvertedError> _displacedInputConvertedError;
 
     // Whether '_acquireUndoMode()' has run.
     bool _undoModeResolved = false;

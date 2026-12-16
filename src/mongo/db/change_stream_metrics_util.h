@@ -313,6 +313,22 @@ inline otel::metrics::Counter<int64_t>& errorRetriableInterruptedDueToReplStateC
     return counter;
 }
 
+inline otel::metrics::Counter<int64_t>& errorRetriableRetryChangeStream() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.retriable.retryChangeStream",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorRetriableRetryChangeStream,
+            "Number of change stream errors: retriable RetryChangeStream.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
 inline otel::metrics::Counter<int64_t>& errorRetriableOther() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
         otel::metrics::CounterOptions opts{};
@@ -323,6 +339,89 @@ inline otel::metrics::Counter<int64_t>& errorRetriableOther() {
         return otel::metrics::MetricsService::instance().createInt64Counter(
             otel::metrics::MetricNames::kChangeStreamErrorRetriableOther,
             "Number of change stream errors: retriable other.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
+// Errors converted into error events with 'showErrorsAsEvents'. Counted apart from the leaves
+// above, which count only errors that closed a cursor.
+inline otel::metrics::Counter<int64_t>& errorConvertedUserPipeline() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.converted.userPipeline",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorConvertedUserPipeline,
+            "Number of change stream errors in user stages converted to error events.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
+inline otel::metrics::Counter<int64_t>& errorConvertedInternalPipeline() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.converted.internalPipeline",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorConvertedInternalPipeline,
+            "Number of change stream pre/post-image lookup errors converted to error events.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
+inline otel::metrics::Counter<int64_t>& errorConvertedHistoryLost() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.converted.changeStreamHistoryLost",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorConvertedHistoryLost,
+            "Number of change stream resume gaps for lost history reported as error events.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
+inline otel::metrics::Counter<int64_t>& errorConvertedResumedTokenFilteredOut() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.converted.changeStreamResumedTokenFilteredOut",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorConvertedResumedTokenFilteredOut,
+            "Number of change stream resume gaps for a filtered-out resume token reported as error "
+            "events.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
+inline otel::metrics::Counter<int64_t>& errorConvertedBsonObjectTooLarge() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.error.converted.bsonObjectTooLarge",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::None},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamErrorConvertedBsonObjectTooLarge,
+            "Number of change stream events too large to deliver, reported as error events.",
             otel::metrics::MetricUnit::kEvents,
             opts);
     }();
@@ -360,6 +459,12 @@ inline void incrementChangeStreamErrorCounters(ErrorCodes::Error code) {
         // miscounted as retriable.other.
         case ErrorCodes::InterruptedDueToReplStateChange:
             errorRetriableInterruptedDueToReplStateChange().add(1);
+            return;
+        // RetryChangeStream is not in RetriableError, but it carries the ResumableChangeStreamError
+        // label and the client resumes on it (including a mid-stream oplog rollover on a
+        // showErrorsAsEvents stream), so count it as retriable.
+        case ErrorCodes::RetryChangeStream:
+            errorRetriableRetryChangeStream().add(1);
             return;
         default:
             // Catches any NonResumableChangeStreamError code not explicitly named above (currently

@@ -196,6 +196,14 @@ auto runLookupAndClassifyFailure(const boost::intrusive_ptr<ExpressionContext>& 
     }
 }
 
+// Whether 'event' is at the client's resume token. A router swallows that event, so an error event
+// a shard rebuilds for it, after a client resumed from the error event, is not delivered again.
+bool isClientResumeToken(const Document& event, const ExpressionContext& expCtx);
+
+// The error source recorded on 'expCtx' for the in-flight failure; a failure with none recorded
+// comes from the user stages.
+ChangeStreamErrorSource activeErrorSource(const ExpressionContext& expCtx);
+
 // Builds an operationType:"error" event for a recoverable failure, using the identity and error
 // source recorded on 'expCtx'. Returns boost::none when the stream is not opted in, no identity is
 // recorded, or the error is not convertible (the caller rethrows). Pure: it does not mutate
@@ -210,6 +218,24 @@ boost::optional<Document> tryBuildOversizedEventError(
     const DBException& ex,
     const Document& doc,
     const boost::intrusive_ptr<ExpressionContext>& expCtx);
+
+// Counts one delivered error event under changeStreams.error.converted.<kind>. The builders above
+// do not count, since a resume stage may still swallow the event they built: the caller counts once
+// it knows the event is delivered. Each error event is counted once, on the node that builds it.
+// The leaves of changeStreams.error.converted. The pipeline leaves follow the error event's source;
+// the others are named after the error the event reports.
+enum class ChangeStreamConvertedError {
+    kUserPipeline,
+    kInternalPipeline,
+    kHistoryLost,
+    kResumedTokenFilteredOut,
+    kBsonObjectTooLarge,
+};
+void countConvertedErrorEvent(ChangeStreamConvertedError kind);
+
+// The leaf for an error event built by 'tryBuildErrorEvent()' from the failure in flight on
+// 'expCtx'.
+ChangeStreamConvertedError activeConvertedError(const ExpressionContext& expCtx);
 
 // The result of serializing a change stream event the way the plan executor will.
 struct SerializedChangeStreamEvent {

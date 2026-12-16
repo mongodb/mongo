@@ -126,6 +126,32 @@ TEST(RecordChangeStreamErrorTest, RetriableOtherIncrements) {
               before + 1);
 }
 
+// RetryChangeStream is not in the RetriableError category, but it carries the
+// ResumableChangeStreamError label and the client resumes on it (it also reports a mid-stream oplog
+// rollover on an opted-in showErrorsAsEvents stream), so it has its own retriable leaf.
+TEST(RecordChangeStreamErrorTest, RetryChangeStreamIncrementsRetriableRetryChangeStream) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    auto retryBefore = readCounter(
+        capturer, otel::metrics::MetricNames::kChangeStreamErrorRetriableRetryChangeStream);
+    auto retriableOtherBefore =
+        readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorRetriableOther);
+    auto nonRetriableBefore =
+        readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorNonRetriableOther);
+    triggerErrorCounter(ErrorCodes::RetryChangeStream);
+    ASSERT_EQ(readCounter(capturer,
+                          otel::metrics::MetricNames::kChangeStreamErrorRetriableRetryChangeStream),
+              retryBefore + 1);
+    ASSERT_EQ(readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorRetriableOther),
+              retriableOtherBefore);
+    ASSERT_EQ(
+        readCounter(capturer, otel::metrics::MetricNames::kChangeStreamErrorNonRetriableOther),
+        nonRetriableBefore);
+}
+
 // ShardRemovedError is a NonResumableChangeStreamError but has no dedicated counter — goes to
 // nonRetriable.other via the category fallback in incrementChangeStreamErrorCounters().
 TEST(RecordChangeStreamErrorTest, ShardRemovedErrorIncrementsNonRetriableOther) {

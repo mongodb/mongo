@@ -23,6 +23,8 @@
 #include "mongo/db/pipeline/process_interface/stub_mongo_process_interface.h"
 #include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/sharding_environment/shard_id.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/log_test.h"
@@ -66,11 +68,13 @@ public:
         : exec::agg::Stage("$throwingSource"sv, expCtx) {}
 
     void push_back(exec::agg::GetNextResult result) {
-        _queue.emplace_back(std::move(result));
+        _queue.push_back({std::move(result)});
     }
 
-    void pushError(Status status) {
-        _queue.emplace_back(std::move(status));
+    // Queues 'status' to be thrown. A given 'identity' is recorded on the ExpressionContext for
+    // that pull only, as the stage which failed on the event would record it.
+    void pushError(Status status, boost::optional<Document> identity = boost::none) {
+        _queue.push_back({std::move(status), std::move(identity)});
     }
 
 protected:
@@ -80,14 +84,21 @@ protected:
         }
         auto next = std::move(_queue.front());
         _queue.pop_front();
-        if (auto* status = std::get_if<Status>(&next)) {
+        if (next.identity) {
+            pExpCtx->setActiveChangeStreamEvent(*next.identity);
+        }
+        if (auto* status = std::get_if<Status>(&next.result)) {
             uassertStatusOK(*status);
         }
-        return std::get<exec::agg::GetNextResult>(std::move(next));
+        return std::get<exec::agg::GetNextResult>(std::move(next.result));
     }
 
 private:
-    std::deque<std::variant<exec::agg::GetNextResult, Status>> _queue;
+    struct Entry {
+        std::variant<exec::agg::GetNextResult, Status> result;
+        boost::optional<Document> identity;
+    };
+    std::deque<Entry> _queue;
 };
 
 class CheckResumabilityTranslationTest : public CheckResumabilityErrorAsEventsTest {
@@ -912,9 +923,10 @@ protected:
     }
 
     // Queues a recoverable failure below Ensure, which it converts to an error event for 'id'.
+    // The identity is recorded during that failure's pull only, as a real stage records it: the
+    // handler drops the recorded identity after each conversion.
     void pushFailureOnEvent(std::string_view id) {
-        getExpCtx()->setActiveChangeStreamEvent(makeEvent(id));
-        _source->pushError({ErrorCodes::BadValue, "user stage failed"});
+        _source->pushError({ErrorCodes::BadValue, "user stage failed"}, makeEvent(id));
     }
 
     static bool isError(const exec::agg::GetNextResult& result) {
@@ -1528,6 +1540,143 @@ TEST_F(EnsureResumeTokenPresentTest, HighWaterMarkTokenErrorEventAtStartIsForwar
     ASSERT_FALSE(isError(result));
     ASSERT_DOCUMENT_EQ(getResultToken(result),
                        ResumeToken(makeTokenAt(Timestamp(150, 1), "3")).toDocument());
+}
+
+
+// The 'changeStreams.error.converted' counters the resume stage can bump.
+struct ConvertedCounts {
+    int64_t userPipeline = 0;
+    int64_t historyLost = 0;
+    int64_t resumedTokenFilteredOut = 0;
+};
+
+// Snapshots the converted counters when the test starts, so each test asserts only what it counted.
+class EnsureResumeTokenPresentMetricsTest : public EnsureResumeTokenPresentTest {
+protected:
+    void setUp() override {
+        EnsureResumeTokenPresentTest::setUp();
+        _before = read();
+    }
+
+    bool metricsUnavailable() {
+        return !_capturer.canReadMetrics();
+    }
+
+    // Asserts how much each counter moved since the test started.
+    void assertCounted(ConvertedCounts expected) {
+        const auto now = read();
+        ASSERT_EQ(now.userPipeline - _before.userPipeline, expected.userPipeline);
+        ASSERT_EQ(now.historyLost - _before.historyLost, expected.historyLost);
+        ASSERT_EQ(now.resumedTokenFilteredOut - _before.resumedTokenFilteredOut,
+                  expected.resumedTokenFilteredOut);
+    }
+
+    static bool isFilteredTokenGap(const exec::agg::GetNextResult& result) {
+        return result.getDocument()["error"]["code"].getInt() ==
+            ErrorCodes::ChangeStreamResumedTokenFilteredOut;
+    }
+
+private:
+    ConvertedCounts read() {
+        if (metricsUnavailable()) {
+            return {};
+        }
+        const auto readCounter = [&](otel::metrics::MetricName name) -> int64_t {
+            try {
+                return _capturer.readInt64Counter(name);
+            } catch (const ExceptionFor<ErrorCodes::KeyNotFound>&) {
+                return 0;
+            }
+        };
+        return {
+            .userPipeline =
+                readCounter(otel::metrics::MetricNames::kChangeStreamErrorConvertedUserPipeline),
+            .historyLost =
+                readCounter(otel::metrics::MetricNames::kChangeStreamErrorConvertedHistoryLost),
+            .resumedTokenFilteredOut = readCounter(
+                otel::metrics::MetricNames::kChangeStreamErrorConvertedResumedTokenFilteredOut),
+        };
+    }
+
+    otel::metrics::OtelMetricsCapturer _capturer;
+    ConvertedCounts _before;
+};
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, ErrorEventBuiltHereIsCountedOnDelivery) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    auto stage = makeEnsureStage();
+    pushEvents({makeEvent("2")});
+    pushFailureOnEvent("3");
+
+    ASSERT_TRUE(isError(stage->getNext()));
+    assertCounted({.userPipeline = 1});
+}
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, ErrorEventSwallowedAtOrBeforeTokenIsNotCounted) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    auto stage = makeEnsureStage();
+    pushFailureOnEvent("1");
+    pushFailureOnEvent("2");
+    pushEvents({makeEvent("3")});
+
+    ASSERT_FALSE(isError(stage->getNext()));
+    assertCounted({});
+}
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, ForwardedErrorEventAndGapAreNotCounted) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    // Built below this stage, or on a shard: counted where they were built.
+    auto stage = makeEnsureStage();
+    pushEvents({makeResumeGapForToken("2")});
+    pushErrorEvent("3");
+
+    ASSERT_TRUE(isError(stage->getNext()));
+    ASSERT_TRUE(isError(stage->getNext()));
+    assertCounted({});
+}
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, GapIsCountedBeforeTheErrorEventItHeldBack) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    auto stage = makeEnsureStage();
+    pushFailureOnEvent("3");
+
+    ASSERT_TRUE(isFilteredTokenGap(stage->getNext()));
+    assertCounted({.resumedTokenFilteredOut = 1});
+    ASSERT_TRUE(isError(stage->getNext()));
+    assertCounted({.userPipeline = 1, .resumedTokenFilteredOut = 1});
+}
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, HeldBackForwardedErrorEventIsNotCounted) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    auto stage = makeEnsureStage();
+    pushErrorEvent("3");
+
+    ASSERT_TRUE(isFilteredTokenGap(stage->getNext()));
+    ASSERT_TRUE(isError(stage->getNext()));
+    assertCounted({.resumedTokenFilteredOut = 1});
+}
+
+TEST_F(EnsureResumeTokenPresentMetricsTest, HistoryLostGapIsCountedOnce) {
+    if (metricsUnavailable()) {
+        return;
+    }
+    auto stage = makeEnsureStage();
+    stashGapAndQueueSignal();
+    pushEvents({makeEvent("3")});
+
+    ASSERT_TRUE(isError(stage->getNext()));
+    ASSERT_FALSE(isError(stage->getNext()));
+    assertCounted({.historyLost = 1});
 }
 
 }  // namespace

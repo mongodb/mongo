@@ -6,6 +6,7 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/change_stream_metrics_util.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/end_of_transaction_parameter.h"
 #include "mongo/db/exec/document_value/value_comparator.h"
@@ -279,6 +280,22 @@ void classifyLookupFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx
     }
 }
 
+bool isClientResumeToken(const Document& event, const ExpressionContext& expCtx) {
+    const auto& spec = expCtx.getChangeStreamSpec();
+    if (!spec || !event.metadata().hasSortKey()) {
+        return false;
+    }
+    const auto& token = spec->getResumeAfter() ? spec->getResumeAfter() : spec->getStartAfter();
+    return token &&
+        ValueComparator::kInstance.evaluate(event.metadata().getSortKey() ==
+                                            Value(token->toDocument()));
+}
+
+ChangeStreamErrorSource activeErrorSource(const ExpressionContext& expCtx) {
+    return expCtx.getActiveChangeStreamErrorSource().value_or(
+        ChangeStreamErrorSource::kUserPipeline);
+}
+
 boost::optional<Document> tryBuildErrorEvent(
     const DBException& ex, const boost::intrusive_ptr<ExpressionContext>& expCtx) {
     if (!changeStreamShowsErrorsAsEvents(expCtx)) {
@@ -288,11 +305,9 @@ boost::optional<Document> tryBuildErrorEvent(
     if (!activeEvent || !isConvertibleChangeStreamError(ex.code())) {
         return boost::none;
     }
-    const auto source =
-        expCtx->getActiveChangeStreamErrorSource().value_or(ChangeStreamErrorSource::kUserPipeline);
     return makeChangeStreamErrorEvent(
         ex,
-        source,
+        activeErrorSource(*expCtx),
         *activeEvent,
         expCtx->getMongoProcessInterface()->getShardId(expCtx->getOperationContext()));
 }
@@ -481,7 +496,43 @@ BSONObj rewriteChangeStreamStageForBackfill(const BSONObj& stage,
     changeStreamBuilder.doneFast();
     return builder.obj();
 }
+
+// The changeStreams.error.converted.* counters create their serverStatus entry on first use, and
+// the metric tree is frozen shortly after startup. Create them at static-init time here, in the
+// translation unit that increments them, so that they exist on both mongod and mongos.
+auto& gErrorConvertedUserPipeline = errorConvertedUserPipeline();
+auto& gErrorConvertedInternalPipeline = errorConvertedInternalPipeline();
+auto& gErrorConvertedHistoryLost = errorConvertedHistoryLost();
+auto& gErrorConvertedResumedTokenFilteredOut = errorConvertedResumedTokenFilteredOut();
+auto& gErrorConvertedBsonObjectTooLarge = errorConvertedBsonObjectTooLarge();
 }  // namespace
+
+void countConvertedErrorEvent(ChangeStreamConvertedError kind) {
+    switch (kind) {
+        case ChangeStreamConvertedError::kUserPipeline:
+            gErrorConvertedUserPipeline.add(1);
+            return;
+        case ChangeStreamConvertedError::kInternalPipeline:
+            gErrorConvertedInternalPipeline.add(1);
+            return;
+        case ChangeStreamConvertedError::kHistoryLost:
+            gErrorConvertedHistoryLost.add(1);
+            return;
+        case ChangeStreamConvertedError::kResumedTokenFilteredOut:
+            gErrorConvertedResumedTokenFilteredOut.add(1);
+            return;
+        case ChangeStreamConvertedError::kBsonObjectTooLarge:
+            gErrorConvertedBsonObjectTooLarge.add(1);
+            return;
+    }
+    MONGO_UNREACHABLE;
+}
+
+ChangeStreamConvertedError activeConvertedError(const ExpressionContext& expCtx) {
+    return activeErrorSource(expCtx) == ChangeStreamErrorSource::kInternalPipeline
+        ? ChangeStreamConvertedError::kInternalPipeline
+        : ChangeStreamConvertedError::kUserPipeline;
+}
 
 void incrementLargeEventsFailedMetric() {
     changeStreamsLargeEventsFailedCounter.increment();
@@ -495,6 +546,7 @@ SerializedChangeStreamEvent serializeChangeStreamEventForExecutor(
     };
 
     BSONObj rawEvent;
+    bool rawEventHasMetadata = withMetadata;
     try {
         rawEvent = serialize(event);
     } catch (const ExceptionFor<ErrorCodes::BSONObjectTooLarge>& ex) {
@@ -504,8 +556,9 @@ SerializedChangeStreamEvent serializeChangeStreamEventForExecutor(
             throw;
         }
         event = std::move(*errorEvent);
+        rawEventHasMetadata = expCtx->getNeedsMerge() || expCtx->getForPerShardCursor();
         try {
-            rawEvent = serialize(event);
+            rawEvent = rawEventHasMetadata ? event.toBsonWithMetaData() : event.toBson();
         } catch (const ExceptionFor<ErrorCodes::BSONObjectTooLarge>&) {
             // The error event itself (e.g. a very large documentKey) still exceeds the BSON size
             // limit. There is nothing left to convert it into, so fail the stream closed rather
@@ -514,12 +567,15 @@ SerializedChangeStreamEvent serializeChangeStreamEventForExecutor(
                       "the error event generated for an oversized change stream event still "
                       "exceeded the BSON size limit");
         }
+        if (!isClientResumeToken(event, *expCtx)) {
+            countConvertedErrorEvent(ChangeStreamConvertedError::kBsonObjectTooLarge);
+        }
     }
 
     // Move (not copy) the metadata out of 'event' so the caller can re-attach it cheaply without
     // carrying the whole event Document through the struct.
     MutableDocument md(std::move(event));
-    return {std::move(rawEvent), md.releaseMetadata(), withMetadata};
+    return {std::move(rawEvent), md.releaseMetadata(), rawEventHasMetadata};
 }
 
 Document makeExecutorReadyChangeStreamEvent(SerializedChangeStreamEvent serialized) {

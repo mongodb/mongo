@@ -49,6 +49,13 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::getNext(
         _mergeStage = _findMergeStage(source);
     }
     auto result = _next(source, getHighWaterMarkClusterTime);
+    // An error event (or gap) this handler built is now delivered to the stages above (bypassed
+    // past them on a router): count it. Events swallowed while positioning cleared the flag
+    // instead, and an event merely forwarded from a shard is counted where it was built.
+    if (auto converted = std::exchange(_pendingConvertedError, boost::none);
+        converted && result.isAdvanced()) {
+        change_stream::countConvertedErrorEvent(*converted);
+    }
     _recordIdentityOrBypass(result);
     return result;
 }
@@ -74,6 +81,9 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_next(
         auto input = _tryGetNext(source);
         switch (_classifyPositioningStep(input)) {
             case Action::kSwallow:
+                // A swallowed event is not delivered: an error event built for it is not
+                // counted.
+                _pendingConvertedError = boost::none;
                 continue;
             case Action::kForward:
                 return input;
@@ -271,6 +281,8 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
                                               .toDocument()
                                               .toBson());
         }
+        // The gap is delivered at once: count it when 'getNext()' returns it.
+        _pendingConvertedError = change_stream::ChangeStreamConvertedError::kHistoryLost;
         return std::move(*gap);
     } catch (const DBException& ex) {
         // A recoverable failure from below: build the error event, labelled by the source
@@ -279,6 +291,9 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
         if (!errorEvent) {
             throw;
         }
+        // Count the event when 'getNext()' returns it: it may still be swallowed while
+        // positioning (at or before the client's token), and a swallowed event is not counted.
+        _pendingConvertedError = change_stream::activeConvertedError(*_expCtx);
         // Drop the recorded identity, so the next pull's failure is never built from it again.
         change_stream::clearActiveErrorState(_expCtx);
         return std::move(*errorEvent);
@@ -333,6 +348,8 @@ Document ChangeStreamErrorEventsResumeHandler::_makeFilteredTokenGap(Timestamp s
     // Whatever identity is recorded belongs to another event, not the gap: drop it, so that a
     // failure on the gap is never reported with that event's resume token.
     change_stream::clearActiveErrorState(_expCtx);
+    // The gap is counted when 'getNext()' returns it.
+    _pendingConvertedError = change_stream::ChangeStreamConvertedError::kResumedTokenFilteredOut;
     return change_stream::makeResumeGapEvent(_tokenFromClient,
                                              ErrorCodes::ChangeStreamResumedTokenFilteredOut,
                                              "the resume token was filtered out of the stream",
@@ -344,6 +361,8 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_emitFilteredTokenGap(GetNex
         ResumeToken::parse(input.getDocument().metadata().getSortKey().getDocument().toBson())
             .getData()
             .clusterTime;
+    // Whether 'input' is an error event built here, before the gap takes over the pending count.
+    auto inputConvertedError = _pendingConvertedError;
     auto gap = _makeFilteredTokenGap(skippedTo);
 
     // On a router, the displaced event goes back into the merger. The post-batch resume token is
@@ -358,6 +377,7 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_emitFilteredTokenGap(GetNex
         _releaseUndoMode();
     } else {
         _inputDisplacedByGap = std::move(input);
+        _displacedInputConvertedError = inputConvertedError;
     }
     return gap;
 }
@@ -381,6 +401,10 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_emitFilteredTokenGapAtEof(
 GetNextResult ChangeStreamErrorEventsResumeHandler::_emitDisplacedEvent() {
     auto input = std::move(*_inputDisplacedByGap);
     _inputDisplacedByGap = boost::none;
+
+    // An error event this handler built is counted when 'getNext()' returns it, now that its
+    // delivery follows the gap. A forwarded or ordinary event is not.
+    _pendingConvertedError = std::exchange(_displacedInputConvertedError, boost::none);
 
     // Only the event which surpassed the resume point is ever set aside, so it is an advanced
     // result.

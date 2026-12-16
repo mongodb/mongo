@@ -69,6 +69,7 @@ auto& gErrorNonRetriableEndOfTransactionEvicted =
 auto& gErrorNonRetriableOther = change_stream::errorNonRetriableOther();
 auto& gErrorRetriableInterruptedDueToReplStateChange =
     change_stream::errorRetriableInterruptedDueToReplStateChange();
+auto& gErrorRetriableRetryChangeStream = change_stream::errorRetriableRetryChangeStream();
 auto& gErrorRetriableOther = change_stream::errorRetriableOther();
 
 // Throughput metrics

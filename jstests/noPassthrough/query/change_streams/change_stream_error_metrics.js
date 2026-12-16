@@ -74,6 +74,7 @@ describe("change stream error counters are present in mongoS serverStatus", func
             0,
             "missing retriable.interruptedDueToReplStateChange",
         );
+        assert.gte(err.retriable.retryChangeStream, 0, "missing retriable.retryChangeStream");
         assert.gte(err.retriable.other, 0, "missing retriable.other");
     });
 });

@@ -94,6 +94,9 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
     // separately, since it is not an event to serialize.
     boost::optional<GetNextResult> nonAdvancedResult;
     bool isDeliveredEvent = false;
+    // The counter for an error event built here, counted only once it serializes within the size
+    // limit.
+    boost::optional<change_stream::ChangeStreamConvertedError> convertedError;
     auto event = [&]() -> boost::optional<Document> {
         try {
             auto nextResult = pSource->getNext();
@@ -124,6 +127,7 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
             // raced in ahead of it.
             if (ex.code() == ErrorCodes::ChangeStreamHistoryLost) {
                 if (auto gap = pExpCtx->releasePendingChangeStreamResumeGap()) {
+                    convertedError = change_stream::ChangeStreamConvertedError::kHistoryLost;
                     return std::move(*gap);
                 }
             }
@@ -139,6 +143,7 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
             if (const auto& active = pExpCtx->getActiveChangeStreamEvent()) {
                 captureConsumedInvalidate(*active);
             }
+            convertedError = change_stream::activeConvertedError(*pExpCtx);
             return std::move(*errorEvent);
         }
     }();
@@ -177,6 +182,12 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
     // delivered) event.
     auto ready = change_stream::makeExecutorReadyChangeStreamEvent(
         change_stream::serializeChangeStreamEventForExecutor(std::move(*event), pExpCtx));
+    // A gap for the client's token carries that token and is delivered.
+    if (convertedError &&
+        (*convertedError == change_stream::ChangeStreamConvertedError::kHistoryLost ||
+         !change_stream::isClientResumeToken(ready, *pExpCtx))) {
+        change_stream::countConvertedErrorEvent(*convertedError);
+    }
 
     // The conversion keys the error event before the invalidate; an unconverted invalidate keeps
     // its token.

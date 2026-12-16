@@ -432,8 +432,24 @@ public:
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.error.retriable."
             "interruptedDueToReplStateChange");
+    static constexpr MetricName kChangeStreamErrorRetriableRetryChangeStream =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.changeStreams.error.retriable.retryChangeStream");
     static constexpr MetricName kChangeStreamErrorRetriableOther =
         MetricNameMaker::make("mongodb.serverStatus.metrics.changeStreams.error.retriable.other");
+    static constexpr MetricName kChangeStreamErrorConvertedUserPipeline = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.changeStreams.error.converted.userPipeline");
+    static constexpr MetricName kChangeStreamErrorConvertedInternalPipeline = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.changeStreams.error.converted.internalPipeline");
+    static constexpr MetricName kChangeStreamErrorConvertedHistoryLost = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.changeStreams.error.converted.changeStreamHistoryLost");
+    static constexpr MetricName kChangeStreamErrorConvertedResumedTokenFilteredOut =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.changeStreams.error.converted."
+            "changeStreamResumedTokenFilteredOut");
+    static constexpr MetricName kChangeStreamErrorConvertedBsonObjectTooLarge =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.changeStreams.error.converted.bsonObjectTooLarge");
     static constexpr MetricName kChangeStreamOptionShowExpandedEvents = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.changeStreams.option.showExpandedEvents");
     static constexpr MetricName kChangeStreamOptionShowMigrationEvents = MetricNameMaker::make(
