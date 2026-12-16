@@ -81,6 +81,7 @@ protected:
             std::make_unique<StreamingGroupNode>(std::move(scan),
                                                  idExpr,
                                                  std::move(accStmts),
+                                                 /*willBeMerged=*/false,
                                                  /*shouldProduceBson=*/true,
                                                  /*nonArrayIdFields=*/OrderedPathSet{});
         return makeQuerySolution(std::move(groupNode));
@@ -995,6 +996,7 @@ std::unique_ptr<StreamingGroupNode> makeStreamingGroupNode(
         std::move(child),
         Expression::parseOperand(expCtx.get(), groupSpec["_id"], vps),
         std::move(accStmts),
+        /*willBeMerged=*/false,
         /*shouldProduceBson=*/true,
         /*nonArrayIdFields=*/OrderedPathSet{});
 }

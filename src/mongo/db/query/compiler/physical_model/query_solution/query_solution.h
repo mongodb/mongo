@@ -1970,13 +1970,14 @@ struct StreamingGroupNode : public GroupNode {
     StreamingGroupNode(std::unique_ptr<QuerySolutionNode> child,
                        boost::intrusive_ptr<Expression> groupByExpression,
                        std::vector<AccumulationStatement> accs,
+                       bool willBeMerged,
                        bool shouldProduceBson,
                        OrderedPathSet nonArrayIdFields)
         : GroupNode(std::move(child),
                     std::move(groupByExpression),
                     std::move(accs),
                     /*merging=*/false,
-                    /*willBeMerged=*/false,
+                    willBeMerged,
                     shouldProduceBson,
                     std::move(nonArrayIdFields)) {}
 

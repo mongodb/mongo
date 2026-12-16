@@ -542,8 +542,6 @@ function runShardedCases(st, streamingEnabled) {
         }
     }
 
-    // On a sharded collection, a $group that is split between the shards and the router is
-    // marked willBeMerged on the shards, so it is not eligible.
     const {coll, nodeCounters, assertCounts, assertStreamingStages, setIndexes} = makeHelpers(
         db,
         "sharded",
@@ -556,8 +554,8 @@ function runShardedCases(st, streamingEnabled) {
     {
         const pipeline = [{$match: {a: {$gte: 0}}}, {$group: {_id: "$a", ...kSum}}];
         {
-            assertCounts(nodeCounters(pipeline), {group: 2, eligible: 0}, "split group");
-            assertStreamingStages(pipeline, 0, "split group");
+            assertCounts(nodeCounters(pipeline), {group: 2, eligible: 2}, "split group");
+            assertStreamingStages(pipeline, 2, "split group");
         }
     }
 

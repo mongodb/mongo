@@ -1797,7 +1797,6 @@ SlotBasedStageBuilder::buildGroupImplScalar(SbStage stage,  // moved in
     bool idIsConstant = idIsSingleKey && !variableAccInit && groupByKeyExprs[0].isConstantExpr();
 
     bool isStreaming = groupNode->getType() == STAGE_STREAMING_GROUP && !groupNode->doingMerge &&
-        !groupNode->willBeMerged &&
         groupByKeyExprs.size() <= sbe::StreamingAggStage::kMaxClusteredGroupKeys;
 
     // TODO(SERVER-138483) support constant group keys in streaming group.

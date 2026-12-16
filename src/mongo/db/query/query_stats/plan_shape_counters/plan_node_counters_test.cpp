@@ -225,6 +225,7 @@ public:
             std::move(child),
             ExpressionConstant::create(_expCtx.get(), Value(1)),
             std::vector<AccumulationStatement>{},
+            /*willBeMerged=*/false,
             /*shouldProduceBson=*/false,
             OrderedPathSet{});
     }

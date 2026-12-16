@@ -2207,8 +2207,12 @@ std::unique_ptr<QuerySolutionNode> GroupNode::clone() const {
  * StreamingGroupNode.
  */
 std::unique_ptr<QuerySolutionNode> StreamingGroupNode::clone() const {
-    auto copy = std::make_unique<StreamingGroupNode>(
-        children[0]->clone(), groupByExpression, accumulators, shouldProduceBson, nonArrayIdFields);
+    auto copy = std::make_unique<StreamingGroupNode>(children[0]->clone(),
+                                                     groupByExpression,
+                                                     accumulators,
+                                                     willBeMerged,
+                                                     shouldProduceBson,
+                                                     nonArrayIdFields);
     copy->physicalProps = physicalProps;
     return copy;
 }

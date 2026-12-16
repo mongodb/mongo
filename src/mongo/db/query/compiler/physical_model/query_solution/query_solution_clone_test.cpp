@@ -520,6 +520,7 @@ private:
             return std::make_unique<StreamingGroupNode>(makeIndexScan(),
                                                         makeExpression(),
                                                         makeAccumulators(),
+                                                        /*willBeMerged=*/true,
                                                         /*shouldProduceBson=*/false,
                                                         OrderedPathSet{"_id", "a.b"});
         });
