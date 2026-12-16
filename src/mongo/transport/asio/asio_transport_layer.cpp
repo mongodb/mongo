@@ -26,6 +26,7 @@
 #include "mongo/logv2/log.h"
 #include "mongo/transport/asio/asio_tcp_fast_open.h"
 #include "mongo/transport/asio/asio_utils.h"
+#include "mongo/transport/secl_feature_flag_gen.h"
 #include "mongo/transport/service_entry_point.h"
 #include "mongo/transport/transport_options_gen.h"
 #include "mongo/util/active_exception_witness.h"
@@ -393,7 +394,10 @@ AsioTransportLayer::AsioTransportLayer(const AsioTransportLayer::Options& opts,
       _listenerOptions(opts),
       _timerService(std::make_unique<TimerService>()),
       _listenerProcessingTimes(
-          HistogramServerStatusMetric::computeBounds<Microseconds>(10, Microseconds{1}, 5)) {
+          HistogramServerStatusMetric::computeBounds<Microseconds>(10, Microseconds{1}, 5)),
+      _useEventDrivenProxyParsing(
+          feature_flags::gFeatureFlagSessionEstablishmentConcurrencyLimiter.isEnabled() &&
+          gSessionEstablishmentConcurrencyLimiterEnabled) {
     uassert(ErrorCodes::InvalidOptions,
             "Unable to start AsioTransportLayer for ingress without a SessionManager",
             _sessionManager || !_listenerOptions.isIngress());
@@ -407,6 +411,9 @@ struct AsioTransportLayer::AcceptorRecord {
 
     SockAddr address;
     GenericAcceptor acceptor;
+    // Whether connections accepted here must begin with a PROXY protocol header, i.e. whether this
+    // is the load balancer port or a proxy unix domain socket.
+    bool expectsProxyHeader = false;
     // Tracks the amount of incoming connections waiting to be accepted by the server on this
     // acceptor.
     Atomic<int> backlogQueueDepth{0};
@@ -715,6 +722,11 @@ AsioTransportLayer::ListenerInterface::_createAcceptorRecords(
             record->address.setPort(hostAndPort.port());
             _listenerPort = hostAndPort.port();
         }
+        // Expect a PROXY header on a proxy unix socket or on the load balancer port. The port check
+        // matches how `CommonAsioSession` computes `isConnectedToLoadBalancerPort()`.
+        const auto lbPort = _asioTransportLayer->loadBalancerPort();
+        record->expectsProxyHeader =
+            isProxyUnixDomainSocket || (lbPort && hostAndPort.port() == *lbPort);
         acceptorRecords.push_back(std::move(record));
     }
     return std::move(acceptorRecords);
@@ -839,7 +851,7 @@ void AsioTransportLayer::ListenerInterface::_startListening(WithLock lk) {
                         "listenAddrs"_attr = acceptorRecord->address,
                         "error"_attr = ec.message());
         }
-        _asioTransportLayer->_acceptConnection(acceptorRecord->acceptor);
+        _asioTransportLayer->_acceptConnection(*acceptorRecord);
         LOGV2(23015, "Listening on", "address"_attr = acceptorRecord->address);
     }
 
@@ -1627,9 +1639,13 @@ AsioTransportLayer::_makeParseProxyTokenIfPossible() {
     });
 }
 
-void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
-    auto acceptCb = [this, &acceptor](const std::error_code& ec,
-                                      AsioSession::GenericSocket peerSocket) mutable {
+void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
+    asioTransportLayerHangBeforeAcceptCallback.pauseWhileSet();
+    auto& acceptor = record.acceptor;
+    _trySetListenerSocketBacklogQueueDepth(acceptor);
+    const bool parseProxyEventDriven = _useEventDrivenProxyParsing && record.expectsProxyHeader;
+    auto onAccept = [this, &record, &acceptor, parseProxyEventDriven](
+                        const std::error_code& ec, AsioSession::GenericSocket peerSocket) mutable {
         Timer timer;
         asioTransportLayerHangDuringAcceptCallback.pauseWhileSet();
 
@@ -1643,13 +1659,13 @@ void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
                   "Error accepting new connection on local endpoint",
                   "localEndpoint"_attr = endpointToHostAndPort(acceptor.local_endpoint()),
                   "error"_attr = ec.message());
-            _acceptConnection(acceptor);
+            _acceptConnection(record);
             return;
         }
 
         if (MONGO_unlikely(shouldDiscardSocketDueToLostConnectivity(peerSocket))) {
             _discardedDueToClientDisconnect.incrementRelaxed();
-            _acceptConnection(acceptor);
+            _acceptConnection(record);
             return;
         }
 
@@ -1667,7 +1683,7 @@ void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
             const Microseconds processingTime{timer.micros()};
             _listenerProcessingTotalMicros.fetchAndAddRelaxed(processingTime.count());
             _listenerProcessingTimes.increment(processingTime);
-            _acceptConnection(acceptor);
+            _acceptConnection(record);
         });
 
         try {
@@ -1679,14 +1695,19 @@ void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
                 !isUnixDomainSocket(session->remote().host())) {
                 _numNonUDSSelfConnections.increment();
             }
-            if (session->isConnectedToLoadBalancerPort() ||
-                session->isConnectedToProxyUnixSocket()) {
-                // This session is not counted towards the number of accepted connections until the
-                // server receives the proxy header and moves the session to `SessionManager`.
-                // Therefore, the server may go above the ingress connection limits if it is waiting
-                // to receive the proxy header for many accepted connections.
-                // Thus, the server limits the number of connections received on the proxy port that
-                // are yet to provide the proxy header.
+            const bool expectsProxyHeader =
+                session->isConnectedToLoadBalancerPort() || session->isConnectedToProxyUnixSocket();
+            tassert(13929400,
+                    "Acceptor and session disagree about whether to expect a PROXY header",
+                    !_useEventDrivenProxyParsing ||
+                        expectsProxyHeader == record.expectsProxyHeader);
+            if (expectsProxyHeader) {
+                // This session is not counted towards the number of accepted connections until
+                // the server receives the proxy header and moves the session to
+                // `SessionManager`. Therefore, the server may go above the ingress connection
+                // limits if it is waiting to receive the proxy header for many accepted
+                // connections. Thus, the server limits the number of connections received on
+                // the proxy port that are yet to provide the proxy header.
                 auto token = _makeParseProxyTokenIfPossible();
                 if (MONGO_unlikely(!token)) {
                     static logv2::SeveritySuppressor severitySuppressor{
@@ -1724,7 +1745,11 @@ void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
                         return;
                     }
                 }
-                session->parseProxyProtocolHeader(_listenerInterfaceMainPort->getReactor())
+                if (parseProxyEventDriven) {
+                    _sourceProxyHeaderThenStartSession(std::move(session), std::move(token));
+                    return;
+                }
+                session->pollForProxyProtocolHeader(_listenerInterfaceMainPort->getReactor())
                     .getAsync([this, session = std::move(session), t = std::move(token)](Status s) {
                         if (s.isOK()) {
                             _tryStartSession(std::move(session));
@@ -1745,11 +1770,36 @@ void AsioTransportLayer::_acceptConnection(GenericAcceptor& acceptor) {
         }
     };
 
-    asioTransportLayerHangBeforeAcceptCallback.pauseWhileSet();
+    if (parseProxyEventDriven) {
+        // Accept into the acceptor's reactor, which is running, so that the PROXY header can be
+        // read asynchronously. The socket moves to the ingress reactor afterward.
+        acceptor.async_accept(std::move(onAccept));
+    } else {
+        acceptor.async_accept(*_ingressReactor, std::move(onAccept));
+    }
+}
 
-    _trySetListenerSocketBacklogQueueDepth(acceptor);
-
-    acceptor.async_accept(*_ingressReactor, std::move(acceptCb));
+void AsioTransportLayer::_sourceProxyHeaderThenStartSession(std::shared_ptr<AsioSession> session,
+                                                            std::unique_ptr<TokenType> token) {
+    session->sourceProxyProtocolHeader().getAsync(
+        [this, session = std::move(session), token = std::move(token)](Status status) mutable {
+            if (!status.isOK()) {
+                // The session already logged the error and end()ed itself.
+                return;
+            }
+            try {
+                session->moveSocketTo(*_ingressReactor);
+            } catch (const asio::system_error& e) {
+                LOGV2_DEBUG(13929401,
+                            1,
+                            "Unable to move proxied connection to the ingress reactor",
+                            "remote"_attr = session->remote(),
+                            "error"_attr = e.code().message());
+                session->end();
+                return;
+            }
+            _tryStartSession(std::move(session));
+        });
 }
 
 void AsioTransportLayer::_tryStartSession(std::shared_ptr<AsioSession> session) {

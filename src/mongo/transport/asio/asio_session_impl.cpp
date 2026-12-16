@@ -27,7 +27,12 @@
 #include "mongo/util/net/connection_purpose.h"
 #include "mongo/util/net/socket_utils.h"
 
+#include <array>
 #include <string_view>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include <asio/detail/socket_option.hpp>
 
@@ -133,6 +138,15 @@ auto& totalMessageSizeErrorsPreAuth =
     *MetricBuilder<Counter64>("network.totalMessageSizeErrorPreAuth");
 auto& totalMessageSizeErrorsPostAuth =
     *MetricBuilder<Counter64>("network.totalMessageSizeErrorPostAuth");
+
+void closeNativeHandle(AsioSession::GenericSocket::native_handle_type fd) {
+#ifdef _WIN32
+    (void)::closesocket(fd);
+#else
+    (void)::close(fd);
+#endif
+}
+
 }  // namespace
 
 
@@ -279,7 +293,14 @@ void CommonAsioSession::end() {
     std::error_code ec;
     {
         std::lock_guard lg(_sslSocketLock);
-        (void)getSocket().shutdown(GenericSocket::shutdown_both, ec);
+        GenericSocket& sock = getSocket();
+        // The socket might have no native handle; for example, if `moveSocketTo` failed to move it
+        // and then failed to move it back. Then there's nothing to shut down, and `.shutdown` would
+        // only yield `asio::error::bad_descriptor`.
+        if (!sock.is_open()) {
+            return;
+        }
+        (void)sock.shutdown(GenericSocket::shutdown_both, ec);
     }
     if ((ec) && (ec != asio::error::not_connected)) {
         LOGV2_ERROR(23841, "Error shutting down socket", "error"_attr = ec.message());
@@ -302,6 +323,9 @@ Future<Message> CommonAsioSession::asyncSourceMessage(const BatonHandle& baton) 
 
 Status CommonAsioSession::waitForData() try {
     ensureSync();
+    if (!_readAheadBytes.empty()) {
+        return Status::OK();
+    }
     asio::error_code ec;
     (void)getSocket().wait(asio::ip::tcp::socket::wait_read, ec);
     return errorCodeToStatus(ec, "waitForData");
@@ -311,6 +335,9 @@ Status CommonAsioSession::waitForData() try {
 
 Future<void> CommonAsioSession::asyncWaitForData() try {
     ensureAsync();
+    if (!_readAheadBytes.empty()) {
+        return Future<void>::makeReady();
+    }
     return getSocket().async_wait(asio::ip::tcp::socket::wait_read, UseFuture{});
 } catch (const DBException& ex) {
     return ex.toStatus();
@@ -548,7 +575,7 @@ void SyncAsioSession::ensureAsync() {
     invariant(false, "Attempted to use SyncAsioSession in async mode.");
 }
 
-auto CommonAsioSession::getSocket() -> GenericSocket& {
+CommonAsioSession::GenericSocket& CommonAsioSession::getSocket() {
 #ifdef MONGO_CONFIG_SSL
     if (_sslSocket) {
         return static_cast<GenericSocket&>(_sslSocket->lowest_layer());
@@ -612,12 +639,12 @@ Status CommonAsioSession::handleProxyProtocolError(Status s) {
     return s;
 }
 
-ExecutorFuture<void> CommonAsioSession::parseProxyProtocolHeader(const ReactorHandle& reactor) {
+ExecutorFuture<void> CommonAsioSession::pollForProxyProtocolHeader(const ReactorHandle& reactor) {
     invariant(isIngress());
     invariant(reactor);
     const Backoff kExponentialBackoff(Milliseconds(gProxyProtocolMaximumWaitBackoffMillis.load()),
                                       Milliseconds::max());
-    const Seconds proxyHeaderTimeout{Seconds(gProxyProtocolTimeoutSecs.load())};
+    const Seconds proxyHeaderTimeout{Seconds(gProxyProtocolTimeoutSecs.loadRelaxed())};
     const Date_t deadline = reactor->now() + proxyHeaderTimeout;
 
     const size_t headerReadSize = proxyProtocolMaxHeaderSize();
@@ -660,13 +687,98 @@ ExecutorFuture<void> CommonAsioSession::parseProxyProtocolHeader(const ReactorHa
         .onError([this](Status s) { return handleProxyProtocolError(std::move(s)); });
 }
 
+namespace {
+
+Status proxyProtocolTimeoutStatus(Seconds timeout) {
+    return {
+        ErrorCodes::NetworkTimeout,
+        fmt::format("Did not receive proxy protocol header within the time limit: {}", timeout)};
+}
+
+}  // namespace
+
+Future<void> CommonAsioSession::sourceProxyProtocolHeader() {
+    invariant(isIngress());
+    const Seconds timeout{gProxyProtocolTimeoutSecs.loadRelaxed()};
+    if (timeout <= Seconds{0}) {
+        // If the timeout is configured to be zero, then we always fail immediately.
+        // This is inconsistent with the policy documented for `proxyProtocolTimeoutSecs` in
+        // `transport_options.idl`, and is inconsistent with the corresponding implementation in
+        // `HandoffSession`, but is consistent with the implementation in
+        // `pollForProxyProtocolHeader`.
+        // TODO(SERVER-141372): Reconcile the differences in behavior.
+        return handleProxyProtocolError(proxyProtocolTimeoutStatus(timeout));
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout.count());
+
+    return readProxyProtocolHeader(proxyProtocolMaxHeaderSize(), deadline)
+        .then([self = sharedThis()](const ParserResults& results) {
+            self->applyProxyParseResults(results);
+            self->_readAheadBytes.erase(self->_readAheadBytes.begin(),
+                                        self->_readAheadBytes.begin() + results.bytesParsed);
+        })
+        .onError([self = sharedThis(), deadline, timeout](Status status) {
+            // A timeout looks like `CallbackCanceled` due to `readProxyProtocolHeader`'s use of the
+            // `asio::cancel_at` token.
+            if (status == ErrorCodes::CallbackCanceled &&
+                std::chrono::steady_clock::now() >= deadline) {
+                status = proxyProtocolTimeoutStatus(timeout);
+            }
+            return self->handleProxyProtocolError(std::move(status));
+        });
+}
+
+Future<ParserResults> CommonAsioSession::readProxyProtocolHeader(
+    size_t maxHeaderSize, std::chrono::steady_clock::time_point deadline) {
+    invariant(_readAheadBytes.size() < maxHeaderSize);
+    const bool isUnixSocket = isConnectedToProxyUnixSocket();
+    // Receives whatever has arrived (at least one byte), growing `_readAheadBytes` as needed, but
+    // never beyond `maxHeaderSize`.
+    return asio::async_read(_socket,
+                            asio::dynamic_buffer(_readAheadBytes, maxHeaderSize),
+                            asio::transfer_at_least(1),
+                            asio::cancel_at(deadline, UseFuture{}))
+        .then([this, deadline, isUnixSocket, maxHeaderSize](size_t) -> Future<ParserResults> {
+            MessageHooks::onProxyHeaderReceived(
+                *this, _readAheadBytes.data(), _readAheadBytes.size(), isUnixSocket);
+            if (auto results = transport::parseProxyProtocolHeader(
+                    std::string_view(_readAheadBytes.data(), _readAheadBytes.size()),
+                    isUnixSocket,
+                    maxHeaderSize)) {
+                return std::move(*results);
+            }
+            return readProxyProtocolHeader(maxHeaderSize, deadline);
+        });
+}
+
+void CommonAsioSession::moveSocketTo(asio::io_context& ioContext) {
+#ifdef MONGO_CONFIG_SSL
+    invariant(!_sslSocket);
+#endif
+    const auto protocol = _socket.local_endpoint().protocol();
+    const auto fd = _socket.release();
+    GenericSocket moved(ioContext);
+    std::error_code ec;
+    (void)moved.assign(protocol, fd, ec);
+    if (ec) {
+        // `assign` does not take ownership of `fd` when it fails. Give `fd` back to `_socket`, so
+        // that ending the session closes the connection.
+        std::error_code restoreEc;
+        (void)_socket.assign(protocol, fd, restoreEc);
+        if (restoreEc) {
+            closeNativeHandle(fd);
+        }
+        throw asio::system_error(ec, "moveSocketTo");
+    }
+    _socket = std::move(moved);
+}
+
 Future<Message> CommonAsioSession::sourceMessageImpl(const BatonHandle& baton) {
     static constexpr auto kHeaderSize = sizeof(MSGHEADER::Value);
 
     auto headerBuffer = SharedBuffer::allocate(kHeaderSize);
-    auto ptr = headerBuffer.get();
     _asyncOpState.start();
-    return read(asio::buffer(ptr, kHeaderSize), baton)
+    return read(asio::buffer(headerBuffer.get(), headerBuffer.capacity()), baton)
         .then([headerBuffer = std::move(headerBuffer), this, baton]() mutable {
             if (isIngress())
                 MessageHooks::onHeaderReceived(*this, headerBuffer.get(), kHeaderSize);
@@ -731,7 +843,7 @@ Future<void> CommonAsioSession::read(const MutableBufferSequence& buffers,
     } else if (!_ranHandshake) {
         invariant(buffers.size() >= sizeof(MSGHEADER::Value));
 
-        return opportunisticRead(_socket, buffers, baton)
+        return readUnencrypted(buffers, baton)
             .then([this, buffers]() mutable {
                 _ranHandshake = true;
                 return maybeHandshakeSSLForIngress(buffers);
@@ -745,7 +857,24 @@ Future<void> CommonAsioSession::read(const MutableBufferSequence& buffers,
             });
     }
 #endif
-    return opportunisticRead(_socket, buffers, baton);
+    return readUnencrypted(buffers, baton);
+}
+
+template <typename MutableBufferSequence>
+Future<void> CommonAsioSession::readUnencrypted(const MutableBufferSequence& buffers,
+                                                const BatonHandle& baton) {
+    const size_t copied = asio::buffer_copy(buffers, asio::buffer(_readAheadBytes));
+    _readAheadBytes.erase(_readAheadBytes.begin(), _readAheadBytes.begin() + copied);
+    if (copied != 0 && _readAheadBytes.empty()) {
+        // Release the memory, so that the session doesn't hold onto it for its lifetime.
+        _readAheadBytes.shrink_to_fit();
+    }
+    if (copied == buffers.size()) {
+        return Future<void>::makeReady();
+    }
+    MutableBufferSequence rest = buffers;
+    rest += copied;
+    return opportunisticRead(_socket, rest, baton);
 }
 
 template <typename ConstBufferSequence>
@@ -1045,12 +1174,23 @@ Future<bool> CommonAsioSession::maybeHandshakeSSLForIngress(const MutableBufferS
     // False leaves the plaintext message in `buffer` for the caller. True tells read() to pull the
     // real message: the handshake consumed `buffer` as a ClientHello.
     return classifyAndHandshakeSSL(bytes, [&](auto& sslSocket) -> Future<size_t> {
+        // `buffer` holds the first bytes received after any PROXY protocol header, which
+        // `readUnencrypted()` might have taken from `_readAheadBytes`. Whatever remains of
+        // `_readAheadBytes` was received next. So the ClientHello begins in `buffer`, and might
+        // continue into `_readAheadBytes`.
+        const std::array<asio::const_buffer, 2> initial{asio::buffer(buffer),
+                                                        asio::buffer(_readAheadBytes)};
         if (_blockingMode == sync) {
             std::error_code ec;
-            sslSocket.handshake(asio::ssl::stream_base::server, buffer, ec);
-            return futurize(ec, buffer.size());
+            sslSocket.handshake(asio::ssl::stream_base::server, initial, ec);
+            _readAheadBytes = std::vector<char>{};  // release the memory
+            return futurize(ec, asio::buffer_size(initial));
         }
-        return sslSocket.async_handshake(asio::ssl::stream_base::server, buffer, UseFuture{});
+        return sslSocket.async_handshake(asio::ssl::stream_base::server, initial, UseFuture{})
+            .onCompletion([this](StatusWith<size_t> consumed) {
+                _readAheadBytes = std::vector<char>{};  // release the memory
+                return consumed;
+            });
     });
 }
 #endif  // MONGO_CONFIG_SSL
@@ -1065,6 +1205,10 @@ bool CommonAsioSession::checkForHTTPRequest(const Buffer& buffers) {
 bool CommonAsioSession::isExemptedByCIDRList(const CIDRList& exemptions) const {
     return transport::util::isExemptedByCIDRList(
         getProxiedSrcRemoteAddr(), localAddr(), exemptions);
+}
+
+std::shared_ptr<CommonAsioSession> CommonAsioSession::sharedThis() {
+    return std::static_pointer_cast<CommonAsioSession>(shared_from_this());
 }
 
 }  // namespace mongo::transport

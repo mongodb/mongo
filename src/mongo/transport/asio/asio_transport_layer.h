@@ -265,10 +265,20 @@ private:
     // Tokens help with tracking the number of pending proxy sessions.
     using TokenType = ScopeGuard<std::function<void()>>;
 
-    void _acceptConnection(GenericAcceptor& acceptor);
+    struct AcceptorRecord;
+
+    void _acceptConnection(AcceptorRecord& record);
 
     /** Hands `session` to the session manager, logging instead of throwing DBException. */
     void _tryStartSession(std::shared_ptr<AsioSession> session);
+
+    /**
+     * Reads the PROXY header of `session` as it arrives, on the reactor that `session`'s socket
+     * belongs to, then moves the socket to the ingress reactor and starts the session. `token` is
+     * released after `session` has been passed to the session manager, or after an error occurs.
+     */
+    void _sourceProxyHeaderThenStartSession(std::shared_ptr<AsioSession> session,
+                                            std::unique_ptr<TokenType> token);
 
     template <typename Endpoint>
     StatusWith<std::shared_ptr<AsioSession>> _doSyncConnect(
@@ -320,8 +330,6 @@ private:
 #ifdef MONGO_CONFIG_SSL
     synchronized_value<std::shared_ptr<const SSLConnectionContext>> _sslContext;
 #endif
-
-    struct AcceptorRecord;
 
     // Only used if _listenerOptions.async is false.
     struct Listener {
@@ -422,6 +430,17 @@ private:
         AsioTransportLayer* _asioTransportLayer;
     };
 
+    // The number of sessions accepted on a load balancer port or proxy unix socket that are waiting
+    // for, or receiving, their PROXY protocol header. Guarded by `_mutex`.
+    //
+    // Declared before the listener interfaces so that it is destroyed after them. Destroying a
+    // listener interface can destroy its acceptor reactor, along with the handlers of any PROXY
+    // header reads still pending on it. Their continuations then run, releasing their tokens (see
+    // `_makeParseProxyTokenIfPossible`), which lock `_mutex` and decrement this counter.
+    // Note that this matters in unit tests only, as mongod and mongos never destroy the listener
+    // interfaces once they have begun listening.
+    int64_t _numConnectionsPendingProxyHeader{0};
+
     // AsioTransportLayer should run its own thread that calls run() on _listenerInterfaceMainPort's
     // _acceptorReactor to process calls to async_accept on the main port - this is the equivalent
     // of the "listener" thread in other TransportLayers. If the priority port is specified,
@@ -457,9 +476,9 @@ private:
     // process them (e.g. perform TLS handshake).
     Counter64 _discardedDueToClientDisconnect;
 
-    // Tracks the current number of sessions that were accepted from the proxy port and are pending
-    // the proxy protocol header.
-    int64_t _numConnectionsPendingProxyHeader{0};
+    // Whether to read PROXY protocol headers as their bytes arrive, on the acceptor reactor. Gated
+    // on the Session Establishment Concurrency Limiter (SECL) feature flag and server parameter.
+    const bool _useEventDrivenProxyParsing;
 
     // Counts the aggregate number of proxy connections that were dropped due to the server reaching
     // the maximum number of proxy connections pending proxy protocol header.

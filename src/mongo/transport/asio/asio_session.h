@@ -71,7 +71,28 @@ protected:
     /** Returns the ASIO socket underlying this Session. */
     virtual GenericSocket& getSocket() = 0;
 
-    virtual ExecutorFuture<void> parseProxyProtocolHeader(const ReactorHandle& reactor) = 0;
+    /**
+     * Reads and applies a PROXY protocol header by repeatedly peeking at the socket on `reactor`
+     * until a complete header is available. On failure, the session is ended.
+     */
+    virtual ExecutorFuture<void> pollForProxyProtocolHeader(const ReactorHandle& reactor) = 0;
+
+    /**
+     * Reads and applies a PROXY protocol header as its bytes arrive. The socket must be associated
+     * with a running `io_context`, and continuations run there. On failure, the session is ended.
+     * An implementation must ensure that `*this` is not destroyed before the returned future is
+     * ready.
+     */
+    virtual Future<void> sourceProxyProtocolHeader() = 0;
+
+    /**
+     * Re-associates the socket with `ioContext`. There must be no outstanding operations on the
+     * socket, and the session must not have been used for IO other than PROXY header parsing.
+     * The purpose of `moveSocketTo` is to move accepted sockets out of the acceptor reactor and
+     * into the ingress reactor after PROXY header parsing is complete.
+     * See the comment above `_ingressReactor` in `asio_transport_layer.h`.
+     */
+    virtual void moveSocketTo(asio::io_context& ioContext) = 0;
 };
 
 }  // namespace mongo::transport
