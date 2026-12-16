@@ -2217,8 +2217,10 @@ void TransactionParticipant::Participant::restorePreparedTxnFromPreciseCheckpoin
         o(lg).lastWriteOpTime = txnRecord.getLastWriteOpTime();
 
         o(lg).prepareOpTime = txnRecord.getLastWriteOpTime();
-        shard_role_details::getRecoveryUnit(opCtx)->setPrepareTimestamp(
-            o(lg).prepareOpTime.getTimestamp());
+        auto* recoveryUnit = shard_role_details::getRecoveryUnit(opCtx);
+        recoveryUnit->setPrepareTimestamp(o(lg).prepareOpTime.getTimestamp());
+        // Reclaim bypasses prepareUnitOfWork, which sets this flag after WT prepare.
+        recoveryUnit->setNoEvictionAfterCommitOrRollback();
 
         for (auto&& ns : txnRecord.getAffectedNamespaces()) {
             o(lg).affectedNamespaces.emplace(std::move(ns));

@@ -274,6 +274,8 @@ public:
             : _locker(std::move(locker)),
               _ruState(WriteUnitOfWork::RecoveryUnitState::kNotInUnitOfWork) {}
 
+        // PRECISE-CHECKPOINT RECOVERY: For new/changed fields, update
+        // restorePreparedTxnFromPreciseCheckpoint() or document why fresh/default state is valid.
         bool _released = false;
         std::unique_ptr<Locker> _locker;
         std::unique_ptr<Locker::LockSnapshot> _lockSnapshot;
@@ -1369,6 +1371,9 @@ private:
      * methods of Participant when they acquire the lock on the opCtx's Client. Access this inside
      * Observer and Participant using the private o() method for reading and (Participant only) the
      * o(WithLock) method for writing.
+     *
+     * PRECISE-CHECKPOINT RECOVERY: For new/changed fields, update
+     * restorePreparedTxnFromPreciseCheckpoint() or document why fresh/default state is valid.
      */
     struct ObservableState {
         // Holds transaction resources between network operations.
@@ -1445,6 +1450,9 @@ private:
      * State in this struct may be read and written by methods of the Participant, only. It may
      * access the struct via the private p() accessor. No further locking is required in methods of
      * the Participant.
+     *
+     * PRECISE-CHECKPOINT RECOVERY: For new/changed fields, update
+     * restorePreparedTxnFromPreciseCheckpoint() or document why fresh/default state is valid.
      */
     struct PrivateState {
         // Only set if the server is shutting down and it has been ensured that no new requests will

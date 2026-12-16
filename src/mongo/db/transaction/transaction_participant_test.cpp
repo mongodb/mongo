@@ -8982,6 +8982,8 @@ TEST_F(TxnParticipantStartupRecoveryTest, CanRecoverPreparedTxnFromSessionTxnRec
 
     // We should have stashed in the "secondary" style and released the locks taken above.
     ASSERT_FALSE(txnParticipant.getTxnResourceStashLockerForTest()->isLocked());
+    ASSERT_TRUE(txnParticipant.getTxnResourceStashRecoveryUnitForTest()
+                    ->getNoEvictionAfterCommitOrRollback());
 }
 
 TEST_F(TxnParticipantStartupRecoveryTest, CanRecoverPreparedInternalTxnFromSessionTxnRecord) {
@@ -9008,6 +9010,8 @@ TEST_F(TxnParticipantStartupRecoveryTest, CanRecoverPreparedInternalTxnFromSessi
 
     // We should have stashed in the "secondary" style and released the locks taken above.
     ASSERT_FALSE(txnParticipant.getTxnResourceStashLockerForTest()->isLocked());
+    ASSERT_TRUE(txnParticipant.getTxnResourceStashRecoveryUnitForTest()
+                    ->getNoEvictionAfterCommitOrRollback());
 }
 
 TEST_F(TxnParticipantStartupRecoveryTest,
