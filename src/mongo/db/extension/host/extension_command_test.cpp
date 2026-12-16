@@ -8,6 +8,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/commands.h"
 #include "mongo/db/extension/host/host_portal.h"
+#include "mongo/db/extension/host_connector/adapter/host_portal_adapter.h"
 #include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/command.h"
@@ -15,6 +16,7 @@
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_commands.h"
+#include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/db/extension/shared/handle/command/command_descriptor.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/resolved_namespace.h"
@@ -129,8 +131,6 @@ public:
 
     void setUp() override {
         ServiceContextTest::setUp();
-        sdk::HostServicesAPI::setHostServicesForTest(
-            host_connector::getHostServices(kCapabilityVersion), kCapabilityVersion);
         auto resolver = std::make_unique<MockSearchIndexProcessInterface>();
         _resolver = resolver.get();
         SearchIndexProcessInterface::set(getServiceContext()->getService(), std::move(resolver));
@@ -190,6 +190,7 @@ public:
     }
 
 private:
+    sdk::ScopedNegotiatedCapability _negotiatedCapability{kCapabilityVersion};
     MockSearchIndexProcessInterface* _resolver = nullptr;
     unittest::ServerParameterGuard _featureFlagExtensionCommands{"featureFlagExtensionCommands",
                                                                  true};
@@ -445,12 +446,18 @@ TEST_F(ExtensionCommandTest, RegisterCommandSkipsSearchIndexManagementWhenBuilti
 }
 
 TEST_F(ExtensionCommandTest, HostPortalRefusesCommandFromApi10Session) {
-    HostPortal portal(CapabilityVersion(MONGODB_EXTENSION_API_MAJOR_VERSION, 0));
+    const CapabilityVersion api10 = CapabilityVersion::legacyCapability();
+    sdk::ScopedNegotiatedCapability extensionNegotiatedApi10{api10};
+    host_connector::HostPortalAdapter portal{api10, 0, "", std::make_unique<HostPortal>()};
     sdk::ExtensionCommandDescriptorAdapter descriptor(
         std::make_unique<EchoCommandDescriptor>("testExtApi10"));
 
     ASSERT_THROWS_CODE(
-        portal.registerCommandDescriptor(&descriptor), DBException, ErrorCodes::ExtensionError);
+        invokeCAndConvertStatusToException(
+            [&] { return portal.vtable->register_command_descriptor(&portal, &descriptor); },
+            api10),
+        DBException,
+        ErrorCodes::ExtensionError);
     ASSERT_FALSE(findCommand("testExtApi10"));
 }
 

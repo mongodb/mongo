@@ -7,6 +7,7 @@
 #include "mongo/db/extension/host_connector/adapter/execution_context_base.h"
 #include "mongo/db/extension/host_connector/adapter/resolved_namespace_adapter.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/shared/handle/operation_metrics_handle.h"
 #include "mongo/db/namespace_string.h"
@@ -95,14 +96,17 @@ public:
  * QueryExecutionContextAdapter is an adapter to ::MongoExtensionQueryExecutionContext,
  * providing host expression context methods to extensions.
  */
-class QueryExecutionContextAdapter final : public ::MongoExtensionQueryExecutionContext {
+class QueryExecutionContextAdapter final
+    : public CapabilityAdapter<QueryExecutionContextAdapter,
+                               ::MongoExtensionQueryExecutionContext> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     QueryExecutionContextAdapter(std::unique_ptr<QueryExecutionContextBase> ctx,
                                  const CapabilityVersion& capability,
                                  exec::agg::DynamicBatchSize* dynamicBatchSize = nullptr)
-        : ::MongoExtensionQueryExecutionContext{&VTABLE},
+        : CapabilityAdapter(capability, &VTABLE),
           _ctx(std::move(ctx)),
-          _capability(capability),
           _dynamicBatchSize(dynamicBatchSize) {
         tassert(11417100, "Provided QueryExecutionContextBase is null", _ctx != nullptr);
     }
@@ -120,16 +124,7 @@ public:
         return VTABLE;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static const CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionQueryExecutionContext* ctx) noexcept {
-        return static_cast<const QueryExecutionContextAdapter*>(ctx)->_capability;
-    }
-
     static MongoExtensionStatus* _extCheckForInterrupt(
         const MongoExtensionQueryExecutionContext* ctx, MongoExtensionStatus* queryStatus) noexcept;
 
@@ -161,7 +156,6 @@ private:
         .get_resolved_collection_target = &_extGetResolvedCollectionTarget};
 
     std::unique_ptr<QueryExecutionContextBase> _ctx;
-    const CapabilityVersion _capability;
     exec::agg::DynamicBatchSize* _dynamicBatchSize{nullptr};
 };
 

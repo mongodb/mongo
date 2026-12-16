@@ -3,6 +3,7 @@
 #pragma once
 
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_version.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/util/modules.h"
@@ -23,14 +24,16 @@ namespace mongo::extension::host_connector {
  * This abstraction is required to ensure we maintain the public
  * ::MongoExtensionPipelineDependencies interface and layout as dictated by the public API.
  */
-class PipelineDependenciesAdapter final : public ::MongoExtensionPipelineDependencies {
+class PipelineDependenciesAdapter final
+    : public CapabilityAdapter<PipelineDependenciesAdapter, ::MongoExtensionPipelineDependencies> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     PipelineDependenciesAdapter(DepsTracker deps,
                                 const CapabilityVersion& capability,
                                 std::set<std::string> variableRefs = {})
-        : ::MongoExtensionPipelineDependencies{&VTABLE},
+        : CapabilityAdapter(capability, &VTABLE),
           _deps(std::move(deps)),
-          _capability(capability),
           _variableRefs(std::move(variableRefs)) {}
 
     ~PipelineDependenciesAdapter() = default;
@@ -48,16 +51,7 @@ public:
         return _variableRefs;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static constexpr const CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionPipelineDependencies* dependencies) {
-        return static_cast<const PipelineDependenciesAdapter*>(dependencies)->_capability;
-    }
-
     static ::MongoExtensionStatus* _hostNeedsMetadata(
         const ::MongoExtensionPipelineDependencies* deps,
         ::MongoExtensionByteView name,
@@ -80,7 +74,6 @@ private:
     };
 
     const DepsTracker _deps;
-    const CapabilityVersion _capability;
     const std::set<std::string> _variableRefs;
 };
 

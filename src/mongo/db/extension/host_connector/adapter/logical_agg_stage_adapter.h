@@ -5,6 +5,7 @@
 #include "mongo/db/extension/host/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/host/aggregation_stage/logical_agg_stage.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/modules.h"
 
@@ -21,13 +22,14 @@ namespace mongo::extension::host_connector {
  * ::MongoExtensionLogicalAggStage interface and layout as dictated by the public API.
  * Any polymorphic behavior must be deferred to and implemented by the LogicalAggStage.
  */
-class HostLogicalAggStageAdapter final : public ::MongoExtensionLogicalAggStage {
+class HostLogicalAggStageAdapter final
+    : public CapabilityAdapter<HostLogicalAggStageAdapter, ::MongoExtensionLogicalAggStage> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     HostLogicalAggStageAdapter(std::unique_ptr<host::LogicalAggStage> logicalAggStage,
                                const CapabilityVersion& capability)
-        : ::MongoExtensionLogicalAggStage(&VTABLE),
-          _logicalAggStage(std::move(logicalAggStage)),
-          _capability(capability) {
+        : CapabilityAdapter(capability, &VTABLE), _logicalAggStage(std::move(logicalAggStage)) {
         tassert(12303709,
                 "The adapter's underlying host logical stage is invalid.",
                 _logicalAggStage != nullptr);
@@ -58,16 +60,7 @@ public:
         return logicalAggStage.vtable == &VTABLE;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static const constexpr CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionLogicalAggStage* logicalStage) noexcept {
-        return static_cast<const HostLogicalAggStageAdapter*>(logicalStage)->_capability;
-    }
-
     const host::LogicalAggStage& getImpl() const noexcept {
         return *_logicalAggStage;
     }
@@ -249,6 +242,5 @@ private:
     };
 
     std::unique_ptr<host::LogicalAggStage> _logicalAggStage;
-    const CapabilityVersion _capability;
 };
 };  // namespace mongo::extension::host_connector

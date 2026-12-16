@@ -4,6 +4,7 @@
 
 #include "mongo/db/extension/host_connector/adapter/execution_context_base.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_version.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
@@ -34,13 +35,15 @@ public:
  * CommandExecutionContextAdapter is an adapter to ::MongoExtensionCommandExecutionContext,
  * providing host execution context methods to extension commands.
  */
-class CommandExecutionContextAdapter final : public ::MongoExtensionCommandExecutionContext {
+class CommandExecutionContextAdapter final
+    : public CapabilityAdapter<CommandExecutionContextAdapter,
+                               ::MongoExtensionCommandExecutionContext> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_CAPABILITY_BOUNDS(CapabilityVersion(1, 1));
+
     CommandExecutionContextAdapter(std::unique_ptr<CommandExecutionContextBase> ctx,
-                                   CapabilityVersion version)
-        : ::MongoExtensionCommandExecutionContext{&VTABLE},
-          _ctx(std::move(ctx)),
-          _capability(std::move(version)) {
+                                   const CapabilityVersion& version)
+        : CapabilityAdapter(version, &VTABLE), _ctx(std::move(ctx)) {
         tassert(13729700, "Provided CommandExecutionContextBase is null", _ctx != nullptr);
     }
 
@@ -54,11 +57,6 @@ public:
     }
 
 private:
-    static const CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionCommandExecutionContext* ctx) noexcept {
-        return static_cast<const CommandExecutionContextAdapter*>(ctx)->_capability;
-    }
-
     static MongoExtensionStatus* _extCheckForInterrupt(
         const MongoExtensionCommandExecutionContext* ctx, MongoExtensionStatus* opStatus) noexcept;
 
@@ -71,7 +69,6 @@ private:
     };
 
     std::unique_ptr<CommandExecutionContextBase> _ctx;
-    const CapabilityVersion _capability;
 };
 
 }  // namespace mongo::extension::host_connector

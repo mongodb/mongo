@@ -7,6 +7,7 @@
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/shared/byte_buf.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/util/assert_util.h"
@@ -67,13 +68,14 @@ private:
  * Future work will enable a HostAggStageParseNodeAdapter to expand into a host-implemented
  * LiteParsedDocumentSource and thus provide an implementation for `getQueryShape`, `expand`, etc.
  */
-class HostAggStageParseNodeAdapter final : public ::MongoExtensionAggStageParseNode {
+class HostAggStageParseNodeAdapter final
+    : public CapabilityAdapter<HostAggStageParseNodeAdapter, ::MongoExtensionAggStageParseNode> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     HostAggStageParseNodeAdapter(std::unique_ptr<AggStageParseNode> parseNode,
                                  const CapabilityVersion& capability)
-        : ::MongoExtensionAggStageParseNode(&VTABLE),
-          _parseNode(std::move(parseNode)),
-          _capability(capability) {}
+        : CapabilityAdapter(capability, &VTABLE), _parseNode(std::move(parseNode)) {}
 
     ~HostAggStageParseNodeAdapter() = default;
 
@@ -104,16 +106,7 @@ public:
         return VTABLE;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static const constexpr CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionAggStageParseNode* parseNode) noexcept {
-        return static_cast<const HostAggStageParseNodeAdapter*>(parseNode)->_capability;
-    }
-
     const AggStageParseNode& getImpl() const noexcept {
         return *_parseNode;
     }
@@ -215,6 +208,5 @@ private:
         .to_bson_for_log = &_hostToBsonForLog};
 
     std::unique_ptr<AggStageParseNode> _parseNode;
-    const CapabilityVersion _capability;
 };
 };  // namespace mongo::extension::host

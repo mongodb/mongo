@@ -4,6 +4,7 @@
 
 #include "mongo/db/extension/host_connector/adapter/logger_adapter.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/concurrency/idle_thread_block.h"
 #include "mongo/util/modules.h"
@@ -17,10 +18,13 @@ namespace mongo::extension::host_connector {
  * The logic for marking the thread is done by the 'IdleThreadBlock' RAII object, and and the
  * ownership of the object is transferred to the caller.
  */
-class IdleThreadBlockAdapter final : public ::MongoExtensionIdleThreadBlock {
+class IdleThreadBlockAdapter final
+    : public CapabilityAdapter<IdleThreadBlockAdapter, ::MongoExtensionIdleThreadBlock> {
 public:
-    IdleThreadBlockAdapter(const char* location)
-        : ::MongoExtensionIdleThreadBlock{&VTABLE}, _idleThreadBlock{location} {
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
+    IdleThreadBlockAdapter(const char* location, const CapabilityVersion& capability)
+        : CapabilityAdapter(capability, &VTABLE), _idleThreadBlock{location} {
         tassert(
             11417110, "Provided location to IdleThreadBlockAdapter is null", location != nullptr);
     }
@@ -106,9 +110,15 @@ class HostServicesAdapter;
  * kPacked must be a valid CapabilityVersion packed value representation.
  */
 template <uint32_t kPacked>
-class HostServicesAdapter final : public ::MongoExtensionHostServices {
+class HostServicesAdapter final : public PerVersionAdapter<HostServicesAdapter<kPacked>,
+                                                           ::MongoExtensionHostServices,
+                                                           kPacked> {
+    using Base =
+        PerVersionAdapter<HostServicesAdapter<kPacked>, ::MongoExtensionHostServices, kPacked>;
+
 public:
-    static constexpr CapabilityVersion kCapability = CapabilityVersion::fromPackedValue(kPacked);
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+    using Base::kCapability;
 
     HostServicesAdapter(const HostServicesAdapter&) = delete;
     HostServicesAdapter& operator=(const HostServicesAdapter&) = delete;
@@ -130,7 +140,7 @@ private:
     template <template <uint32_t> class InstanceT, typename CApiT>
     friend CApiT* mongo::extension::getNegotiatedVersionInstance(const CapabilityVersion&);
 
-    HostServicesAdapter() : ::MongoExtensionHostServices{&VTABLE} {}
+    HostServicesAdapter() : Base(&VTABLE) {}
 
     static HostServicesAdapter& getInstance() {
         static HostServicesAdapter sInstance;

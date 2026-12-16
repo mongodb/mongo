@@ -4,6 +4,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/handle/handle.h"
 #include "mongo/db/extension/shared/per_version_adapter.h"
 #include "mongo/util/modules.h"
@@ -41,9 +42,13 @@ class ExtensionStatusOK;
  * kPacked must be a valid CapabilityVersion packed value representation.
  */
 template <uint32_t kPacked>
-class ExtensionStatusOK final : public ::MongoExtensionStatus {
+class ExtensionStatusOK final
+    : public PerVersionAdapter<ExtensionStatusOK<kPacked>, ::MongoExtensionStatus, kPacked> {
+    using Base = PerVersionAdapter<ExtensionStatusOK<kPacked>, ::MongoExtensionStatus, kPacked>;
+
 public:
-    static constexpr CapabilityVersion kCapability = CapabilityVersion::fromPackedValue(kPacked);
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+    using Base::kCapability;
 
     ~ExtensionStatusOK() {
         sInstanceCount--;
@@ -55,10 +60,6 @@ public:
 
     int32_t getCode() const {
         return MONGO_EXTENSION_STATUS_OK;
-    }
-
-    constexpr const CapabilityVersion& getCapability() const {
-        return kCapability;
     }
 
     static size_t getInstanceCount() {
@@ -80,7 +81,7 @@ private:
     template <template <uint32_t> class InstanceT, typename CApiT>
     friend CApiT* getNegotiatedVersionInstance(const CapabilityVersion&);
 
-    ExtensionStatusOK() : ::MongoExtensionStatus{&VTABLE} {
+    ExtensionStatusOK() : Base(&VTABLE) {
         sInstanceCount++;
     }
 
@@ -152,27 +153,18 @@ MONGO_EXTENSION_DECLARE_ACTIVE_BASELINE_CAPABILITY_BOUNDS(::MongoExtensionStatus
  * ExtensionGenericStatus is an implementation of ::MongoExtensionStatus that can be set across the
  * API boundary.
  */
-class ExtensionGenericStatus final : public ::MongoExtensionStatus {
+class ExtensionGenericStatus final
+    : public CapabilityAdapter<ExtensionGenericStatus, ::MongoExtensionStatus> {
+    using Base = CapabilityAdapter<ExtensionGenericStatus, ::MongoExtensionStatus>;
+
 public:
-    static constexpr CapabilityBounds kCapabilityBounds =
-        capabilityBoundsFor<::MongoExtensionStatus>();
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
 
     ExtensionGenericStatus(CapabilityVersion capability)
-        : ::MongoExtensionStatus{&VTABLE},
-          _code(MONGO_EXTENSION_STATUS_OK),
-          _reason(""),
-          _capability(capability) {
-        tassert(13692205,
-                "ExtensionGenericStatus constructed with an out-of-bounds capability version",
-                isSupported(_capability));
-    }
+        : Base(capability, &VTABLE), _code(MONGO_EXTENSION_STATUS_OK), _reason("") {}
 
     ExtensionGenericStatus(int32_t code, std::string reason, CapabilityVersion capability)
-        : ::MongoExtensionStatus{&VTABLE}, _code(code), _reason(reason), _capability(capability) {
-        tassert(13692206,
-                "ExtensionGenericStatus constructed with an out-of-bounds capability version",
-                isSupported(_capability));
-    }
+        : Base(capability, &VTABLE), _code(code), _reason(reason) {}
 
     ~ExtensionGenericStatus() = default;
 
@@ -194,10 +186,6 @@ public:
 
     bool operator==(const auto& other) const {
         return _code == other.getCode() && _reason == other.getReason();
-    }
-
-    constexpr const CapabilityVersion& getCapability() const {
-        return _capability;
     }
 
     static constexpr bool isSupported(const CapabilityVersion& capability) {
@@ -232,31 +220,24 @@ private:
 
     int32_t _code;
     std::string _reason;
-    const CapabilityVersion _capability;
 };
 
 /**
  * ExtensionStatus is an abstraction for extensions to provide the status of API calls made into
  * the extension by the host.
  */
-class ExtensionStatusException final : public ::MongoExtensionStatus {
+class ExtensionStatusException final
+    : public CapabilityAdapter<ExtensionStatusException, ::MongoExtensionStatus> {
+    using Base = CapabilityAdapter<ExtensionStatusException, ::MongoExtensionStatus>;
+
 public:
-    static constexpr CapabilityBounds kCapabilityBounds =
-        capabilityBoundsFor<::MongoExtensionStatus>();
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
 
     ExtensionStatusException(CapabilityVersion capability,
                              std::exception_ptr&& e,
                              int32_t code,
                              const std::string& reason = std::string(""))
-        : ::MongoExtensionStatus{&VTABLE},
-          _capability(std::move(capability)),
-          _code(code),
-          _reason(reason),
-          _exception(std::move(e)) {
-        tassert(13692207,
-                "ExtensionStatusException constructed with an out-of-bounds capability version",
-                kCapabilityBounds.isSupported(_capability));
-    }
+        : Base(capability, &VTABLE), _code(code), _reason(reason), _exception(std::move(e)) {}
 
     ~ExtensionStatusException() = default;
 
@@ -277,10 +258,6 @@ public:
         } else {
             return nullptr;
         }
-    }
-
-    constexpr const CapabilityVersion& getCapability() const {
-        return _capability;
     }
 
 private:
@@ -310,7 +287,6 @@ private:
 
     static const ::MongoExtensionStatusVTable VTABLE;
 
-    const CapabilityVersion _capability;
     /**
      * _code may be MONGO_EXTENSION_STATUS_RUNTIME_ERROR if there was no error code associated
      * with the exception.
@@ -605,7 +581,7 @@ inline ::MongoExtensionStatus* ExtensionGenericStatus::_extSetReason(
     auto* genericStatus = static_cast<ExtensionGenericStatus*>(status);
     return wrapCXXAndConvertExceptionToStatus(
         [&]() { genericStatus->setReason(byteViewAsStringView(newReason)); },
-        genericStatus->getCapability());
+        genericStatus->getCapabilityVersion());
 }
 
 inline MongoExtensionStatus* ExtensionGenericStatus::_extClone(
@@ -618,7 +594,7 @@ inline MongoExtensionStatus* ExtensionGenericStatus::_extClone(
                     output != nullptr);
             *output = new ExtensionGenericStatus(*genericStatus);
         },
-        genericStatus->getCapability());
+        genericStatus->getCapabilityVersion());
 }
 
 template <uint32_t kPacked>
@@ -653,7 +629,7 @@ inline ::MongoExtensionStatus* ExtensionStatusException::_extSetReason(
         []() {
             tasserted(11186304, "Calling setReason on ExtensionStatusException is forbidden!");
         },
-        exceptionStatus->getCapability());
+        exceptionStatus->getCapabilityVersion());
 }
 
 inline MongoExtensionStatus* ExtensionStatusException::_extClone(
@@ -666,6 +642,6 @@ inline MongoExtensionStatus* ExtensionStatusException::_extClone(
                     output != nullptr);
             *output = new ExtensionStatusException(instance);
         },
-        instance.getCapability());
+        instance.getCapabilityVersion());
 }
 }  // namespace mongo::extension

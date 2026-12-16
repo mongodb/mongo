@@ -5,7 +5,7 @@
 
 #include "mongo/bson/json.h"
 #include "mongo/db/extension/host/document_source_extension_optimizable.h"
-#include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
+#include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_stages.h"
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
@@ -141,12 +141,6 @@ public:
     static constexpr mongo::extension::CapabilityVersion kTestCapability =
         mongo::extension::CapabilityVersion::latestCapability();
 
-    void setUp() override {
-        AggregationContextFixture::setUp();
-        extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
-    }
-
     BSONObj makeLookupWithSubpipeline(const std::vector<BSONObj>& subpipelineStages) {
         BSONArrayBuilder arr;
         for (const auto& stage : subpipelineStages) {
@@ -170,6 +164,8 @@ public:
     }
 
 protected:
+    extension::sdk::ScopedNegotiatedCapability _negotiatedCapability{kTestCapability};
+
     static inline NamespaceString _nss =
         NamespaceString::createNamespaceString_forTest(boost::none, "lite_parsed_desugarer_test");
 

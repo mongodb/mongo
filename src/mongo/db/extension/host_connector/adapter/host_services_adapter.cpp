@@ -171,6 +171,6 @@ void uassertWellFormedStageSpec(const BSONObj& specObj,
     const char* location,
     const CapabilityVersion& capability) {
     return wrapCXXAndConvertExceptionToStatus(
-        [&]() { *idleThreadBlock = new IdleThreadBlockAdapter(location); }, capability);
+        [&]() { *idleThreadBlock = new IdleThreadBlockAdapter(location, capability); }, capability);
 }
 }  // namespace mongo::extension::host_connector

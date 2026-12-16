@@ -339,9 +339,8 @@ void ExtensionLoader::load(const std::string& name,
                .getIncomingInternalClient()
                .maxWireVersion);
 
-    std::unique_ptr<HostPortal> hostPortal = std::make_unique<HostPortal>(capVersion);
     host_connector::HostPortalAdapter portal{
-        maxWireVersion, YAML::Dump(config.extOptions), std::move(hostPortal)};
+        capVersion, maxWireVersion, YAML::Dump(config.extOptions), std::make_unique<HostPortal>()};
     extHandle->initialize(&portal);
 }
 #endif

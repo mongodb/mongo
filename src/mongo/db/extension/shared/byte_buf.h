@@ -4,6 +4,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/util/modules.h"
 
 #include <cstddef>
@@ -17,8 +18,10 @@ namespace mongo::extension {
  * and exposes it via the C API vtable so the extension or host can pass byte data without owning
  * the underlying memory. Used by both host and SDK.
  */
-class ByteBuf final : public ::MongoExtensionByteBuf {
+class ByteBuf final : public CApiAdapter<ByteBuf, ::MongoExtensionByteBuf> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ByteBuf();
     ByteBuf(const uint8_t* data, size_t len);
     /**

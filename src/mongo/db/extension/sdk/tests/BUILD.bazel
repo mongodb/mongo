@@ -11,6 +11,7 @@ exports_files(
 mongo_cc_unit_test(
     name = "extension_sdk_test",
     srcs = [
+        "adapter_bounds_test.cpp",
         "aggregation_stage_test.cpp",
         "api_version_vector_to_span_test.cpp",
         "catalog_context_test.cpp",
@@ -23,6 +24,7 @@ mongo_cc_unit_test(
         "logger_adapter_test.cpp",
         "operation_metrics_test.cpp",
         "query_execution_context_test.cpp",
+        "scoped_negotiated_capability_test.cpp",
         "versioned_extension_test.cpp",
     ],
     tags = ["mongo_unittest_second_group"],

@@ -119,20 +119,31 @@ extension negotiates a compatible version. MAJOR must match; host minor >= exten
 server supports two major versions simultaneously (N and N-1). Minor bumps add default SDK
 implementations; major bumps maintain frozen old API header snapshots.
 
-**Propagating the negotiated version.** Every C API object crossing the boundary carries the
-negotiated `CapabilityVersion`, because vtable layout and behavior can differ per version. There are
-two shapes, chosen by whether the C vtable entries receive a `self` pointer:
+**Propagating the negotiated version.** Vtable layout and behavior can differ per version, so every
+adapter must know which version it serves. Every adapter derives from one of three bases in
+`shared/c_api_adapter.h`, never from the C API struct directly. Each adapter declares the range it
+implements with a `MONGO_EXTENSION_ADAPTER_*_CAPABILITY_BOUNDS` macro. That's required at compile
+time, and `sdk/tests/adapter_bounds_test.cpp` checks it against the handle-side declaration. The
+base is chosen by how the adapter learns its version:
 
-- **Per-version instance.** For vtable entries that are plain function pointers with no `self`, an
-  instance cannot hold state its own entries could read, so the version is baked into the type: the
-  adapter or status is a template over the packed capability with a compile-time `kCapability`, and
-  instances are vended by `getNegotiatedVersionInstance` (`shared/per_version_adapter.h`) behind a
-  `getX(capability)` trampoline. Examples: `ExtensionStatusOK`, `HostServicesAdapter`,
-  `LoggerAdapter`.
-- **Capability member.** For vtable entries that do receive a `self`, the adapter stores
-  `const CapabilityVersion _capability` (set at construction) and reads it back through a
-  `_capabilityOf(ptr)` helper in its trampolines. Examples: `HostAggStageParseNodeAdapter`,
-  `QueryShapeOptsAdapter`, `PipelineDependenciesAdapter`.
+- **`CApiAdapter`** stores no version. Use it when every instance in the process runs at the same
+  version: all SDK adapters, since an extension negotiates once and reads the version from
+  `sdk/negotiated_capability.h`. Also use it for version-independent host or shared adapters with
+  baseline bounds, such as `ByteBuf`.
+- **`CapabilityAdapter`** is for vtable entries that receive a `self` when instances can run at
+  different versions, which is most host adapters. It stores the version passed at construction,
+  `tassert`s it against the declared bounds, and exposes it through `getCapabilityVersion()` and, in
+  trampolines, `_capabilityOf(self)`. Examples: `HostAggStageParseNodeAdapter`,
+  `QueryShapeOptsAdapter`, `HostPortalAdapter`, and the shared `ExtensionGenericStatus`.
+- **`PerVersionAdapter`** is for vtable entries that are plain function pointers with no `self`. The
+  version is baked into the type as a compile-time `kCapability`. Instances are vended by
+  `getNegotiatedVersionInstance` (`shared/per_version_adapter.h`) behind a `getX(capability)`
+  trampoline, which only instantiates versions inside the bounds. Examples: `ExtensionStatusOK`,
+  `HostServicesAdapter`, `LoggerAdapter`.
+
+The layout rules (C API struct at offset 0, non-polymorphic, `static_cast` only) are enforced by
+`static_assert`s in the bases where C++ can check them. Base order, `static_cast`-only, and deriving
+through a base rather than from the C struct directly are left to review.
 
 Handles carry the version as well (`Handle`/`VTableAPI::getCapabilityVersion()`). Status conversion
 takes it explicitly on the host side (`wrapCXXAndConvertExceptionToStatus(fn, cap)`), and the SDK

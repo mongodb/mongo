@@ -28,13 +28,9 @@ public:
 
     static constexpr CapabilityVersion kTestCapability = sdk::SdkTest::kTestCapability;
 
-    void setUp() override {
-        AggregationContextFixture::setUp();
-        extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
-    }
-
 protected:
+    sdk::ScopedNegotiatedCapability _negotiatedCapability{kTestCapability};
+
     static inline NamespaceString _nss = NamespaceString::createNamespaceString_forTest(
         boost::none, "document_source_extension_for_query_shape_test");
 

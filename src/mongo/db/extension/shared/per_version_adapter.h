@@ -55,9 +55,12 @@ constexpr auto negotiableVersionRowOffsets(const auto& supportedVersionMaxima) {
  * LoggerAdapter.
  *
  * 'InstanceT' must be a class template over a packed CapabilityVersion exposing a static
- * 'getInstancePtr()' returning 'CApiT*'. That accessor is expected to be private, with this
- * function befriended, so instances cannot be obtained without a negotiated capability. Note that
- * a befriending class in a nested namespace must qualify the declaration
+ * 'getInstancePtr()' returning 'CApiT*' and a 'static constexpr CapabilityBounds
+ * kCapabilityBounds' (PerVersionAdapter in c_api_adapter.h requires one). Only versions inside
+ * those bounds are instantiated; looking up any other version fails a tassert. That accessor is
+ * expected to be private, with this function befriended, so instances cannot be obtained without a
+ * negotiated capability. Note that a befriending class in a nested namespace must qualify the
+ * declaration
  * ('friend CApiT* mongo::extension::getNegotiatedVersionInstance(...)'), or it will declare an
  * unrelated template in its own namespace instead.
  *
@@ -77,9 +80,19 @@ CApiT* getNegotiatedVersionInstance(const CapabilityVersion& capability) {
             constexpr uint32_t kMajor = kSupportedVersionMaxima[kRow].majorVersion();
             constexpr size_t kRowSize = kSupportedVersionMaxima[kRow].minorVersion() + 1;
             [&]<size_t... I>(std::index_sequence<I...>) {
-                ((table[offset + I] =
-                      &InstanceT<static_cast<uint32_t>(
-                          (kMajor << CapabilityVersion::kCapabilityShift) | I)>::getInstancePtr),
+                ((table[offset + I] = []<uint32_t kPacked>()
+                      -> CApiT* (*)() {
+                     // Only versions inside the type's declared bounds are instantiated;
+                     // the rest stay null and are rejected at lookup.
+                     if constexpr (InstanceT<kPacked>::kCapabilityBounds.isSupported(
+                                       CapabilityVersion::fromPackedValue(kPacked))) {
+                         return &InstanceT<kPacked>::getInstancePtr;
+                     } else {
+                         return nullptr;
+                     }
+                 }
+                             .template operator()<static_cast<uint32_t>(
+                                 (kMajor << CapabilityVersion::kCapabilityShift) | I)>()),
                  ...);
             }(std::make_index_sequence<kRowSize>{});
             offset += kRowSize;
@@ -115,7 +128,13 @@ CApiT* getNegotiatedVersionInstance(const CapabilityVersion& capability) {
             minor <= rowMax.minorVersion());
 
     static constexpr auto kRowOffsets = negotiableVersionRowOffsets(kSupportedVersionMaxima);
-    return kTable[kRowOffsets[major - 1] + minor]();
+    const auto factory = kTable[kRowOffsets[major - 1] + minor];
+    tassert(14178100,
+            fmt::format("Negotiated version {} is outside the capability bounds of the requested "
+                        "per-version instance",
+                        capability.toString()),
+            factory != nullptr);
+    return factory();
 }
 
 }  // namespace mongo::extension

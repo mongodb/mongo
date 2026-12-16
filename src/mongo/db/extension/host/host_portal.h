@@ -11,9 +11,10 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
+#include <string>
 #include <string_view>
-
-#include <fmt/format.h>
+#include <utility>
+#include <vector>
 
 namespace mongo::extension::host {
 
@@ -23,16 +24,11 @@ namespace mongo::extension::host {
  */
 class HostPortal : public host_connector::HostPortalBase {
 public:
-    HostPortal(const CapabilityVersion& capVersion = CapabilityVersion::latestCapability())
-        : host_connector::HostPortalBase(capVersion) {}
-
-    void registerStageDescriptor(
-        const ::MongoExtensionAggStageDescriptor* descriptor) const override {
+    void registerStageDescriptor(AggStageDescriptorHandle descriptor) const override {
         tassert(ErrorCodes::ExtensionError,
                 "Got null stage descriptor during extension registration",
-                descriptor != nullptr);
-        host::DocumentSourceExtensionOptimizable::registerStage(
-            AggStageDescriptorHandle(descriptor, _capability));
+                descriptor.isValid());
+        host::DocumentSourceExtensionOptimizable::registerStage(std::move(descriptor));
     };
 
     void registerStageRules(MongoExtensionByteView stageName,
@@ -51,17 +47,8 @@ public:
             name, std::move(extensionStageRules));
     };
 
-    void registerCommandDescriptor(
-        const ::MongoExtensionCommandDescriptor* descriptor) const override {
-        uassert(ErrorCodes::ExtensionError,
-                fmt::format("Extension commands require API version 1.1, but the negotiated "
-                            "version is {}",
-                            _capability.toString()),
-                _capability >= CommandDescriptorAPI::kMinSupportedCapability);
-        tassert(ErrorCodes::ExtensionError,
-                "Got null command descriptor during extension registration",
-                descriptor != nullptr);
-        host::ExtensionCommand::registerCommand(CommandDescriptorHandle(descriptor, _capability));
+    void registerCommandDescriptor(CommandDescriptorHandle descriptor) const override {
+        host::ExtensionCommand::registerCommand(std::move(descriptor));
     };
 };
 

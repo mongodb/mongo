@@ -11,6 +11,7 @@
 #include "mongo/db/extension/sdk/host_portal.h"
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/versioned_extension.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/db/extension/shared/handle/pipeline_rewrite_context_handle.h"
 #include "mongo/stdx/unordered_set.h"
@@ -89,18 +90,18 @@ private:
 /**
  * Adapter from a C++ MongoExtension to the C API MongoExtension struct.
  */
-class ExtensionAdapter final : public ::MongoExtension {
+class ExtensionAdapter final : public CApiAdapter<ExtensionAdapter, ::MongoExtension> {
 public:
-    static constexpr CapabilityBounds kCapabilityBounds = CapabilityBounds::activeBaseline();
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
 
     ExtensionAdapter(std::unique_ptr<sdk::Extension> extensionPointer,
                      ::MongoExtensionAPIVersion version)
-        : ::MongoExtension{&VTABLE, version}, _extensionPointer(std::move(extensionPointer)) {
+        : CApiAdapter(&VTABLE, version), _extensionPointer(std::move(extensionPointer)) {
         sdk_tassert(11417101, "Provided Extension is null", _extensionPointer != nullptr);
     }
 
     ExtensionAdapter(const VersionedExtension& versionedExtension)
-        : ::MongoExtension{&VTABLE, versionedExtension.version},
+        : CApiAdapter(&VTABLE, versionedExtension.version),
           _extensionPointer(versionedExtension.factoryFunc()) {
         sdk_tassert(11417102, "Provided Extension is null", _extensionPointer != nullptr);
     }
@@ -220,7 +221,7 @@ private:
                     static auto wrapper =                                                          \
                         std::make_unique<mongo::extension::sdk::ExtensionAdapter>(                 \
                             container.getVersionedExtension(version));                             \
-                    *extension = reinterpret_cast<const ::MongoExtension*>(wrapper.get());         \
+                    *extension = static_cast<const ::MongoExtension*>(wrapper.get());              \
                 });                                                                                \
             } else {                                                                               \
                 /* Unreachable today: HostServicesAPI and ExtensionGenericStatus share the same    \

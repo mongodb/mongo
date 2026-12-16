@@ -3,6 +3,7 @@
 #pragma once
 
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/modules.h"
@@ -62,9 +63,13 @@ inline ::MongoExtensionLogger* getLogger(const CapabilityVersion& capability) {
  * kPacked must be a valid CapabilityVersion packed value representation.
  */
 template <uint32_t kPacked>
-class LoggerAdapter final : public ::MongoExtensionLogger {
+class LoggerAdapter final
+    : public PerVersionAdapter<LoggerAdapter<kPacked>, ::MongoExtensionLogger, kPacked> {
+    using Base = PerVersionAdapter<LoggerAdapter<kPacked>, ::MongoExtensionLogger, kPacked>;
+
 public:
-    static constexpr CapabilityVersion kCapability = CapabilityVersion::fromPackedValue(kPacked);
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+    using Base::kCapability;
 
     LoggerAdapter(const LoggerAdapter&) = delete;
     LoggerAdapter& operator=(const LoggerAdapter&) = delete;
@@ -86,7 +91,7 @@ private:
     template <template <uint32_t> class InstanceT, typename CApiT>
     friend CApiT* mongo::extension::getNegotiatedVersionInstance(const CapabilityVersion&);
 
-    LoggerAdapter() : ::MongoExtensionLogger{&VTABLE} {}
+    LoggerAdapter() : Base(&VTABLE) {}
 
     static LoggerAdapter& getInstance() {
         static LoggerAdapter sInstance;

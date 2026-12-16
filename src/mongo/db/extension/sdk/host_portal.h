@@ -47,7 +47,7 @@ public:
     void registerStageDescriptor(const ExtensionAggStageDescriptorAdapter* stageDesc) const {
         invokeCAndConvertStatusToException([&] {
             return _vtable().register_stage_descriptor(
-                get(), reinterpret_cast<const ::MongoExtensionAggStageDescriptor*>(stageDesc));
+                get(), static_cast<const ::MongoExtensionAggStageDescriptor*>(stageDesc));
         });
     }
 

@@ -4,6 +4,7 @@
 
 #include "mongo/db/extension/host/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/modules.h"
 
@@ -65,13 +66,14 @@ private:
  * ::MongoExtensionExecAggStage interface and layout as dictated by the public API.
  * Any polymorphic behavior must be deferred to and implemented by the ExecAggStage.
  */
-class HostExecAggStageAdapter final : public ::MongoExtensionExecAggStage {
+class HostExecAggStageAdapter final
+    : public CapabilityAdapter<HostExecAggStageAdapter, ::MongoExtensionExecAggStage> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     HostExecAggStageAdapter(std::unique_ptr<host::ExecAggStage> execAggStage,
                             const CapabilityVersion& capability)
-        : ::MongoExtensionExecAggStage(&VTABLE),
-          _execAggStage(std::move(execAggStage)),
-          _capability(capability) {
+        : CapabilityAdapter(capability, &VTABLE), _execAggStage(std::move(execAggStage)) {
         tassert(10957207,
                 "The adapter's underlying host exec agg stage is invalid.",
                 _execAggStage != nullptr);
@@ -88,10 +90,6 @@ public:
     HostExecAggStageAdapter(HostExecAggStageAdapter&&) = delete;
     HostExecAggStageAdapter& operator=(HostExecAggStageAdapter&&) = delete;
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
     /**
      * Specifies whether the provided exec agg stage was allocated by the host.
      *
@@ -107,11 +105,6 @@ public:
     }
 
 private:
-    static constexpr const CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionExecAggStage* execStage) noexcept {
-        return static_cast<const HostExecAggStageAdapter*>(execStage)->_capability;
-    }
-
     const host::ExecAggStage& getImpl() const noexcept {
         return *_execAggStage;
     }
@@ -221,7 +214,6 @@ private:
                                                                   .explain = &_hostExplain};
 
     std::unique_ptr<host::ExecAggStage> _execAggStage;
-    const CapabilityVersion _capability;
     CachedGetNextResult _lastGetNextResult;
 };
 

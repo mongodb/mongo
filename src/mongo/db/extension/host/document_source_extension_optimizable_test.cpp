@@ -17,6 +17,8 @@
 #include "mongo/db/extension/host_connector/adapter/host_services_adapter.h"
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/handle.h"
+#include "mongo/db/extension/sdk/host_portal.h"
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
 #include "mongo/db/extension/sdk/tests/fruits_test_stage.h"
@@ -99,12 +101,6 @@ public:
     explicit DocumentSourceExtensionOptimizableTest(NamespaceString nsString)
         : AggregationContextFixture(std::move(nsString)) {};
 
-    void setUp() override {
-        AggregationContextFixture::setUp();
-        extension::sdk::HostServicesAPI::setHostServicesForTest(
-            extension::host_connector::getHostServices(kTestCapability), kTestCapability);
-    }
-
     /**
      * Helper to create test pipeline.
      */
@@ -154,6 +150,8 @@ public:
     }
 
 protected:
+    sdk::ScopedNegotiatedCapability _negotiatedCapability{kTestCapability};
+
     NamespaceString _nss = NamespaceString::createNamespaceString_forTest(
         boost::none, "document_source_extension_test");
 
@@ -176,10 +174,10 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ParseTransformSuccess) {
     ASSERT_THROWS_CODE(buildTestPipeline(testPipeline), AssertionException, 40324);
     // Register the extension stage and try to reparse.
 
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    portal.getImpl().registerStageDescriptor(&_transformStaticDescriptor);
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
+    auto portalHandle = sdk::makeNegotiatedHandle<sdk::HostPortalHandle>(&portal);
+    portalHandle->registerStageDescriptor(&_transformStaticDescriptor);
 
     // Extension stages are not part of the Stable API.
     auto lpds = LiteParsedDocumentSource::parse(_nss, kValidSpec, LiteParserOptions{});
@@ -204,10 +202,10 @@ TEST_F(DocumentSourceExtensionOptimizableTest, ParseTransformSuccess) {
 }
 
 TEST_F(DocumentSourceExtensionOptimizableTest, RegisterInternalStageRestrictsClientType) {
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    portal.getImpl().registerStageDescriptor(&_internalTransformStaticDescriptor);
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
+    auto portalHandle = sdk::makeNegotiatedHandle<sdk::HostPortalHandle>(&portal);
+    portalHandle->registerStageDescriptor(&_internalTransformStaticDescriptor);
 
     BSONObj internalSpec =
         BSON(sdk::shared_test_stages::InternalTransformAggStageDescriptor::kStageName << BSONObj());
@@ -2694,10 +2692,10 @@ DEATH_TEST_F(DocumentSourceExtensionOptimizableTestDeathTest,
              DistributedPlanLogicReturnsErrorWhenGivenDPLWithHostAllocatedExtension,
              "519") {
     // Register "$transformStage" as an extension stage.
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    portal.getImpl().registerStageDescriptor(&_transformStaticDescriptor);
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
+    auto portalHandle = sdk::makeNegotiatedHandle<sdk::HostPortalHandle>(&portal);
+    portalHandle->registerStageDescriptor(&_transformStaticDescriptor);
 
     auto logicalStage = new sdk::ExtensionLogicalAggStageAdapter(
         std::make_unique<InvalidDPLLogicalStageWithHostAllocatedExtension>());
@@ -3534,9 +3532,8 @@ TEST_F(StageRulesTest, UnregisteredStageHasNoRules) {
 }
 
 TEST_F(StageRulesTest, HostPortalRegisterStageRulesConvertsRules) {
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
 
     MongoExtensionPipelineRewriteRule cRules[2] = {
         {.name = {reinterpret_cast<const uint8_t*>(kReorderRule.name.data()),
@@ -3578,10 +3575,9 @@ using TestStageDescriptor =
                              sdk::shared_test_stages::TransformAggStageParseNode>;
 
 TEST_F(StageRulesTest, RegisterStageRulesUassertsOnEmptyRules) {
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    sdk::HostPortalHandle portalHandle{&portal, kTestCapability};
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
+    auto portalHandle = sdk::makeNegotiatedHandle<sdk::HostPortalHandle>(&portal);
 
     TestExtension ext;
     ASSERT_THROWS_CODE(ext.callRegisterStageRules<TestStageDescriptor>(portalHandle, {}),
@@ -3590,10 +3586,9 @@ TEST_F(StageRulesTest, RegisterStageRulesUassertsOnEmptyRules) {
 }
 
 TEST_F(StageRulesTest, RegisterStageRulesUassertsOnDuplicateRuleName) {
-    std::unique_ptr<host::HostPortal> hostPortal =
-        std::make_unique<host::HostPortal>(kTestCapability);
-    host_connector::HostPortalAdapter portal{1, "", std::move(hostPortal)};
-    sdk::HostPortalHandle portalHandle{&portal, kTestCapability};
+    host_connector::HostPortalAdapter portal{
+        kTestCapability, 1, "", std::make_unique<host::HostPortal>()};
+    auto portalHandle = sdk::makeNegotiatedHandle<sdk::HostPortalHandle>(&portal);
 
     TestExtension ext;
     ASSERT_THROWS_CODE(ext.callRegisterStageRules<TestStageDescriptor>(

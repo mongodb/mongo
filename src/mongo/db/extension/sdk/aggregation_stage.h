@@ -16,6 +16,7 @@
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
 #include "mongo/db/extension/sdk/resolved_namespace.h"
 #include "mongo/db/extension/shared/byte_buf.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/parse_node.h"
@@ -157,10 +158,13 @@ protected:
  * Any polymorphic behavior must be deferred to and implemented by the underlying
  * LogicalAggStage.
  */
-class ExtensionLogicalAggStageAdapter final : public ::MongoExtensionLogicalAggStage {
+class ExtensionLogicalAggStageAdapter final
+    : public CApiAdapter<ExtensionLogicalAggStageAdapter, ::MongoExtensionLogicalAggStage> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionLogicalAggStageAdapter(std::unique_ptr<LogicalAggStage> logicalStage)
-        : ::MongoExtensionLogicalAggStage{&VTABLE}, _stage(std::move(logicalStage)) {
+        : CApiAdapter(&VTABLE), _stage(std::move(logicalStage)) {
         sdk_tassert(11417105, "Provided LogicalAggStage is null", _stage != nullptr);
     }
 
@@ -444,10 +448,13 @@ protected:
  * Any polymorphic behavior must be deferred to and implemented by the underlying
  * AggStageAstNode.
  */
-class ExtensionAggStageAstNodeAdapter final : public ::MongoExtensionAggStageAstNode {
+class ExtensionAggStageAstNodeAdapter final
+    : public CApiAdapter<ExtensionAggStageAstNodeAdapter, ::MongoExtensionAggStageAstNode> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionAggStageAstNodeAdapter(std::unique_ptr<AggStageAstNode> astNode)
-        : ::MongoExtensionAggStageAstNode{&VTABLE}, _astNode(std::move(astNode)) {
+        : CApiAdapter(&VTABLE), _astNode(std::move(astNode)) {
         sdk_tassert(11417106, "Provided AggStageAstNode is null", _astNode != nullptr);
     }
 
@@ -610,10 +617,13 @@ protected:
  * ::MongoExtensionAggStageParseNode interface and layout as dictated by the public API.
  * Any polymorphic behavior must be deferred to and implemented by the AggStageParseNode.
  */
-class ExtensionAggStageParseNodeAdapter final : public ::MongoExtensionAggStageParseNode {
+class ExtensionAggStageParseNodeAdapter final
+    : public CApiAdapter<ExtensionAggStageParseNodeAdapter, ::MongoExtensionAggStageParseNode> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionAggStageParseNodeAdapter(std::unique_ptr<AggStageParseNode> parseNode)
-        : ::MongoExtensionAggStageParseNode(&VTABLE), _parseNode(std::move(parseNode)) {
+        : CApiAdapter(&VTABLE), _parseNode(std::move(parseNode)) {
         sdk_tassert(11417107, "Provided AggStageParseNode is null", _parseNode != nullptr);
     }
 
@@ -764,10 +774,13 @@ protected:
  * ::MongoExtensionAggStageDescriptor interface and layout as dictated by the public API.
  * Any polymorphic behavior must be deferred to and implemented by the AggStageDescriptor.
  */
-class ExtensionAggStageDescriptorAdapter final : public ::MongoExtensionAggStageDescriptor {
+class ExtensionAggStageDescriptorAdapter final
+    : public CApiAdapter<ExtensionAggStageDescriptorAdapter, ::MongoExtensionAggStageDescriptor> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionAggStageDescriptorAdapter(std::unique_ptr<AggStageDescriptor> descriptor)
-        : ::MongoExtensionAggStageDescriptor(&VTABLE), _descriptor(std::move(descriptor)) {
+        : CApiAdapter(&VTABLE), _descriptor(std::move(descriptor)) {
         sdk_tassert(11417108, "Provided AggStageDescriptor is null", _descriptor != nullptr);
     }
 
@@ -974,10 +987,13 @@ private:
  * ::MongoExtensionExecAggStage interface and layout as dictated by the public API.
  * Any polymorphic behavior must be deferred to and implemented by the ExecAggStage.
  */
-class ExtensionExecAggStageAdapter final : public ::MongoExtensionExecAggStage {
+class ExtensionExecAggStageAdapter final
+    : public CApiAdapter<ExtensionExecAggStageAdapter, ::MongoExtensionExecAggStage> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionExecAggStageAdapter(std::unique_ptr<ExecAggStageBase> execAggStage)
-        : ::MongoExtensionExecAggStage(&VTABLE), _execAggStage(std::move(execAggStage)) {
+        : CApiAdapter(&VTABLE), _execAggStage(std::move(execAggStage)) {
         sdk_tassert(11417109, "Provided ExecAggStageBase is null", _execAggStage != nullptr);
     }
 

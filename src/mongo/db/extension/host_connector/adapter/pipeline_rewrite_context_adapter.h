@@ -5,6 +5,7 @@
 #include "mongo/db/extension/host/pipeline_rewrite_context.h"
 #include "mongo/db/extension/host_connector/adapter/logical_agg_stage_adapter.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/logical.h"
 #include "mongo/db/extension/shared/handle/pipeline_rewrite_context_handle.h"
 #include "mongo/db/pipeline/optimization/rule_based_rewriter.h"
@@ -12,13 +13,15 @@
 
 namespace mongo::extension::host_connector {
 
-class PipelineRewriteContextAdapter final : public ::MongoExtensionPipelineRewriteContext {
+class PipelineRewriteContextAdapter final
+    : public CapabilityAdapter<PipelineRewriteContextAdapter,
+                               ::MongoExtensionPipelineRewriteContext> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     PipelineRewriteContextAdapter(std::unique_ptr<host::PipelineRewriteContext> ctx,
                                   const CapabilityVersion& capability)
-        : ::MongoExtensionPipelineRewriteContext(&VTABLE),
-          _ctx(std::move(ctx)),
-          _capability(capability) {
+        : CapabilityAdapter(capability, &VTABLE), _ctx(std::move(ctx)) {
         tassert(12200604,
                 "The adapter's underlying host pipeline rewrite context is invalid.",
                 _ctx != nullptr);
@@ -34,7 +37,6 @@ public:
     PipelineRewriteContextAdapter(PipelineRewriteContextAdapter&&) = delete;
     PipelineRewriteContextAdapter& operator=(PipelineRewriteContextAdapter&&) = delete;
 
-
     host::PipelineRewriteContext& getCtxImpl() {
         tassert(12200605, "PipelineRewriteContextAdapter has no context", _ctx != nullptr);
         return *_ctx;
@@ -45,16 +47,7 @@ public:
         return *_ctx;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static const constexpr CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionPipelineRewriteContext* ctx) noexcept {
-        return static_cast<const PipelineRewriteContextAdapter*>(ctx)->_capability;
-    }
-
     static MongoExtensionStatus* _hostGetNthNextStage(
         const MongoExtensionPipelineRewriteContext* extCtx,
         size_t index,
@@ -74,7 +67,6 @@ private:
     };
 
     std::unique_ptr<host::PipelineRewriteContext> _ctx;
-    const CapabilityVersion _capability;
     // The resulting stage of _hostGetNthNextStage (the Nth next stage) is cached and ultimately
     // replaced during the next invocation of _hostGetNthNextStage. Note that this field is mutable
     // because conceptually the PipelineRewriteContextAdapter should be const because its underlying

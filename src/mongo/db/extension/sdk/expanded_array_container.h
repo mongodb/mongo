@@ -5,6 +5,7 @@
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/extension_status.h"
 #include "mongo/db/extension/sdk/raii_vector_to_abi_array.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/parse_node.h"
 #include "mongo/util/modules.h"
 
@@ -50,10 +51,14 @@ private:
  * host. The static VTABLE member points to static methods which ensure the correct conversion from
  * C++ context to the C API context.
  */
-class ExtensionExpandedArrayContainerAdapter final : public ::MongoExtensionExpandedArrayContainer {
+class ExtensionExpandedArrayContainerAdapter final
+    : public CApiAdapter<ExtensionExpandedArrayContainerAdapter,
+                         ::MongoExtensionExpandedArrayContainer> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionExpandedArrayContainerAdapter(ExpandedArrayContainer&& container)
-        : ::MongoExtensionExpandedArrayContainer{&VTABLE}, _container(std::move(container)) {}
+        : CApiAdapter(&VTABLE), _container(std::move(container)) {}
 
     ExtensionExpandedArrayContainerAdapter(const ExtensionExpandedArrayContainerAdapter&) = delete;
     ExtensionExpandedArrayContainerAdapter& operator=(

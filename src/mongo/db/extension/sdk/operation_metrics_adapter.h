@@ -6,6 +6,7 @@
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/extension_status.h"
 #include "mongo/db/extension/shared/byte_buf.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/modules.h"
 
@@ -39,10 +40,13 @@ public:
  * Any polymorphic behavior must be deferred to and implemented by the underlying
  * OperationMetricsBase.
  */
-class OperationMetricsAdapter final : public ::MongoExtensionOperationMetrics {
+class OperationMetricsAdapter final
+    : public CApiAdapter<OperationMetricsAdapter, ::MongoExtensionOperationMetrics> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     OperationMetricsAdapter(std::unique_ptr<OperationMetricsBase> metrics)
-        : ::MongoExtensionOperationMetrics{&VTABLE}, _metrics(std::move(metrics)) {
+        : CApiAdapter(&VTABLE), _metrics(std::move(metrics)) {
         sdk_tassert(11417103, "Provided OperationMetricsBase is null", _metrics != nullptr);
     }
 

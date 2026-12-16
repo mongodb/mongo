@@ -98,8 +98,8 @@ TYPED_TEST(ExtensionStatusOKTypedTest, vendsItsOwnInstance) {
     using StatusOKType = ExtensionStatusOK<kPacked>;
     const auto capability = CapabilityVersion::fromPackedValue(kPacked);
 
-    // getCapability() cannot tell instances apart: it returns a compile-time constant and reads no
-    // object state, so it answers for whatever object the pointer is cast to. Compare identity.
+    // A per-version instance stores no version of its own, so the only way to tell which one was
+    // vended is to compare identity.
     auto* const vended = getExtensionStatusOK(capability);
     ASSERT_TRUE(vended == StatusOKType::getInstancePtrForTest()) << capability.toString();
     ASSERT_TRUE(vended == getExtensionStatusOK(capability)) << capability.toString();

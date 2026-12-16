@@ -5,6 +5,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/db/pipeline/document_source_internal_document_results_and_metadata.h"
 #include "mongo/util/assert_util.h"
@@ -201,13 +202,14 @@ private:
  * host-implemented LiteParsedExpandedDocumentSource and thus provide an implementation for
  * `promote`.
  */
-class HostAggStageAstNodeAdapter final : public ::MongoExtensionAggStageAstNode {
+class HostAggStageAstNodeAdapter final
+    : public CapabilityAdapter<HostAggStageAstNodeAdapter, ::MongoExtensionAggStageAstNode> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     HostAggStageAstNodeAdapter(std::unique_ptr<AggStageAstNode> astNode,
                                const CapabilityVersion& capability)
-        : ::MongoExtensionAggStageAstNode(&VTABLE),
-          _astNode(std::move(astNode)),
-          _capability(capability) {}
+        : CapabilityAdapter(capability, &VTABLE), _astNode(std::move(astNode)) {}
 
     ~HostAggStageAstNodeAdapter() = default;
 
@@ -252,16 +254,7 @@ public:
         return VTABLE;
     }
 
-    constexpr const CapabilityVersion& getCapabilityVersion() const {
-        return _capability;
-    }
-
 private:
-    static const constexpr CapabilityVersion& _capabilityOf(
-        const ::MongoExtensionAggStageAstNode* astNode) noexcept {
-        return static_cast<const HostAggStageAstNodeAdapter*>(astNode)->_capability;
-    }
-
     const AggStageAstNode& getImpl() const noexcept {
         return *_astNode;
     }
@@ -351,6 +344,5 @@ private:
         .bind_resolved_namespace = &_hostBindResolvedNamespace};
 
     std::unique_ptr<AggStageAstNode> _astNode;
-    const CapabilityVersion _capability;
 };
 };  // namespace mongo::extension::host

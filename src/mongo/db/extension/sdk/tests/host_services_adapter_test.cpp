@@ -5,6 +5,7 @@
 #include "mongo/db/extension/host_connector/adapter/logger_adapter.h"
 #include "mongo/db/extension/shared/tests/negotiable_versions.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/scopeguard.h"
 
 namespace mongo::extension::host_connector {
 namespace {
@@ -34,6 +35,20 @@ TYPED_TEST(HostServicesAdapterTypedTest, vendsTheLoggerForItsOwnVersion) {
     // instantiation. A HostServices for version V must hand out the Logger for version V.
     auto* const services = getHostServices(capability);
     ASSERT_TRUE(services->vtable->get_logger() == LoggerAdapter<kPacked>::getInstancePtrForTest())
+        << capability.toString();
+}
+
+TYPED_TEST(HostServicesAdapterTypedTest, marksIdleThreadBlockAtItsOwnVersion) {
+    constexpr uint32_t kPacked = TypeParam::value;
+    const auto capability = CapabilityVersion::fromPackedValue(kPacked);
+
+    auto* const services = getHostServices(capability);
+    ::MongoExtensionIdleThreadBlock* block = nullptr;
+    invokeCAndConvertStatusToException(
+        [&] { return services->vtable->mark_idle_thread_block(&block, "test"); }, capability);
+    ASSERT_TRUE(block != nullptr) << capability.toString();
+    ScopeGuard destroyBlock([&] { block->vtable->destroy(block); });
+    ASSERT_TRUE(static_cast<IdleThreadBlockAdapter*>(block)->getCapabilityVersion() == capability)
         << capability.toString();
 }
 

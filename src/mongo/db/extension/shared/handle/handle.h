@@ -91,13 +91,13 @@ concept PackedCapabilityTrait = requires { Trait::value; } &&
 
 /**
  * The range declared for 'CType' by one of the MONGO_EXTENSION_DECLARE_*_CAPABILITY_BOUNDS macros,
- * as a value. Lets an adapter of 'CType' take its supported range from the declaration instead of
- * restating it.
+ * as a value. VTableAPI uses it for the handle side's supported range.
  *
- * This only helps code that can see the declaration, which lives next to the type's handle. An
- * adapter on the other side of the host/extension split from that handle cannot use it without
- * including the other side's header; such an adapter states its range directly instead, for
- * example with CapabilityBounds::activeBaseline().
+ * Adapters do not take their range from here. They must declare it with one of the
+ * MONGO_EXTENSION_ADAPTER_*_CAPABILITY_BOUNDS macros in shared/c_api_adapter.h, which CApiAdapter
+ * enforces. This is because a VTableAPI's bounds typically live on the other side of the
+ * host/extension split and are not visible to the adapter. To keep each adapter and its handle in
+ * sync, sdk/tests/adapter_bounds_test.cpp compares each adapter's range against this one.
  */
 template <typename CType>
 constexpr CapabilityBounds capabilityBoundsFor() {

@@ -195,29 +195,60 @@ When the host provides services to extensions (e.g. `MongoExtensionHostPortal` d
 `initialize()`), it exposes C++ implementations through the C API using **adapters** in
 `host_connector/adapter/`. An adapter:
 
-1. **Subclasses the C API struct directly** so a pointer to it _is_ a valid C API pointer:
+1. **Derives from one of the adapter bases** in `shared/c_api_adapter.h`, never from the C API
+   struct directly. The base puts the C API struct at offset 0, so a pointer to the adapter _is_ a
+   valid C API pointer. Pick the base by how the adapter learns its negotiated version:
+   - `CapabilityAdapter`: instances can run at different versions and the vtable entries receive a
+     `self`. This is most host adapters, since each loaded extension negotiates its own version.
+   - `PerVersionAdapter`: instances can run at different versions but the vtable entries receive no
+     `self`, so the version is a template parameter (`kCapability`) and instances are vended by
+     `getNegotiatedVersionInstance` (`shared/per_version_adapter.h`). Examples:
+     `HostServicesAdapter`, `LoggerAdapter`.
+   - `CApiAdapter`: stores no version. On the host, only for types that behave the same at every
+     version (baseline bounds), such as `ByteBuf`.
    ```cpp
-   class HostPortalAdapter final : public ::MongoExtensionHostPortal { ... };
+   class HostPortalAdapter final
+       : public CapabilityAdapter<HostPortalAdapter, ::MongoExtensionHostPortal> { ... };
    ```
-2. **Initializes the vtable with a static constant** pointing to static C functions:
+2. **Declares the capability range it implements** with one of the
+   `MONGO_EXTENSION_ADAPTER_*_CAPABILITY_BOUNDS` macros. This is required at compile time, and
+   `sdk/tests/adapter_bounds_test.cpp` checks it against the C type's handle-side declaration:
    ```cpp
-   HostPortalAdapter(...) : ::MongoExtensionHostPortal{&VTABLE, apiVersion, maxWireVersion}, ...
+   MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
    ```
-3. **Holds the C++ implementation** via an owning pointer:
+3. **Passes its static vtable and any trailing C API struct fields to the base constructor**, plus,
+   for `CapabilityAdapter`, the negotiated version first. `CapabilityAdapter` `tassert`s that the
+   version is inside the declared bounds:
+   ```cpp
+   HostPortalAdapter(const CapabilityVersion& capability, int maxWireVersion, ...)
+       : CapabilityAdapter(
+             capability, &VTABLE, capability.toExtensionAPIVersion(), maxWireVersion), ...
+   ```
+4. **Holds the C++ implementation** via an owning pointer:
    ```cpp
    std::unique_ptr<HostPortalBase> _portal;
    ```
-4. **Each vtable static function** casts the opaque C API pointer back to `HostPortalAdapter*`, then
-   delegates to the C++ implementation wrapped in `wrapCXXAndConvertExceptionToStatus()`:
+5. **Each vtable static function** recovers the instance's version with `_capabilityOf(self)`,
+   `static_cast`s the opaque C API pointer back to the adapter, and delegates to the C++
+   implementation wrapped in `wrapCXXAndConvertExceptionToStatus()`:
    ```cpp
-   static MongoExtensionStatus* _extRegisterStageDescriptor(
-           const MongoExtensionHostPortal* p,
-           const MongoExtensionAggStageDescriptor* desc) noexcept {
-       return wrapCXXAndConvertExceptionToStatus([&]() {
-           static_cast<const HostPortalAdapter*>(p)->getImpl().registerStageDescriptor(desc);
-       });
+   ::MongoExtensionStatus* HostPortalAdapter::_extRegisterStageDescriptor(
+       const MongoExtensionHostPortal* hostPortal,
+       const MongoExtensionAggStageDescriptor* stageDesc) noexcept {
+       const auto& capability = _capabilityOf(hostPortal);
+       return wrapCXXAndConvertExceptionToStatus(
+           [&]() {
+               static_cast<const HostPortalAdapter*>(hostPortal)
+                   ->getImpl()
+                   .registerStageDescriptor(AggStageDescriptorHandle(stageDesc, capability));
+           },
+           capability);
    }
    ```
+
+Adapters must not be polymorphic and must convert with `static_cast`, never `reinterpret_cast`.
+`static_assert`s in the adapter bases enforce what C++ can check. Base order and `static_cast`-only
+are left to review. See the `CApiAdapter` doc comment in `shared/c_api_adapter.h`.
 
 The extension calls the C API completely unaware that it is backed by a C++ object.
 
@@ -231,4 +262,6 @@ The extension calls the C API completely unaware that it is backed by a C++ obje
 | `shared/handle/aggregation_stage/*.h`      | VTableAPI specializations for each aggregation stage C type                |
 | `shared/handle/command/*.h`                | VTableAPI specializations for the command C types                          |
 | `host_connector/handle/extension_handle.h` | `ExtensionAPI` / `ExtensionHandle` for `MongoExtension`                    |
+| `shared/c_api_adapter.h`                   | Adapter bases and `MONGO_EXTENSION_ADAPTER_*_CAPABILITY_BOUNDS` macros     |
+| `shared/per_version_adapter.h`             | `getNegotiatedVersionInstance` for `PerVersionAdapter` types               |
 | `host_connector/adapter/*.h`               | Adapters exposing host C++ implementations as C API vtables                |

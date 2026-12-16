@@ -6,6 +6,7 @@
 #include "mongo/db/extension/sdk/dpl_array_container.h"
 #include "mongo/db/extension/sdk/extension_status.h"
 #include "mongo/db/extension/shared/byte_buf.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/modules.h"
 
@@ -53,10 +54,14 @@ public:
  * host. The static VTABLE member points to static methods which ensure the correct conversion from
  * C++ context to the C API context.
  */
-class ExtensionDistributedPlanLogicAdapter final : public ::MongoExtensionDistributedPlanLogic {
+class ExtensionDistributedPlanLogicAdapter final
+    : public CApiAdapter<ExtensionDistributedPlanLogicAdapter,
+                         ::MongoExtensionDistributedPlanLogic> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
     ExtensionDistributedPlanLogicAdapter(DistributedPlanLogic&& dpl)
-        : ::MongoExtensionDistributedPlanLogic{&VTABLE}, _dpl(std::move(dpl)) {}
+        : CApiAdapter(&VTABLE), _dpl(std::move(dpl)) {}
 
     ~ExtensionDistributedPlanLogicAdapter() = default;
 

@@ -7,13 +7,13 @@
 
 namespace mongo::extension {
 
-ByteBuf::ByteBuf() : ::MongoExtensionByteBuf{&VTABLE} {}
+ByteBuf::ByteBuf() : CApiAdapter(&VTABLE) {}
 
-ByteBuf::ByteBuf(const uint8_t* data, size_t len) : ::MongoExtensionByteBuf{&VTABLE} {
+ByteBuf::ByteBuf(const uint8_t* data, size_t len) : CApiAdapter(&VTABLE) {
     assign(data, len);
 }
 
-ByteBuf::ByteBuf(const BSONObj& obj) : ::MongoExtensionByteBuf{&VTABLE} {
+ByteBuf::ByteBuf(const BSONObj& obj) : CApiAdapter(&VTABLE) {
     assign(reinterpret_cast<const uint8_t*>(obj.objdata()), static_cast<size_t>(obj.objsize()));
 }
 

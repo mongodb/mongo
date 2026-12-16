@@ -3,7 +3,10 @@
 #pragma once
 
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_version.h"
+#include "mongo/db/extension/shared/handle/aggregation_stage/stage_descriptor.h"
+#include "mongo/db/extension/shared/handle/command/command_descriptor.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
@@ -20,42 +23,33 @@ namespace mongo::extension::host_connector {
 class HostPortalBase {
 public:
     virtual ~HostPortalBase() = default;
-    virtual void registerStageDescriptor(const ::MongoExtensionAggStageDescriptor*) const = 0;
+    virtual void registerStageDescriptor(AggStageDescriptorHandle descriptor) const = 0;
     virtual void registerStageRules(::MongoExtensionByteView stageName,
                                     const ::MongoExtensionPipelineRewriteRule* rules,
                                     size_t numRules) const = 0;
-    virtual void registerCommandDescriptor(const ::MongoExtensionCommandDescriptor*) const = 0;
-
-    constexpr CapabilityVersion getCapabilityVersion() const {
-        return _capability;
-    }
-
-protected:
-    HostPortalBase(const CapabilityVersion& capVersion) : _capability(capVersion) {}
-
-    const CapabilityVersion _capability;
+    virtual void registerCommandDescriptor(CommandDescriptorHandle descriptor) const = 0;
 };
 
 /**
  * Adapts a C++ HostPortalBase to the C MongoExtensionHostPortal passed to extensions during
- * initialize(). Owns the HostPortalBase and the serialized extension options.
+ * initialize(). Owns the HostPortalBase, the serialized extension options, and the capability
+ * version negotiated with the extension being initialized.
  */
-class HostPortalAdapter final : public ::MongoExtensionHostPortal {
+class HostPortalAdapter final
+    : public CapabilityAdapter<HostPortalAdapter, ::MongoExtensionHostPortal> {
 public:
-    HostPortalAdapter(int maxWireVersion,
+    MONGO_EXTENSION_ADAPTER_ACTIVE_BASELINE_CAPABILITY_BOUNDS();
+
+    HostPortalAdapter(const CapabilityVersion& capability,
+                      int maxWireVersion,
                       std::string extensionOptions,
                       std::unique_ptr<HostPortalBase> portal)
-        : ::MongoExtensionHostPortal{&VTABLE,
-                                     [&]() {
-                                         tassert(11417104,
-                                                 "Provided HostPortalBase is null",
-                                                 portal != nullptr);
-                                         return portal->getCapabilityVersion()
-                                             .toExtensionAPIVersion();
-                                     }(),
-                                     maxWireVersion},
+        : CapabilityAdapter(
+              capability, &VTABLE, capability.toExtensionAPIVersion(), maxWireVersion),
           _extensionOpts(std::move(extensionOptions)),
-          _portal(std::move(portal)) {}
+          _portal(std::move(portal)) {
+        tassert(11417104, "Provided HostPortalBase is null", _portal != nullptr);
+    }
 
     HostPortalAdapter(const HostPortalAdapter&) = delete;
     HostPortalAdapter& operator=(const HostPortalAdapter&) = delete;

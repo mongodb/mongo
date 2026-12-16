@@ -9,6 +9,7 @@
 #include "mongo/db/extension/sdk/handle.h"
 #include "mongo/db/extension/shared/byte_buf.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
+#include "mongo/db/extension/shared/c_api_adapter.h"
 #include "mongo/db/extension/shared/extension_status.h"
 #include "mongo/util/modules.h"
 
@@ -68,10 +69,13 @@ protected:
  * interface and layout as dictated by the public API. Any polymorphic behavior must be deferred to
  * and implemented by the CommandDescriptor.
  */
-class ExtensionCommandDescriptorAdapter final : public ::MongoExtensionCommandDescriptor {
+class ExtensionCommandDescriptorAdapter final
+    : public CApiAdapter<ExtensionCommandDescriptorAdapter, ::MongoExtensionCommandDescriptor> {
 public:
+    MONGO_EXTENSION_ADAPTER_ACTIVE_CAPABILITY_BOUNDS(CapabilityVersion(1, 1));
+
     ExtensionCommandDescriptorAdapter(std::unique_ptr<CommandDescriptor> descriptor)
-        : ::MongoExtensionCommandDescriptor(&VTABLE), _descriptor(std::move(descriptor)) {
+        : CApiAdapter(&VTABLE), _descriptor(std::move(descriptor)) {
         sdk_tassert(13729900, "Provided CommandDescriptor is null", _descriptor != nullptr);
     }
 
