@@ -7,6 +7,7 @@
 #include "mongo/db/repl/read_concern_level.h"
 #include "mongo/db/storage/checkpoint_schedule_policy.h"
 #include "mongo/db/write_concern_options.h"
+#include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/version/releases.h"
 
@@ -339,6 +340,15 @@ public:
      * override it.
      */
     virtual void reportLayeredDataHandleCount(int64_t count) const {}
+
+    /**
+     * The secondaryCatchUpPeriodSecs that replSetStepDown uses when the command omits it and
+     * force is false. 'stepDownPeriod' is the command's stepdown period and may be used by
+     * implementations when calculating the desired catchup period.
+     */
+    virtual Seconds getDefaultStepDownSecondaryCatchUpPeriod(Seconds stepDownPeriod) const {
+        return Seconds(10);
+    }
 };
 
 }  // namespace rss

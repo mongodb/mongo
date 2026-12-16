@@ -565,7 +565,10 @@ public:
             if (force) {
                 secondaryCatchUpPeriodSecs = 0;
             } else {
-                secondaryCatchUpPeriodSecs = 10;
+                secondaryCatchUpPeriodSecs = durationCount<Seconds>(
+                    rss::ReplicatedStorageService::get(opCtx)
+                        .getPersistenceProvider()
+                        .getDefaultStepDownSecondaryCatchUpPeriod(Seconds(stepDownForSecs)));
             }
         } else if (!status.isOK()) {
             uassertStatusOK(status);
