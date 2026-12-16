@@ -16,8 +16,8 @@ import zipfile
 from pathlib import Path
 
 MONGODB_BAZEL_FORK = "https://github.com/mongodb-forks/bazel"
-MONGODB_BAZEL_VERSION = "9.3.3-mongo_2d78007e63"
-MONGODB_BAZEL_REF = "2d78007e63f1f9cc8f93dd4c5c0efbd770077880"
+MONGODB_BAZEL_VERSION = "9.3.3-mongo_3c7b7c2c8a"
+MONGODB_BAZEL_REF = "3c7b7c2c8a21c4dba32a07fe735da93cc6d8c2a7"
 SPAWN_PROTO_RELATIVE_PATH = "src/main/protobuf/spawn.proto"
 SPAWN_PROTO_RAW_URL = (
     "https://raw.githubusercontent.com/mongodb-forks/bazel/"

@@ -67,7 +67,10 @@ py_test(
 
 py_library(
     name = "windows_container_action_wrapper_lib",
-    srcs = ["windows_container_action_wrapper.py"],
+    srcs = [
+        "windows_compile_input_staging.py",
+        "windows_container_action_wrapper.py",
+    ],
     data = [
         "scripts/action.sh",
         "scripts/diagnostics.sh",
@@ -83,6 +86,13 @@ py_test(
     name = "windows_container_action_wrapper_test",
     srcs = ["windows_container_action_wrapper_test.py"],
     main = "windows_container_action_wrapper_test.py",
+    deps = [":windows_container_action_wrapper_lib"],
+)
+
+py_test(
+    name = "windows_compile_input_staging_test",
+    srcs = ["windows_compile_input_staging_test.py"],
+    main = "windows_compile_input_staging_test.py",
     deps = [":windows_container_action_wrapper_lib"],
 )
 

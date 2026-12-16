@@ -12,7 +12,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 
 from bazel.toolchains.cc.mongo_windows_cross import (
     windows_container_action_wrapper as windows_action_runner,
@@ -1091,7 +1093,7 @@ def _ensure_windows_action_container(config_path: pathlib.Path) -> tuple[bool, s
 
 
 def _prepare_windows_container_actions(
-    host_args: Sequence[str], env: Mapping[str, str]
+    host_args: Sequence[str], env: Mapping[str, str], resources: ExitStack
 ) -> tuple[list[str], int]:
     """Publishes the runner config and starts the action container for a Windows cross build.
 
@@ -1107,6 +1109,10 @@ def _prepare_windows_container_actions(
         config = windows_action_runner.prepare_runner_config(config)
     except (OSError, subprocess.TimeoutExpired, SystemExit):
         _info("could not select a Linux engine for Windows cross actions")
+        return host_args, 1
+    manifest_staging = _env_is_true(env.get("MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST"))
+    if manifest_staging and not windows_action_runner._uses_wsl_engine(config):
+        _info("Windows compile input staging requires a WSL2 Docker engine")
         return host_args, 1
     if not container_actions.ensure_container_image(
         str(config["docker_command"]), str(config["image"])
@@ -1125,6 +1131,25 @@ def _prepare_windows_container_actions(
         config_path, config = container_actions.publish_container_actions_config(
             config, output_base, generation, "mongo_windows_cross_action"
         )
+        if manifest_staging:
+            # Compilation database replay still uses the canonical config. The Bazel
+            # command needs its own snapshot because another client can run preflight
+            # before it acquires the Bazel server's command lock.
+            stage_id = uuid.uuid4().hex
+            config_path, config = container_actions.publish_container_actions_config(
+                {
+                    **config,
+                    "compile_input_stage_id": stage_id,
+                    "compile_input_stage_trace": _env_is_true(
+                        env.get("MONGO_WINDOWS_CROSS_STAGE_TRACE")
+                    ),
+                },
+                output_base,
+                generation,
+                "mongo_windows_cross_action",
+                filename=f"mongo_windows_compile_staging_{stage_id}.json",
+            )
+            resources.callback(config_path.unlink, missing_ok=True)
         host_args = _replace_bazel_startup_option(host_args, "--output_base", str(output_base))
         container_ready, detail = _ensure_windows_action_container(config_path)
     if not container_ready:
@@ -1141,6 +1166,14 @@ def _prepare_windows_container_actions(
         f"Container image {image_identifier} is running in the background to execute "
         "Windows cross actions selected for local execution."
     )
+    if manifest_staging:
+        host_args = _append_bazel_command_options_last(
+            host_args,
+            [
+                f"--experimental_persistent_container_config={config_path}",
+                "--experimental_persistent_container_input_manifest_mnemonic=CppCompile",
+            ],
+        )
     return host_args, 0
 
 

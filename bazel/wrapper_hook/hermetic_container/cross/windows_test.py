@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from unittest import mock
 
@@ -1670,7 +1670,7 @@ class WindowsCrossSysrootTest(CrossPlanningTestCase):
                     mock.patch.object(
                         runner,
                         "_prepare_windows_container_actions",
-                        side_effect=lambda args, env: (args, 0),
+                        side_effect=lambda args, env, resources: (args, 0),
                     ) as prepare,
                     mock.patch.object(runner, "_run_direct", return_value=0) as run_direct,
                 ):
@@ -1714,7 +1714,7 @@ class WindowsCrossSysrootTest(CrossPlanningTestCase):
                             mock.patch.object(
                                 runner,
                                 "_prepare_windows_container_actions",
-                                side_effect=lambda args, env: (args, 0),
+                                side_effect=lambda args, env, resources: (args, 0),
                             ) as prepare,
                             mock.patch.object(
                                 runner, "_run_windows_cross_host_binary", return_value=0
@@ -1820,7 +1820,7 @@ class WindowsCrossSysrootTest(CrossPlanningTestCase):
             mock.patch.object(
                 runner,
                 "_prepare_windows_container_actions",
-                side_effect=lambda args, env: (args, 0),
+                side_effect=lambda args, env, resources: (args, 0),
             ) as prepare,
             mock.patch.object(runner, "_run_direct", return_value=0) as run_direct,
         ):
@@ -2468,7 +2468,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                 mock.patch.object(
                     runner,
                     "_prepare_windows_container_actions",
-                    side_effect=lambda args, env: (args, 1),
+                    side_effect=lambda args, env, resources: (args, 1),
                 ),
                 mock.patch.object(runner, "_run_direct") as run_direct,
             ):
@@ -2480,6 +2480,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             args = [f"--output_base={temp_dir}/output", "build", "//target"]
             with (
+                ExitStack() as resources,
                 mock.patch.object(
                     cross_windows, "load_remote_execution_containers", return_value=self.containers
                 ),
@@ -2499,7 +2500,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                 ) as preflight,
             ):
                 planned, rc = cross_windows._prepare_windows_container_actions(
-                    args, {"MONGO_HERMETIC_CONTAINER_GIT_LAYER": "0"}
+                    args, {"MONGO_HERMETIC_CONTAINER_GIT_LAYER": "0"}, resources
                 )
             config_path = preflight.call_args.args[0]
             config = json.loads(config_path.read_text())
@@ -2509,10 +2510,109 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
             select_engine.assert_called_once()
             pull.assert_called_once_with("selected-linux-docker", "example.com/image@sha256:abc")
             self.assertIn("output_base_generation", config)
+            self.assertNotIn("compile_input_stage_id", config)
+            self.assertFalse(
+                any("persistent_container_input_manifest_mnemonic" in arg for arg in planned)
+            )
             self.assertIn(f"--output_base={config_path.parent}", planned)
             self.assertTrue(
                 (config_path.parent / container_actions.CONTAINER_ACTIONS_LOCK_FILENAME).exists()
             )
+
+    def test_compile_input_manifest_is_only_requested_for_cpp_compile_on_wsl(self):
+        for mode in ("", cross_windows.windows_action_runner.engine.WSL_DOCKER_HOST_MODE):
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as temp_dir,
+                ExitStack() as resources,
+                mock.patch.object(
+                    cross_windows, "load_remote_execution_containers", return_value=self.containers
+                ),
+                mock.patch.object(
+                    cross_windows.windows_action_runner,
+                    "prepare_runner_config",
+                    side_effect=lambda config: {**config, "docker_host_mode": mode},
+                ),
+                mock.patch.object(container_actions, "ensure_container_image", return_value=True),
+                mock.patch.object(
+                    cross_windows, "_ensure_windows_action_container", return_value=(True, "")
+                ) as preflight,
+            ):
+                args, rc = cross_windows._prepare_windows_container_actions(
+                    [f"--output_base={temp_dir}/output", "build", "//target"],
+                    {
+                        "MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST": "1",
+                        "MONGO_WINDOWS_CROSS_STAGE_TRACE": "1",
+                    },
+                    resources,
+                )
+                prefix = "--experimental_persistent_container_input_manifest_mnemonic="
+                flags = [arg for arg in args if arg.startswith(prefix)]
+                if mode:
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(flags, [prefix + "CppCompile"])
+                    config = json.loads(preflight.call_args.args[0].read_text())
+                    self.assertRegex(config["compile_input_stage_id"], r"^[0-9a-f]{32}$")
+                    self.assertTrue(config["compile_input_stage_trace"])
+                else:
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(flags, [])
+                    preflight.assert_not_called()
+
+    def test_staging_config_survives_another_preflight_for_the_same_output_base(self):
+        mode = cross_windows.windows_action_runner.engine.WSL_DOCKER_HOST_MODE
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch.object(
+                cross_windows, "load_remote_execution_containers", return_value=self.containers
+            ),
+            mock.patch.object(
+                cross_windows.windows_action_runner,
+                "prepare_runner_config",
+                side_effect=lambda config: {**config, "docker_host_mode": mode},
+            ),
+            mock.patch.object(container_actions, "ensure_container_image", return_value=True),
+            mock.patch.object(
+                cross_windows, "_ensure_windows_action_container", return_value=(True, "")
+            ) as preflight,
+            mock.patch.object(runner, "_write_cross_host_action_config"),
+            mock.patch.object(runner, "_windows_container_actions_requested", return_value=True),
+        ):
+            output_base = pathlib.Path(temp_dir) / "output"
+            canonical = output_base / container_actions.CONTAINER_ACTIONS_CONFIG_FILENAME
+            option = "--experimental_persistent_container_config="
+            args = [f"--output_base={output_base}", "build", option + str(canonical), "//target"]
+            env = {"MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST": "1"}
+
+            def run(_bazel, actual_args):
+                # The last config option is the one Bazel uses.
+                snapshot = pathlib.Path(
+                    next(
+                        arg[len(option) :]
+                        for arg in reversed(actual_args)
+                        if arg.startswith(option)
+                    )
+                )
+                self.assertEqual(snapshot, preflight.call_args.args[0])
+                self.assertNotEqual(snapshot, canonical)
+                config = json.loads(snapshot.read_text(encoding="utf-8"))
+                self.assertIn("compile_input_stage_id", config)
+                with ExitStack() as resources:
+                    _, rc = cross_windows._prepare_windows_container_actions(args, {}, resources)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(preflight.call_args.args[0], canonical)
+                    self.assertNotIn(
+                        "compile_input_stage_id", json.loads(canonical.read_text(encoding="utf-8"))
+                    )
+                    self.assertEqual(config, json.loads(snapshot.read_text(encoding="utf-8")))
+                return 0
+
+            with mock.patch.object(runner, "_run_direct", side_effect=run):
+                self.assertEqual(
+                    runner._run_windows_cross_host_actions("bazel", args, env, "Windows"), 0
+                )
+            self.assertTrue(canonical.is_file())
+            self.assertFalse(list(output_base.glob("mongo_windows_compile_staging_*.json")))
 
 
 if __name__ == "__main__":

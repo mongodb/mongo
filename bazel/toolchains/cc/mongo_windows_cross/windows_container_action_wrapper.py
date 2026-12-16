@@ -39,6 +39,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -48,6 +49,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4]))
 from bazel.hermetic_container import container_paths
 from bazel.toolchains.cc import container_action as shared
 from bazel.toolchains.cc import container_engine as engine
+from bazel.toolchains.cc.mongo_windows_cross import windows_compile_input_staging as compile_staging
 
 _CONTAINER_LAYOUT_VERSION = "windows-v5"
 _WORKSPACE_LABEL = "com.mongodb.windows-container-actions.workspace"
@@ -362,6 +364,8 @@ def _container_name(config: Mapping[str, object], output_base: pathlib.Path) -> 
         "sandbox_base": config.get("sandbox_base", ""),
         "shared_install_dir": config.get("shared_install_dir", ""),
     }
+    if staging := config.get("compile_input_stage_id"):
+        runtime_identity["compile_input_stage_id"] = staging
     runtime_digest = hashlib.sha256(
         json.dumps(runtime_identity, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()[:12]
@@ -427,7 +431,12 @@ def _container_idle(docker: Sequence[str], name: str) -> bool:
 
 
 def _retire_container(
-    docker: Sequence[str], name: str, activity: pathlib.Path, *, wait_seconds: float = 0
+    docker: Sequence[str],
+    name: str,
+    activity: pathlib.Path,
+    *,
+    wait_seconds: float = 0,
+    container_present: bool = True,
 ) -> None:
     """Reclaim an idle container while the workspace startup/admission lock is held."""
     with contextlib.ExitStack() as locks:
@@ -437,24 +446,30 @@ def _retire_container(
                 shared.exclusive_file_lock(owner, required=True, blocking=False)
             ):
                 return
-        result = shared.run(
-            [*docker, "rm", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        if result.returncode:
-            deadline = time.monotonic() + wait_seconds
-            while not _container_idle(docker, name):
-                if time.monotonic() >= deadline:
-                    return
-                # The transport removes status files with detached exec. Let that
-                # last cleanup process exit before reclaiming the container.
-                time.sleep(0.1)
+        if container_present:
             result = shared.run(
-                [*docker, "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                [*docker, "rm", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
-        if result.returncode:
-            return
+            if result.returncode:
+                deadline = time.monotonic() + wait_seconds
+                while not _container_idle(docker, name):
+                    if time.monotonic() >= deadline:
+                        return
+                    # The transport removes status files with detached exec. Let that
+                    # last cleanup process exit before reclaiming the container.
+                    time.sleep(0.1)
+                result = shared.run(
+                    [*docker, "rm", "-f", name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            if result.returncode:
+                return
     for owner in owners:
         owner.unlink(missing_ok=True)
+    pack_root = activity / "compile-inputs"
+    if pack_root.exists():
+        shutil.rmtree(pack_root)
     (activity / "retired").unlink(missing_ok=True)
     activity.rmdir()
 
@@ -477,15 +492,19 @@ def _remove_stale_containers(
     )
     if result.returncode:
         return
-    for name in (result.stdout or "").split():
-        if name and name != keep:
-            try:
-                activity = activity_root / name
-                activity.mkdir(parents=True, exist_ok=True)
+    containers = set((result.stdout or "").split())
+    # Docker can forget a container without removing its host-side input pack.
+    # Include those activity directories only after a successful Docker listing.
+    packs = {path.parent.name for path in activity_root.glob("*/compile-inputs")}
+    for name in sorted((containers | packs) - {keep}):
+        try:
+            activity = activity_root / name
+            activity.mkdir(parents=True, exist_ok=True)
+            if name in containers:
                 (activity / "retired").touch()
-                _retire_container(docker, name, activity)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                print(f"WARNING: could not retire action container {name}: {exc}", file=sys.stderr)
+            _retire_container(docker, name, activity, container_present=name in containers)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"WARNING: could not retire action container {name}: {exc}", file=sys.stderr)
 
 
 def _mount_host_drives(
@@ -1155,7 +1174,62 @@ def _run_owned_container(
         environment["PYTHONPATH"] = pythonpath
         command = ["/usr/bin/python3", source, *tool_args]
     env_file = None
+    exchange = None
+    manifest = None
+    launch_cwd = container_cwd
+    staging_resources = contextlib.ExitStack()
     try:
+        stage_id = config.get("compile_input_stage_id")
+        if cwd.is_relative_to(pathlib.Path(str(config["sandbox_base"]))):
+            try:
+                manifest = compile_staging.read_bazel_manifest(cwd)
+                if (
+                    manifest is not None
+                    and isinstance(stage_id, str)
+                    and stage_id
+                    and _uses_wsl_engine(config)
+                    and compile_staging.should_stage(tool, manifest)
+                ):
+                    scratch_root.mkdir(parents=True, exist_ok=True)
+                    staging_dir = pathlib.Path(
+                        staging_resources.enter_context(
+                            tempfile.TemporaryDirectory(dir=scratch_root, prefix="compile-stage-")
+                        )
+                    )
+                    pack_root = _container_activity_root(output_base) / name / "compile-inputs"
+                    try:
+                        paths = compile_staging.prepare(
+                            staging_dir, pack_root, tool, tool_args, environment, manifest
+                        )
+                    except compile_staging.UnsupportedSandbox as exc:
+                        print(
+                            f"INFO: using mounted Windows compile sandbox: {exc}", file=sys.stderr
+                        )
+                    else:
+                        exchange = staging_dir
+                        launch_cwd = pathlib.PurePosixPath("/tmp")
+                        helper = pathlib.Path(__file__).with_name(
+                            "windows_compile_input_staging.py"
+                        )
+                        command = [
+                            "/usr/bin/python3",
+                            _container_path(helper, prefix).as_posix(),
+                            _container_path(exchange, prefix).as_posix(),
+                            _container_path(pack_root, prefix).as_posix(),
+                            stage_id,
+                            container_cwd.as_posix(),
+                            str(int(bool(config.get("compile_input_stage_trace")))),
+                            tool,
+                            *paths.debug_flags(container_cwd),
+                            *tool_args,
+                        ]
+                if manifest is not None and exchange is None:
+                    # Bazel omitted input links for this mnemonic. Restore them when
+                    # the compiler or input layout requires the mounted sandbox.
+                    compile_staging.link_bazel_inputs(cwd, manifest.inputs)
+            except (OSError, ValueError) as exc:
+                print(f"ERROR: could not prepare Windows compile inputs: {exc}", file=sys.stderr)
+                return 1
         if _is_lld_link(tool):
             arguments = _materialize_rust_stdlib_archives(
                 cwd, output_base, scratch_root, prefix, tool_args, temporary_files
@@ -1173,7 +1247,7 @@ def _run_owned_container(
             exit_code, output, launch = shared.run_container_command(
                 docker,
                 name,
-                container_cwd,
+                launch_cwd,
                 [],
                 command,
                 action_engine_address=engine_address,
@@ -1182,13 +1256,21 @@ def _run_owned_container(
         else:
             env_file = _write_env_file(environment, scratch_root)
             exit_code, output, launch = shared.run_container_command(
-                docker, name, container_cwd, ["--env-file", str(env_file)], command
+                docker, name, launch_cwd, ["--env-file", str(env_file)], command
             )
             if exit_code == 125 and _ENV_FILE_UNSUPPORTED_MARKER in output:
                 exit_code, output, launch = shared.run_container_command(
-                    docker, name, container_cwd, _env_args(environment), command
+                    docker, name, launch_cwd, _env_args(environment), command
                 )
+        if exit_code == 0 and exchange is not None:
+            assert manifest is not None
+            try:
+                compile_staging.restore_outputs(cwd, exchange, manifest)
+            except (OSError, ValueError, tarfile.TarError) as exc:
+                exit_code = 1
+                output += f"\nERROR: could not restore Windows compile outputs: {exc}\n"
     finally:
+        staging_resources.close()
         if env_file is not None:
             env_file.unlink(missing_ok=True)
         if staged_source is not None:

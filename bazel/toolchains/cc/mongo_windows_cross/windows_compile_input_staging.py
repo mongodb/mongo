@@ -1,0 +1,722 @@
+"""Stage declared Windows Clang compile inputs on the WSL filesystem.
+
+Windows packs inputs once per build. Each action gets a private Linux execroot
+backed by the shared input cache and returns only its declared file outputs.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import ntpath
+import os
+import pathlib
+import posixpath
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import closing
+from typing import NamedTuple
+
+_CACHE_ROOT = pathlib.Path("/tmp/mongo-windows-compile-inputs")
+_PACK = "inputs.pack"
+_MANIFEST = "inputs.json"
+_BAZEL_MANIFEST = ".bazel-persistent-container-inputs.json"
+_OUTPUTS = "outputs.tar"
+_KEY = re.compile(r"[0-9a-f]{64}")
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+_WINDOWS_TOOLCHAIN_REPO = (
+    "+setup_mongo_windows_cross_toolchain_extension+mongo_windows_cross_toolchain_files"
+)
+_JOINED_PATH_OPTION = re.compile(
+    r"^(?:/(?:external:I|imsvc|FI|Fo|Fd|Fa|Fe|Fi|Fp|Tc|Tp|I)"
+    r"|-(?:idirafter|imsvc|iprefix|isysroot|isystem|iquote|iwithprefixbefore|iwithprefix|[ILF]))(?=.)"
+)
+_SEPARATE_PATH_OPTIONS = frozenset(
+    (
+        "-I",
+        "/I",
+        "-L",
+        "-F",
+        "-idirafter",
+        "-internal-isystem",
+        "-internal-externc-isystem",
+        "-imsvc",
+        "/imsvc",
+        "-iprefix",
+        "-isysroot",
+        "-isystem",
+        "-iquote",
+        "-iwithprefixbefore",
+        "-iwithprefix",
+        "-include",
+        "/FI",
+        "-ivfsoverlay",
+        "-resource-dir",
+        "-MF",
+        "-include-pch",
+        "-fmodule-map-file",
+        "-o",
+        "/Fo",
+    )
+)
+_DEBUG_PATH_OPTIONS = (
+    "-fdebug-compilation-dir=",
+    "-fdebug-prefix-map=",
+    "-ffile-prefix-map=",
+    "-fmacro-prefix-map=",
+    "-object-file-name=",
+)
+_ENVIRONMENT_PATHS = (
+    "INCLUDE",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "OBJC_INCLUDE_PATH",
+    "SDKROOT",
+)
+# Clang's clang-cl driver uses Windows response-file quoting on Linux too.
+_RESPONSE_ARGUMENT = re.compile(r'(?:[^\s"]|"(?:[^"]|"")*")+')
+# The Windows host validates the names before the container reads the pack.
+_WINDOWS_RESERVED = getattr(ntpath, "isreserved", lambda _: False)
+
+
+class UnsupportedSandbox(ValueError):
+    """The mounted sandbox is needed to run this action as written."""
+
+
+class BazelManifest(NamedTuple):
+    inputs: dict[str, pathlib.Path | None]
+    mnemonic: str
+    output_files: frozenset[str]
+    output_directories: frozenset[str]
+
+
+class CompilePaths(NamedTuple):
+    explicit_debug_cwd: bool
+    object_file: pathlib.PurePosixPath | None
+
+    def debug_flags(self, original_cwd: pathlib.PurePosixPath) -> list[str]:
+        flags = []
+        if not self.explicit_debug_cwd:
+            flags.append(f"/clang:-fdebug-compilation-dir={original_cwd}")
+        if self.object_file is not None:
+            # CodeView stores the absolute object path separately from the
+            # compilation directory, even when GRecordCommandLine is off.
+            flags.extend(["-Xclang", f"-object-file-name={original_cwd / self.object_file}"])
+        return flags
+
+
+class _InputFile(NamedTuple):
+    key: str
+    source: pathlib.Path
+    size: int
+    mtime_ns: int
+    mode: int
+
+
+class _PackedFile(NamedTuple):
+    key: str
+    offset: int
+    size: int
+    mtime_ns: int
+    mode: int
+
+
+def _relative(name: str) -> pathlib.PurePosixPath:
+    # Do not let paths in the protocol escape, including NTFS streams and
+    # Windows aliases for names ending in a dot or space.
+    if any(
+        not part
+        or part in {".", ".."}
+        or part.endswith((".", " "))
+        or any(c in part for c in '<>:"\\|?*\0')
+        or _WINDOWS_RESERVED(part)
+        for part in name.split("/")
+    ):
+        raise ValueError(f"invalid relative action path: {name!r}")
+    return pathlib.PurePosixPath(name)
+
+
+def _inside_execroot(path: str) -> bool:
+    if _DRIVE.search(path):
+        return False
+    path = posixpath.normpath(path.replace("\\", "/"))
+    return not path.startswith(("/", "../")) and path != ".."
+
+
+def _path_argument_supported(argument: str, *, path_operand: bool = False) -> bool:
+    if path_operand:
+        return _inside_execroot(argument)
+    if argument.startswith(("/D", "-D", *_DEBUG_PATH_OPTIONS)):
+        return True  # Paths used only as strings do not need to exist.
+    if _DRIVE.search(argument):
+        return False
+    if argument.startswith(("-working-directory", "--rsp-quoting", "--config", "-X", "-Wp,")):
+        return False
+    # Absolute Linux paths can also be attached to an option, for example
+    # /I/mnt/z/include, -isystem/mnt/z/include, or -ivfsoverlay=/mnt/z/overlay.
+    path_flag = _JOINED_PATH_OPTION.match(argument)
+    if path_flag:
+        argument = argument[path_flag.end() :]
+    elif argument.startswith("/") and argument.count("/") == 1:
+        return True  # A plain clang-cl switch such as /c.
+    return _inside_execroot(re.split("[=:]", argument, maxsplit=1)[-1])
+
+
+def _compiler_argument_groups(arguments: Iterable[str]) -> tuple[list[str], list[str], list[str]]:
+    # clang-cl forwards /clang: arguments to the driver as a separate stream. The
+    # driver strips -Xclang from each cc1 argument before passing that stream on.
+    driver, clang, frontend = [], [], []
+    for argument in arguments:
+        if argument.startswith("/clang:"):
+            clang.append(argument.removeprefix("/clang:"))
+        else:
+            driver.append(argument)
+
+    def without_frontend(values: list[str]) -> list[str]:
+        remaining = []
+        tokens = iter(values)
+        for value in tokens:
+            if value == "-Xclang":
+                operand = next(tokens, None)
+                if not operand:
+                    raise UnsupportedSandbox("missing -Xclang argument")
+                frontend.append(operand)
+            else:
+                remaining.append(value)
+        return remaining
+
+    return without_frontend(driver), without_frontend(clang), frontend
+
+
+def _check_compiler_environment(environment: Mapping[str, str]) -> None:
+    for key in _ENVIRONMENT_PATHS:
+        value = environment.get(key, "")
+        if _DRIVE.search(value) or not all(
+            _inside_execroot(path) for path in re.split("[;:]", value)
+        ):
+            raise UnsupportedSandbox(f"{key} contains an include path outside the execroot")
+    if any(environment.get(key) for key in ("CL", "_CL_", "CCC_OVERRIDE_OPTIONS")):
+        raise UnsupportedSandbox("the compiler environment injects additional arguments")
+
+
+def _check_arguments(
+    inputs: Mapping[str, pathlib.Path | None],
+    tool: str,
+    args: Sequence[str],
+    environment: Mapping[str, str],
+) -> CompilePaths:
+    """Reject out-of-tree arguments and identify paths stored in debug info."""
+    if inputs.get(tool) is None:
+        raise UnsupportedSandbox("the compiler is not an execroot-relative declared input")
+    _check_compiler_environment(environment)
+
+    def arguments(values: Sequence[str], seen: frozenset[str] = frozenset()) -> Iterator[str]:
+        for argument in values:
+            if not argument.startswith("@"):
+                yield argument
+                continue
+            # Read only response files which Bazel placed in the sandbox.
+            try:
+                name = _relative(argument[1:].replace("\\", "/")).as_posix()
+                if name in seen or len(seen) >= 16:
+                    raise ValueError("recursive response file")
+                source = inputs[name]
+                if source is None:
+                    raise ValueError("empty response file input")
+                data = source.read_bytes()
+                encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+                tokens = [
+                    token.replace('"', "")
+                    for token in _RESPONSE_ARGUMENT.findall(data.decode(encoding))
+                ]
+            except (KeyError, ValueError, UnicodeError) as exc:
+                raise UnsupportedSandbox(f"unsupported response file {argument!r}") from exc
+            yield from arguments(tokens, seen | {name})
+
+    explicit_debug_cwd = False
+    explicit_object_file = False
+    debug_info = False
+    object_file: pathlib.PurePosixPath | None = None
+    driver, clang, frontend = _compiler_argument_groups(arguments(args))
+    for values, cc1 in ((driver, False), (clang, False), (frontend, True)):
+        path_option = ""
+        for flag in values:
+            if (
+                cc1
+                and not path_option
+                and not (
+                    flag in _SEPARATE_PATH_OPTIONS
+                    or flag.startswith(_DEBUG_PATH_OPTIONS)
+                    or _JOINED_PATH_OPTION.match(flag)
+                )
+            ):
+                raise UnsupportedSandbox(f"unsupported -Xclang argument {flag!r}")
+            if not _path_argument_supported(flag, path_operand=bool(path_option)):
+                raise UnsupportedSandbox(f"unsupported compiler argument {flag!r}")
+            if path_option == "/Fo" or (
+                not path_option and flag.startswith("/Fo") and flag != "/Fo"
+            ):
+                name = flag if path_option else flag[3:]
+                name = name.replace("\\", "/")
+                if name.endswith("/"):
+                    raise UnsupportedSandbox("the compiler specifies an object directory")
+                try:
+                    object_file = _relative(posixpath.normpath(name))
+                except ValueError as exc:
+                    raise UnsupportedSandbox(f"unsupported object filename: {name!r}") from exc
+            if path_option:
+                path_option = ""
+                continue
+            path_option = flag if flag in _SEPARATE_PATH_OPTIONS else ""
+            explicit_debug_cwd |= flag.startswith("-fdebug-compilation-dir=")
+            explicit_object_file |= flag.startswith("-object-file-name=")
+            debug_info |= flag in {"/Z7", "/Zi", "/ZI", "-g", "-gcodeview"}
+        if path_option:
+            raise UnsupportedSandbox(f"missing compiler argument for {path_option!r}")
+    if debug_info and object_file is None and not explicit_object_file:
+        raise UnsupportedSandbox("debug compile does not specify an object filename")
+    return CompilePaths(explicit_debug_cwd, None if explicit_object_file else object_file)
+
+
+def _file_key(path: pathlib.Path, info: os.stat_result, mode: int) -> str:
+    # Identical bytes in two different files must not share an inode (#pragma
+    # once), and aliases of the same file must. The index lives for one Bazel
+    # invocation, whose input files are expected to be stable.
+    identity = (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(path.resolve())
+    return hashlib.sha256(
+        repr((identity, info.st_size, info.st_mtime_ns, info.st_ctime_ns, mode)).encode("utf-8")
+    ).hexdigest()
+
+
+def _unique_paths(names: Iterable[str]) -> frozenset[str]:
+    paths = [_relative(name).as_posix() for name in names]
+    if len({name.casefold() for name in paths}) != len(paths):
+        raise ValueError("duplicate path in action manifest")
+    return frozenset(paths)
+
+
+def read_bazel_manifest(cwd: pathlib.Path) -> BazelManifest | None:
+    """Read the manifest next to execroot/, outside the action's inputs."""
+    try:
+        raw = (cwd.parent.parent / _BAZEL_MANIFEST).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    manifest = json.loads(raw)
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("version") != 2
+        or not isinstance(manifest.get("mnemonic"), str)
+        or not isinstance(manifest.get("files"), dict)
+    ):
+        raise ValueError("invalid Bazel action manifest")
+
+    files: dict[str, pathlib.Path | None] = {}
+    _unique_paths(manifest["files"])
+    for name, value in manifest["files"].items():
+        if value is None:
+            files[name] = None
+        elif isinstance(value, str) and pathlib.Path(value).is_absolute():
+            files[name] = pathlib.Path(value)
+        else:
+            raise ValueError(f"action input source is not absolute: {value!r}")
+
+    def output_paths(key: str) -> frozenset[str]:
+        values = manifest.get(key)
+        if not isinstance(values, list) or not all(isinstance(name, str) for name in values):
+            raise ValueError(f"invalid declared {key} in Bazel action manifest")
+        return _unique_paths(values)
+
+    return BazelManifest(
+        files,
+        manifest["mnemonic"],
+        output_paths("output_files"),
+        output_paths("output_directories"),
+    )
+
+
+def link_bazel_inputs(cwd: pathlib.Path, files: Mapping[str, pathlib.Path | None]) -> None:
+    """Restore the mounted sandbox for actions that cannot use a Linux execroot."""
+    for name, source in files.items():
+        path = cwd / _relative(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if source is None:
+            path.touch(exist_ok=False)
+        else:
+            path.symlink_to(source, target_is_directory=source.is_dir())
+
+
+def _parent_directories(paths: Iterable[str]) -> list[str]:
+    directories = set()
+    for name in paths:
+        parent = name.rpartition("/")[0]
+        while parent and parent not in directories:
+            directories.add(parent)
+            parent = parent.rpartition("/")[0]
+    return sorted(directories, key=lambda name: (name.count("/"), name))
+
+
+def _describe_input(name: str, path: pathlib.Path) -> _InputFile:
+    try:
+        # DirEntry.stat on Windows does not supply file identity.
+        info = path.stat()
+    except FileNotFoundError as exc:
+        raise UnsupportedSandbox(f"unresolved input: {name}") from exc
+    if stat.S_ISDIR(info.st_mode):
+        # An opaque directory link may denote a tree input. Do not recurse.
+        raise UnsupportedSandbox(f"directory input is a link: {name}")
+    if not stat.S_ISREG(info.st_mode):
+        raise UnsupportedSandbox(f"input is not a regular file: {name}")
+    # Windows reports execute bits only for recognized suffixes, but DrvFS
+    # also exposes the ELF compiler and its companion tools as executable.
+    mode = 0o555 if os.name == "nt" or info.st_mode & stat.S_IXUSR else 0o444
+    return _InputFile(_file_key(path, info, mode), path, info.st_size, info.st_mtime_ns, mode)
+
+
+def _shared_toolchain_input(name: str) -> bool:
+    parts = name.split("/", 2)
+    return len(parts) == 3 and parts[0] == "external" and parts[1].endswith(_WINDOWS_TOOLCHAIN_REPO)
+
+
+def _known_toolchain(
+    index: sqlite3.Connection, declared: Mapping[str, pathlib.Path]
+) -> dict[str, _PackedFile]:
+    # Match only files that Bazel actually populated in this sandbox. Within
+    # one invocation, a path in the generated toolchain repository denotes
+    # the same artifact in each action. Reuse its observed identity/timestamp
+    # without following thousands of links on the Windows host every time.
+    known = {}
+    for group in itertools.batched(declared, 500):
+        params = ",".join("?" for _ in group)
+        known.update(
+            (name, _PackedFile(*record))
+            for name, *record in index.execute(
+                f"SELECT * FROM toolchain WHERE name IN ({params})", group
+            )
+        )
+    return known
+
+
+def _offsets(index: sqlite3.Connection, keys: Sequence[str]) -> dict[str, int]:
+    offsets: dict[str, int] = {}
+    for group in itertools.batched(keys, 500):
+        params = ",".join("?" for _ in group)
+        offsets.update(
+            index.execute(f"SELECT key, offset FROM offsets WHERE key IN ({params})", group)
+        )
+    return offsets
+
+
+def _append_inputs(
+    index: sqlite3.Connection,
+    pack_root: pathlib.Path,
+    inputs: Mapping[str, _InputFile],
+    offsets: dict[str, int],
+) -> None:
+    with (pack_root / _PACK).open("ab") as pack:
+        for entry in inputs.values():
+            if entry.key in offsets:
+                continue
+            offset = pack.tell()
+            with entry.source.open("rb") as source:
+                shutil.copyfileobj(source, pack, length=256 * 1024)
+            if pack.tell() - offset != entry.size or entry.key != _file_key(
+                entry.source, entry.source.stat(), entry.mode
+            ):
+                raise OSError(f"compile input changed while packing: {entry.source}")
+            offsets[entry.key] = offset
+            index.execute("INSERT INTO offsets VALUES (?, ?)", (entry.key, offset))
+
+
+def _pack_inputs(
+    pack_root: pathlib.Path, files: Mapping[str, pathlib.Path]
+) -> dict[str, _PackedFile]:
+    """Write each new input once, even when many compiles start concurrently."""
+    toolchain = {name: path for name, path in files.items() if _shared_toolchain_input(name)}
+    inputs = {
+        name: _describe_input(name, path) for name, path in files.items() if name not in toolchain
+    }
+    pack_root.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(pack_root / "offsets.sqlite", timeout=120)) as index:
+        index.execute("CREATE TABLE IF NOT EXISTS offsets (key TEXT PRIMARY KEY, offset INTEGER)")
+        index.execute(
+            "CREATE TABLE IF NOT EXISTS toolchain "
+            "(name TEXT PRIMARY KEY, key TEXT, offset INTEGER, size INTEGER, mtime INTEGER, mode INTEGER)"
+        )
+        known = _known_toolchain(index, toolchain) if toolchain else {}
+        keys = list({entry.key for entry in inputs.values()})
+        offsets = _offsets(index, keys)
+        if len(offsets) != len(keys) or len(known) != len(toolchain):
+            with index:
+                # Only one runner snapshots a cold SDK. No Linux process
+                # takes this lock, and rows are published after appending.
+                index.execute("BEGIN IMMEDIATE")
+                if len(known) != len(toolchain):
+                    known = _known_toolchain(index, toolchain)
+                added = {
+                    name: _describe_input(name, path)
+                    for name, path in toolchain.items()
+                    if name not in known
+                }
+                inputs.update(added)
+                missing_keys = {entry.key for entry in inputs.values()} - offsets.keys()
+                offsets.update(_offsets(index, list(missing_keys)))
+                if missing_keys - offsets.keys():
+                    _append_inputs(index, pack_root, inputs, offsets)
+                index.executemany(
+                    "INSERT INTO toolchain VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        (
+                            name,
+                            entry.key,
+                            offsets[entry.key],
+                            entry.size,
+                            entry.mtime_ns,
+                            entry.mode,
+                        )
+                        for name, entry in added.items()
+                    ),
+                )
+    return {
+        **known,
+        **{
+            name: _PackedFile(entry.key, offsets[entry.key], entry.size, entry.mtime_ns, entry.mode)
+            for name, entry in inputs.items()
+        },
+    }
+
+
+def should_stage(tool: str, manifest: BazelManifest) -> bool:
+    return (
+        manifest.mnemonic == "CppCompile"
+        and not manifest.output_directories
+        and pathlib.PurePosixPath(tool).name.lower() in {"clang-cl", "clang-cl.cmd"}
+    )
+
+
+def prepare(
+    action_dir: pathlib.Path,
+    pack_root: pathlib.Path,
+    tool: str,
+    args: Sequence[str],
+    environment: Mapping[str, str],
+    manifest: BazelManifest,
+) -> CompilePaths:
+    """Pack a Clang action before starting its Linux execroot."""
+    files = manifest.inputs
+    outputs = manifest.output_files
+    input_directories = _parent_directories(files)
+    occupied = {name.casefold() for name in itertools.chain(files, input_directories)}
+    if any(name.casefold() in occupied for name in outputs):
+        raise UnsupportedSandbox("a declared output overlaps a staged input")
+    directories = _parent_directories(itertools.chain(files, outputs))
+    leaf_names = {name.casefold() for name in itertools.chain(files, outputs)}
+    if any(directory.casefold() in leaf_names for directory in directories):
+        raise UnsupportedSandbox("a declared file is also a parent directory")
+
+    paths = _check_arguments(files, tool, args, environment)
+    try:
+        packed = _pack_inputs(
+            pack_root, {name: path for name, path in files.items() if path is not None}
+        )
+    except sqlite3.Error as exc:
+        raise OSError(f"could not update the action input pack index: {exc}") from exc
+    (action_dir / _MANIFEST).write_text(
+        json.dumps(
+            {
+                "directories": directories,
+                "files": packed,
+                "empty_files": [name for name, path in files.items() if path is None],
+                "output_files": sorted(outputs),
+            },
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    return paths
+
+
+def _import_inputs(
+    pack_root: pathlib.Path,
+    cache: pathlib.Path,
+    scratch: pathlib.Path,
+    files: Mapping[str, _PackedFile],
+) -> None:
+    import fcntl
+
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    by_key = {entry.key: entry for entry in files.values()}
+    missing = [entry for entry in by_key.values() if not (cache / entry.key).is_file()]
+    if not missing:
+        return
+    with (cache / ".import.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        missing = [entry for entry in missing if not (cache / entry.key).is_file()]
+        if not missing:
+            return
+        # One file on the Windows mount, read in offset order. Linux keeps
+        # its own copies; the pack can also refill a replacement container.
+        temporary = scratch / "importing"
+        with (pack_root / _PACK).open("rb") as pack:
+            for entry in sorted(missing, key=lambda item: item.offset):
+                pack.seek(entry.offset)
+                with temporary.open("wb") as output:
+                    remaining = entry.size
+                    while remaining:
+                        chunk = pack.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise OSError("truncated Windows compile input pack")
+                        output.write(chunk)
+                        remaining -= len(chunk)
+                os.chmod(temporary, entry.mode)
+                os.utime(temporary, ns=(entry.mtime_ns, entry.mtime_ns))
+                temporary.replace(cache / entry.key)
+
+
+def _materialize(
+    action_dir: pathlib.Path,
+    pack_root: pathlib.Path,
+    cache: pathlib.Path,
+    workspace: pathlib.Path,
+    *,
+    instructions: dict | None = None,
+) -> None:
+    if instructions is None:
+        instructions = json.loads((action_dir / _MANIFEST).read_text(encoding="utf-8"))
+    directories = [_relative(name) for name in instructions["directories"]]
+    empty_files = [_relative(name) for name in instructions.get("empty_files", [])]
+    files: dict[str, _PackedFile] = {}
+    for name, item in instructions["files"].items():
+        _relative(name)
+        entry = _PackedFile(*item)
+        if (
+            not _KEY.fullmatch(entry.key)
+            or min(entry.offset, entry.size) < 0
+            or entry.mode
+            not in {
+                0o444,
+                0o555,
+            }
+        ):
+            raise ValueError(f"invalid packed input record for {name!r}")
+        files[name] = entry
+    _import_inputs(pack_root, cache, workspace.parent, files)
+    workspace.mkdir()
+    # The Windows directory walk records each parent before its children.
+    for path in directories:
+        (workspace / path).mkdir()
+    for name, entry in files.items():
+        os.link(cache / entry.key, workspace / name)
+    for name in empty_files:
+        empty = workspace / name
+        empty.touch(exist_ok=False)
+        empty.chmod(0o444)
+
+
+def _archive_outputs(
+    workspace: pathlib.Path, outputs: Iterable[str], archive: pathlib.Path
+) -> None:
+    with tarfile.open(archive, "w", dereference=True, copybufsize=1024 * 1024) as bundle:
+        for name in sorted(outputs):
+            relative = _relative(name)
+            current = workspace
+            try:
+                for part in relative.parts[:-1]:
+                    current /= part
+                    if not stat.S_ISDIR(current.lstat().st_mode):
+                        raise ValueError(f"action output parent is not a directory: {name}")
+                path = workspace / relative
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                # Bazel applies its normal policy for a missing declared output.
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"action did not produce a regular file output: {name}")
+            bundle.add(path, arcname=name, recursive=False)
+
+
+def restore_outputs(cwd: pathlib.Path, action_dir: pathlib.Path, manifest: BazelManifest) -> None:
+    """Return only declared regular files without following links or overwriting inputs."""
+    with tarfile.open(action_dir / _OUTPUTS, "r:") as bundle:
+        paths = [(_relative(member.name), member) for member in bundle.getmembers()]
+        inputs = {name.casefold() for name in manifest.inputs}
+        seen = set()
+        for relative, member in paths:
+            name = relative.as_posix()
+            key = name.casefold()
+            if key in inputs or key in seen:
+                raise ValueError(f"duplicate output or attempt to replace an input: {name}")
+            if not member.isfile() or name not in manifest.output_files:
+                raise ValueError(f"invalid or undeclared action output: {name}")
+            seen.add(key)
+        prepared = {cwd}
+        for relative, member in paths:
+            parent = cwd
+            for part in relative.parts[:-1]:
+                parent /= part
+                if parent not in prepared:
+                    parent.mkdir(exist_ok=True)
+                    if parent.is_symlink() or parent.is_junction() or not parent.is_dir():
+                        raise ValueError(
+                            f"action output parent is not a sandbox directory: {parent}"
+                        )
+                    prepared.add(parent)
+            source = bundle.extractfile(member)
+            if source is None:
+                raise ValueError(f"action output is missing from the archive: {relative}")
+            with source, (cwd / relative).open("xb") as output:
+                shutil.copyfileobj(source, output)
+
+
+def _run_staged(argv: Sequence[str]) -> int:
+    action_path, pack_path, session, original_cwd, trace, tool, *args = argv
+    try:
+        if not re.fullmatch(r"[0-9a-f]{32}", session):
+            raise ValueError("invalid action staging session")
+        action = pathlib.Path(action_path)
+        workspace = pathlib.Path(os.environ["TMPDIR"]) / pathlib.PurePosixPath(original_cwd).name
+        start = time.monotonic()
+        instructions = json.loads((action / _MANIFEST).read_text(encoding="utf-8"))
+        _materialize(
+            action,
+            pathlib.Path(pack_path),
+            _CACHE_ROOT / session,
+            workspace,
+            instructions=instructions,
+        )
+        ready = time.monotonic()
+        command = ["/bin/sh", tool] if tool.lower().endswith(".cmd") else [tool]
+        result = subprocess.run(
+            [*command, *args],
+            cwd=workspace,
+            env={**os.environ, "PWD": str(workspace)},
+            check=False,
+        )
+        compiled = time.monotonic()
+        if result.returncode == 0:
+            archive = workspace.parent / _OUTPUTS
+            _archive_outputs(workspace, instructions["output_files"], archive)
+            shutil.copyfile(archive, action / _OUTPUTS)
+        if trace == "1":
+            print(
+                f"clang-cl staging: Linux inputs {ready - start:.3f}s, "
+                f"compiler {compiled - ready:.3f}s, "
+                f"output archive {time.monotonic() - compiled:.3f}s",
+                file=sys.stderr,
+            )
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    except (OSError, ValueError, tarfile.TarError) as exc:
+        print(f"ERROR: could not run staged Windows compile: {exc}", file=sys.stderr)
+        return 125
+
+
+if __name__ == "__main__":
+    sys.exit(_run_staged(sys.argv[1:]))

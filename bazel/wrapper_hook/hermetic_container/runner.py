@@ -338,6 +338,18 @@ def _run_direct(
     return subprocess.run([bazel_real, *args], check=False, env=env).returncode
 
 
+def _run_windows_cross_host_actions(
+    bazel_real: str, args: Sequence[str], env: Mapping[str, str], system: str
+) -> int:
+    _write_cross_host_action_config(args, env, system)
+    with contextlib.ExitStack() as resources:
+        if _windows_container_actions_requested(args):
+            args, prepare_rc = _prepare_windows_container_actions(args, env, resources)
+            if prepare_rc:
+                return prepare_rc
+        return _run_direct(bazel_real, args)
+
+
 def _bazel_args_with_native_install_strategy(args: Sequence[str]) -> list[str]:
     """Keep the shared install convenience tree outside native action sandboxes."""
     if _bazel_command(args) not in {"build", "coverage", "run", "test"}:
@@ -954,14 +966,9 @@ def run_hermetic_container(
                     return 0
 
                 _info("building Windows cross target through host Bazel")
-                _write_cross_host_action_config(host_build_args, env, system)
-                if _windows_container_actions_requested(host_build_args):
-                    host_build_args, prepare_rc = _prepare_windows_container_actions(
-                        host_build_args, env
-                    )
-                    if prepare_rc:
-                        return prepare_rc
-                build_result = _run_direct(bazel_real, host_build_args)
+                build_result = _run_windows_cross_host_actions(
+                    bazel_real, host_build_args, env, system
+                )
                 if build_result:
                     return build_result
                 return _run_windows_cross_host_binary(windows_host_run_plan)
@@ -990,12 +997,7 @@ def run_hermetic_container(
                 return 0
 
             _info("running Windows cross actions through host Bazel")
-            _write_cross_host_action_config(host_args, env, system)
-            if _windows_container_actions_requested(host_args):
-                host_args, prepare_rc = _prepare_windows_container_actions(host_args, env)
-                if prepare_rc:
-                    return prepare_rc
-            return _run_direct(bazel_real, host_args)
+            return _run_windows_cross_host_actions(bazel_real, host_args, env, system)
 
         return _run_direct(bazel_real, args)
 

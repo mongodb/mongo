@@ -155,6 +155,8 @@ def publish_container_actions_config(
     output_base: pathlib.Path,
     generation: str,
     default_prefix: str,
+    *,
+    filename: str = CONTAINER_ACTIONS_CONFIG_FILENAME,
 ) -> tuple[pathlib.Path, dict]:
     """Names the action container after the config and writes the config atomically."""
     config["output_base_generation"] = generation
@@ -166,7 +168,7 @@ def publish_container_actions_config(
         ).encode()
     ).hexdigest()[:12]
     config["container_name"] = _safe_name(f"{prefix}_{digest}")[:120]
-    path = output_base / CONTAINER_ACTIONS_CONFIG_FILENAME
+    path = output_base / filename
     content = json.dumps(config, indent=2, sort_keys=True) + "\n"
     try:
         if path.read_text(encoding="utf-8") == content:

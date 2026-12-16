@@ -341,6 +341,7 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                 "bazel/toolchains/cc/scripts/input_probe_setup.sh",
                 "bazel/toolchains/cc/scripts/input_probe.sh",
                 "bazel/toolchains/cc/scripts/mount_windows_drives.sh",
+                "bazel/toolchains/cc/mongo_windows_cross/windows_compile_input_staging.py",
                 "bazel/toolchains/cc/mongo_windows_cross/windows_container_action_wrapper.py",
                 "bazel/toolchains/cc/mongo_windows_cross/scripts/action.sh",
                 "bazel/toolchains/cc/mongo_windows_cross/scripts/mount_probe.sh",
@@ -776,6 +777,28 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
         self.assertEqual(docker.running, {"keep"})
         self.assertEqual(docker.existing, {"keep"})
 
+    def test_stale_pack_cleanup_requires_a_docker_listing_and_no_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            orphan = root / "missing-container"
+            pack = orphan / "compile-inputs" / "inputs.pack"
+            pack.parent.mkdir(parents=True)
+            pack.write_bytes(b"staged SDK")
+            with mock.patch.object(
+                shared, "run", return_value=subprocess.CompletedProcess([], 1, "")
+            ):
+                wrapper._remove_stale_containers(["docker"], "workspace", "keep", root)
+            self.assertTrue(pack.is_file())
+
+            docker = FakeDocker(running={"keep"})
+            with mock.patch.object(shared, "run", side_effect=docker):
+                with shared.exclusive_file_lock(orphan / "owner.lock", required=True):
+                    wrapper._remove_stale_containers(["docker"], "workspace", "keep", root)
+                    self.assertTrue(pack.is_file())
+                wrapper._remove_stale_containers(["docker"], "workspace", "keep", root)
+            self.assertFalse(orphan.exists())
+            self.assertFalse(docker.commands("rm"))
+
     def test_stale_container_cleanup_preserves_running_containers_from_older_runners(self):
         docker = FakeDocker(running={"legacy", "keep"}, unmanaged={"legacy"})
         with tempfile.TemporaryDirectory() as directory:
@@ -959,7 +982,11 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
 
     def test_wsl_supervision_uses_the_mounted_sandbox_and_passes_action_environment(self):
         cwd = pathlib.PurePosixPath("/mnt/z/sandbox/execroot/_main")
-        config = {"docker_host_mode": "wsl", "wsl_docker_supervision": True}
+        config = {
+            "docker_host_mode": "wsl",
+            "sandbox_base": "Z:/sandbox",
+            "wsl_docker_supervision": True,
+        }
         with (
             mock.patch.dict(
                 os.environ,
@@ -1002,6 +1029,80 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
             with self.subTest(config=config, command=command, environment=environment):
                 with mock.patch.dict(os.environ, environment, clear=True):
                     self.assertIsNone(wrapper._wsl_action_engine_address(config, command))
+
+    @unittest.skipIf(os.name == "nt", "Exercises the Linux helper and POSIX sandbox links")
+    def test_manifested_compile_stages_inputs_or_restores_mount_links(self):
+        for compiler, stage_id, args, should_stage in (
+            ("clang-cl.cmd", "a" * 32, [], True),
+            ("clang-cl.cmd", None, [], False),
+            ("clang-cl.cmd", "a" * 32, ["/clang:-idirafter../sdk"], False),
+            ("gcc", "a" * 32, [], False),
+        ):
+            with (
+                self.subTest(compiler=compiler, stage_id=stage_id, args=args),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                root = pathlib.Path(temp_dir).resolve()
+                config_path, config = self._write_config(root, docker_host_mode="wsl")
+                if stage_id is not None:
+                    config["compile_input_stage_id"] = stage_id
+                sandbox = root / "sandbox/persistent-container/1/execroot/_main"
+                sandbox.mkdir(parents=True)
+                tool = f"external/toolchain/{compiler}"
+                source = root / "compiler"
+                source.write_text("cat input > out/result.obj\n", encoding="utf-8")
+                input_file = root / "source"
+                input_file.write_text("declared input", encoding="utf-8")
+                staging = wrapper.compile_staging
+                (sandbox.parent.parent / staging._BAZEL_MANIFEST).write_text(
+                    json.dumps(
+                        {
+                            "version": 2,
+                            "mnemonic": "CppCompile",
+                            "files": {tool: str(source), "input": str(input_file)},
+                            "output_files": ["out/result.obj"],
+                            "output_directories": [],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                mounted_cwd = pathlib.PurePosixPath(sandbox.as_posix())
+                scratch = root / "linux-scratch"
+                scratch.mkdir()
+
+                def run(_docker, _name, cwd, _env, command):
+                    if not should_stage:
+                        self.assertEqual(cwd, mounted_cwd)
+                        self.assertEqual(command[-1 - len(args) :], [tool, *args])
+                        self.assertTrue((sandbox / "input").samefile(input_file))
+                        return 0, "", []
+                    self.assertEqual(cwd, pathlib.PurePosixPath("/tmp"))
+                    self.assertTrue(command[1].endswith("/windows_compile_input_staging.py"))
+                    self.assertFalse((sandbox / "input").exists())
+                    return staging._run_staged(command[2:]), "", []
+
+                with (
+                    mock.patch.object(pathlib.Path, "cwd", return_value=sandbox),
+                    mock.patch.object(
+                        wrapper,
+                        "_container_path",
+                        side_effect=lambda path, _prefix: pathlib.PurePosixPath(path),
+                    ),
+                    mock.patch.object(staging, "_CACHE_ROOT", root / "linux-cache"),
+                    mock.patch.dict(os.environ, {"TMPDIR": str(scratch)}, clear=True),
+                    mock.patch.object(shared, "run_container_command", side_effect=run),
+                ):
+                    self.assertEqual(
+                        wrapper._run_owned_container(
+                            config, ["docker"], "test", config_path.parent, mounted_cwd, tool, args
+                        ),
+                        0,
+                    )
+                if should_stage:
+                    self.assertEqual(
+                        (sandbox / "out/result.obj").read_text(encoding="utf-8"), "declared input"
+                    )
+                self.assertFalse(list(wrapper._scratch_root(config).glob("compile-stage-*")))
 
     def test_zip_source_is_cleaned_when_environment_file_creation_fails(self):
         with tempfile.TemporaryDirectory() as temp_dir:
