@@ -206,6 +206,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/query:query_test_service_context",
         "//src/mongo/db/query/collation:collator_interface_mock",
         "//src/mongo/db/shard_role:service_context_non_d",
+        "//src/mongo/db/storage:record_store_base",
         "//src/mongo/db/topology/vector_clock:vector_clock_trivial",
     ],
 )
