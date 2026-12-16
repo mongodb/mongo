@@ -845,11 +845,18 @@ Value evaluate(const ExpressionSetEquals& expr,
         return entrySet;
     };
 
-    auto cachedConstant = expr.getCachedConstant();
+    const auto& cachedConstant = expr.getCachedConstant();
     size_t lhsIndex = cachedConstant ? cachedConstant->first : 0;
     // The $setEquals expression has at least two children, so accessing the first child without
     // check is fine.
-    ValueFlatUnorderedSet lhs = cachedConstant ? cachedConstant->second : evaluateChild(0);
+    boost::optional<ValueFlatUnorderedSet> evaluatedLhs;
+    const auto& lhs = [&]() -> const ValueFlatUnorderedSet& {
+        if (cachedConstant) {
+            return cachedConstant->second;
+        }
+        evaluatedLhs.emplace(evaluateChild(0));
+        return *evaluatedLhs;
+    }();
 
     for (size_t i = 0; i < n; i++) {
         if (i != lhsIndex) {
