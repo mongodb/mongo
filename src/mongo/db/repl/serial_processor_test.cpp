@@ -400,6 +400,12 @@ TEST(SerialProcessor, ConcurrentPushRaceAgainstShutdownDropsSomeItems) {
     std::deque<int> leftover;
     auto shutdownThread = stdx::thread([&] { leftover = sp.shutdown(); });
 
+    // Ensure the shutdown thread has marked the processor as shutting down before unblocking the
+    // worker; otherwise the worker may drain the queue first and shutdown() would return no
+    // leftover items, defeating the purpose of this test.
+    while (sp.getStatus().isOK()) {
+        std::this_thread::yield();
+    }
     released.set();
 
     for (auto& t : producers) {
