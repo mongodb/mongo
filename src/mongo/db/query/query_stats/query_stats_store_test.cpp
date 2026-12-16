@@ -2353,6 +2353,7 @@ struct QueryStatsBSONParams {
     BSONObj nModified = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
     BSONObj nUpdateOps = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
     BSONObj nDeleteOps = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
+    BSONObj nInsertOps = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
     BSONObj keysInserted = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
     BSONObj keysDeleted = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
     BSONObj planningTimeMicros = intMetricBson(0, std::numeric_limits<int64_t>::max(), 0, 0);
@@ -2469,6 +2470,7 @@ void verifyQueryStatsBSON(QueryStatsEntry& qse, const QueryStatsBSONParams& para
             .append("nInserted", emptyIntMetric)
             .append("nUpdateOps", params.nUpdateOps)
             .append("nDeleteOps", params.nDeleteOps)
+            .append("nInsertOps", params.nInsertOps)
             .append("keysInserted", params.keysInserted)
             .append("keysDeleted", params.keysDeleted);
 
@@ -2865,6 +2867,127 @@ TEST_F(QueryStatsStoreTest, BasicPlanShapeCounters) {
                                  });
         }
     }
+}
+
+TEST_F(QueryStatsStoreTest, InsertGroupIsOneExecutionWithOpCounts) {
+    auto opCtx = makeOperationContext();
+    // The store's aggregation is key-agnostic, so a find key stands in for the inserts' key.
+    const auto query = BSON("insertGroup" << 1 << "oneExecution" << 1);
+    const auto keyHash = absl::HashOf(*makeFindKeyFromQuery(query));
+    auto lookupEntry = [&]() -> QueryStatsEntry& {
+        auto lookupResult = getQueryStatsStore(opCtx.get()).lookup(keyHash);
+        ASSERT_OK(lookupResult);
+        return *lookupResult.getValue();
+    };
+
+    // A group of three insert ops, two of which write their document, measured as one execution.
+    QueryStatsSnapshot firstGroup{};
+    firstGroup.queryExec = Microseconds{91};
+    firstGroup.firstResponseExec = Microseconds{91};
+    firstGroup.cpuTime = Nanoseconds{900};
+    firstGroup.workingTime = Milliseconds{9};
+    firstGroup.keysInserted = 6;
+    firstGroup.nInserted = 2;
+    firstGroup.nInsertOps = 3;
+    query_stats::writeQueryStats(opCtx.get(), keyHash, makeFindKeyFromQuery(query), firstGroup);
+    {
+        auto& entry = lookupEntry();
+        // The group is one execution that inserted two of its three documents.
+        ASSERT_EQ(entry.execCount, 1);
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInserted),
+                          BSON("m" << intMetricBson(2, 2, 2, 4)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInsertOps),
+                          BSON("m" << intMetricBson(3, 3, 3, 9)));
+
+        // The group's measurements are added once.
+        ASSERT_EQ(entry.lastExecutionMicros, 91);
+        ASSERT_BSONOBJ_EQ(toBSON(entry.totalExecMicros),
+                          BSON("m" << intMetricBson(91, 91, 91, 8281)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.cursorStats.firstResponseExecMicros),
+                          BSON("m" << intMetricBson(91, 91, 91, 8281)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.cpuNanos),
+                          BSON("m" << intMetricBson(900, 900, 900, 810000)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.workingTimeMillis), BSON("m" << intMetricBson(9, 9, 9, 81)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.keysInserted),
+                          BSON("m" << intMetricBson(6, 6, 6, 36)));
+    }
+
+    // One more insert op on the same shape that writes its document.
+    QueryStatsSnapshot secondGroup{};
+    secondGroup.queryExec = Microseconds{60};
+    secondGroup.firstResponseExec = Microseconds{60};
+    secondGroup.cpuTime = Nanoseconds{600};
+    secondGroup.workingTime = Milliseconds{6};
+    secondGroup.keysInserted = 2;
+    secondGroup.nInserted = 1;
+    secondGroup.nInsertOps = 1;
+    query_stats::writeQueryStats(opCtx.get(), keyHash, makeFindKeyFromQuery(query), secondGroup);
+    {
+        auto& entry = lookupEntry();
+        ASSERT_EQ(entry.execCount, 2);
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInserted),
+                          BSON("m" << intMetricBson(3, 1, 2, 5)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInsertOps),
+                          BSON("m" << intMetricBson(4, 1, 3, 10)));
+
+        ASSERT_EQ(entry.lastExecutionMicros, 60);
+        ASSERT_BSONOBJ_EQ(toBSON(entry.totalExecMicros),
+                          BSON("m" << intMetricBson(151, 60, 91, 11881)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.cursorStats.firstResponseExecMicros),
+                          BSON("m" << intMetricBson(151, 60, 91, 11881)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.cpuNanos),
+                          BSON("m" << intMetricBson(1500, 600, 900, 1170000)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.workingTimeMillis),
+                          BSON("m" << intMetricBson(15, 6, 9, 117)));
+        ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.keysInserted),
+                          BSON("m" << intMetricBson(8, 2, 6, 40)));
+    }
+}
+
+TEST_F(QueryStatsStoreTest, InsertGroupThatInsertsNothingIsStillRecorded) {
+    auto opCtx = makeOperationContext();
+    auto& queryStatsStore = getQueryStatsStore(opCtx.get());
+
+    // Every insert of this group failed or was replayed by a retryable write, so the group
+    // inserted nothing. It is still one execution, like an insert command whose documents all
+    // fail.
+    QueryStatsSnapshot noInserts{};
+    noInserts.queryExec = Microseconds{50};
+    noInserts.cpuTime = Nanoseconds{500};
+    noInserts.workingTime = Milliseconds{5};
+    noInserts.nInsertOps = 2;
+
+    const auto query = BSON("noInsertsGroup" << 1);
+    const auto keyHash = absl::HashOf(*makeFindKeyFromQuery(query));
+    query_stats::writeQueryStats(opCtx.get(), keyHash, makeFindKeyFromQuery(query), noInserts);
+    auto lookupResult = queryStatsStore.lookup(keyHash);
+    ASSERT_OK(lookupResult);
+    auto& entry = *lookupResult.getValue();
+    ASSERT_EQ(entry.execCount, 1);
+    ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInserted), BSON("m" << intMetricBson(0, 0, 0, 0)));
+    ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInsertOps), BSON("m" << intMetricBson(2, 2, 2, 4)));
+    ASSERT_BSONOBJ_EQ(toBSON(entry.totalExecMicros), BSON("m" << intMetricBson(50, 50, 50, 2500)));
+}
+
+TEST_F(QueryStatsStoreTest, SnapshotOutsideInsertGroupIsOneExecution) {
+    auto opCtx = makeOperationContext();
+    const auto query = BSON("outsideInsertGroup" << 1);
+    const auto keyHash = absl::HashOf(*makeFindKeyFromQuery(query));
+
+    // Outside an insert group, the snapshot is one execution and 'nInserted' is one observation.
+    QueryStatsSnapshot snapshot{};
+    snapshot.queryExec = Microseconds{40};
+    snapshot.nInserted = 3;
+    query_stats::writeQueryStats(opCtx.get(), keyHash, makeFindKeyFromQuery(query), snapshot);
+
+    auto lookupResult = getQueryStatsStore(opCtx.get()).lookup(keyHash);
+    ASSERT_OK(lookupResult);
+    auto& entry = *lookupResult.getValue();
+    ASSERT_EQ(entry.execCount, 1);
+    ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInserted), BSON("m" << intMetricBson(3, 3, 3, 9)));
+    ASSERT_BSONOBJ_EQ(toBSON(entry.totalExecMicros), BSON("m" << intMetricBson(40, 40, 40, 1600)));
+    // Executions outside a bulkWrite insert group report no insert ops.
+    ASSERT_BSONOBJ_EQ(toBSON(entry.writesStats.nInsertOps), BSON("m" << intMetricBson(0, 0, 0, 0)));
 }
 
 class AggregatedMetricTest : public unittest::Test {

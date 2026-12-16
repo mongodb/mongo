@@ -285,6 +285,7 @@ void updateWriteStatistics(WritesEntry& writeEntryToUpdate, const QueryStatsSnap
     writeEntryToUpdate.nInserted.aggregate(snapshot.nInserted);
     writeEntryToUpdate.nUpdateOps.aggregate(snapshot.nUpdateOps);
     writeEntryToUpdate.nDeleteOps.aggregate(snapshot.nDeleteOps);
+    writeEntryToUpdate.nInsertOps.aggregate(snapshot.nInsertOps);
     writeEntryToUpdate.keysInserted.aggregate(snapshot.keysInserted);
     writeEntryToUpdate.keysDeleted.aggregate(snapshot.keysDeleted);
 }
@@ -691,6 +692,7 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
         .nInserted = static_cast<uint64_t>(metrics.ninserted.value_or(0)),
         .nUpdateOps = static_cast<uint64_t>(metrics.nUpdateOps.value_or(0)),
         .nDeleteOps = static_cast<uint64_t>(metrics.nDeleteOps.value_or(0)),
+        .nInsertOps = static_cast<uint64_t>(metrics.nInsertOps.value_or(0)),
         .keysInserted = static_cast<uint64_t>(metrics.keysInserted.value_or(0)),
         .keysDeleted = static_cast<uint64_t>(metrics.keysDeleted.value_or(0)),
         .totalTimeQueued = metrics.totalTimeQueuedMicros.value_or(Microseconds{0}),

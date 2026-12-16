@@ -803,7 +803,9 @@ bool handleGroupedInserts(OperationContext* opCtx,
         }
     }
 
-    // The ops of a group are batched into one execution, so they are registered as one.
+    // The ops of a group are batched into one execution, so they are registered as one. The group
+    // reports its number of insert ops as 'nInsertOps' in its query stats.
+    curOp.debug().getAdditiveMetrics().nInsertOps = numOps;
     query_stats::registerBulkWriteInsertGroupQueryStats(
         opCtx,
         req,

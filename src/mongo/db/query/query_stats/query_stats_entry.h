@@ -268,6 +268,11 @@ struct WritesEntry {
     AggregatedMetric<uint64_t> nDeleteOps;
 
     /**
+     * Aggregates the number of insert operations in each bulkWrite insert group.
+     */
+    AggregatedMetric<uint64_t> nInsertOps;
+
+    /**
      * Aggregates the number of index keys inserted as part of index maintenance for the write.
      * Sourced from the OpDebug additive metrics.
      */

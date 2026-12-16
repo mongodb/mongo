@@ -171,6 +171,7 @@ public:
         boost::optional<long long> nUpserted;
         boost::optional<long long> nUpdateOps;
         boost::optional<long long> nDeleteOps;
+        boost::optional<long long> nInsertOps;
 
         // Number of index keys inserted.
         boost::optional<long long> keysInserted;

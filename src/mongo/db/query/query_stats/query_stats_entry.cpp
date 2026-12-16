@@ -228,6 +228,7 @@ void WritesEntry::toBSON(BSONObjBuilder& queryStatsBuilder) const {
     nInserted.appendTo(writesBuilder, "nInserted");
     nUpdateOps.appendTo(writesBuilder, "nUpdateOps");
     nDeleteOps.appendTo(writesBuilder, "nDeleteOps");
+    nInsertOps.appendTo(writesBuilder, "nInsertOps");
     keysInserted.appendTo(writesBuilder, "keysInserted");
     keysDeleted.appendTo(writesBuilder, "keysDeleted");
     queryStatsBuilder.append("writes", writesBuilder.obj());

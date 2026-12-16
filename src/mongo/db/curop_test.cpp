@@ -93,6 +93,8 @@ TEST(CurOpTest, AddingAdditiveMetricsObjectsTogetherShouldAddFieldsTogether) {
     additiveMetricsToAdd.nUpdateOps = 6;
     currentAdditiveMetrics.nDeleteOps = 3;
     additiveMetricsToAdd.nDeleteOps = 4;
+    currentAdditiveMetrics.nInsertOps = 2;
+    additiveMetricsToAdd.nInsertOps = 8;
     currentAdditiveMetrics.keysInserted = 6;
     additiveMetricsToAdd.keysInserted = 5;
     currentAdditiveMetrics.keysDeleted = 4;
@@ -171,6 +173,8 @@ TEST(CurOpTest, AddingAdditiveMetricsObjectsTogetherShouldAddFieldsTogether) {
     ASSERT_EQ(*currentAdditiveMetrics.nUpdateOps, additiveMetricsBeforeAdd.nUpdateOps);
     // For nDeleteOps, we keep the existing value as the value to return.
     ASSERT_EQ(*currentAdditiveMetrics.nDeleteOps, additiveMetricsBeforeAdd.nDeleteOps);
+    // For nInsertOps, we keep the existing value as the value to return.
+    ASSERT_EQ(*currentAdditiveMetrics.nInsertOps, additiveMetricsBeforeAdd.nInsertOps);
     ASSERT_EQ(*currentAdditiveMetrics.keysInserted,
               *additiveMetricsBeforeAdd.keysInserted + *additiveMetricsToAdd.keysInserted);
     ASSERT_EQ(*currentAdditiveMetrics.keysDeleted,
@@ -272,6 +276,7 @@ TEST(CurOpTest, AddingUninitializedAdditiveMetricsFieldsShouldBeTreatedAsZero) {
     additiveMetricsToAdd.nDocsSampled = 10;
     additiveMetricsToAdd.nUpdateOps = 5;
     additiveMetricsToAdd.nDeleteOps = 7;
+    additiveMetricsToAdd.nInsertOps = 6;
 
     // Save the current AdditiveMetrics object before adding.
     OpDebug::AdditiveMetrics additiveMetricsBeforeAdd;
@@ -309,6 +314,10 @@ TEST(CurOpTest, AddingUninitializedAdditiveMetricsFieldsShouldBeTreatedAsZero) {
     // The 'nDeleteOps' field for the current AdditiveMetrics object was not initialized, so it
     // should return the AdditiveMetrics object to add value.
     ASSERT_EQ(currentAdditiveMetrics.nDeleteOps, *additiveMetricsToAdd.nDeleteOps);
+
+    // The 'nInsertOps' field for the current AdditiveMetrics object was not initialized, so it
+    // should return the AdditiveMetrics object to add value.
+    ASSERT_EQ(currentAdditiveMetrics.nInsertOps, *additiveMetricsToAdd.nInsertOps);
 
     // The 'executionTime' field for both the current AdditiveMetrics object and the AdditiveMetrics
     // object to add were not initialized, so executionTime should still be uninitialized after the

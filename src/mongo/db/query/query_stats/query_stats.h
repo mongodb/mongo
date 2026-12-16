@@ -327,6 +327,7 @@ struct QueryStatsSnapshot {
     uint64_t nInserted;
     uint64_t nUpdateOps;
     uint64_t nDeleteOps;
+    uint64_t nInsertOps;
     uint64_t keysInserted;
     uint64_t keysDeleted;
 

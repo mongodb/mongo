@@ -263,6 +263,7 @@ the metric is computed.
 | `writes.nInserted`                                             | Documents inserted (non-upsert)                                                                                                                                             | Zero for reads; for writes, summed from shards                                                            |
 | `writes.nUpdateOps`                                            | Number of update operations in request                                                                                                                                      | Zero for reads; for writes, number of update ops in client batch                                          |
 | `writes.nDeleteOps`                                            | Number of delete operations in request                                                                                                                                      | Zero for reads; for writes, number of delete ops in client batch                                          |
+| `writes.nInsertOps`                                            | Number of insert operations in the bulkWrite insert group                                                                                                                   | Zero for reads; for bulkWrite inserts, number of insert ops in the executed group                         |
 | `writes.keysInserted`                                          | Index keys inserted during write index maintenance                                                                                                                          | Zero for reads; for writes, summed from shards                                                            |
 | `writes.keysDeleted`                                           | Index keys deleted during write index maintenance                                                                                                                           | Zero for reads; for writes, summed from shards                                                            |
 | **Supplemental Metrics** (`supplementalMetrics`)               |                                                                                                                                                                             |                                                                                                           |
@@ -416,6 +417,19 @@ A few considerations are specific to write commands:
     command is sampled or none of it is, and the `nInserted` metric reflects the total number of
     documents written by the command.
 
+#### bulkWrite
+
+A `bulkWrite` records each op under its own bulkWrite query shape (`command: "bulkWrite"` plus
+`op`), keyed separately from the standalone write commands.
+
+- **Update and delete ops** register and record _per op_, like the standalone commands.
+- **Insert ops** execute as batches: a run of adjacent inserts on the same namespace makes one
+  sampling decision and is recorded as one execution, like a batched insert command. Its
+  `nInsertOps` metric counts the insert ops the client wrote in the run, regardless of whether each
+  op succeeds, while `nInserted` counts the documents the run actually inserted. A run whose inserts
+  all fail is still recorded as one execution with an `nInserted` of zero. A metric's sum divided by
+  `nInsertOps.sum` gives the average per insert op.
+
 ### Explain
 
 Non-aggregate command types take separate paths when the command is run as an explain as opposed to
@@ -567,6 +581,7 @@ following way:
             nInserted:  {sum: 0, max: 0, min: 0, sumOfSquares: 0},
             nUpdateOps: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
             nDeleteOps: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
+            nInsertOps: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
             keysInserted: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
             keysDeleted:  {sum: 0, max: 0, min: 0, sumOfSquares: 0},
         },
@@ -683,6 +698,7 @@ following way:
 - `metrics.writes.nInserted`: The number of documents inserted (excluding upserts).
 - `metrics.writes.nUpdateOps`: The number of updates in the original update request.
 - `metrics.writes.nDeleteOps`: The number of deletes in the original delete request.
+- `metrics.writes.nInsertOps`: The number of insert operations in the bulkWrite insert group.
 - `metrics.writes.keysInserted`: The number of index keys inserted as part of index maintenance for
   the write. On a sharded cluster, the shards report this in their write responses and mongos sums
   it into the router-side entry, like the other `writes` document counts.

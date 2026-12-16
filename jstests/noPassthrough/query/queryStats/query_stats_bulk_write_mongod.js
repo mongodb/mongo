@@ -5,12 +5,22 @@
  * @tags: [featureFlagQueryStatsAdditionalWriteCommands]
  */
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
-import {getQueryStats, resetQueryStatsStore} from "jstests/libs/query/query_stats_utils.js";
+import {
+    assertAggregatedMetric,
+    getCursorMetrics,
+    getQueryStats,
+    resetQueryStatsStore,
+} from "jstests/libs/query/query_stats_utils.js";
 import {
     describeWriteCmdQueryStatsReplicaSetTests,
     resetQueryStatsCollection,
     standaloneWriteCmdQueryStatsFixture,
 } from "jstests/libs/query/query_stats_write_cmd_utils.js";
+import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {
+    assertNoErrorRecorded,
+    queryStatsOptions,
+} from "jstests/noPassthrough/query/queryStats/query_stats_for_errors/utils.js";
 
 function getBulkWriteQueryStats(conn, collName, op) {
     const extraMatch = op ? {"key.queryShape.op": op} : {};
@@ -40,6 +50,73 @@ function runBulkWrite(conn, collName, ops, extra = {}) {
     return res;
 }
 
+// Runs one insert run whose middle insert duplicates a seeded _id; an ordered bulkWrite skips the
+// last insert. Returns the insert row.
+function runInsertsWithOneDuplicate(conn, collName, ordered) {
+    const res = runBulkWrite(
+        conn,
+        collName,
+        [
+            {insert: 0, document: {_id: 1}},
+            {insert: 0, document: {_id: 999}},
+            {insert: 0, document: {_id: 2}},
+        ],
+        {ordered},
+    );
+    assert.eq(1, res.nErrors, res);
+    const nInserted = ordered ? 1 : 2;
+    assert.eq(nInserted, res.nInserted, res);
+
+    const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+    assert.eq(insert.metrics.execCount, 1, insert);
+    assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+        sum: nInserted,
+        min: nInserted,
+        max: nInserted,
+        sumOfSq: nInserted ** 2,
+    });
+    // The failed insert still counts as an op the client wrote in the group.
+    assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+        sum: 3,
+        min: 3,
+        max: 3,
+        sumOfSq: 9,
+    });
+    return insert;
+}
+
+// Runs one insert run where every insert duplicates a seeded _id; an ordered bulkWrite skips the
+// second insert. Returns the insert row.
+function runDuplicateInserts(conn, collName, ordered) {
+    const res = runBulkWrite(
+        conn,
+        collName,
+        [
+            {insert: 0, document: {_id: 999}},
+            {insert: 0, document: {_id: 998}},
+        ],
+        {ordered},
+    );
+    assert.eq(ordered ? 1 : 2, res.nErrors, res);
+    assert.eq(0, res.nInserted, res);
+
+    const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+    assert.eq(insert.metrics.execCount, 1, insert);
+    assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+        sum: 0,
+        min: 0,
+        max: 0,
+        sumOfSq: 0,
+    });
+    assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+        sum: 2,
+        min: 2,
+        max: 2,
+        sumOfSq: 4,
+    });
+    return insert;
+}
+
 function runBulkWriteTests(ctxFn) {
     it("records one row per op type with the bulkWrite op shape", function () {
         const {conn, collName} = ctxFn();
@@ -55,6 +132,12 @@ function runBulkWriteTests(ctxFn) {
         const update = getSingleBulkWriteQueryStats(conn, collName, "update");
         assert.eq(update.metrics.execCount, 1, update);
         assertWriteSums(update, {nMatched: 2, nModified: 2, nDeleted: 0, nInserted: 0});
+        assertAggregatedMetric(update.metrics.writes, "nInsertOps", {
+            sum: 0,
+            min: 0,
+            max: 0,
+            sumOfSq: 0,
+        });
         assert.docEq(
             {
                 cmdNs,
@@ -71,6 +154,12 @@ function runBulkWriteTests(ctxFn) {
         const del = getSingleBulkWriteQueryStats(conn, collName, "delete");
         assert.eq(del.metrics.execCount, 1, del);
         assertWriteSums(del, {nDeleted: 1, nMatched: 0, nInserted: 0});
+        assertAggregatedMetric(del.metrics.writes, "nInsertOps", {
+            sum: 0,
+            min: 0,
+            max: 0,
+            sumOfSq: 0,
+        });
         assert.docEq(
             {
                 cmdNs,
@@ -145,51 +234,220 @@ function runBulkWriteTests(ctxFn) {
         }
     });
 
-    // bulkWrite executes a run of adjacent inserts on the same namespace as one batch, so the run
-    // is recorded as one execution. Any other op, or an insert on another namespace, ends the run.
-    // Grouping only looks at adjacent ops, so it is the same for ordered and unordered bulkWrites.
-    for (const ordered of [true, false]) {
-        it(`records each adjacent insert run once (ordered: ${ordered})`, function () {
-            const {conn, collName} = ctxFn();
-            runBulkWrite(
-                conn,
-                collName,
-                [
-                    {insert: 0, document: {_id: 1}},
-                    {insert: 0, document: {_id: 2}},
-                    {update: 0, filter: {v: 1}, updateMods: {$set: {a: 1}}},
-                    {insert: 0, document: {_id: 3}},
-                ],
-                {ordered},
-            );
-            const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
-            assert.eq(insert.metrics.execCount, 2, insert);
-            assertWriteSums(insert, {nInserted: 3});
+    // The group is timed as a whole, so its execution time is recorded once.
+    it("records an adjacent insert run as one execution", function () {
+        const {conn, collName} = ctxFn();
+        runBulkWrite(conn, collName, [
+            {insert: 0, document: {_id: 1}},
+            {insert: 0, document: {_id: 2}},
+            {insert: 0, document: {_id: 3}},
+        ]);
+        const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+        assert.eq(insert.metrics.execCount, 1, insert);
+        assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+            sum: 3,
+            min: 3,
+            max: 3,
+            sumOfSq: 9,
         });
+        assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+            sum: 3,
+            min: 3,
+            max: 3,
+            sumOfSq: 9,
+        });
+
+        const {totalExecMicros, lastExecutionMicros} = insert.metrics;
+        const groupMicros = Number(totalExecMicros.sum);
+        assert.eq(groupMicros, totalExecMicros.min, "Expected one timing sample", {insert});
+        assert.eq(groupMicros, totalExecMicros.max, "Expected one timing sample", {insert});
+        assert.eq(groupMicros, lastExecutionMicros, "Unexpected last execution time", {insert});
+        assert.docEq(totalExecMicros, getCursorMetrics(insert.metrics).firstResponseExecMicros);
+    });
+
+    // With the storage batch size lowered, one group runs as several batches under one CurOp.
+    it("records a group that spans multiple storage batches as one execution", function () {
+        const {conn, collName} = ctxFn();
+        const original = assert.commandWorked(
+            conn.adminCommand({getParameter: 1, internalInsertMaxBatchSize: 1}),
+        ).internalInsertMaxBatchSize;
+        try {
+            assert.commandWorked(
+                conn.adminCommand({setParameter: 1, internalInsertMaxBatchSize: 2}),
+            );
+            runBulkWrite(conn, collName, [
+                {insert: 0, document: {_id: 1}},
+                {insert: 0, document: {_id: 2}},
+                {insert: 0, document: {_id: 3}},
+                {insert: 0, document: {_id: 4}},
+                {insert: 0, document: {_id: 5}},
+            ]);
+        } finally {
+            assert.commandWorked(
+                conn.adminCommand({setParameter: 1, internalInsertMaxBatchSize: original}),
+            );
+        }
+
+        const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+        assert.eq(insert.metrics.execCount, 1, insert);
+        assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+            sum: 5,
+            min: 5,
+            max: 5,
+            sumOfSq: 25,
+        });
+        assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+            sum: 5,
+            min: 5,
+            max: 5,
+            sumOfSq: 25,
+        });
+    });
+
+    // Any other op ends an insert run; grouping only looks at adjacent ops, so ordered and
+    // unordered bulkWrites are the same.
+    const kRunEndingOps = {
+        update: {update: 0, filter: {v: 1}, updateMods: {$set: {a: 1}}},
+        delete: {delete: 0, filter: {v: 8}},
+    };
+    for (const [opName, runEndingOp] of Object.entries(kRunEndingOps)) {
+        for (const ordered of [true, false]) {
+            it(`records each run of inserts split by ${opName} (ordered: ${ordered})`, function () {
+                const {conn, collName} = ctxFn();
+                runBulkWrite(
+                    conn,
+                    collName,
+                    [
+                        {insert: 0, document: {_id: 1}},
+                        {insert: 0, document: {_id: 2}},
+                        runEndingOp,
+                        {insert: 0, document: {_id: 3}},
+                    ],
+                    {ordered},
+                );
+                const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+                assert.eq(insert.metrics.execCount, 2, insert);
+                assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                    sum: 3,
+                    min: 1,
+                    max: 2,
+                    sumOfSq: 5,
+                });
+                assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                    sum: 3,
+                    min: 1,
+                    max: 2,
+                    sumOfSq: 5,
+                });
+            });
+        }
     }
 
-    it("starts a new insert run when the namespace changes", function () {
+    it("records the runs of each namespace in their own row", function () {
         const {conn, testDB, collName} = ctxFn();
         const otherCollName = collName + "_other";
         testDB[otherCollName].drop();
-        assert.commandWorked(
-            conn.adminCommand({
-                bulkWrite: 1,
-                ops: [
-                    {insert: 0, document: {_id: 1}},
-                    {insert: 1, document: {_id: 1}},
-                    {insert: 0, document: {_id: 2}},
-                ],
-                nsInfo: [{ns: `test.${collName}`}, {ns: `test.${otherCollName}`}],
-            }),
-        );
-        const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
-        assert.eq(insert.metrics.execCount, 2, insert);
-        assertWriteSums(insert, {nInserted: 2});
-        const otherInsert = getSingleBulkWriteQueryStats(conn, otherCollName, "insert");
-        assert.eq(otherInsert.metrics.execCount, 1, otherInsert);
-        assertWriteSums(otherInsert, {nInserted: 1});
+        try {
+            assert.commandWorked(
+                conn.adminCommand({
+                    bulkWrite: 1,
+                    ops: [
+                        {insert: 0, document: {_id: 1}},
+                        {insert: 0, document: {_id: 2}},
+                        {insert: 1, document: {_id: 1}},
+                        {insert: 1, document: {_id: 2}},
+                        {insert: 0, document: {_id: 3}},
+                    ],
+                    nsInfo: [{ns: `test.${collName}`}, {ns: `test.${otherCollName}`}],
+                }),
+            );
+            const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+            assert.eq(insert.metrics.execCount, 2, insert);
+            assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                sum: 3,
+                min: 1,
+                max: 2,
+                sumOfSq: 5,
+            });
+            assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                sum: 3,
+                min: 1,
+                max: 2,
+                sumOfSq: 5,
+            });
+            const otherInsert = getSingleBulkWriteQueryStats(conn, otherCollName, "insert");
+            assert.eq(otherInsert.metrics.execCount, 1, otherInsert);
+            assertAggregatedMetric(otherInsert.metrics.writes, "nInserted", {
+                sum: 2,
+                min: 2,
+                max: 2,
+                sumOfSq: 4,
+            });
+            assertAggregatedMetric(otherInsert.metrics.writes, "nInsertOps", {
+                sum: 2,
+                min: 2,
+                max: 2,
+                sumOfSq: 4,
+            });
+        } finally {
+            testDB[otherCollName].drop();
+        }
     });
+
+    for (const ordered of [true, false]) {
+        it(`records a run with failed inserts as one execution (ordered: ${ordered})`, function () {
+            const {conn, collName} = ctxFn();
+            runInsertsWithOneDuplicate(conn, collName, ordered);
+        });
+
+        it(`records a run where every insert fails without inserting (ordered: ${ordered})`, function () {
+            const {conn, collName} = ctxFn();
+            runDuplicateInserts(conn, collName, ordered);
+        });
+
+        it(`counts only the inserts that pass document validation (ordered: ${ordered})`, function () {
+            const {conn, testDB, collName} = ctxFn();
+            const validatedCollName = collName + "_validated";
+            testDB[validatedCollName].drop();
+            assert.commandWorked(
+                testDB.createCollection(validatedCollName, {validator: {a: {$exists: true}}}),
+            );
+            try {
+                // An ordered bulkWrite skips the last insert after the invalid one fails.
+                const res = runBulkWrite(
+                    conn,
+                    validatedCollName,
+                    [
+                        {insert: 0, document: {_id: 1, a: 1}},
+                        {insert: 0, document: {_id: 2}},
+                        {insert: 0, document: {_id: 3, a: 1}},
+                    ],
+                    {ordered},
+                );
+                assert.eq(1, res.nErrors, res);
+                assert.eq(ErrorCodes.DocumentValidationFailure, res.cursor.firstBatch[1].code, res);
+                const nInserted = ordered ? 1 : 2;
+                assert.eq(nInserted, res.nInserted, res);
+
+                const insert = getSingleBulkWriteQueryStats(conn, validatedCollName, "insert");
+                assert.eq(insert.metrics.execCount, 1, insert);
+                assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                    sum: nInserted,
+                    min: nInserted,
+                    max: nInserted,
+                    sumOfSq: nInserted ** 2,
+                });
+                assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                    sum: 3,
+                    min: 3,
+                    max: 3,
+                    sumOfSq: 9,
+                });
+            } finally {
+                testDB[validatedCollName].drop();
+            }
+        });
+    }
 
     // Op A succeeds, op B fails during execution, and op C has a shape of its own.
     const kPartialFailureOps = [
@@ -262,7 +520,11 @@ function runBulkWriteTests(ctxFn) {
 
 describe("bulkWrite query stats on a standalone mongod", function () {
     const collName = jsTestName() + "_standalone";
-    const {setupFn, teardownFn} = standaloneWriteCmdQueryStatsFixture();
+    // Error collection is off here and on in the last describe block, so failing insert runs are
+    // covered in both states.
+    const {setupFn, teardownFn} = standaloneWriteCmdQueryStatsFixture({
+        featureFlagQueryStatsErrors: false,
+    });
     let fixture, testDB, coll;
 
     before(function () {
@@ -287,21 +549,84 @@ describeWriteCmdQueryStatsReplicaSetTests(
     function (ctxFn) {
         runBulkWriteTests(ctxFn);
 
-        it("does not re-record update and delete ops replayed by a retry", function () {
+        // A replayed insert group still records one execution, inserting nothing; replayed update
+        // and delete ops are not re-recorded.
+        it("records a replayed insert group as one execution that inserts nothing", function () {
             const {conn, collName} = ctxFn();
             const ops = [
+                {insert: 0, document: {_id: 1}},
                 {update: 0, filter: {v: 1}, updateMods: {$set: {a: 1}}},
                 {delete: 0, filter: {v: 2}},
             ];
             const retryable = {lsid: {id: UUID()}, txnNumber: NumberLong(1)};
             runBulkWrite(conn, collName, ops, retryable);
             const retry = runBulkWrite(conn, collName, ops, retryable);
-            assert.eq([0, 1], retry.retriedStmtIds, retry);
+            assert.eq([0, 1, 2], retry.retriedStmtIds, retry);
+
+            const insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+            assert.eq(insert.metrics.execCount, 2, insert);
+            assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                sum: 1,
+                min: 0,
+                max: 1,
+                sumOfSq: 1,
+            });
+            assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                sum: 2,
+                min: 1,
+                max: 1,
+                sumOfSq: 2,
+            });
 
             for (const command of ["update", "delete"]) {
                 const row = getSingleBulkWriteQueryStats(conn, collName, command);
                 assert.eq(row.metrics.execCount, 1, row);
             }
+        });
+
+        // The retry's group counts the replayed inserts among the ops the client wrote in it.
+        it("counts a retry's replayed inserts in nInsertOps", function () {
+            const {conn, collName} = ctxFn();
+            const ops = [
+                {insert: 0, document: {_id: 1}},
+                {insert: 0, document: {_id: 2}},
+            ];
+            const retryable = {lsid: {id: UUID()}, txnNumber: NumberLong(1)};
+            runBulkWrite(conn, collName, ops, retryable);
+            let insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+            assert.eq(insert.metrics.execCount, 1, insert);
+            assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                sum: 2,
+                min: 2,
+                max: 2,
+                sumOfSq: 4,
+            });
+            assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                sum: 2,
+                min: 2,
+                max: 2,
+                sumOfSq: 4,
+            });
+
+            // The retry replays stmtIds 0 and 1 and runs stmtId 2 for the first time.
+            const retryOps = [...ops, {insert: 0, document: {_id: 3}}];
+            const retry = runBulkWrite(conn, collName, retryOps, retryable);
+            assert.eq([0, 1], retry.retriedStmtIds, retry);
+
+            insert = getSingleBulkWriteQueryStats(conn, collName, "insert");
+            assert.eq(insert.metrics.execCount, 2, insert);
+            assertAggregatedMetric(insert.metrics.writes, "nInserted", {
+                sum: 3,
+                min: 1,
+                max: 2,
+                sumOfSq: 5,
+            });
+            assertAggregatedMetric(insert.metrics.writes, "nInsertOps", {
+                sum: 5,
+                min: 2,
+                max: 3,
+                sumOfSq: 13,
+            });
         });
 
         it("counts a retried insert group the same way as a retried insert command", function () {
@@ -333,3 +658,39 @@ describeWriteCmdQueryStatsReplicaSetTests(
         });
     },
 );
+
+// Covers the failing insert runs with error collection on; the standalone tests above pin it off.
+describe("bulkWrite query stats with error collection on a replica set", function () {
+    const collName = jsTestName() + "_errors";
+    let rst, conn, coll;
+
+    before(function () {
+        rst = new ReplSetTest({nodes: 1, nodeOptions: queryStatsOptions({readSampleRate: 0})});
+        rst.startSet();
+        rst.initiate();
+        conn = rst.getPrimary();
+        coll = conn.getDB("test")[collName];
+    });
+
+    after(function () {
+        rst?.stopSet();
+    });
+
+    beforeEach(function () {
+        // resetQueryStatsCollection must run first: its insert creates an extra query stats entry.
+        resetQueryStatsCollection(coll);
+        resetQueryStatsStore(conn, "1MB");
+    });
+
+    for (const ordered of [true, false]) {
+        it(`does not record the error of a failed insert (ordered: ${ordered})`, function () {
+            const insert = runInsertsWithOneDuplicate(conn, collName, ordered);
+            assertNoErrorRecorded(insert.metrics, "bulkWrite insert");
+        });
+
+        it(`records no error for a run where every insert fails (ordered: ${ordered})`, function () {
+            const insert = runDuplicateInserts(conn, collName, ordered);
+            assertNoErrorRecorded(insert.metrics, "bulkWrite insert");
+        });
+    }
+});
