@@ -188,8 +188,10 @@ std::pair<value::TypeTags, value::Value> PlanStageTestFixture::getAllResultsMult
         }
 
         if (forceSpill && resultsView->size() % 3 == 0) {
-            // check the forceSpill stage
+            // Check forceSpill() using the same saved-state protocol as releaseMemory.
+            stage->saveState();
             stage->forceSpill(/*yieldPolicy=*/nullptr);
+            stage->restoreState();
             if (stage->getMemoryTracker()) {
                 ASSERT_EQ(stage->getMemoryTracker()->inUseTrackedMemoryBytes(), 0);
             }

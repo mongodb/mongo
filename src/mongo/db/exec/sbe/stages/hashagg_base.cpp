@@ -142,7 +142,7 @@ int64_t HashAggBaseStage<Derived>::spillRowToDisk(const value::MaterializedRow& 
 }
 
 template <class Derived>
-void HashAggBaseStage<Derived>::spill() {
+void HashAggBaseStage<Derived>::spill(PlanYieldPolicy* yieldPolicy) {
     invariant(_opCtx);
     auto& ht = derived().ht();
     auto& htIt = derived().htIt();
@@ -177,7 +177,7 @@ void HashAggBaseStage<Derived>::spill() {
         makeInternalRecordStore();
     }
 
-    auto [spilledBytes, spilledRecords] = derived().spillImpl(_recordStore.get());
+    auto [spilledBytes, spilledRecords] = derived().spillImpl(_recordStore.get(), yieldPolicy);
 
     // Destruction cannot usefully check interrupts, so exclude it from delinquency.
     runWithoutInterruptionOrDelinquency(_opCtx, [&] { ht->clear(); });
@@ -198,7 +198,7 @@ void HashAggBaseStage<Derived>::spill() {
 
 template <class Derived>
 void HashAggBaseStage<Derived>::spill(MemoryCheckData& mcd) {
-    spill();
+    spill(_yieldPolicy);
 
     // Since we flush the entire hash table to disk, we also clear any state related to estimating
     // memory consumption.
@@ -206,7 +206,7 @@ void HashAggBaseStage<Derived>::spill(MemoryCheckData& mcd) {
 }
 
 template <class Derived>
-void HashAggBaseStage<Derived>::doForceSpill() {
+void HashAggBaseStage<Derived>::doForceSpill(PlanYieldPolicy* yieldPolicy) {
     // The state has already finished (_ht is set in open and unset in close)
     if (!derived().ht()) {
         LOGV2_DEBUG(9915601, 2, "HashAggStage has finished its execution");
@@ -230,7 +230,7 @@ void HashAggBaseStage<Derived>::doForceSpill() {
 
     derived().setIteratorToNextRecord();
 
-    spill();
+    spill(yieldPolicy);
 
     if (_recordStore) {
         static_assert(std::is_member_function_pointer_v<decltype(&Derived::switchToDisk)>,

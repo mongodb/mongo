@@ -749,14 +749,15 @@ void BlockHashAggStage::open(bool reOpen) {
     _htIt = _ht->end();
 }
 
-std::pair<int64_t, int64_t> BlockHashAggStage::spillImpl(SpillingStore* recordStore) {
+std::pair<int64_t, int64_t> BlockHashAggStage::spillImpl(SpillingStore* recordStore,
+                                                         PlanYieldPolicy* yieldPolicy) {
     int64_t spilledBytes = 0;
     int64_t spilledRecords = 0;
 
-    // Spill only the records that have not been already consumed. Check for interrupt
-    // every kInterruptCheckPeriod rows.
+    // Spill only the records that have not been already consumed. Each write is a safe yield
+    // boundary: the hash table remains alive and no spill-store operation is in progress.
     for (; _htIt != _ht->end(); ++_htIt) {
-        checkForInterruptNoYield(_opCtx);
+        checkForInterruptAndYield(_opCtx, yieldPolicy);
         spilledBytes += spillRowToDisk(_htIt->first, _htIt->second);
         spilledRecords++;
     }
@@ -772,6 +773,9 @@ bool BlockHashAggStage::getNextSpilledHelper() {
     // If we have a stashed row from last time, use that first. Otherwise ask the record store for
     // the next value and process all the data for that key.
     if (!_stashedNextRow) {
+        // Yield before the first read of a key. RecordData is unowned and must not stay live
+        // across a yield. A high-cardinality spill never enters the merge loop below.
+        checkForInterruptAndYield(_opCtx);
         auto nextRecord = _rsCursor->next();
         if (!nextRecord) {
             return false;
@@ -791,9 +795,17 @@ bool BlockHashAggStage::getNextSpilledHelper() {
 
     // Find additional partial aggregates for the same key and merge them in order to compute the
     // final output.
-    for (auto nextRecord = _rsCursor->next(); nextRecord; nextRecord = _rsCursor->next()) {
-        // Merging a spilled partial can be arbitrarily expensive, and the amortized checker only
-        // fires every kInterruptCheckPeriod calls -- check directly, every iteration (no yield).
+    while (true) {
+        // Yield before reading the next record. RecordData returned by the cursor is unowned and
+        // must not remain live across a yield.
+        checkForInterruptAndYield(_opCtx);
+        auto nextRecord = _rsCursor->next();
+        if (!nextRecord) {
+            break;
+        }
+
+        // Merging a spilled partial can be arbitrarily expensive. Retain a direct interrupt check
+        // for every partial, including when no yield policy is configured.
         _opCtx->checkForInterrupt();
         if (MONGO_unlikely(sleepInSbeGroupSpillMergeLoop.shouldFail())) {
             sleepInSbeGroupSpillMergeLoop.execute(

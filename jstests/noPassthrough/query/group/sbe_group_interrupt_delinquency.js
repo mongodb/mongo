@@ -25,6 +25,7 @@ describe("SBE spilled group merge interrupt delinquency", function () {
             setParameter: {
                 featureFlagRecordDelinquentMetrics: true,
                 internalQueryFrameworkControl: "trySbeEngine",
+                delinquentAcquisitionIntervalMillis: delinquentIntervalMs,
                 overdueInterruptCheckIntervalMillis: delinquentIntervalMs * 100,
                 overdueInterruptCheckSamplingRate: 1.0,
                 internalQuerySlotBasedExecutionHashAggApproxMemoryUseInBytesBeforeSpill: 1,
@@ -66,7 +67,7 @@ describe("SBE spilled group merge interrupt delinquency", function () {
         {collection: "scalar", stageName: "group"},
         {collection: "block", stageName: "block_group"},
     ]) {
-        it(`${stageName} checks interrupts between spilled partials`, function () {
+        it(`${stageName} checks interrupts and yields between spilled partials`, function () {
             const coll = db[collection];
             const explain = coll
                 .explain("executionStats")
@@ -124,7 +125,13 @@ describe("SBE spilled group merge interrupt delinquency", function () {
                 "spilled merge was overdue on checking interrupts",
                 {parsedLine},
             );
+            assert(
+                !delinquencyInfo || !delinquencyInfo.totalDelinquentAcquisitions,
+                "spilled merge held an execution ticket past the delinquency threshold",
+                {parsedLine},
+            );
             assert.gte(parsedLine.attr.numInterruptChecks, iterations, {parsedLine});
+            assert.gte(parsedLine.attr.numYields, iterations, {parsedLine});
         });
     }
 });

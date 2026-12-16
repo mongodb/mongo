@@ -126,7 +126,8 @@ private:
 
     // Spilling is not supported by the compact stage; the base's memory-limit check fails the
     // query before spilling, so this is never expected to be called.
-    std::pair<int64_t, int64_t> spillImpl(SpillingStore* recordStore) {
+    std::pair<int64_t, int64_t> spillImpl(SpillingStore* recordStore,
+                                          PlanYieldPolicy* yieldPolicy) {
         MONGO_UNREACHABLE_TASSERT(13605507);
     }
 

@@ -78,7 +78,7 @@ private:
         }
     }
 
-    void doForceSpill() override {
+    void doForceSpill(PlanYieldPolicy*) override {
         if (_stageImpl) {
             _stageImpl->forceSpill();
         }

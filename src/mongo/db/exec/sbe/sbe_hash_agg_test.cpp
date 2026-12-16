@@ -55,7 +55,9 @@ public:
     using PlanStageTestFixture::PlanStageTestFixture;
 
     std::pair<value::SlotId, std::unique_ptr<PlanStage>> makeCountHashAgg(
-        std::unique_ptr<PlanStage> scanStage, value::SlotId scanSlot) {
+        std::unique_ptr<PlanStage> scanStage,
+        value::SlotId scanSlot,
+        PlanYieldPolicySBE* yieldPolicy = nullptr) {
         auto countsSlot = generateSlotId();
         auto spillSlot = generateSlotId();
         auto stage = makeS<HashAggStage>(
@@ -72,7 +74,7 @@ public:
             true,
             boost::none,
             true /* allowDiskUse */,
-            nullptr /* yieldPolicy */,
+            yieldPolicy,
             kEmptyPlanNodeId);
         return {countsSlot, std::move(stage)};
     }
@@ -1544,6 +1546,111 @@ TEST_F(HashAggStageTest, SpillWriteLoopChecksForInterrupt) {
     stage->close();
 }
 
+TEST_F(HashAggStageTest, SavedForceSpillDoesNotYieldWithAutoYieldPolicy) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    auto ctx = makeCompileCtx();
+
+    constexpr int kInputs = 300;
+    BSONArrayBuilder bab;
+    for (int i = 0; i < kInputs; ++i) {
+        bab.append(i);
+    }
+    value::TagValueOwned inputOwned =
+        value::TagValueOwned::fromRaw(stage_builder::makeValue(bab.arr()));
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(inputOwned));
+    auto [countsSlot, stage] = makeCountHashAgg(std::move(scanStage), scanSlot, getYieldPolicy());
+    std::ignore = prepareTree(ctx.get(), stage.get(), countsSlot);
+
+    ASSERT_EQ(PlanState::ADVANCED, stage->getNext());
+    stage->saveState();
+    const auto yieldsBeforeForceSpill = stage->getCommonStats()->yields;
+
+    // This must not yield or recursively save the registered, already-saved plan.
+    stage->forceSpill(nullptr);
+
+    ASSERT_EQ(yieldsBeforeForceSpill, stage->getCommonStats()->yields);
+    const auto* stats = static_cast<const HashAggStats*>(stage->getSpecificStats());
+    ASSERT_TRUE(stats->usedDisk);
+    ASSERT_EQ(kInputs - 1, stats->spillingStats.getSpilledRecords());
+    stage->restoreState();
+    stage->close();
+}
+
+TEST_F(HashAggStageTest, SavedForceSpillUsesPassedYieldPolicy) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    TrackingInterruptOnlyYieldPolicy yieldPolicy{operationContext()};
+    auto ctx = makeCompileCtx();
+
+    constexpr int kInputs = 300;
+    BSONArrayBuilder bab;
+    for (int i = 0; i < kInputs; ++i) {
+        bab.append(i);
+    }
+    value::TagValueOwned inputOwned =
+        value::TagValueOwned::fromRaw(stage_builder::makeValue(bab.arr()));
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(inputOwned));
+    auto [countsSlot, stage] = makeCountHashAgg(std::move(scanStage), scanSlot);
+    auto resultAccessor = prepareTree(ctx.get(), stage.get(), countsSlot);
+
+    stage->saveState();
+    const auto yieldsBeforeForceSpill = stage->getCommonStats()->yields;
+
+    // The stage itself has no yield policy. The interrupt-only policy passed to forceSpill() must
+    // be invoked for every spill write without yielding the saved plan.
+    stage->forceSpill(&yieldPolicy);
+
+    const auto* stats = static_cast<const HashAggStats*>(stage->getSpecificStats());
+    ASSERT_TRUE(stats->usedDisk);
+    ASSERT_EQ(kInputs, stats->spillingStats.getSpilledRecords());
+    ASSERT_EQ(yieldsBeforeForceSpill, stage->getCommonStats()->yields);
+    ASSERT_GTE(yieldPolicy.numCalls, static_cast<size_t>(stats->spillingStats.getSpilledRecords()));
+
+    stage->restoreState();
+    size_t numResults = 0;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto [resTag, resVal] = resultAccessor->getViewOfValue();
+        ASSERT_EQ(value::TypeTags::NumberInt64, resTag);
+        ASSERT_EQ(value::bitcastFrom<int64_t>(resVal), 1);
+        ++numResults;
+    }
+    ASSERT_EQ(static_cast<size_t>(kInputs), numResults);
+    stage->close();
+}
+
+TEST_F(HashAggStageTest, SpillWriteLoopYields) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    unittest::ServerParameterGuard maxMemoryLimit(
+        "internalQuerySlotBasedExecutionHashAggApproxMemoryUseInBytesBeforeSpill", 64);
+
+    constexpr int kInputs = 300;
+    BSONArrayBuilder bab;
+    for (int i = 0; i < kInputs; ++i) {
+        bab.append(i);
+    }
+    value::TagValueOwned inputOwned =
+        value::TagValueOwned::fromRaw(stage_builder::makeValue(bab.arr()));
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(inputOwned));
+    auto [countsSlot, stage] = makeCountHashAgg(std::move(scanStage), scanSlot, getYieldPolicy());
+
+    auto ctx = makeCompileCtx();
+    auto resultAccessor = prepareTree(ctx.get(), stage.get(), countsSlot);
+
+    // open() consumes the entire input. These yields can only come from the spill write loops.
+    ASSERT_GT(stage->getCommonStats()->yields, 0);
+
+    size_t numResults = 0;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto [resTag, resVal] = resultAccessor->getViewOfValue();
+        ASSERT_EQ(value::TypeTags::NumberInt64, resTag);
+        ASSERT_EQ(value::bitcastFrom<int64_t>(resVal), 1);
+        ++numResults;
+    }
+    ASSERT_EQ(numResults, static_cast<size_t>(kInputs));
+    stage->close();
+}
+
 TEST_F(HashAggStageTest, EmptySpillPropagatesInterruptAfterCleanup) {
     auto ctx = makeCompileCtx();
     auto input = value::TagValueOwned::fromRaw(stage_builder::makeValue(BSON_ARRAY(1)));
@@ -1601,6 +1708,52 @@ TEST_F(HashAggStageTest, SpilledMergeLoopChecksForInterruptEveryIteration) {
     // All spilled records except the first are read inside the checked loop.
     ASSERT_GT(stats->spillingStats.getSpilledRecords(), kInputs / 2);
     ASSERT_GTE(checksDelta, stats->spillingStats.getSpilledRecords() - 1);
+
+    stage->close();
+}
+
+TEST_F(HashAggStageTest, SpilledMergeLoopYields) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    // A result row like {int64, int64} is estimated at ~50B; a 64B threshold keeps about one row
+    // in memory so the build phase spills continuously (same setup as HashAggBasicCountSpill).
+    unittest::ServerParameterGuard maxMemoryLimit(
+        "internalQuerySlotBasedExecutionHashAggApproxMemoryUseInBytesBeforeSpill", 64);
+
+    auto ctx = makeCompileCtx();
+
+    // Repeated spills create many partials for the same keys.
+    constexpr int kInputs = 300;
+    constexpr int kKeys = 3;
+    BSONArrayBuilder bab;
+    for (int i = 0; i < kInputs; ++i) {
+        bab.append(i % kKeys);
+    }
+    value::TagValueOwned inputOwned =
+        value::TagValueOwned::fromRaw(stage_builder::makeValue(bab.arr()));
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(inputOwned));
+
+    auto [countsSlot, stage] = makeCountHashAgg(std::move(scanStage), scanSlot, getYieldPolicy());
+    auto resultAccessor = prepareTree(ctx.get(), stage.get(), countsSlot);
+    const auto yieldsBeforeMerging = stage->getCommonStats()->yields;
+
+    int64_t totalCount = 0;
+    size_t numResults = 0;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto [resTag, resVal] = resultAccessor->getViewOfValue();
+        ASSERT_EQ(value::TypeTags::NumberInt64, resTag);
+        totalCount += value::bitcastFrom<int64_t>(resVal);
+        numResults++;
+    }
+    ASSERT_EQ(static_cast<size_t>(kKeys), numResults);
+    ASSERT_EQ(static_cast<int64_t>(kInputs), totalCount);
+
+    auto* stats = static_cast<const HashAggStats*>(stage->getSpecificStats());
+    ASSERT_TRUE(stats->usedDisk);
+    // All spilled records except the first are read inside the merge loop.
+    ASSERT_GT(stats->spillingStats.getSpilledRecords(), kInputs / 2);
+    ASSERT_GTE(stage->getCommonStats()->yields - yieldsBeforeMerging,
+               stats->spillingStats.getSpilledRecords() - 1);
 
     stage->close();
 }

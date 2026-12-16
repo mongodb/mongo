@@ -10,11 +10,13 @@
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 
 #include <algorithm>
 #include <map>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -41,6 +43,42 @@ struct Bucket {
     std::vector<CopyableValueBlock> dataBlocks;
 };
 
+class TrackingSeekableRecordCursor final : public SeekableRecordCursor {
+public:
+    boost::optional<Record> next(size_t) override {
+        return boost::none;
+    }
+
+    void save() override {
+        events.emplace_back("save");
+    }
+
+    bool restore(RecoveryUnit&, bool) override {
+        events.emplace_back("restore");
+        return true;
+    }
+
+    void detachFromOperationContext() override {
+        events.emplace_back("detach");
+    }
+
+    void reattachToOperationContext(OperationContext*) override {
+        events.emplace_back("reattach");
+    }
+
+    void setSaveStorageCursorOnDetachFromOperationContext(bool) override {}
+
+    boost::optional<Record> seek(const RecordId&, BoundInclusion) override {
+        return boost::none;
+    }
+
+    boost::optional<Record> seekExact(const RecordId&) override {
+        return boost::none;
+    }
+
+    std::vector<std::string> events;
+};
+
 typedef std::map<std::vector<int32_t>, std::vector<int32_t>> TestResultType;
 using TypedValue = std::pair<value::TypeTags, value::Value>;
 }  // namespace
@@ -59,6 +97,12 @@ public:
     void tearDown() override {
         _globalLock.reset();
         PlanStageTestFixture::tearDown();
+    }
+
+    void installSpillCursorForTest(BlockHashAggStage* stage,
+                                   std::unique_ptr<SpillTable::Cursor> cursor) {
+        stage->_recordStore = std::make_unique<SpillingStore>(operationContext());
+        stage->_rsCursor = std::move(cursor);
     }
 
     static std::vector<TypedValue> unpackBlock(TypedValue blockPair, size_t expectedBlockSize) {
@@ -163,7 +207,8 @@ public:
     BlockAggStageSetup prepareBlockAggStageSetup(const std::vector<Bucket>& inputData,
                                                  AccNamesVector accNames,
                                                  bool allowDiskUse,
-                                                 bool forceIncreasedSpilling) {
+                                                 bool forceIncreasedSpilling,
+                                                 PlanYieldPolicySBE* yieldPolicy = nullptr) {
         // The user may specify a list of block IDs or a 'scalarId'.
         for (auto& bucket : inputData) {
             invariant(bucket.ids.empty() != /* XOR */
@@ -245,7 +290,7 @@ public:
                                                      std::move(aggs),
                                                      allowDiskUse,
                                                      std::move(mergingExprs),
-                                                     /*yieldPolicy=*/nullptr,
+                                                     yieldPolicy,
                                                      kEmptyPlanNodeId,
                                                      true,
                                                      forceIncreasedSpilling);
@@ -1164,6 +1209,36 @@ TEST_F(BlockHashAggStageTest, MultipleAccumulatorsDifferentPartitionSizes) {
                         {highPartitionSize - lowPartitionSize + 2});
 }
 
+TEST_F(BlockHashAggStageTest, SaveStateSavesAndDetachesSpillCursor) {
+    std::vector<Bucket> buckets{Bucket{
+        .ids = {makeInt32sBlock({0})}, .bitset = {true}, .dataBlocks = {makeInt32sBlock({1})}}};
+    auto setup = prepareBlockAggStageSetup(
+        buckets, {{EFn::kValueBlockAggSum, EFn::kSum, EFn::kSum}}, true, false);
+    auto ctx = makeCompileCtx();
+    auto [scanSlots, scanStage] =
+        generateVirtualScanMulti(setup.numScanSlots, setup.inputData.first, setup.inputData.second);
+    auto [outputSlots, stage] = setup.makeFn(scanSlots, std::move(scanStage));
+    std::ignore = prepareTree(ctx.get(), stage.get(), outputSlots);
+    auto* blockStage = static_cast<BlockHashAggStage*>(stage.get());
+
+    auto cursor = std::make_unique<TrackingSeekableRecordCursor>();
+    auto* cursorObserver = cursor.get();
+    installSpillCursorForTest(
+        blockStage,
+        std::make_unique<SpillTable::Cursor>(
+            *shard_role_details::getRecoveryUnit(operationContext()), std::move(cursor)));
+
+    stage->saveState();
+    const std::vector<std::string> expectedAfterSave{"save", "detach"};
+    ASSERT_EQ(expectedAfterSave, cursorObserver->events);
+
+    stage->restoreState();
+    const std::vector<std::string> expectedAfterRestore{"save", "detach", "reattach", "restore"};
+    ASSERT_EQ(expectedAfterRestore, cursorObserver->events);
+
+    stage->close();
+}
+
 TEST_F(BlockHashAggStageTest, SpillWriteLoopChecksForInterrupt) {
     constexpr int kGroups = 2000;
     std::vector<int32_t> keys;
@@ -1192,6 +1267,108 @@ TEST_F(BlockHashAggStageTest, SpillWriteLoopChecksForInterrupt) {
     // Store writes already check once per row; require the spill loop's amortized checks too.
     ASSERT_GTE(checksDelta, spilledRecords + spilledRecords / PlanStage::kInterruptCheckPeriod / 2);
     stage->restoreState();
+    stage->close();
+}
+
+TEST_F(BlockHashAggStageTest, SavedForceSpillDoesNotYieldWithAutoYieldPolicy) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    constexpr int kGroups = 300;
+    std::vector<int32_t> keys;
+    for (int i = 0; i < kGroups; ++i) {
+        keys.push_back(i);
+    }
+    std::vector<Bucket> buckets{
+        Bucket{.ids = {makeInt32sBlock(keys)}, .bitset = std::vector<bool>(kGroups, true)}};
+    auto setup = prepareBlockAggStageSetup(buckets,
+                                           {{EFn::kValueBlockAggCount, EFn::kCount, EFn::kSum}},
+                                           /*allowDiskUse=*/true,
+                                           /*forceIncreasedSpilling=*/false,
+                                           getYieldPolicy());
+    auto ctx = makeCompileCtx();
+    auto [scanSlots, scanStage] =
+        generateVirtualScanMulti(setup.numScanSlots, setup.inputData.first, setup.inputData.second);
+    auto [outputSlots, stage] = setup.makeFn(scanSlots, std::move(scanStage));
+    std::ignore = prepareTree(ctx.get(), stage.get(), outputSlots);
+
+    ASSERT_EQ(stage->getNext(), PlanState::ADVANCED);
+    stage->saveState();
+    const auto yieldsBeforeForceSpill = stage->getCommonStats()->yields;
+
+    // This must not yield or recursively save the registered, already-saved plan.
+    stage->forceSpill(nullptr);
+
+    ASSERT_EQ(yieldsBeforeForceSpill, stage->getCommonStats()->yields);
+    const auto* stats = static_cast<const BlockHashAggStats*>(stage->getSpecificStats());
+    ASSERT_TRUE(stats->usedDisk);
+    ASSERT_EQ(kGroups - BlockHashAggStage::kBlockOutSize, stats->spillingStats.getSpilledRecords());
+    stage->restoreState();
+    stage->close();
+}
+
+TEST_F(BlockHashAggStageTest, SavedForceSpillUsesPassedYieldPolicy) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    TrackingInterruptOnlyYieldPolicy yieldPolicy{operationContext()};
+    constexpr int kGroups = 300;
+    std::vector<int32_t> keys;
+    for (int i = 0; i < kGroups; ++i) {
+        keys.push_back(i);
+    }
+    std::vector<Bucket> buckets{
+        Bucket{.ids = {makeInt32sBlock(keys)}, .bitset = std::vector<bool>(kGroups, true)}};
+    auto setup = prepareBlockAggStageSetup(
+        buckets, {{EFn::kValueBlockAggCount, EFn::kCount, EFn::kSum}}, true, false);
+    auto ctx = makeCompileCtx();
+    auto [scanSlots, scanStage] =
+        generateVirtualScanMulti(setup.numScanSlots, setup.inputData.first, setup.inputData.second);
+    auto [outputSlots, stage] = setup.makeFn(scanSlots, std::move(scanStage));
+    std::ignore = prepareTree(ctx.get(), stage.get(), outputSlots);
+
+    stage->saveState();
+    const auto yieldsBeforeForceSpill = stage->getCommonStats()->yields;
+
+    // The stage itself has no yield policy. The interrupt-only policy passed to forceSpill() must
+    // be invoked for every spill write without yielding the saved plan.
+    stage->forceSpill(&yieldPolicy);
+
+    const auto* stats = static_cast<const BlockHashAggStats*>(stage->getSpecificStats());
+    ASSERT_TRUE(stats->usedDisk);
+    ASSERT_EQ(kGroups, stats->spillingStats.getSpilledRecords());
+    ASSERT_EQ(yieldsBeforeForceSpill, stage->getCommonStats()->yields);
+    ASSERT_GTE(yieldPolicy.numCalls, static_cast<size_t>(stats->spillingStats.getSpilledRecords()));
+    stage->restoreState();
+    stage->close();
+}
+
+TEST_F(BlockHashAggStageTest, SpillWriteLoopYields) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    constexpr size_t kBuckets = 300;
+    std::vector<Bucket> buckets;
+    for (size_t i = 0; i < kBuckets; ++i) {
+        buckets.push_back(Bucket{
+            .ids = {makeInt32sBlock({0})}, .bitset = {true}, .dataBlocks = {makeInt32sBlock({1})}});
+    }
+
+    auto setup = prepareBlockAggStageSetup(buckets,
+                                           {{EFn::kValueBlockAggSum, EFn::kSum, EFn::kSum}},
+                                           /*allowDiskUse=*/true,
+                                           /*forceIncreasedSpilling=*/true,
+                                           getYieldPolicy());
+    auto ctx = makeCompileCtx();
+    auto [scanSlots, scanStage] =
+        generateVirtualScanMulti(setup.numScanSlots, setup.inputData.first, setup.inputData.second);
+    auto [outputSlots, stage] = setup.makeFn(scanSlots, std::move(scanStage));
+    auto resultAccessors = prepareTree(ctx.get(), stage.get(), outputSlots);
+
+    // open() consumes the entire input. These yields can only come from the spill write loops.
+    ASSERT_GT(stage->getCommonStats()->yields, 0);
+
+    auto results = getAllResultsMulti(stage.get(), resultAccessors, /*forceSpill=*/false);
+    value::TagValueOwned resultsOwner = value::TagValueOwned::fromRaw(results);
+    assertResultMatchesMap({resultsOwner.tag(), resultsOwner.value()},
+                           TestResultType{{{0}, {static_cast<int32_t>(kBuckets)}}},
+                           {1});
     stage->close();
 }
 
@@ -1268,4 +1445,53 @@ TEST_F(BlockHashAggStageTest, GroupByOutputSlotsMustMatchGroupBySlots) {
                                                  kEmptyPlanNodeId),
                         13904300);
 }
+
+TEST_F(BlockHashAggStageTest, SpilledMergeLoopYields) {
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    resetYieldPolicy();
+    // Repeated spills create many partials for the same key.
+    constexpr size_t kBuckets = 300;
+    std::vector<Bucket> buckets;
+    for (size_t i = 0; i < kBuckets; ++i) {
+        buckets.push_back(Bucket{
+            .ids = {makeInt32sBlock({0})}, .bitset = {true}, .dataBlocks = {makeInt32sBlock({1})}});
+    }
+
+    auto setup = prepareBlockAggStageSetup(buckets,
+                                           {{EFn::kValueBlockAggSum, EFn::kSum, EFn::kSum}},
+                                           /*allowDiskUse=*/true,
+                                           /*forceIncreasedSpilling=*/true,
+                                           getYieldPolicy());
+
+    auto ctx = makeCompileCtx();
+    auto [scanSlots, scanStage] =
+        generateVirtualScanMulti(setup.numScanSlots, setup.inputData.first, setup.inputData.second);
+    auto [outputSlots, stage] = setup.makeFn(scanSlots, std::move(scanStage));
+    auto resultAccessors = prepareTree(ctx.get(), stage.get(), outputSlots);
+    const auto yieldsBeforeMerging = stage->getCommonStats()->yields;
+
+    auto resultsOwned = value::TagValueOwned::fromRaw(value::makeNewArray());
+    auto resultsView = value::getArrayView(resultsOwned.value());
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto resultOwned = value::TagValueOwned::fromRaw(value::makeNewArray());
+        auto resultView = value::getArrayView(resultOwned.value());
+        for (auto* accessor : resultAccessors) {
+            resultView->push_back(accessor->getCopyOfValue());
+        }
+        resultsView->push_back_raw(resultOwned.releaseToRaw());
+    }
+
+    auto* blockStats = static_cast<const BlockHashAggStats*>(stage->getSpecificStats());
+    const auto spilledRecords = blockStats->spillingStats.getSpilledRecords();
+
+    // All partials for this key merge within one getNext() call.
+    ASSERT_GTE(spilledRecords, static_cast<int64_t>(kBuckets) - 1);
+    ASSERT_GTE(stage->getCommonStats()->yields - yieldsBeforeMerging, spilledRecords - 1);
+    assertResultMatchesMap({resultsOwned.tag(), resultsOwned.value()},
+                           TestResultType{{{0}, {static_cast<int32_t>(kBuckets)}}},
+                           {1});
+
+    stage->close();
+}
+
 }  // namespace mongo::sbe

@@ -34,6 +34,7 @@ namespace sbe {
  */
 class BlockHashAggStage final : public HashAggBaseStage<BlockHashAggStage> {
     friend class HashAggBaseStage<BlockHashAggStage>;
+    friend class BlockHashAggStageTest;
 
 public:
     BlockHashAggStage(std::unique_ptr<PlanStage> input,
@@ -68,6 +69,7 @@ public:
     size_t estimateCompileTimeSize() const final;
 
     void doSaveState() override {
+        HashAggBaseStage<BlockHashAggStage>::doSaveState();
         // We don't need to store this across yields, as we resize it each time.
         _compoundKeys.clear();
     }
@@ -121,7 +123,7 @@ private:
         return _htIt;
     }
 
-    std::pair<int64_t, int64_t> spillImpl(SpillingStore* recordStore);
+    std::pair<int64_t, int64_t> spillImpl(SpillingStore* recordStore, PlanYieldPolicy* yieldPolicy);
 
     // The (full, unique) size of one hash table entry. 'unique' leaves out the values of the key
     // and the accumulator state that were charged at allocation, so they are not counted twice.

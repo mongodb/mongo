@@ -76,6 +76,32 @@ using MakeStageWithEnvFn = std::function<std::pair<T, std::unique_ptr<PlanStage>
 
 using AssertStageStatsFn = std::function<void(const SpecificStats*)>;
 
+class TrackingInterruptOnlyYieldPolicy final : public PlanYieldPolicy {
+public:
+    explicit TrackingInterruptOnlyYieldPolicy(OperationContext* opCtx)
+        : PlanYieldPolicy(opCtx,
+                          YieldPolicy::INTERRUPT_ONLY,
+                          &opCtx->fastClockSource(),
+                          0,
+                          Milliseconds::zero(),
+                          nullptr) {}
+
+    Status yieldOrInterrupt(OperationContext* opCtx,
+                            const std::function<void()>& whileYieldingFn,
+                            RestoreContext::RestoreType restoreType,
+                            const std::function<void()>& afterSnapshotAbandonFn) override {
+        ++numCalls;
+        return PlanYieldPolicy::yieldOrInterrupt(
+            opCtx, whileYieldingFn, restoreType, afterSnapshotAbandonFn);
+    }
+
+    size_t numCalls = 0;
+
+private:
+    void saveState(OperationContext*) override {}
+    void restoreState(OperationContext*, const Yieldable*, RestoreContext::RestoreType) override {}
+};
+
 template <class... ACCUMULATOR>
 requires(std::convertible_to<std::decay_t<ACCUMULATOR>, std::unique_ptr<HashAggAccumulator>> && ...)
 inline std::vector<std::unique_ptr<HashAggAccumulator>> makeHashAggAccumulatorList(
@@ -155,6 +181,17 @@ public:
 
     PlanYieldPolicySBE* getYieldPolicy() const {
         return _yieldPolicy.get();
+    }
+
+    // Re-create the yield policy after acquiring a global lock. Constructing it while unlocked
+    // downgrades it to INTERRUPT_ONLY.
+    void resetYieldPolicy() {
+        auto&& opCtx = operationContext();
+        _yieldPolicy = PlanYieldPolicySBE::make(opCtx,
+                                                PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                                                opCtx->getServiceContext()->getFastClockSource(),
+                                                0,
+                                                Milliseconds::zero());
     }
 
     /**

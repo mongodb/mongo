@@ -692,16 +692,24 @@ public:
      * performs a yield if necessary.
      */
     void checkForInterruptAndYield(OperationContext* opCtx) {
+        checkForInterruptAndYield(opCtx, _yieldPolicy);
+    }
+
+    /**
+     * Checks for interrupt and yields if necessary using 'yieldPolicy' instead of this object's
+     * yield policy.
+     */
+    void checkForInterruptAndYield(OperationContext* opCtx, PlanYieldPolicy* yieldPolicy) {
         invariant(opCtx);
 
-        if (!_yieldPolicy) {
+        if (!yieldPolicy) {
             // Yielding has been disabled, but interrupt checking can never be disabled (all
             // SBE operations must be interruptible). When yielding is enabled, it is responsible
             // for interrupt checking, but when disabled we do it ourselves.
             checkForInterruptNoYield(opCtx);
-        } else if (_yieldPolicy->shouldYieldOrInterrupt(opCtx)) {
-            uassertStatusOK(_yieldPolicy->yieldOrInterrupt(
-                opCtx, nullptr, RestoreContext::RestoreType::kYield));
+        } else if (yieldPolicy->shouldYieldOrInterrupt(opCtx)) {
+            uassertStatusOK(
+                yieldPolicy->yieldOrInterrupt(opCtx, nullptr, RestoreContext::RestoreType::kYield));
         }
     }
 
@@ -804,13 +812,17 @@ public:
 
     /**
      * The stage spills its data and asks from all its children to spill their data as well.
+     * Can only be called while the stage is in the "saved" state.
      */
     void forceSpill(PlanYieldPolicy* yieldPolicy) {
+#if defined(MONGO_CONFIG_DEBUG_BUILD)
+        invariant(_saveState == SaveState::kSaved);
+#endif
         if (yieldPolicy && yieldPolicy->shouldYieldOrInterrupt(_opCtx)) {
             uassertStatusOK(yieldPolicy->yieldOrInterrupt(
                 _opCtx, nullptr, RestoreContext::RestoreType::kYield));
         }
-        doForceSpill();
+        doForceSpill(yieldPolicy);
         for (const auto& child : _children) {
             child->forceSpill(yieldPolicy);
         }
@@ -898,7 +910,7 @@ private:
      * Spills the stage's data to disk. Stages that can spill their own data need to override this
      * method.
      */
-    virtual void doForceSpill() {}
+    virtual void doForceSpill(PlanYieldPolicy*) {}
 
 protected:
     // Derived classes can optionally override these methods.

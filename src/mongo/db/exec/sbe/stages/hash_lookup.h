@@ -154,7 +154,7 @@ private:
     // LookupHashTable instance holding the inner collection.
     LookupHashTable _hashTable;
 
-    void doForceSpill() final {
+    void doForceSpill(PlanYieldPolicy*) final {
         _hashTable.forceSpill();
         _memoryTracker.value().set(_hashTable.getMemUsageFigures());
     };

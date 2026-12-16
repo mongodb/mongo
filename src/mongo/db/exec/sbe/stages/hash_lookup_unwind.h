@@ -153,7 +153,7 @@ private:
     const sbe::JoinType _joinType;
     bool _innerSideMatched{false};
 
-    void doForceSpill() final {
+    void doForceSpill(PlanYieldPolicy*) final {
         _hashTable.forceSpill();
         _memoryTracker.value().set(_hashTable.getMemUsageFigures());
     };

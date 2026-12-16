@@ -121,7 +121,7 @@ protected:
     void spill(MemoryCheckData& mcd);
     void checkMemoryUsageAndSpillIfNecessary(MemoryCheckData& mcd);
 
-    void doForceSpill() final;
+    void doForceSpill(PlanYieldPolicy* yieldPolicy) final;
 
     // Only set if collator slot provided on construction.
     value::SlotAccessor* _collatorAccessor = nullptr;
@@ -143,7 +143,7 @@ protected:
     int64_t _ridSuffixCounter = 0;
 
 private:
-    void spill();
+    void spill(PlanYieldPolicy* yieldPolicy);
 
     Derived& derived() {
         return static_cast<Derived&>(*this);
