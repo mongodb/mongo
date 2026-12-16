@@ -5,6 +5,9 @@
 
 #include "mongo/base/compare_numbers.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace mongo::sbe::value {
 
 template <class Stream>
@@ -91,6 +94,45 @@ int Int64RecordIdBlock::getApproximateSize() const {
             sizeof(Value) * _deblockedStorage->vals.capacity();
     }
     return result;
+}
+
+void StringRecordIdBlock::reset(std::vector<RecordId> vals) {
+    dassert(std::ranges::all_of(vals, &RecordId::isStr));
+    _deblockedStorage.reset();
+    _vals = std::move(vals);
+}
+
+DeblockedTagVals StringRecordIdBlock::deblock(boost::optional<DeblockedTagValStorage>& storage) {
+    if (!storage) {
+        DeblockedTagValStorage deblocked;
+        deblocked.tags.resize(_vals.size(), TypeTags::RecordId);
+        deblocked.tag = TypeTags::RecordId;
+        deblocked.isDense = true;
+        deblocked.vals.reserve(_vals.size());
+        for (auto& rid : _vals) {
+            deblocked.vals.push_back(bitcastFrom<RecordId*>(&rid));
+        }
+        storage.emplace(std::move(deblocked));
+    }
+
+    return {_vals.size(),
+            _vals.empty() ? nullptr : storage->tags.data(),
+            _vals.empty() ? nullptr : storage->vals.data(),
+            TypeTags::RecordId,
+            true};
+}
+
+int StringRecordIdBlock::getApproximateSize() const {
+    size_t result = sizeof(*this) + sizeof(RecordId) * _vals.capacity();
+    for (const auto& rid : _vals) {
+        // The RecordId itself is already counted in the vector's capacity.
+        result += rid.memUsage() - sizeof(RecordId);
+    }
+    if (_deblockedStorage) {
+        result += sizeof(TypeTags) * _deblockedStorage->tags.capacity() +
+            sizeof(Value) * _deblockedStorage->vals.capacity();
+    }
+    return static_cast<int>(std::min<size_t>(result, std::numeric_limits<int>::max()));
 }
 
 std::unique_ptr<ValueBlock> ValueBlock::map(const ColumnOp& op) {

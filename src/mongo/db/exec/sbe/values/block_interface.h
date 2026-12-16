@@ -420,6 +420,62 @@ private:
 };
 
 /**
+ * A dense block of string RecordIds. The RecordIds are stored inline in the backing vector and
+ * retain ownership of any heap-backed string data. Extracted values are unowned views into the
+ * vector, valid until the block is destroyed, cleared, reset, or its vector is released.
+ */
+class StringRecordIdBlock final : public ValueBlock {
+public:
+    StringRecordIdBlock() = default;
+
+    explicit StringRecordIdBlock(std::vector<RecordId> vals) {
+        reset(std::move(vals));
+    }
+
+    // ValueBlock discards the cached unowned views when copying. A move transfers both the
+    // cached views and the vector they point into.
+    StringRecordIdBlock(const StringRecordIdBlock&) = default;
+    StringRecordIdBlock(StringRecordIdBlock&&) = default;
+
+    void clear() noexcept {
+        _deblockedStorage.reset();
+        _vals.clear();
+    }
+
+    const std::vector<RecordId>& getVector() const {
+        return _vals;
+    }
+
+    void reset(std::vector<RecordId> vals);
+
+    std::vector<RecordId> releaseVector() && {
+        auto vals = std::move(_vals);
+        clear();
+        return vals;
+    }
+
+    size_t count() override {
+        return _vals.size();
+    }
+
+    std::unique_ptr<ValueBlock> clone() const override {
+        return std::make_unique<StringRecordIdBlock>(*this);
+    }
+
+    boost::optional<bool> tryDense() const override {
+        return true;
+    }
+
+    int getApproximateSize() const override;
+
+protected:
+    DeblockedTagVals deblock(boost::optional<DeblockedTagValStorage>& storage) override;
+
+private:
+    std::vector<RecordId> _vals;
+};
+
+/**
  * A block that is a run of repeated values.
  */
 class MonoBlock final : public ValueBlock {

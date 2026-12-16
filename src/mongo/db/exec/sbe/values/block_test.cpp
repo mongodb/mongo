@@ -243,6 +243,74 @@ TEST(Int64RecordIdBlockTest, DefaultOperations) {
     }
 }
 
+TEST(StringRecordIdBlockTest, ExtractViewsIntoBackingVector) {
+    constexpr auto shortId = "abc"sv;
+    constexpr auto longId = "a heap-backed RecordId longer than the inline capacity"sv;
+    std::vector<RecordId> ids{RecordId(shortId), RecordId(longId)};
+    ids.reserve(4);
+    const auto* backing = ids.data();
+    value::StringRecordIdBlock block(std::move(ids));
+
+    ASSERT_EQ(block.count(), 2);
+    ASSERT_EQ(block.tryDense(), boost::optional<bool>(true));
+    ASSERT_EQ(block.getVector().data(), backing);
+    ASSERT_EQ(block.getVector()[0].getStr(), shortId);
+    ASSERT_EQ(block.getVector()[1].getStr(), longId);
+    ASSERT_EQ(block.getApproximateSize(),
+              sizeof(block) + sizeof(RecordId) * block.getVector().capacity() + longId.size());
+
+    const auto extracted = block.extract();
+    ASSERT_EQ(extracted.count(), block.count());
+    ASSERT_EQ(extracted.tag(), TypeTags::RecordId);
+    ASSERT_TRUE(extracted.isDense());
+    for (size_t i = 0; i < extracted.count(); ++i) {
+        ASSERT_EQ(extracted.tags()[i], TypeTags::RecordId);
+        ASSERT_EQ(value::getRecordIdView(extracted.vals()[i]), &backing[i]);
+    }
+    const auto again = block.extract();
+    ASSERT_EQ(again.tags(), extracted.tags());
+    ASSERT_EQ(again.vals(), extracted.vals());
+}
+
+TEST(StringRecordIdBlockTest, CloneKeepsHeapBackedRecordIdAlive) {
+    constexpr auto longId = "a heap-backed binary RecordId longer than the inline capacity"sv;
+    std::unique_ptr<value::ValueBlock> clone;
+    {
+        value::StringRecordIdBlock block(std::vector{RecordId(longId)});
+        const auto extracted = block.extract();
+        clone = block.clone();
+        const auto cloned = clone->extract();
+        ASSERT_NE(cloned.vals()[0], extracted.vals()[0]);
+        ASSERT_EQ(value::getRecordIdView(cloned.vals()[0]),
+                  clone->as<value::StringRecordIdBlock>()->getVector().data());
+    }
+    ASSERT_EQ(value::getRecordIdView(clone->extract().vals()[0])->getStr(), longId);
+}
+
+TEST(StringRecordIdBlockTest, MoveReleaseAndReuse) {
+    constexpr auto longId = "a heap-backed binary RecordId longer than the inline capacity"sv;
+    value::StringRecordIdBlock block(std::vector{RecordId(longId)});
+    const auto extracted = block.extract();
+    value::StringRecordIdBlock moved(std::move(block));
+    ASSERT_EQ(moved.extract().vals(), extracted.vals());
+    const auto* backing = moved.getVector().data();
+
+    const auto released = std::move(moved).releaseVector();
+    ASSERT_EQ(released.data(), backing);
+    ASSERT_EQ(released.front().getStr(), longId);
+    const auto empty = moved.extract();
+    ASSERT_EQ(empty.count(), 0);
+    ASSERT_EQ(empty.tags(), nullptr);
+    ASSERT_EQ(empty.vals(), nullptr);
+    ASSERT_EQ(empty.tag(), TypeTags::RecordId);
+    ASSERT_TRUE(empty.isDense());
+
+    moved.reset(std::vector{RecordId("new"sv)});
+    ASSERT_EQ(value::getRecordIdView(moved.extract().vals()[0])->getStr(), "new"sv);
+    moved.clear();
+    ASSERT_EQ(moved.extract().count(), 0);
+}
+
 // Tests that copyValue() behaves correctly when given a TypeTags::valueBlock. Uses MonoBlock as
 // the concrete block type.
 TEST(SbeBlockTest, SbeValueBlockTypeIsCopyable) {
