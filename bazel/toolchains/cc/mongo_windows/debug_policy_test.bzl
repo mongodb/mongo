@@ -74,6 +74,13 @@ def _debug_policy_test_impl(ctx):
         asserts.equals(env, ctx.attr.compiler == "clang-cl", flag in compile_flags, flag)
         asserts.false(env, flag in first_party_compile_flags, flag)
         asserts.false(env, flag in link_flags, flag)
+    static_assert_flag = "/clang:-Wno-microsoft-static-assert"
+    c_compile_flags = _compile_flags(toolchain, features, ACTION_NAMES.c_compile, "test.c")
+    first_party_c_compile_flags = _compile_flags(toolchain, first_party_features, ACTION_NAMES.c_compile, "test.c")
+    asserts.equals(env, ctx.attr.compiler == "clang-cl", static_assert_flag in c_compile_flags, static_assert_flag)
+    asserts.false(env, static_assert_flag in first_party_c_compile_flags)
+    asserts.false(env, static_assert_flag in compile_flags)
+    asserts.false(env, static_assert_flag in link_flags)
     offsetof_features = cc_common.configure_features(
         ctx = ctx,
         cc_toolchain = toolchain,

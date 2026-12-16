@@ -1664,6 +1664,10 @@ def _impl(ctx):
                         for flag in CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS
                     ])],
                 ),
+                flag_set(
+                    actions = [ACTION_NAMES.c_compile],
+                    flag_groups = [flag_group(flags = ["/clang:-Wno-microsoft-static-assert"])],
+                ),
             ],
         )
 

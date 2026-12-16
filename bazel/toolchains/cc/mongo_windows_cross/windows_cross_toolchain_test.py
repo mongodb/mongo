@@ -33,7 +33,6 @@ class WindowsCrossToolchainTest(unittest.TestCase):
         cases = {
             "src/mongo/db/query/canonical_query_bm.cpp": "-Wno-unused-variable",
             "src/mongo/db/pipeline/percentile_algo_bm_fixture.cpp": "-Wno-unused-variable",
-            "src/third_party/benchmark/dist/src/benchmark.cc": "-Wno-invalid-offsetof",
         }
         for source, warning in cases.items():
             with self.subTest(source=source):
