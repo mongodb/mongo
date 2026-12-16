@@ -45,6 +45,7 @@
 #include "mongo/db/matcher/schema/expression_internal_schema_xor.h"
 #include "mongo/db/query/compiler/parsers/matcher/schema/json_schema_parser.h"
 #include "mongo/db/query/tree_walker.h"
+#include "mongo/db/query/write_ops/write_error.h"
 #include "mongo/stdx/unordered_set.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/fail_point.h"
@@ -2432,7 +2433,7 @@ BSONObj generateErrorHelper(const MatchExpression& validatorExpr,
 }  // namespace
 
 std::shared_ptr<const ErrorExtraInfo> DocumentValidationFailureInfo::parse(const BSONObj& obj) {
-    auto errInfo = obj["errInfo"];
+    auto errInfo = obj[write_ops::WriteError::kErrInfoFieldName];
     uassert(4878100,
             "DocumentValidationFailureInfo must have a field 'errInfo' of type object",
             errInfo.type() == BSONType::object);
@@ -2440,7 +2441,7 @@ std::shared_ptr<const ErrorExtraInfo> DocumentValidationFailureInfo::parse(const
 }
 
 void DocumentValidationFailureInfo::serialize(BSONObjBuilder* bob) const {
-    bob->append("errInfo", _details);
+    bob->append(write_ops::WriteError::kErrInfoFieldName, _details);
 }
 const BSONObj& DocumentValidationFailureInfo::getDetails() const {
     return _details;

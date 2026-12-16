@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/query/write_ops/write_error.h"
 
 #include <string_view>
 #include <utility>
@@ -16,7 +17,7 @@ namespace {
 
 // Nested under errInfo so drivers surface these fields to users as details; fields placed
 // elsewhere on the writeError are dropped before reaching the user.
-constexpr std::string_view kErrInfoFieldName = "errInfo";
+constexpr std::string_view kErrInfoFieldName = write_ops::WriteError::kErrInfoFieldName;
 constexpr std::string_view kFailingPathFieldName = "failingPath";
 constexpr std::string_view kUnderlyingCodeFieldName = "underlyingCode";
 constexpr std::string_view kUnderlyingReasonFieldName = "underlyingReason";

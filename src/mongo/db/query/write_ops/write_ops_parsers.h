@@ -10,6 +10,7 @@
 #include "mongo/bson/util/builder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/db/exec/document_value/value.h"
+#include "mongo/db/query/write_ops/write_error.h"  // IWYU pragma: export
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/update/document_diff_applier.h"
 #include "mongo/db/update/document_diff_serialization.h"
@@ -208,46 +209,6 @@ private:
     };
     std::variant<ReplacementUpdate, ModifierUpdate, PipelineUpdate, DeltaUpdate, TransformUpdate>
         _update;
-};
-
-/**
- * This class is IDL-looking and it abstracts the vagaries of how write errors are reported in write
- * commands, which is not consistent across different errors.
- *
- * Specifically, certain errors (such as DuplicateKey, StaleConfig) store the error information
- * inline with the write error object's BSON, whereas others place it under an errInfo field. This
- * model doesn't fit with IDL, which does not have support for placing fields at the same level as
- * the owning object.
- */
-class [[MONGO_MOD_PUBLIC]] WriteError {
-public:
-    static constexpr auto kIndexFieldName = "index"sv;
-    static constexpr auto kCodeFieldName = "code"sv;
-    static constexpr auto kErrmsgFieldName = "errmsg"sv;
-    static constexpr auto kErrInfoFieldName = "errInfo"sv;
-
-    static WriteError parse(const BSONObj& obj);
-    BSONObj serialize() const;
-
-    WriteError(int32_t index, Status status);
-
-    int32_t getIndex() const {
-        return _index;
-    }
-    void setIndex(int32_t index) {
-        _index = index;
-    }
-
-    const Status& getStatus() const {
-        return _status;
-    }
-    void setStatus(const Status& status) {
-        _status = status;
-    }
-
-private:
-    int32_t _index;
-    Status _status;
 };
 
 }  // namespace write_ops

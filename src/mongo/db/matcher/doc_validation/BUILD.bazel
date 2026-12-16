@@ -18,6 +18,7 @@ mongo_cc_library(
     deps = [
         "//src/mongo:base",
         "//src/mongo/db:query_expressions",
+        "//src/mongo/db/query/write_ops:write_error",
     ],
 )
 

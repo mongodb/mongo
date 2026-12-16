@@ -181,6 +181,19 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "write_error",
+    srcs = [
+        "write_error.cpp",
+    ],
+    hdrs = [
+        "write_error.h",
+    ],
+    deps = [
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_library(
     name = "write_ops_parsers",
     srcs = [
         "write_ops.cpp",
@@ -188,6 +201,7 @@ mongo_cc_library(
         ":write_ops_gen",
     ],
     deps = [
+        ":write_error",
         "//src/mongo:base",
         "//src/mongo/crypto:encrypted_field_config",
         "//src/mongo/crypto:fle_fields",
