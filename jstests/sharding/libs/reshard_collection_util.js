@@ -16,7 +16,7 @@ function utf8Length(str) {
 }
 
 // Returns the longest prefix of 'str' that fits in 'maxBytes' bytes of UTF-8, like the server's
-// UTF8SafeTruncation().
+// str::UTF8SafeSubstr().
 function truncateIfNeeded(str, maxBytes) {
     let result = "";
     for (const char of str) {

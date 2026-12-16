@@ -10,7 +10,6 @@
  */
 
 #include "mongo/bson/util/builder.h"
-#include "mongo/bson/util/builder_fwd.h"
 #include "mongo/platform/bits.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/platform/endian.h"
@@ -21,16 +20,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
-#include <memory>
-#include <sstream>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <boost/optional.hpp>
-#include <boost/optional/optional.hpp>
 
 #ifndef _WIN32
 #include <strings.h>
@@ -466,46 +462,28 @@ inline size_t lengthInUTF8CodePoints(std::string_view str) {
     return strLen;
 }
 
-// Performs truncation at closest UTF-8 codepoint boundary to guarantee the end result to be valid
-// UTF-8 Input encoding has to be valid UTF-8. Random-access iterator required
-template <typename Iterator>
-Iterator UTF8SafeTruncation(Iterator begin, Iterator end, std::size_t maximum) {
-    // If we are requesting more bytes than exists in the range, then there's nothing to do
-    if (static_cast<size_t>(end - begin) <= maximum)
-        return end;
+inline constexpr std::size_t kMaxUTF8CodePointLength = 4;
 
-    const auto rbegin = std::make_reverse_iterator(begin + maximum);
-    const auto rend = std::make_reverse_iterator(begin);
-    auto it = rbegin;
+/**
+ * Trims any incomplete UTF-8 codepoints from the beginning and end of 'input'. If 'input' begins or
+ * ends in a sequence of bytes which could be part of a valid multi-byte codepoint, it is shrunk to
+ * remove those bytes.
+ *
+ * If the input string is a slice of a larger valid UTF-8 string, the returned value will also be a
+ * valid UTF-8 string. If it is not, up to three bytes will be trimmed from each end.
+ */
+std::string_view trimSplitUTF8Codepoints(std::string_view input);
 
-    // Look back until we find the beginning of a unicode codepoint, extract its expected number of
-    // bytes
-    int codepoint_bytes = 0;
-    for (; it != rend; ++it) {
-        if ((*it & 0b1000'0000) == 0) {
-            codepoint_bytes = 1;
-            break;
-        } else if ((*it & 0b1100'0000) == 0b1100'0000) {
-            codepoint_bytes = 2;
-            uint8_t byte = static_cast<uint8_t>(*it) << 1;
-            while ((codepoint_bytes < 4) && ((byte <<= 1) & 0b1000'0000))
-                ++codepoint_bytes;
-            break;
-        }
-    }
-
-    // Check we had the expected number of continuation bytes. If not skip this codepoint.
-    int offset = codepoint_bytes - 1;
-    if (std::distance(rbegin, it) != offset)
-        offset = -1;  // This was a broken codepoint, go back one extra step to skip it
-
-    return it.base() + offset;
-}
-
-inline std::string_view UTF8SafeTruncation(std::string_view input, std::size_t maximum) {
-    auto truncatedEnd = UTF8SafeTruncation(input.begin(), input.end(), maximum);
-    return input.substr(0, truncatedEnd - input.begin());
-}
+/**
+ * Like std::string_view::substr(pos, count), but each end of the result which was actually cut is
+ * shrunk as needed so that it never splits a valid UTF-8 codepoint.
+ *
+ * If the input string is a valid UTF-8 string, the returned value will also be a valid UTF-8
+ * string. If it is not, up to three bytes will be trimmed from each end.
+ */
+std::string_view UTF8SafeSubstr(std::string_view input,
+                                std::size_t pos = 0,
+                                std::size_t count = std::string_view::npos);
 
 inline int caseInsensitiveCompare(const char* s1, const char* s2) {
 #if defined(_WIN32)

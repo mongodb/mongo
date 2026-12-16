@@ -293,7 +293,7 @@ Status possiblyTruncateErrorStatus(const Status& status) {
     if (const std::string statusStr = possiblyTruncatedStatus.toString();
         statusStr.size() > kMaxSerializedStatusSize) {
         possiblyTruncatedStatus = {ErrorCodes::TruncatedSerialization,
-                                   str::UTF8SafeTruncation(statusStr, kMaxSerializedStatusSize)};
+                                   str::UTF8SafeSubstr(statusStr, 0, kMaxSerializedStatusSize)};
     }
     return possiblyTruncatedStatus;
 }

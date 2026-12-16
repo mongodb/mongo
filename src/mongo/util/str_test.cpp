@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <bitset>
 #include <limits>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <boost/optional/optional.hpp>
 #include <fmt/format.h>
@@ -256,30 +258,217 @@ TEST(StringUtilsTest, EqualCaseInsensitive) {
     ASSERT(!str::equalCaseInsensitive(std::string_view("ABC"), "AdC"));
 }
 
-TEST(StringUtilsTest, UTF8SafeTruncation) {
-    // Empty string and ASCII works like normal truncation
-    ASSERT_EQUALS(UTF8SafeTruncation(""sv, 10), ""sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("abcdefg"sv, 5), "abcde"sv);
+// Three distinct 2 octet characters
+constexpr auto twoOctetCharacters = "\u00f1\u00e9\u00fc"sv;
+// Three distinct 3 octet characters
+constexpr auto threeOctetCharacters = "\u16a0\u16c1\u16cf"sv;
+// Three distinct 4 octet characters
+constexpr auto fourOctetCharacters = "\U00010330\U0001033c\U00010341"sv;
+// Three distinct 5 octet sequences, which aren't valid UTF-8 codepoints
+constexpr auto fiveOctetCharacters =
+    "\xf8\x88\x80\x80\x80"
+    "\xf8\x88\x80\x80\x81"
+    "\xf8\x88\x80\x80\x82"sv;
 
-    // Valid 2 Octet sequences, LATIN SMALL LETTER N WITH TILDE
-    ASSERT_EQUALS(UTF8SafeTruncation("\u00f1\u00f1\u00f1"sv, 1), ""sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u00f1\u00f1\u00f1"sv, 4), "\u00f1\u00f1"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u00f1\u00f1\u00f1"sv, 5), "\u00f1\u00f1"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u00f1\u00f1\u00f1"sv, 6), "\u00f1\u00f1\u00f1"sv);
+// Four distinct continuation bytes
+constexpr auto fourContinuations = "\x80\x81\x82\x83"sv;
+// Five distinct continuation bytes
+constexpr auto fiveContinuations = "\x80\x81\x82\x83\x84"sv;
 
-    // Valid 3 Octet sequences, RUNIC LETTER TIWAZ TIR TYR T
-    ASSERT_EQUALS(UTF8SafeTruncation("\u16cf\u16cf"sv, 2), ""sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u16cf\u16cf"sv, 3), "\u16cf"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u16cf\u16cf"sv, 4), "\u16cf"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u16cf\u16cf"sv, 5), "\u16cf"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\u16cf\u16cf"sv, 6), "\u16cf\u16cf"sv);
+TEST(StringUtilsTest, UTF8SafeSubstr) {
+    struct Case {
+        std::string_view input;
+        size_t count;
+        size_t expectedCount;
+    };
 
-    // Valid 4 Octet sequences, GOTHIC LETTER MANNA
-    ASSERT_EQUALS(UTF8SafeTruncation("\U0001033c\U0001033c"sv, 4), "\U0001033c"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\U0001033c\U0001033c"sv, 5), "\U0001033c"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\U0001033c\U0001033c"sv, 6), "\U0001033c"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\U0001033c\U0001033c"sv, 7), "\U0001033c"sv);
-    ASSERT_EQUALS(UTF8SafeTruncation("\U0001033c\U0001033c"sv, 8), "\U0001033c\U0001033c"sv);
+    const Case cases[] = {
+        // Empty string and ASCII works like normal truncation
+        {""sv, 10, 0},
+        {"abcdefg"sv, 5, 5},
+
+        // End positions which land inside two-octet characters are moved to before the character
+        {twoOctetCharacters, 0, 0},
+        {twoOctetCharacters, 1, 0},
+        {twoOctetCharacters, 2, 2},
+        {twoOctetCharacters, 3, 2},
+        {twoOctetCharacters, 4, 4},
+        {twoOctetCharacters, 5, 4},
+        {twoOctetCharacters, 6, 6},
+
+        // End positions which land inside three-octet characters are moved to before the character
+        {threeOctetCharacters, 0, 0},
+        {threeOctetCharacters, 2, 0},
+        {threeOctetCharacters, 3, 3},
+        {threeOctetCharacters, 5, 3},
+        {threeOctetCharacters, 6, 6},
+        {threeOctetCharacters, 9, 9},
+
+        // End positions which land inside four-octet characters are moved to before the character
+        {fourOctetCharacters, 0, 0},
+        {fourOctetCharacters, 3, 0},
+        {fourOctetCharacters, 4, 4},
+        {fourOctetCharacters, 7, 4},
+        {fourOctetCharacters, 8, 8},
+        {fourOctetCharacters, 12, 12},
+
+        // UTF-8's length encoding can represent five+ octet characters, but they aren't actually
+        // valid codepoints and so the end position is not changed for them
+        {fiveOctetCharacters, 0, 0},
+        {fiveOctetCharacters, 1, 1},
+        {fiveOctetCharacters, 4, 4},
+        {fiveOctetCharacters, 5, 5},
+        {fiveOctetCharacters, 15, 15},
+
+        // pos == 0 does not trim the start, so a leading run of continuation bytes with no
+        // leading byte in the substring is kept like ordinary bytes
+        {fourContinuations, 1, 1},
+        {fourContinuations, 2, 2},
+        {fourContinuations, 3, 3},
+        {fourContinuations, 4, 4},
+        {"\x80\x81\x82\x83z"sv, 4, 4},
+        {"\x80\x81\x82\x83z"sv, 5, 5},
+
+        // Complete codepoints followed by stray continuation bytes are retained
+        {"a\x80\x80\x80"sv, 1, 1},
+        {"a\x80\x80\x80"sv, 2, 2},
+        {"a\x80\x80\x80"sv, 3, 3},
+        {"\u00f1\x80Z"sv, 2, 2},
+        {"\u00f1\x80Z"sv, 3, 3},
+
+        // A leading byte without enough continuation bytes is removed
+        {"a\xc3Z"sv, 2, 1},
+        {"a\xf0\x90\x80Z"sv, 4, 1},
+
+        // A leading byte exactly 3 bytes before the cut is the furthest one which can be split
+        {"a\xf0\x90\x80\x80"sv, 4, 1},
+        {"a\xf0\x90\x80\x80\x80"sv, 5, 5},
+
+        // An incomplete codepoint at the tail of the input itself is kept when the end was not
+        // cut, and trimmed when the end cut falls inside it
+        {"a\xc3"sv, 2, 2},
+        {"a\xf0\x90\x80"sv, 4, 4},
+        {"a\xf0\x90\x80"sv, 1, 1},
+
+        // Bytes 0xF8-0xFF never begin a valid codepoint, so are kept regardless of their position
+        // relative to the cut
+        {"a\xf8\x80\x80\x80\x80Z"sv, 2, 2},
+        {"a\xf8\x80\x80\x80\x80Z"sv, 3, 3},
+    };
+
+    for (const auto& c : cases) {
+        ASSERT_EQUALS(UTF8SafeSubstr(c.input, 0, c.count), c.input.substr(0, c.expectedCount))
+            << "input: " << hexdump(c.input) << " count:" << c.count
+            << " expectedCount:" << c.expectedCount;
+    }
+
+    // pos == 0 does not trim the start, so a leading run of continuation bytes is kept intact
+    // when the end cut is beyond the end of the input
+    ASSERT_EQUALS(UTF8SafeSubstr(std::string(2048, '\x80'), 0, 2000).size(), 2000u);
+    ASSERT_EQUALS(UTF8SafeSubstr(std::string(2048, '\x80'), 0, std::string_view::npos).size(),
+                  2048u);
+
+    // Bytes 0xF8-0xFF never begin a valid codepoint, so are kept regardless of their position
+    // relative to the cut
+    const auto invalidLead = "a\xff\x80\x80\x80\x80\x80"sv;
+    for (size_t maximum = 1; maximum < invalidLead.size(); ++maximum) {
+        ASSERT_EQUALS(UTF8SafeSubstr(invalidLead, 0, maximum), invalidLead.substr(0, maximum));
+    }
+}
+
+TEST(StringUtilsTest, TrimSplitUTF8Codepoints) {
+    const auto str = "a\u00f1b"sv;
+
+    // An end on a codepoint boundary is left alone
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str), str);
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str.substr(0, 1)), "a"sv);
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str.substr(0, 0)), ""sv);
+
+    // An end inside a codepoint moves back before its leading byte
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str.substr(0, 2)), "a"sv);
+
+    // An incomplete codepoint at the end of the input is trimmed
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str.substr(1, 1)), ""sv);
+
+    // A run of continuation bytes followed by a complete codepoint is treated as the tail of a
+    // codepoint which started before the input and is removed
+    ASSERT_EQUALS(trimSplitUTF8Codepoints(str.substr(2, 2)), "b"sv);
+    ASSERT_EQUALS(trimSplitUTF8Codepoints("\x80\x80\x80z"sv), "z"sv);
+    ASSERT_EQUALS(trimSplitUTF8Codepoints("\x80\x80\u00f1"sv), "\u00f1"sv);
+    ASSERT_EQUALS(trimSplitUTF8Codepoints("\x80\x80\x80\U0001033c"sv), "\U0001033c"sv);
+
+    // A run of continuation bytes with no leading byte is the tail of a codepoint which started
+    // before the input and is removed
+    ASSERT_EQUALS(trimSplitUTF8Codepoints("\x80\x80\x80"sv), ""sv);
+
+    // At most kMaxUTF8CodePointLength - 1 leading continuation bytes are removed
+    ASSERT_EQUALS(trimSplitUTF8Codepoints("\x80\x80\x80\x80z"sv), "\x80z"sv);
+}
+
+TEST(StringUtilsTest, UTF8SafeSubstrStartBoundary) {
+    struct Case {
+        std::string_view input;
+        // pos, count passed to UTF8SafeSubstr
+        std::pair<size_t, size_t> substr;
+        // pos, count of the expected result, as a substring of input
+        std::pair<size_t, size_t> expected;
+    };
+
+    constexpr auto oneTwoOne = "a\u00f1b"sv;
+    constexpr auto npos = std::string_view::npos;
+
+    const Case cases[] = {
+        // A pos inside a codepoint is moved forward past it
+        {twoOctetCharacters, {1, npos}, {2, 4}},
+        {twoOctetCharacters, {2, npos}, {2, 4}},
+        {twoOctetCharacters, {3, npos}, {4, 2}},
+        {twoOctetCharacters, {4, npos}, {4, 2}},
+
+        // The trailing bytes of the codepoint containing pos are dropped even when the
+        // codepoint's leading byte is not part of the substring
+        {twoOctetCharacters, {5, npos}, {6, 0}},
+        {fourOctetCharacters, {2, npos}, {4, 8}},
+        {fourOctetCharacters, {7, npos}, {8, 4}},
+
+        // pos at a codepoint boundary is left alone
+        {twoOctetCharacters, {0, npos}, {0, 6}},
+        {oneTwoOne, {1, npos}, {1, 3}},
+        {oneTwoOne, {3, npos}, {3, 1}},
+
+        // pos and count can be combined
+        {twoOctetCharacters, {1, 3}, {2, 2}},
+        {twoOctetCharacters, {1, 1}, {2, 0}},
+
+        // Up to 3 continuation bytes at the start of the substring are dropped whether or not
+        // they follow a valid leading byte
+        {fourContinuations, {1, npos}, {4, 0}},
+        {fiveContinuations, {2, 2}, {2, 0}},
+        {fiveContinuations, {1, npos}, {4, 1}},
+
+        // Continuation bytes following an invalid lead byte are dropped the same way
+        {"a\xf8\x80\x80\x80\x80Z"sv, {2, npos}, {5, 2}},
+        {"a\xf8\x80\x80\x80Z"sv, {2, npos}, {5, 1}},
+
+        // A pos which lands inside an incomplete codepoint at the end of the input keeps the
+        // bytes after the incomplete codepoint
+        {"a\xf0\x90\x80Z"sv, {2, npos}, {4, 1}},
+
+        // pos == size() returns an empty string
+        {twoOctetCharacters, {twoOctetCharacters.size(), npos}, {twoOctetCharacters.size(), 0}},
+
+        // count == npos does not trim the end: an incomplete codepoint at the tail of the input
+        // itself is kept
+        {"a\xc3"sv, {1, npos}, {1, 1}},
+        {"a\xf0\x90\x80"sv, {1, npos}, {1, 3}},
+        {"a\xc3z"sv, {1, 1}, {1, 0}},
+    };
+
+    for (const auto& c : cases) {
+        ASSERT_EQUALS(UTF8SafeSubstr(c.input, c.substr.first, c.substr.second),
+                      c.input.substr(c.expected.first, c.expected.second))
+            << "input:" << hexdump(c.input) << " actual:" << c.substr.first << ","
+            << c.substr.second << " expected:" << c.expected.first << "," << c.expected.second;
+    }
 }
 
 TEST(StringUtilsTest, GetCodePointLength) {

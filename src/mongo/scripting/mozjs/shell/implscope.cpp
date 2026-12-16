@@ -1501,12 +1501,18 @@ Status MozJSImplScope::_checkForPendingException() {
         if (!getProto<MongoStatusInfo>().instanceOf(excn)) {
             ss << ErrorMessage::kUncaughtException << ": ";
         }
-        ss << str::UTF8SafeTruncation(ValueWriter(_context, excn).toString(), kMaxErrorStringSize);
+        JSStringWrapper message;
+        ss << str::UTF8SafeSubstr(
+            ValueWriter(_context, excn).toStringData(&message), 0, kMaxErrorStringSize);
         auto status = jsExceptionToStatus(_context, excn, ErrorCodes::JSInterpreterFailure, ss);
 
         ObjectWrapper errorObj(_context, excn);
-        auto stackStr = errorObj.getString(InternedString::stack);
-        if (stackStr.empty()) {
+        JS::RootedValue stackValue(_context);
+        errorObj.getValue(InternedString::stack, &stackValue);
+        JSStringWrapper stackString;
+        const auto stack = ValueWriter(_context, stackValue).toStringData(&stackString);
+        std::string stackStr;
+        if (stack.empty()) {
             // The JavaScript Error objects resulting from C++ exceptions may not always have a
             // non-empty "stack" property. We instead use the line and column numbers of where in
             // the JavaScript code the C++ function was called from.
@@ -1516,15 +1522,19 @@ Status MozJSImplScope::_checkForPendingException() {
             stackStr = str::stream() << "@" << fnameStr << ":" << lineNum << ":" << colNum << "\n";
         } else if (_printBudget) {
             // Server-side JS can assign an arbitrarily large 'stack', so bound it like the message.
-            stackStr.resize(str::UTF8SafeTruncation(stackStr, kMaxErrorStringSize).size());
+            stackStr = std::string{str::UTF8SafeSubstr(stack, 0, kMaxErrorStringSize)};
+        } else {
+            stackStr = std::string{stack};
         }
         // Extract 'extraAttr' object property that might be present in case of an assertion error.
         auto extraAttrObj = errorObj.getObject(kExtraAttrFieldName);
         return Status(JSExceptionInfo(std::move(stackStr), status, std::move(extraAttrObj)), ss);
     }
 
+    JSStringWrapper message;
     ss << ErrorMessage::kUncaughtException << ": "
-       << str::UTF8SafeTruncation(ValueWriter(_context, excn).toString(), kMaxErrorStringSize);
+       << str::UTF8SafeSubstr(
+              ValueWriter(_context, excn).toStringData(&message), 0, kMaxErrorStringSize);
     return Status(ErrorCodes::UnknownError, ss);
 }
 

@@ -6,15 +6,13 @@
 #include "mongo/base/parse_number.h"
 #include "mongo/base/status.h"
 #include "mongo/bson/util/builder.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/ctype.h"
 #include "mongo/util/hex.h"
 
 #include <cstdio>
-#include <memory>
 #include <string_view>
 
-#include <boost/move/utility_core.hpp>
-#include <boost/none.hpp>
 #include <boost/optional/optional.hpp>
 
 namespace mongo::str {
@@ -225,6 +223,51 @@ boost::optional<size_t> parseUnsignedBase10Integer(std::string_view fieldName) {
         return static_cast<size_t>(index);
     }
     return boost::none;
+}
+
+namespace {
+std::string_view trimLeadingSplitUTF8Codepoints(std::string_view input) {
+    // A leading byte immediately before the start of 'input' can legally have up to three
+    // continuation bytes at the start of input, so remove them. Any more and the input was invalid
+    // prior to splitting.
+    for (size_t i = 0;
+         i < kMaxUTF8CodePointLength - 1 && !input.empty() && isUTF8ContinuationByte(input[0]);
+         ++i) {
+        input.remove_prefix(1);
+    }
+    return input;
+}
+
+std::string_view trimTrailingSplitUTF8Codepoints(std::string_view input) {
+    // A complete codepoint ends with length - 1 continuation bytes, so finding length > i + 1 means
+    // it was split and we need to drop the leading byte and everything after it
+    for (size_t i = 0; i < input.size() && i < kMaxUTF8CodePointLength; ++i) {
+        const char c = input[input.size() - 1 - i];
+        if (!isUTF8ContinuationByte(c)) {
+            const auto length = getCodePointLength(c);
+            if (length <= kMaxUTF8CodePointLength && length > i + 1) {
+                input.remove_suffix(i + 1);
+            }
+            break;
+        }
+    }
+    return input;
+}
+}  // namespace
+
+std::string_view trimSplitUTF8Codepoints(std::string_view input) {
+    return trimTrailingSplitUTF8Codepoints(trimLeadingSplitUTF8Codepoints(input));
+}
+
+std::string_view UTF8SafeSubstr(std::string_view input, std::size_t pos, std::size_t count) {
+    auto substr = input.substr(pos, count);
+    if (pos > 0) {
+        substr = trimLeadingSplitUTF8Codepoints(substr);
+    }
+    if (count < input.size() - pos) {
+        substr = trimTrailingSplitUTF8Codepoints(substr);
+    }
+    return substr;
 }
 
 std::string convertDoubleToString(double d, int prec) {

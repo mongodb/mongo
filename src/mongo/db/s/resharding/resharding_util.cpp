@@ -152,8 +152,7 @@ BSONObj serializeAndTruncateReshardingErrorIfNeeded(Status originalError) {
     invariant(originalError.code() != ErrorCodes::ReshardCollectionAborted);
 
     auto originalErrorStr = originalError.toString();
-    auto truncatedErrorStr =
-        str::UTF8SafeTruncation(std::string_view(originalErrorStr), kReshardErrorMaxBytes);
+    auto truncatedErrorStr = str::UTF8SafeSubstr(originalErrorStr, 0, kReshardErrorMaxBytes);
     Status truncatedError{ErrorCodes::ReshardCollectionTruncatedError, truncatedErrorStr};
     BSONObjBuilder truncatedBob;
     truncatedError.serializeErrorToBSON(&truncatedBob);
@@ -197,8 +196,8 @@ NamespaceString constructTemporaryReshardingNss(const NamespaceString& nss,
         collName = fmt::format("{}{}", tempCollPrefix, sourceUuidString);
     } else {
         // The source name is truncated to whatever the sharded collection limit allows.
-        const auto sourceName = str::UTF8SafeTruncation(
-            nss.coll(), NamespaceString::MaxUserNsShardedCollectionLen - fixedLen);
+        const auto sourceName = str::UTF8SafeSubstr(
+            nss.coll(), 0, NamespaceString::MaxUserNsShardedCollectionLen - fixedLen);
         collName = fmt::format("{}{}.{}", tempCollPrefix, sourceName, sourceUuidString);
     }
 

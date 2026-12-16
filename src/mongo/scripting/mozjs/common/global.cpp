@@ -85,7 +85,7 @@ void GlobalInfo::Functions::print::call(JSContext* cx, JS::CallArgs args) {
         if (out.size() >= left) {
             return false;
         }
-        out += str::UTF8SafeTruncation(s, left - out.size());
+        out += str::UTF8SafeSubstr(s, 0, left - out.size());
         return true;
     };
 

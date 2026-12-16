@@ -179,18 +179,15 @@ private:
             // stopped writing while in the middle of a UTF-8 sequence,
             // in which case the incomplete UTF-8 octets at the tail of the
             // buffer have to be trimmed.
-            // Push a dummy byte so that the UTF-8 safe truncation
-            // will truncate back down to the correct size.
-            _buffer.push_back('x');
-            auto truncatedEnd =
-                str::UTF8SafeTruncation(_buffer.begin() + before, _buffer.end(), written);
+            const auto kept =
+                str::trimSplitUTF8Codepoints(std::string_view{_buffer.data() + before, written});
 
             BSONObjBuilder truncationInfo = _truncated.subobjStart(name);
             truncationInfo.append("type"sv, typeName(BSONType::string));
             truncationInfo.append("size"sv, static_cast<int64_t>(wouldWrite));
             truncationInfo.done();
 
-            _buffer.resize(truncatedEnd - _buffer.begin());
+            _buffer.resize(before + kept.size());
         }
 
         _buffer.push_back('"');
