@@ -7,14 +7,14 @@ load("@rules_cc//cc/toolchains:cc_toolchain.bzl", "cc_toolchain")
 load("//bazel/toolchains/cc:mongo_custom_features.bzl", "CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS")
 load(":mongo_windows_cc_toolchain_config.bzl", "mongo_windows_cc_toolchain_config")
 
-def _compile_flags(toolchain, features):
+def _compile_flags(toolchain, features, action_name = ACTION_NAMES.cpp_compile, source_file = "test.cpp"):
     return cc_common.get_memory_inefficient_command_line(
         feature_configuration = features,
-        action_name = ACTION_NAMES.cpp_compile,
+        action_name = action_name,
         variables = cc_common.create_compile_variables(
             cc_toolchain = toolchain,
             feature_configuration = features,
-            source_file = "test.cpp",
+            source_file = source_file,
             output_file = "test.obj",
             include_directories = depset(["first_party"]),
             system_include_directories = depset(["external/vendored"]),
@@ -74,6 +74,20 @@ def _debug_policy_test_impl(ctx):
         asserts.equals(env, ctx.attr.compiler == "clang-cl", flag in compile_flags, flag)
         asserts.false(env, flag in first_party_compile_flags, flag)
         asserts.false(env, flag in link_flags, flag)
+    offsetof_features = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = toolchain,
+        requested_features = [ctx.attr.mode, "no_invalid_offsetof_warning"],
+    )
+    offsetof_flag = "/clang:-Wno-invalid-offsetof"
+    asserts.false(env, offsetof_flag in compile_flags)
+    asserts.equals(
+        env,
+        ctx.attr.compiler == "clang-cl",
+        offsetof_flag in _compile_flags(toolchain, offsetof_features),
+        offsetof_flag,
+    )
+    asserts.false(env, offsetof_flag in _compile_flags(toolchain, offsetof_features, ACTION_NAMES.c_compile, "test.c"))
     if ctx.attr.mode in ["dbg", "fastbuild"]:
         asserts.true(env, "/Od" in compile_flags)
         asserts.true(env, "/INCREMENTAL:NO" in link_flags)

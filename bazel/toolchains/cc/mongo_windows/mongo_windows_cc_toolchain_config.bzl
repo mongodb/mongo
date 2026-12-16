@@ -1750,6 +1750,18 @@ def _impl(ctx):
             incremental_feature,
             mongo_defines_feature,
         ]
+
+        # SpiderMonkey opts into this feature when cross-compiling for Windows.
+        if ctx.attr.compiler == "clang-cl":
+            features.append(feature(
+                name = "no_invalid_offsetof_warning",
+                flag_sets = [
+                    flag_set(
+                        actions = all_cpp_compile_actions,
+                        flag_groups = [flag_group(flags = ["/clang:-Wno-invalid-offsetof"])],
+                    ),
+                ],
+            ))
     else:
         targets_windows_feature = feature(
             name = "targets_windows",
