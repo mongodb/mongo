@@ -12,6 +12,7 @@ import time
 
 import bson
 import pymongo.errors
+from bson.decimal128 import Decimal128
 from tenacity import (
     RetryError,
     Retrying,
@@ -194,6 +195,7 @@ class _AddRemoveShardThread(threading.Thread):
     _OPERATION_FAILED = 96
     _RESHARD_COLLECTION_ABORTED = 341
     _RESHARD_COLLECTION_IN_PROGRESS = 338
+    _COLLECTION_UUID_MISMATCH = 361
     _LOCK_BUSY = 46
     _FAILED_TO_SATISFY_READ_PREFERENCE = 133
     _OPLOG_OPERATION_UNSUPPORTED = 62
@@ -936,56 +938,100 @@ class _AddRemoveShardThread(threading.Thread):
             f"{self._sharded_colls_unchanged_rounds} consecutive rounds. "
             f"Checking for index inconsistencies."
         )
-        coll_info = {coll["_id"]: coll.get("key", {}) for coll in sharded_colls}
-        for namespace, shard_key in coll_info.items():
-            self._check_and_reshard_if_index_inconsistent(namespace, shard_key, source)
+        for collection in sharded_colls:
+            self._check_and_reshard_if_index_inconsistent(collection, source)
 
-    def _check_and_reshard_if_index_inconsistent(self, namespace, shard_key, source):
-        """Run checkMetadataConsistency with checkIndexes for `namespace`.
+    @staticmethod
+    def _logical_timeseries_shard_key(
+        catalog_key: dict[str, int | float | Decimal128 | str], timeseries_fields: dict
+    ) -> dict[str, int | float | Decimal128 | str] | None:
+        """Convert a catalog shard key to the user-facing form required by reshardCollection.
+
+        The catalog stores bucket fields even for viewless time-series collections.
+        For example, with metaField="hostId" and timeField="ts", the catalog key
+        {"meta.region": "hashed", "control.min.ts": 1} becomes {"hostId.region": "hashed", "ts": 1}.
+        Preserve field order and values so the server translates the request back to the same
+        shard key for forceRedistribution. Return None if the key cannot be translated.
+        """
+        time_field = timeseries_fields.get("timeField")
+        if not time_field or not catalog_key:
+            return None
+
+        meta_field = timeseries_fields.get("metaField")
+        bucket_time_field = f"control.min.{time_field}"
+        logical_key = {}
+        for field, value in catalog_key.items():
+            if isinstance(value, Decimal128):
+                number = value.to_decimal()
+                is_ascending = number.is_finite() and number == 1
+            else:
+                is_ascending = not isinstance(value, bool) and value == 1
+
+            if field == bucket_time_field and is_ascending:
+                logical_key[time_field] = value
+            elif (
+                meta_field
+                and (is_ascending or value == "hashed")
+                and (field == "meta" or (field.startswith("meta.") and field != "meta."))
+            ):
+                logical_key[meta_field + field.removeprefix("meta")] = value
+            else:
+                return None
+        return logical_key
+
+    def _check_and_reshard_if_index_inconsistent(self, collection, source):
+        """Run checkMetadataConsistency with checkIndexes for a tracked collection.
 
         If InconsistentIndex inconsistencies are found, reshard the collection off `source`
         to unblock draining.
         """
+        namespace = collection["_id"]
         db_name, coll_name = namespace.split(".", 1)
         try:
-            result = self._client[db_name].command(
+            with self._client[db_name].cursor_command(
                 {
                     "checkMetadataConsistency": coll_name,
                     "checkIndexes": True,
                     "cursor": {},
                 }
-            )
-        except (pymongo.errors.ConnectionFailure, pymongo.errors.OperationFailure) as err:
+            ) as cursor:
+                found_index_inconsistency = False
+                for inconsistency in cursor:
+                    if inconsistency.get("type") == "InconsistentIndex":
+                        found_index_inconsistency = True
+        except (
+            pymongo.errors.ConnectionFailure,
+            pymongo.errors.OperationFailure,
+            pymongo.errors.InvalidOperation,
+        ) as err:
             self.logger.warning(f"checkMetadataConsistency failed for {namespace}: {err}")
             return
 
-        cursor_data = result.get("cursor", {})
-        inconsistencies = list(cursor_data.get("firstBatch", []))
-        while cursor_id := cursor_data.get("id", 0):
-            try:
-                more = self._client[db_name].command(
-                    {"getMore": cursor_id, "collection": coll_name}
-                )
-            except (pymongo.errors.ConnectionFailure, pymongo.errors.OperationFailure) as err:
-                self.logger.warning(f"getMore failed for {namespace} cursor {cursor_id}: {err}")
-                return
-            cursor_data = more.get("cursor", {})
-            inconsistencies.extend(cursor_data.get("nextBatch", []))
-
-        index_inconsistencies = [i for i in inconsistencies if i.get("type") == "InconsistentIndex"]
-
-        if not index_inconsistencies:
+        if not found_index_inconsistency:
             self.logger.info(f"No index inconsistencies found for {namespace}")
             return
 
-        self._reshard_collection_off_shard(namespace, shard_key, source)
+        shard_key = collection.get("key", {})
+        if "timeseriesFields" in collection:
+            shard_key = self._logical_timeseries_shard_key(
+                shard_key, collection["timeseriesFields"]
+            )
+            if shard_key is None:
+                self.logger.warning(f"Cannot translate the time-series shard key for {namespace}")
+                return
 
-    def _reshard_collection_off_shard(self, namespace, shard_key, source):
+        self._reshard_collection_off_shard(namespace, shard_key, source, collection.get("uuid"))
+
+    def _reshard_collection_off_shard(self, namespace, shard_key, source, collection_uuid):
         """Reshard `namespace` to work around an index inconsistency blocking chunk migrations.
 
         We don't use shardDistribution here because it isn't supported for hashed shard keys, and
         using `forceRedistribution` alone will fix the index inconsistencies.
         """
+        if collection_uuid is None:
+            self.logger.warning(f"Skipping recovery for {namespace}: missing catalog UUID")
+            return
+
         self.logger.info(
             f"Resharding {namespace} (key {shard_key}) off {source} to work around index "
             f"inconsistency blocking chunk migrations."
@@ -996,11 +1042,19 @@ class _AddRemoveShardThread(threading.Thread):
                     "reshardCollection": namespace,
                     "key": shard_key,
                     "forceRedistribution": True,
+                    "collectionUUID": collection_uuid,
                 }
             )
             self.logger.info(f"Successfully resharded {namespace}.")
         except pymongo.errors.OperationFailure as err:
-            if not self._is_expected_move_collection_error(err, namespace):
+            if err.code == self._COLLECTION_UUID_MISMATCH:
+                self.logger.warning(
+                    f"Skipping recovery for {namespace}: collection UUID mismatch: {err}"
+                )
+                return
+            if err.code != self._CONFLICTING_OPERATION_IN_PROGRESS and not (
+                self._is_expected_move_collection_error(err, namespace)
+            ):
                 raise
             self.logger.info(f"Ignoring expected error when resharding {namespace}: {err}")
 

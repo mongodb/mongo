@@ -7,8 +7,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from uuid import UUID
 
 import pymongo.errors
+from bson.binary import Binary
+from bson.decimal128 import Decimal128
 from pymongo import MongoClient
 from pymongo.collection import Collection
 from pymongo.database import Database
@@ -16,6 +19,8 @@ from pymongo.database import Database
 from buildscripts.resmokelib import errors
 from buildscripts.resmokelib.testing.hooks import add_remove_shards
 from buildscripts.resmokelib.testing.hooks import lifecycle as lifecycle_interface
+
+COLLECTION_UUID = Binary.from_uuid(UUID("be557967-8f56-4561-ae8f-d0efbdce1535"))
 
 
 def _make_thread(life_cycle=None):
@@ -47,13 +52,18 @@ def _make_thread(life_cycle=None):
     return thread, mock_client
 
 
-def _make_sharded_coll(namespace, num_chunks):
+def _make_sharded_coll(namespace, num_chunks, *, key=None, uuid=None, timeseries_fields=None):
     """Build a minimal sharded-collection document as returned by _get_tracked_collections_on_shard."""
-    return {
+    collection = {
         "_id": namespace,
-        "key": {"x": 1},
+        "key": {"x": 1} if key is None else key,
         "chunksOnRemovedShard": [{"_id": i} for i in range(num_chunks)],
     }
+    if uuid is not None:
+        collection["uuid"] = uuid
+    if timeseries_fields is not None:
+        collection["timeseriesFields"] = timeseries_fields
+    return collection
 
 
 class TestHandleStalledShardedCollections(unittest.TestCase):
@@ -108,7 +118,7 @@ class TestHandleStalledShardedCollections(unittest.TestCase):
         for _ in range(11):
             self._call(colls)
         self.thread._check_and_reshard_if_index_inconsistent.assert_called_once_with(
-            "db.coll", {"x": 1}, "shard-rs0"
+            colls[0], "shard-rs0"
         )
 
     def test_check_triggered_again_at_next_multiple_of_threshold(self):
@@ -266,73 +276,198 @@ class TestCheckAndReshardIfIndexInconsistent(unittest.TestCase):
     def setUp(self):
         self.thread, self.mock_client = _make_thread()
         self.thread._reshard_collection_off_shard = mock.MagicMock()
+        self.db = self.mock_client["db"]
+        self.db.command.side_effect = AssertionError("Use cursor_command for metadata checks")
+        self.cursor = mock.MagicMock()
+        self.db.cursor_command.return_value = self.cursor
+        self.cursor.__enter__.return_value = self.cursor
+        self.collection = _make_sharded_coll("db.coll", 1, uuid=COLLECTION_UUID)
 
     def _set_cmc_response(self, inconsistencies):
-        self.mock_client.__getitem__.return_value.command.return_value = {
-            "cursor": {"firstBatch": inconsistencies, "id": 0}
-        }
+        self.cursor.__iter__.return_value = iter(inconsistencies)
+
+    def _check(self):
+        self.thread._check_and_reshard_if_index_inconsistent(self.collection, "shard-rs0")
 
     def test_reshards_when_index_inconsistency_found(self):
         self._set_cmc_response([{"type": "InconsistentIndex"}])
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
+        self._check()
+        self.db.cursor_command.assert_called_once_with(
+            {"checkMetadataConsistency": "coll", "checkIndexes": True, "cursor": {}}
+        )
+        self.db.command.assert_not_called()
+        self.cursor.__exit__.assert_called_once_with(None, None, None)
         self.thread._reshard_collection_off_shard.assert_called_once_with(
-            "db.coll", {"x": 1}, "shard-rs0"
+            "db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID
         )
 
     def test_reshards_when_index_inconsistency_in_later_batch(self):
-        # Simulate the inconsistency arriving in a getMore batch rather than firstBatch,
-        # which is the scenario the getMore loop in the hook is meant to handle.
-        db_mock = self.mock_client.__getitem__.return_value
-        db_mock.command.side_effect = [
-            {"cursor": {"firstBatch": [], "id": 99}},
-            {"cursor": {"nextBatch": [{"type": "InconsistentIndex"}], "id": 0}},
-        ]
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
+        # The cursor yields individual results. Verify recovery finds an index
+        # inconsistency even when the first result is a different inconsistency type.
+        self._set_cmc_response([{"type": "MisplacedCollection"}, {"type": "InconsistentIndex"}])
+        self._check()
         self.thread._reshard_collection_off_shard.assert_called_once_with(
-            "db.coll", {"x": 1}, "shard-rs0"
+            "db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID
         )
 
     def test_no_reshard_when_no_inconsistencies(self):
         self._set_cmc_response([])
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
+        self._check()
         self.thread._reshard_collection_off_shard.assert_not_called()
 
     def test_no_reshard_for_unrelated_inconsistency_type(self):
         self._set_cmc_response([{"type": "MisplacedCollection"}])
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
+        self._check()
         self.thread._reshard_collection_off_shard.assert_not_called()
 
-    def test_no_reshard_on_cmc_operation_failure(self):
-        self.mock_client.__getitem__.return_value.command.side_effect = (
-            pymongo.errors.OperationFailure("metadata check failed")
+    def test_no_reshard_when_cursor_creation_fails(self):
+        for error in (
+            pymongo.errors.OperationFailure("metadata check failed"),
+            pymongo.errors.AutoReconnect("connection reset"),
+            pymongo.errors.InvalidOperation("command does not return a cursor"),
+        ):
+            with self.subTest(error=error):
+                self.db.cursor_command.side_effect = error
+                with self.assertLogs(self.thread.logger, level="WARNING"):
+                    self._check()
+                self.thread._reshard_collection_off_shard.assert_not_called()
+
+    def test_no_reshard_when_cursor_iteration_fails_after_a_match(self):
+        def partial_response(error):
+            yield {"type": "InconsistentIndex"}
+            raise error
+
+        for error in (
+            pymongo.errors.CursorNotFound("cursor killed", code=43),
+            pymongo.errors.AutoReconnect("connection reset"),
+        ):
+            with self.subTest(error=error):
+                self._set_cmc_response(partial_response(error))
+                self.cursor.__exit__.reset_mock()
+                with self.assertLogs(self.thread.logger, level="WARNING"):
+                    self._check()
+                self.thread._reshard_collection_off_shard.assert_not_called()
+                self.cursor.__exit__.assert_called_once_with(type(error), error, mock.ANY)
+
+
+class TestStalledCollectionRecovery(unittest.TestCase):
+    def setUp(self):
+        self.thread, self.client = _make_thread()
+        self.client.admin.command.reset_mock()
+        self.db = self.client["db"]
+        cursor = self.db.cursor_command.return_value.__enter__.return_value
+        cursor.__iter__.return_value = [{"type": "InconsistentIndex"}]
+
+    def _recover(self, catalog_name, key, timeseries_fields=None, *, uuid=COLLECTION_UUID):
+        collection = _make_sharded_coll(
+            "db." + catalog_name,
+            1,
+            key=key,
+            uuid=uuid,
+            timeseries_fields=timeseries_fields,
         )
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
-        self.thread._reshard_collection_off_shard.assert_not_called()
+        self.thread._handle_stalled_sharded_collections([collection], "shard-rs0")
+        self.thread._sharded_colls_unchanged_rounds = self.thread._STALLED_DRAINING_THRESHOLD - 1
+        self.thread._handle_stalled_sharded_collections([collection], "shard-rs0")
 
-    def test_no_reshard_on_cmc_connection_failure(self):
-        self.mock_client.__getitem__.return_value.command.side_effect = (
-            pymongo.errors.AutoReconnect("connection reset — stepdown")
+    def _assert_reshard_command(self, coll_name, logical_key):
+        self.db.cursor_command.assert_called_once_with(
+            {"checkMetadataConsistency": coll_name, "checkIndexes": True, "cursor": {}}
         )
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
-        self.thread._reshard_collection_off_shard.assert_not_called()
+        self.client.admin.command.assert_called_once_with(
+            {
+                "reshardCollection": "db." + coll_name,
+                "key": logical_key,
+                "forceRedistribution": True,
+                "collectionUUID": COLLECTION_UUID,
+            }
+        )
+        command = self.client.admin.command.call_args.args[0]
+        self.assertEqual(list(command["key"].items()), list(logical_key.items()))
 
-    def test_no_reshard_on_getmore_operation_failure(self):
-        db_mock = self.mock_client.__getitem__.return_value
-        db_mock.command.side_effect = [
-            {"cursor": {"firstBatch": [], "id": 99}},
-            pymongo.errors.OperationFailure("cursor killed"),
-        ]
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
-        self.thread._reshard_collection_off_shard.assert_not_called()
+    def test_viewless_timeseries_translates_key_without_changing_namespace(self):
+        self._recover("sensor.readings", {"meta": 1}, {"metaField": "hostId", "timeField": "t"})
+        self._assert_reshard_command("sensor.readings", {"hostId": 1})
 
-    def test_no_reshard_on_getmore_connection_failure(self):
-        db_mock = self.mock_client.__getitem__.return_value
-        db_mock.command.side_effect = [
-            {"cursor": {"firstBatch": [], "id": 99}},
-            pymongo.errors.AutoReconnect("connection reset — stepdown"),
-        ]
-        self.thread._check_and_reshard_if_index_inconsistent("db.coll", {"x": 1}, "shard-rs0")
-        self.thread._reshard_collection_off_shard.assert_not_called()
+    def test_timeseries_key_shapes(self):
+        for key, timeseries_fields, logical_key in (
+            ({"meta": "hashed"}, {"metaField": "hostId", "timeField": "t"}, {"hostId": "hashed"}),
+            (
+                {"meta.a.b": "hashed", "control.min.t": 1},
+                {"metaField": "hostId", "timeField": "t"},
+                {"hostId.a.b": "hashed", "t": 1},
+            ),
+            ({"meta": 1}, {"metaField": "meta", "timeField": "t"}, {"meta": 1}),
+            ({"control.min.t": 1}, {"timeField": "t"}, {"t": 1}),
+            ({"control.min.t": Decimal128("1.00")}, {"timeField": "t"}, {"t": Decimal128("1.00")}),
+        ):
+            with self.subTest(key=key, timeseries_fields=timeseries_fields):
+                self.db.cursor_command.reset_mock()
+                self.client.admin.command.reset_mock()
+                catalog_key = key.copy()
+                self._recover("sensor", key, timeseries_fields)
+                self._assert_reshard_command("sensor", logical_key)
+                self.assertEqual(key, catalog_key)
+
+    def test_regular_collection_with_bucket_like_fields_keeps_its_key(self):
+        key = {"meta": "hashed", "control.min.time": 1}
+        self._recover("sensor", key)
+        self._assert_reshard_command("sensor", key)
+
+    def test_untranslatable_timeseries_key_skips_recovery(self):
+        for key, timeseries_fields in (
+            ({"meta": 1}, {"timeField": "t"}),
+            ({"control.min.t": 1}, {"timeField": "other"}),
+            ({"control.max.t": 1}, {"timeField": "t"}),
+            ({"control.min.t": "hashed"}, {"timeField": "t"}),
+            ({"meta": -1}, {"metaField": "hostId", "timeField": "t"}),
+            ({"meta": True}, {"metaField": "hostId", "timeField": "t"}),
+            ({"meta": 1}, {"metaField": "hostId"}),
+            ({}, {"timeField": "t"}),
+        ):
+            with self.subTest(key=key, timeseries_fields=timeseries_fields):
+                self.client.admin.command.reset_mock()
+                with self.assertLogs(self.thread.logger, level="WARNING"):
+                    self._recover("sensor", key, timeseries_fields)
+                self.client.admin.command.assert_not_called()
+
+    def test_missing_collection_uuid_skips_recovery(self):
+        with self.assertLogs(self.thread.logger, level="WARNING"):
+            self._recover("sensor", {"x": 1}, uuid=None)
+        self.client.admin.command.assert_not_called()
+
+    def test_stale_collection_uuid_logs_a_warning(self):
+        self.client.admin.command.side_effect = pymongo.errors.OperationFailure(
+            "collection UUID does not match", code=361
+        )
+        with self.assertLogs(self.thread.logger, level="WARNING") as logs:
+            self._recover("sensor", {"x": 1})
+        self.assertIn("Skipping recovery for db.sensor: collection UUID mismatch", logs.output[0])
+
+    def test_expected_reshard_errors_allow_recovery_to_continue(self):
+        for code in (117, 26, 46, 338, 341):
+            with self.subTest(code=code):
+                self.client.admin.command.side_effect = pymongo.errors.OperationFailure(
+                    "collection changed or reshard interrupted", code=code
+                )
+                with self.assertLogs(self.thread.logger, level="INFO") as logs:
+                    self._recover("sensor", {"x": 1})
+                self.assertIn("Ignoring expected error when resharding db.sensor", logs.output[-1])
+
+    def test_unexpected_reshard_errors_propagate(self):
+        for code in (20, 72, 118, 5914001, 99999):
+            with self.subTest(code=code):
+                error = pymongo.errors.OperationFailure("unexpected", code=code)
+                self.client.admin.command.side_effect = error
+                with self.assertRaises(pymongo.errors.OperationFailure) as raised:
+                    self._recover("sensor", {"x": 1})
+                self.assertIs(raised.exception, error)
+
+    def test_new_recovery_errors_are_not_expected_for_move_collection(self):
+        for code in (361, 117):
+            with self.subTest(code=code):
+                error = pymongo.errors.OperationFailure("concurrent DDL", code=code)
+                self.assertFalse(self.thread._is_expected_move_collection_error(error, "db.sensor"))
 
 
 class TestReshardCollectionOffShard(unittest.TestCase):
@@ -345,22 +480,31 @@ class TestReshardCollectionOffShard(unittest.TestCase):
         # SplitPointsBasedSplitPolicy for hashed-prefix keys) calls
         # getAllNonDrainingShardIdsShuffled(), which excludes draining shards. So the hook
         # omits shardDistribution for all key types and lets the server choose recipients.
-        return {"reshardCollection": namespace, "key": shard_key, "forceRedistribution": True}
+        return {
+            "reshardCollection": namespace,
+            "key": shard_key,
+            "forceRedistribution": True,
+            "collectionUUID": COLLECTION_UUID,
+        }
 
     def test_issues_correct_reshard_command_for_range_key(self):
-        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0")
+        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID)
         self.mock_client.admin.command.assert_called_once_with(
             self._expected_cmd("db.coll", {"x": 1})
         )
 
     def test_issues_correct_reshard_command_for_hashed_key(self):
-        self.thread._reshard_collection_off_shard("db.coll", {"x": "hashed"}, "shard-rs0")
+        self.thread._reshard_collection_off_shard(
+            "db.coll", {"x": "hashed"}, "shard-rs0", COLLECTION_UUID
+        )
         self.mock_client.admin.command.assert_called_once_with(
             self._expected_cmd("db.coll", {"x": "hashed"})
         )
 
     def test_issues_correct_reshard_command_for_compound_key(self):
-        self.thread._reshard_collection_off_shard("db.coll", {"a": 1, "b": 1}, "shard-rs0")
+        self.thread._reshard_collection_off_shard(
+            "db.coll", {"a": 1, "b": 1}, "shard-rs0", COLLECTION_UUID
+        )
         self.mock_client.admin.command.assert_called_once_with(
             self._expected_cmd("db.coll", {"a": 1, "b": 1})
         )
@@ -370,21 +514,23 @@ class TestReshardCollectionOffShard(unittest.TestCase):
             "aborted",
             code=add_remove_shards._AddRemoveShardThread._RESHARD_COLLECTION_ABORTED,
         )
-        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0")
+        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID)
 
     def test_ignores_reshard_collection_in_progress(self):
         self.mock_client.admin.command.side_effect = pymongo.errors.OperationFailure(
             "in progress",
             code=add_remove_shards._AddRemoveShardThread._RESHARD_COLLECTION_IN_PROGRESS,
         )
-        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0")
+        self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID)
 
     def test_raises_on_unexpected_error(self):
         self.mock_client.admin.command.side_effect = pymongo.errors.OperationFailure(
             "unexpected", code=99999
         )
         with self.assertRaises(pymongo.errors.OperationFailure):
-            self.thread._reshard_collection_off_shard("db.coll", {"x": 1}, "shard-rs0")
+            self.thread._reshard_collection_off_shard(
+                "db.coll", {"x": 1}, "shard-rs0", COLLECTION_UUID
+            )
 
 
 class TestDrainCollectionEnumeration(unittest.TestCase):
