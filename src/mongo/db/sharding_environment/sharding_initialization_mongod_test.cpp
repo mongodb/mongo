@@ -654,15 +654,15 @@ TEST_F(ShardServerIndexTest, CreatesCollectionsAndIndexes) {
         getIndexes(operationContext(), NamespaceString::kRangeDeletionNamespace);
     ASSERT_EQ(2U, rangeDeletionIndexes.size());
 
-    // config.shard.catalog.collections should have the _id index only.
+    // config.shard.catalog.collections should have _id + the chunk reaper index.
     auto collectionsIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogCollectionsNamespace);
-    ASSERT_EQ(1U, collectionsIndexes.size());
+    ASSERT_EQ(2U, collectionsIndexes.size());
 
-    // config.shard.catalog.chunks should have _id + 4 custom indexes = 5 total.
+    // config.shard.catalog.chunks should have _id + 4 custom indexes + the chunk reaper index.
     auto chunksIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace);
-    ASSERT_EQ(5U, chunksIndexes.size());
+    ASSERT_EQ(6U, chunksIndexes.size());
 }
 
 TEST_F(ShardServerIndexTest, IdempotentWhenCalledMultipleTimes) {
@@ -679,11 +679,11 @@ TEST_F(ShardServerIndexTest, IdempotentWhenCalledMultipleTimes) {
 
     auto collectionsIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogCollectionsNamespace);
-    ASSERT_EQ(1U, collectionsIndexes.size());
+    ASSERT_EQ(2U, collectionsIndexes.size());
 
     auto chunksIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace);
-    ASSERT_EQ(5U, chunksIndexes.size());
+    ASSERT_EQ(6U, chunksIndexes.size());
 }
 
 bool hasIndexWithKey(const std::list<BSONObj>& indexes, const BSONObj& key) {
@@ -746,11 +746,11 @@ DEATH_TEST_F(ShardServerIndexDeathTest,
 
     auto collectionsIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogCollectionsNamespace);
-    ASSERT_EQ(1U, collectionsIndexes.size());
+    ASSERT_EQ(2U, collectionsIndexes.size());
 
     auto chunksIndexes =
         getIndexes(operationContext(), NamespaceString::kConfigShardCatalogChunksNamespace);
-    ASSERT_EQ(5U, chunksIndexes.size());
+    ASSERT_EQ(6U, chunksIndexes.size());
 }
 
 }  // namespace

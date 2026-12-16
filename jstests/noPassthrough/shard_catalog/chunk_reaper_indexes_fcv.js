@@ -49,6 +49,12 @@ describe("ChunkReaper shard catalog indexes across FCV transitions", function ()
         this.st = new ShardingTest({shards: 2, rs: {nodes: 2}});
         this.shardRSs = [this.st.rs0, this.st.rs1];
 
+        // Some suites (e.g. disaggregated storage) start the cluster at an older FCV, so make sure
+        // the cluster is on the latest FCV, where the ChunkReaper is enabled.
+        assert.commandWorked(
+            this.st.s.adminCommand({setFeatureCompatibilityVersion: latestFCV, confirm: true}),
+        );
+
         // Populate the shard catalogs of both shards.
         assert.commandWorked(
             this.st.s.adminCommand({

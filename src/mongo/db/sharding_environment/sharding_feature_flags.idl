@@ -274,5 +274,6 @@ feature_flags:
             When enabled, the chunk reaper is active and periodically removes unowned chunks from
             the shard catalog.
         cpp_varname: feature_flags::gChunkReaper
-        default: false
+        default: true
+        version: 9.1
         fcv_gated: true
