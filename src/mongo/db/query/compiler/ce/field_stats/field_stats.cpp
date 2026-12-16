@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 
 namespace mongo::ce {
 namespace {
@@ -40,6 +41,16 @@ std::string hashFieldStatsCollation(const CollatorInterface* collator) {
     std::array<char, 16> hash;
     murmur3(bson.asDataRange(), /*seed=*/0, hash);
     return hexblob::encodeLower(hash.data(), hash.size());
+}
+
+boost::optional<sbe::value::TagValueOwned> makeFieldStatsComparisonKey(
+    sbe::value::TagValueView value, const CollatorInterface* collator) {
+    if (!collator || !sbe::value::isStringOrSymbol(value.tag)) {
+        return boost::none;
+    }
+    const auto key =
+        collator->getComparisonKey(sbe::value::getStringOrSymbolView(value.tag, value.value));
+    return sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewString(key.getKeyData()));
 }
 
 std::string makeFieldStatsId(const UUID& collectionUuid,
@@ -139,7 +150,8 @@ std::int64_t typeCountOf(const BasicStatistics& basic, sbe::value::TypeTags tag)
 
 }  // namespace
 
-StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc) {
+StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc,
+                                                         const CollatorInterface* collator) {
     const auto& basic = doc.getBasicStatistics();
     const auto& ndvSketch = doc.getNdvSketch();
     if (!ndvSketch) {
@@ -170,6 +182,9 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsD
                         "An MCV entry's estFreq must not exceed totalDocsNum"};
             }
             auto value = sbe::bson::convertToOwned(entry.getValue().getElement());
+            if (auto key = makeFieldStatsComparisonKey(value.view(), collator)) {
+                value = std::move(*key);
+            }
             const bool inserted =
                 stats.mcv
                     .emplace(stats::SBEValue(value.releaseToRaw()), McvEntryStats{estFreq, err})

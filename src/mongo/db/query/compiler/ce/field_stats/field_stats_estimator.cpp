@@ -55,11 +55,6 @@ boost::optional<SelectivityEstimate> FieldStatsEstimator::tryEstimateSelectivity
         value.tag == sbe::value::TypeTags::bsonUndefined) {
         return boost::none;
     }
-    // The statistics compare strings binarily; under a collator, values the statistics tell
-    // apart may compare equal.
-    if (_queryCollator && sbe::value::isStringOrSymbol(value.tag)) {
-        return boost::none;
-    }
     const auto statsPtr = _singleLoader(fieldPath);
     const auto* stats = statsPtr.get();
     // An array on the path also matches a scalar value equal to one of its elements, which the
@@ -68,7 +63,8 @@ boost::optional<SelectivityEstimate> FieldStatsEstimator::tryEstimateSelectivity
         return boost::none;
     }
 
-    return makeSelectivity(estimateCardinalityEq(*stats, value) /
+    const auto key = makeFieldStatsComparisonKey(value, _queryCollator);
+    return makeSelectivity(estimateCardinalityEq(*stats, key ? key->view() : value) /
                            static_cast<double>(stats->totalDocsNum));
 }
 

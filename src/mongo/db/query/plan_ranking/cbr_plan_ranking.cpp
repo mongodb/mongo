@@ -102,13 +102,15 @@ std::unique_ptr<ce::FieldStatsEstimator> makeFieldStatsEstimator(
     }
 
     auto& statsCatalog = stats::StatsCatalog::get(opCtx);
+    const auto* collator = query.getCollator();
     auto singleLoader = [opCtx,
                          &statsCatalog,
                          dbName = collection->ns().dbName(),
-                         uuid = collection->uuid()](std::string_view path) {
-        return statsCatalog.getSingleFieldStats(opCtx, dbName, uuid, path);
+                         uuid = collection->uuid(),
+                         collator](std::string_view path) {
+        return statsCatalog.getSingleFieldStats(opCtx, dbName, uuid, path, collator);
     };
-    return std::make_unique<ce::FieldStatsEstimator>(std::move(singleLoader), query.getCollator());
+    return std::make_unique<ce::FieldStatsEstimator>(std::move(singleLoader), collator);
 }
 }  // namespace
 

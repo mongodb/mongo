@@ -63,7 +63,7 @@ public:
         const DatabaseName& dbName,
         const UUID& collectionUuid,
         std::string_view fieldPath,
-        const CollatorInterface* collator = nullptr);
+        const CollatorInterface* collator);
 
     /**
      * Returns the persisted statistics for the combination of 'fieldPaths' (at least two) of the

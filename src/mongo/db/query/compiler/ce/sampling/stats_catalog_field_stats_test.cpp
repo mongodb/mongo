@@ -179,8 +179,8 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsMissingReturnsNull) {
 
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsOtherCollectionReturnsNull) {
     persistSingle("a", 10);
-    ASSERT_FALSE(
-        _catalog->getSingleFieldStats(operationContext(), _kTestNss.dbName(), UUID::gen(), "a"));
+    ASSERT_FALSE(_catalog->getSingleFieldStats(
+        operationContext(), _kTestNss.dbName(), UUID::gen(), "a", nullptr));
 }
 
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsMalformedDocReturnsNull) {

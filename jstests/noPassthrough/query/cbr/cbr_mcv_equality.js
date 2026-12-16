@@ -36,7 +36,6 @@ describe("mcvNdvCE", function () {
         const docs = Array.from({length: kNumDocs}, (_, i) => ({
             a: i % 10 < 6 ? 0 : 1 + (Math.floor(i / 10) % 40),
             b: Math.floor(i / 10) % 10,
-            c: i,
         }));
         assert.commandWorked(this.coll.insert(docs));
         // Two indexes give every query on 'a' more than one candidate plan, so CBR ranks them.
@@ -90,25 +89,51 @@ describe("mcvNdvCE", function () {
         }
     });
 
-    it("falls back to sampling for any other query", function () {
-        const cases = [
-            // A range predicate.
-            {a: 0, b: {$gt: 3}},
-            // An equality on a field without statistics.
-            {a: 0, c: 5},
-        ];
-        for (const filter of cases) {
-            const explain = this.coll.find(filter).explain();
-            const plan = getWinningPlanFromExplain(explain);
-            assert(plan.hasOwnProperty("estimatesMetadata"), "expected CBR estimates", {
-                filter,
-                explain,
-            });
-            assert.eq(plan.estimatesMetadata.ceSource, "Sampling", "expected a sampling estimate", {
-                filter,
+    it("uses the persisted count for a case-insensitive equality", function () {
+        const coll = this.db[jsTestName() + "_collated"];
+        const caseInsensitiveCollation = {locale: "en", strength: 2};
+        assert.commandWorked(
+            this.db.createCollection(coll.getName(), {collation: caseInsensitiveCollation}),
+        );
+        try {
+            assert.commandWorked(coll.insertMany([{a: "alpha"}, {a: "ALPHA"}, {a: "beta"}]));
+            assert.commandWorked(
+                this.db.runCommand({analyze: coll.getName(), statType: "fieldStats", key: "a"}),
+            );
+            const plan = getWinningPlanFromExplain(coll.find({a: "AlPhA"}).explain());
+            assert.eq(plan.estimatesMetadata.ceSource, "McvNdv", "expected an MCV estimate", {
                 plan,
             });
+            assert(
+                ceEqual(plan.cardinalityEstimate, 2),
+                "expected the count for both case variants",
+                {
+                    plan,
+                },
+            );
+        } finally {
+            coll.drop();
         }
+    });
+
+    it("falls back to sampling when no stats match an explicit collation", function () {
+        // A numeric predicate keeps both indexes eligible under the override.
+        const plan = getWinningPlanFromExplain(
+            this.coll.find({a: 0}).collation({locale: "en"}).explain(),
+        );
+        assert.eq(plan.estimatesMetadata?.ceSource, "Sampling", "expected a sampling estimate", {
+            plan,
+        });
+    });
+
+    it("falls back to sampling for a range predicate", function () {
+        const plan = this.winningPlan({a: 0, b: {$gt: 3}});
+        assert.eq(plan.estimatesMetadata?.ceSource, "Sampling", "expected a sampling estimate", {
+            plan,
+        });
+    });
+
+    it("does not use MCV/NDV estimates for a rooted $or", function () {
         // A rooted $or goes through the subplanner, which never uses mcvNdvCE. Its branches use
         // different fields, so the $or is not rewritten to an $in.
         const explain = this.coll.find({$or: [{a: 0}, {b: 3}]}).explain();

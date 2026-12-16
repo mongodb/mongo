@@ -445,14 +445,15 @@ McvEntry makeMcvEntry(const BSONObj& holder, std::int64_t estFreq, std::int64_t 
 }
 
 TEST(MakeFieldStatsFromDocTest, ConvertsSingleFieldDoc) {
-    auto stats = makeSingleFieldStatsFromDoc(makeSingleFieldDoc(
+    const auto doc = makeSingleFieldDoc(
         {makeMcvEntry(BSON("" << 1), 100, 0), makeMcvEntry(BSON("" << "x"), 50, 10)},
         20,
         {.totalDocs = 1000,
          .nonScalarDocs = 5,
          .nullDocs = 7,
          .missingDocs = 3,
-         .undefinedDocs = 2}));
+         .undefinedDocs = 2});
+    auto stats = makeSingleFieldStatsFromDoc(doc, nullptr);
     ASSERT_OK(stats.getStatus());
     ASSERT_EQ(stats.getValue().ndv, 20.0);
     ASSERT_EQ(stats.getValue().mcv.size(), 2U);
@@ -469,12 +470,22 @@ TEST(MakeFieldStatsFromDocTest, ConvertsSingleFieldDoc) {
     ASSERT_EQ(entry->estFreq, 100U);
 }
 
+TEST(MakeFieldStatsFromDocTest, RejectsCollationEquivalentMcvEntries) {
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    auto doc = makeSingleFieldDoc(
+        {makeMcvEntry(BSON("" << "alpha"), 1, 0), makeMcvEntry(BSON("" << "ALPHA"), 1, 0)},
+        1,
+        {.totalDocs = 2});
+    doc.setCollation(collator.getSpec());
+    ASSERT_EQ(makeSingleFieldStatsFromDoc(doc, &collator).getStatus().code(), ErrorCodes::BadValue);
+}
+
 TEST(MakeFieldStatsFromDocTest, TreatsAbsentTypeCountsAsZero) {
     auto doc = makeSingleFieldDoc({}, 5, {.totalDocs = 100});
     auto basic = doc.getBasicStatistics();
     basic.setTypeCount({});
     doc.setBasicStatistics(std::move(basic));
-    auto stats = makeSingleFieldStatsFromDoc(doc);
+    auto stats = makeSingleFieldStatsFromDoc(doc, nullptr);
     ASSERT_OK(stats.getStatus());
     ASSERT_EQ(stats.getValue().nullDocsNum, 0U);
     ASSERT_EQ(stats.getValue().undefinedDocsNum, 0U);
@@ -483,7 +494,7 @@ TEST(MakeFieldStatsFromDocTest, TreatsAbsentTypeCountsAsZero) {
 TEST(MakeFieldStatsFromDocTest, TreatsAbsentMcvSketchAsEmpty) {
     auto doc = makeSingleFieldDoc({}, 5, {.totalDocs = 100});
     doc.setMcvSketch(boost::none);
-    auto stats = makeSingleFieldStatsFromDoc(doc);
+    auto stats = makeSingleFieldStatsFromDoc(doc, nullptr);
     ASSERT_OK(stats.getStatus());
     ASSERT_TRUE(stats.getValue().mcv.empty());
     ASSERT_EQ(stats.getValue().headDocsNum, 0U);
@@ -528,7 +539,8 @@ TEST(MakeFieldStatsFromDocTest, ConvertsCompoundDoc) {
 TEST(MakeFieldStatsFromDocTest, CapsNdvs) {
     // The single and compound conversions cap separately; CompoundFieldStatsCapTest covers the
     // capped compound values.
-    auto single = makeSingleFieldStatsFromDoc(makeSingleFieldDoc({}, 200, {.totalDocs = 100}));
+    auto single =
+        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({}, 200, {.totalDocs = 100}), nullptr);
     ASSERT_OK(single.getStatus());
     ASSERT_EQ(single.getValue().ndv, 100.0);
     auto compound = makeCompoundFieldStatsFromDoc(
@@ -551,18 +563,19 @@ TEST(MakeFieldStatsFromDocTest, RejectsInvalidDocs) {
     // A single-field document needs an NDV sketch.
     auto noNdv = makeSingleFieldDoc({}, 1);
     noNdv.setNdvSketch(boost::none);
-    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(noNdv).getStatus());
+    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(noNdv, nullptr).getStatus());
 
     // An err above estFreq is not a valid MCV entry.
-    ASSERT_NOT_OK(
-        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 5, 6)}, 1))
-            .getStatus());
+    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(
+                      makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 5, 6)}, 1), nullptr)
+                      .getStatus());
     // Each conversion checks its result with validate().
     ASSERT_NOT_OK(makeCompoundFieldStatsFromDoc(makeCompositeDoc({"a", "b"}, {40, -1, 39, 37}), 2)
                       .getStatus());
     ASSERT_NOT_OK(
         makeSingleFieldStatsFromDoc(
-            makeSingleFieldDoc({}, 1, {.totalDocs = 100, .nullDocs = 60, .undefinedDocs = 50}))
+            makeSingleFieldDoc({}, 1, {.totalDocs = 100, .nullDocs = 60, .undefinedDocs = 50}),
+            nullptr)
             .getStatus());
 }
 
@@ -570,25 +583,24 @@ TEST(MakeFieldStatsFromDocTest, RejectsMcvCountsAboveTotalDocs) {
     // An estimate above the collection size is not a valid count.
     ASSERT_NOT_OK(
         makeSingleFieldStatsFromDoc(
-            makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 101, 0)}, 1, {.totalDocs = 100}))
+            makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 101, 0)}, 1, {.totalDocs = 100}),
+            nullptr)
             .getStatus());
     // Each estimate fits, but their lower bounds sum to more than the collection size.
-    ASSERT_NOT_OK(
-        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 60, 0),
-                                                        makeMcvEntry(BSON("" << 2), 50, 0)},
-                                                       2,
-                                                       {.totalDocs = 100}))
-            .getStatus());
+    const auto aboveTotalDocs =
+        makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 60, 0), makeMcvEntry(BSON("" << 2), 50, 0)},
+                           2,
+                           {.totalDocs = 100});
+    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(aboveTotalDocs, nullptr).getStatus());
     // Three estimates near INT64_MAX would wrap a 64-bit sum back below 'totalDocs' if the sum
     // were only checked at the end.
     constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
-    ASSERT_NOT_OK(
-        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), kMax, 0),
-                                                        makeMcvEntry(BSON("" << 2), kMax, 0),
-                                                        makeMcvEntry(BSON("" << 3), kMax, 0)},
-                                                       3,
-                                                       {.totalDocs = kMax}))
-            .getStatus());
+    const auto overflowingCounts = makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), kMax, 0),
+                                                       makeMcvEntry(BSON("" << 2), kMax, 0),
+                                                       makeMcvEntry(BSON("" << 3), kMax, 0)},
+                                                      3,
+                                                      {.totalDocs = kMax});
+    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(overflowingCounts, nullptr).getStatus());
 }
 
 // The counters of BasicStatistics, which must not be negative.

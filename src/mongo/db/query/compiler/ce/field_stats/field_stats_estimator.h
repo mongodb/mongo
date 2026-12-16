@@ -36,9 +36,7 @@ public:
      * 'fieldPath', or if the statistics cannot answer for 'value':
      * - the field holds arrays or objects in some documents ('nonScalarDocsNum' > 0), since an
      *   array would also match a scalar value;
-     * - 'value' is an object, an array, or undefined;
-     * - 'value' is a string or symbol and the query has a collator, since the statistics are
-     *   collected with binary comparison.
+     * - 'value' is an object, an array, or undefined.
      *
      * A null value estimates as 'nullDocsNum' and a missing value as 'missingDocsNum'. A value
      * monitored by the MCV list estimates as its 'estFreq'. A value not monitored estimates as the

@@ -26,7 +26,6 @@ namespace mongo::ce {
 namespace {
 
 using cost_based_ranker::EstimationSource;
-using cost_based_ranker::SelectivityEstimate;
 
 constexpr std::string_view kPath = "a";
 
@@ -154,14 +153,24 @@ TEST(FieldStatsEstimatorTest, UndefinedAndEmptyCollectionReturnNone) {
     ASSERT_FALSE(empty.tryEstimateSelectivityEq(kPath, {tag, val}));
 }
 
-TEST(FieldStatsEstimatorTest, CollatorDeclinesStringsOnly) {
+TEST(FieldStatsEstimatorTest, CollatorLeavesNumericEstimatesUnchanged) {
     const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
     const auto estimator = makeEstimator(
         makeFieldStats({{intValue(7), McvEntryStats{90, 0}}}, 64, 200, 90), &collator);
-    const BSONObj str = BSON("" << "abc");
-    ASSERT_FALSE(
-        estimator.tryEstimateSelectivityEq(kPath, sbe::bson::convertToView(str.firstElement())));
     ASSERT_EQ(estimateEqDocs(estimator, stats::makeInt32Value(7), 200), 90.0);
+}
+
+TEST(FieldStatsEstimatorTest, EstimatesStringEqualityWithCollation) {
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    const auto estimator = makeEstimator(
+        makeFieldStats(
+            {{stats::SBEValue{sbe::value::makeNewString("cba")}, McvEntryStats{2, 0}}}, 2, 3, 2),
+        &collator);
+    const auto query = BSON("" << "abc");
+    const auto sel =
+        estimator.tryEstimateSelectivityEq(kPath, sbe::bson::convertToView(query.firstElement()));
+    ASSERT(sel);
+    ASSERT_EQ(sel->toDouble(), 2.0 / 3.0);
 }
 
 TEST(FieldStatsEstimatorTest, HitIsSelectivityOfTotalDocs) {

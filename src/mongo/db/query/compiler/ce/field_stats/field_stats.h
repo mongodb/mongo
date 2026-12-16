@@ -20,6 +20,7 @@
 
 #include <absl/container/inlined_vector.h>
 #include <boost/container/flat_map.hpp>
+#include <boost/optional.hpp>
 
 namespace mongo::ce {
 
@@ -31,6 +32,14 @@ inline constexpr size_t kMaxFieldStatsFields = 3;
 
 /** Returns the hex-encoded Murmur3 hash used in the persisted field-stats '_id'. */
 std::string hashFieldStatsCollation(const CollatorInterface* collator);
+
+/**
+ * Converts an original string or symbol value into an owned SBE string containing its collation
+ * comparison key. Pass original values to avoid collating comparison keys twice.
+ * Returns boost::none if collator is null or value is neither a string nor a symbol.
+ */
+boost::optional<sbe::value::TagValueOwned> makeFieldStatsComparisonKey(
+    sbe::value::TagValueView value, const CollatorInterface* collator);
 
 /**
  * Builds the '_id' string for a field-stats document,
@@ -124,7 +133,7 @@ struct SingleFieldStats {
      */
     double residualNdv() const;
 
-    /** Most common values for this field, keyed by the value itself. */
+    /** Most common values for this field. */
     McvMap mcv;
 
     /** NDV of the field, where null and missing count as distinct values. */
@@ -176,12 +185,14 @@ struct CompoundFieldStats {
 
 /**
  * Converts a single-field statistics document into SingleFieldStats.
+ * 'collator' must match the document's collation so stored and query keys agree.
  *
  * An absent MCV sketch is treated as empty. Returns an error for a document without an NDV sketch,
  * an MCV entry whose err exceeds its estFreq, duplicate MCV values, or statistics that fail
  * SingleFieldStats::validate().
  */
-StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc);
+StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc,
+                                                         const CollatorInterface* collator);
 
 /**
  * Converts a statistics document over 'numFields' >= 2 fields into CompoundFieldStats: the NDVs of

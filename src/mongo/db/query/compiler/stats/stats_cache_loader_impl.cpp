@@ -153,7 +153,9 @@ StatusWith<std::shared_ptr<const ce::SingleFieldStats>> StatsCacheLoaderImpl::ge
     return convertFieldStatsDoc<ce::SingleFieldStats>(
         ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, fieldPath, collator),
         {fieldPath},
-        [](const ce::SingleFieldStatsDoc& doc) { return ce::makeSingleFieldStatsFromDoc(doc); });
+        [collator](const ce::SingleFieldStatsDoc& doc) {
+            return ce::makeSingleFieldStatsFromDoc(doc, collator);
+        });
 }
 
 StatusWith<std::shared_ptr<const ce::CompoundFieldStats>>
