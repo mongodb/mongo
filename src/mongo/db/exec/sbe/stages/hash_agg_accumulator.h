@@ -609,8 +609,6 @@ protected:
         return S == AccumulatorMinMaxN::MinMaxSense::kMin ? "_internalMinN" : "_internalMaxN";
     }
 
-    CollatorInterface* getCollator() const;
-
     boost::optional<value::SlotId> _collatorSlot;
     value::SlotAccessor* _collatorAccessor = nullptr;
     std::unique_ptr<EExpression> _maxSizeExpr;

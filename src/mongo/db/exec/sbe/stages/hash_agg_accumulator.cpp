@@ -5,8 +5,8 @@
 
 #include "mongo/db/exec/sbe/accumulator_sum_value_enum.h"  // countName, partialSumName
 #include "mongo/db/exec/sbe/size_estimator.h"
+#include "mongo/db/exec/sbe/stages/min_max_n_heap.h"
 #include "mongo/db/exec/sbe/util/debug_print.h"
-#include "mongo/db/exec/sbe/values/arith_common.h"
 #include "mongo/db/exec/sbe/values/util.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
@@ -27,42 +27,6 @@ namespace {
 
 enum NativeMinMaxNStateIndices { kHeap = 0, kMemUsage = 1, kMaxSize = 2, kStateSize = 3 };
 
-template <class Comparator>
-int32_t minMaxNInsert(value::Array* heap,
-                      size_t maxSize,
-                      int32_t memUsage,
-                      int32_t memLimit,
-                      const Comparator& comp,
-                      value::TagValueOwned field) {
-    auto& elems = heap->values();
-
-    auto addMemUsage = [&](int32_t memAdded) {
-        memUsage += memAdded;
-        uassert(ErrorCodes::ExceededMemoryLimit,
-                str::stream()
-                    << "Accumulator used too much memory and spilling to disk cannot reduce memory "
-                       "consumption any further. Memory limit: "
-                    << memLimit << " bytes",
-                memUsage < memLimit);
-    };
-
-    if (heap->size() < maxSize) {
-        addMemUsage(value::getApproximateSize(field.tag(), field.value()));
-        heap->push_back(std::move(field));
-        std::push_heap(elems.begin(), elems.end(), comp);
-    } else {
-        auto heapRoot = elems.front();
-        if (comp(field.raw(), heapRoot)) {
-            addMemUsage(-value::getApproximateSize(heapRoot.first, heapRoot.second) +
-                        value::getApproximateSize(field.tag(), field.value()));
-            std::pop_heap(elems.begin(), elems.end(), comp);
-            heap->setAt(maxSize - 1, std::move(field));
-            std::push_heap(elems.begin(), elems.end(), comp);
-        }
-    }
-
-    return memUsage;
-}
 }  // namespace
 
 void CompiledHashAggAccumulator::prepare(CompileCtx& ctx,
@@ -673,14 +637,7 @@ void MinMaxNHashAggAccumulatorBase<S>::initialize(vm::ByteCode& bytecode,
     state->push_back(value::TagValueOwned::numberInt32(0));
 
     auto maxSizeResult = bytecode.run(_maxSizeCode.get(), interruptible);
-    auto maxSizeConverted =
-        genericNumConvert(maxSizeResult.tag(), maxSizeResult.value(), value::TypeTags::NumberInt64);
-    uassert(13224210,
-            "Expected $minN/$maxN 'n' to be convertible to a 64-bit integer",
-            maxSizeConverted.tag() == value::TypeTags::NumberInt64);
-    auto maxSize = value::bitcastTo<int64_t>(maxSizeConverted.value());
-    uassert(13224211, "Expected $minN/$maxN 'n' to be positive", maxSize > 0);
-    state->push_back(value::TagValueOwned::numberInt64(maxSize));
+    state->push_back(value::TagValueOwned::numberInt64(validateMinMaxNSize(maxSizeResult.view())));
 
     accumulatorState.reset(std::move(stateOwned));
 }
@@ -699,16 +656,6 @@ size_t MinMaxNHashAggAccumulatorBase<S>::estimateSize() const {
 }
 
 template <AccumulatorMinMaxN::MinMaxSense S>
-CollatorInterface* MinMaxNHashAggAccumulatorBase<S>::getCollator() const {
-    if (!_collatorAccessor) {
-        return nullptr;
-    }
-    auto [colTag, colVal] = _collatorAccessor->getViewOfValue();
-    tassert(13199700, "Collator has unexpected type", colTag == value::TypeTags::collator);
-    return value::getCollatorView(colVal);
-}
-
-template <AccumulatorMinMaxN::MinMaxSense S>
 void MinMaxNHashAggAccumulatorBase<S>::accumulateTransformedValue(
     value::TagValueMaybeOwned field, value::AssignableSlotAccessor& accumulatorState) const {
     if (value::isNullish(field.tag())) {
@@ -716,7 +663,7 @@ void MinMaxNHashAggAccumulatorBase<S>::accumulateTransformedValue(
     }
 
     constexpr bool less = S == AccumulatorMinMaxN::MinMaxSense::kMin;
-    value::ValueCompare<less> comp{getCollator()};
+    value::ValueCompare<less> comp{getCollator(_collatorAccessor)};
 
     auto [stateTag, stateVal] = accumulatorState.getViewOfValue();
     auto* state = value::getArrayViewChecked(stateTag, stateVal);
@@ -727,7 +674,7 @@ void MinMaxNHashAggAccumulatorBase<S>::accumulateTransformedValue(
     auto memUsage = value::bitcastToChecked<int32_t>(state->getAt(kMemUsage));
     auto maxSize = static_cast<size_t>(value::bitcastToChecked<int64_t>(state->getAt(kMaxSize)));
 
-    memUsage = minMaxNInsert(heap, maxSize, memUsage, _memLimit, comp, field.moveToOwned());
+    memUsage = minMaxNInsert(*heap, maxSize, memUsage, _memLimit, comp, field.moveToOwned());
 
     state->setAt(kMemUsage, value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(memUsage));
 }
@@ -744,7 +691,7 @@ void MinMaxNHashAggAccumulatorBase<S>::mergeRecoveredState(
     auto* recoveredHeap = value::getArrayViewChecked(recoveredStateArray->getAt(kHeap));
 
     constexpr bool less = S == AccumulatorMinMaxN::MinMaxSense::kMin;
-    value::ValueCompare<less> comp{getCollator()};
+    value::ValueCompare<less> comp{getCollator(_collatorAccessor)};
 
     auto [mergeStateTag, mergeStateVal] = accumulatorState.getViewOfValue();
     auto* mergeState = value::getArrayViewChecked(mergeStateTag, mergeStateVal);
@@ -759,7 +706,7 @@ void MinMaxNHashAggAccumulatorBase<S>::mergeRecoveredState(
     for (size_t i = 0; i < recoveredHeap->size(); ++i) {
         value::TagValueOwned field = recoveredHeap->swapAt(i, value::TypeTags::Null, 0);
         mergeMemUsage =
-            minMaxNInsert(mergeHeap, maxSize, mergeMemUsage, _memLimit, comp, std::move(field));
+            minMaxNInsert(*mergeHeap, maxSize, mergeMemUsage, _memLimit, comp, std::move(field));
     }
 
     mergeState->setAt(
@@ -781,7 +728,7 @@ void MinMaxNHashAggAccumulatorTerminal<S>::finalizePartialAggregate(
     auto* heap = value::getArrayViewChecked(heapOwned);
 
     constexpr bool less = S == AccumulatorMinMaxN::MinMaxSense::kMin;
-    value::ValueCompare<less> comp{this->getCollator()};
+    value::ValueCompare<less> comp{getCollator(this->_collatorAccessor)};
     std::sort_heap(heap->values().begin(), heap->values().end(), comp);
 
     result.reset(std::move(heapOwned));

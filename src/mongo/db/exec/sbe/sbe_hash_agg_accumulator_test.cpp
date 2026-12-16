@@ -12,6 +12,7 @@
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/hashagg_base.h"
+#include "mongo/db/exec/sbe/stages/min_max_n_heap.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/values/row.h"
@@ -2330,6 +2331,19 @@ TEST_F(HashAggAccumulatorTest, MinNHashAggAccumulatorEnforcesMemLimit) {
 
     inAccessor().reset(value::TagValueOwned::fromRaw(value::makeNewString(std::string(64, 'c'))));
     ASSERT_THROWS_CODE(accumulator.accumulate(bytecode, accumulatorState()),
+                       DBException,
+                       ErrorCodes::ExceededMemoryLimit);
+}
+
+TEST(MinMaxNHeapTest, MemoryLimitCheckDoesNotOverflow) {
+    constexpr auto limit = std::numeric_limits<int32_t>::max();
+    value::Array heap;
+    ASSERT_THROWS_CODE(minMaxNInsert(heap,
+                                     1,
+                                     limit - 1,
+                                     limit,
+                                     value::ValueCompare<true>{nullptr},
+                                     value::TagValueOwned::numberInt32(0)),
                        DBException,
                        ErrorCodes::ExceededMemoryLimit);
 }

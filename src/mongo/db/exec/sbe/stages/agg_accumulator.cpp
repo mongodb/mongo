@@ -9,7 +9,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <type_traits>
 #include <utility>
 
 namespace mongo::sbe {
@@ -23,6 +22,20 @@ value::TagValueView countResult(uint64_t count) {
         return value::TagValueView::numberInt64(static_cast<int64_t>(count));
     }
     return value::TagValueView::numberDouble(static_cast<double>(count));
+}
+
+value::TagValueOwned moveArrayToValue(value::Array&& array) {
+    auto values = std::make_unique<value::Array>(std::move(array));
+    return value::TagValueOwned::fromRaw(value::TypeTags::Array,
+                                         value::bitcastFrom<value::Array*>(values.release()));
+}
+
+size_t arrayHeapMemUsage(const value::Array& array, size_t valuesSize) {
+    const auto& values = array.values();
+    const auto bufferBytes = values.capacity() * sizeof(std::pair<value::TypeTags, value::Value>);
+    const auto inlineValueBytes = values.size() * (sizeof(value::TypeTags) + sizeof(value::Value));
+    const auto payloadBytes = valuesSize - inlineValueBytes;
+    return bufferBytes + payloadBytes;
 }
 
 }  // namespace
@@ -264,26 +277,13 @@ void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
 
 value::TagValueMaybeOwned CompactPushHashAggAccumulator::finalizeState(
     CompactPushState& state) const {
-    auto values = std::make_unique<value::Array>(std::move(state.values));
+    auto result = moveArrayToValue(std::move(state.values));
     state.valuesSize = 0;
-    return value::TagValueOwned::fromRaw(value::TypeTags::Array,
-                                         value::bitcastFrom<value::Array*>(values.release()));
+    return result;
 }
 
 size_t CompactPushHashAggAccumulator::stateHeapMemUsage(const CompactPushState& state) const {
-    const auto& values = state.values.values();
-    using Element = std::remove_cvref_t<decltype(values)>::value_type;
-    static_assert(std::is_same_v<Element, std::pair<value::TypeTags, value::Value>>);
-    constexpr size_t kInlineSize = sizeof(value::TypeTags) + sizeof(value::Value);
-    return
-        /* The vector's whole buffer, including unused capacity. */
-        values.capacity() * sizeof(Element) +
-        /* The approximate size of every element added so far, including the inline (tag, value)
-           pair of each one. */
-        state.valuesSize -
-        /* Remove the inline (tag, value) pairs, which are already in the buffer counted above, so
-           that only the out-of-line payload of each element is left. */
-        values.size() * kInlineSize;
+    return arrayHeapMemUsage(state.values, state.valuesSize);
 }
 
 value::TagValueOwned CompactPushHashAggAccumulator::serializePartialState(
