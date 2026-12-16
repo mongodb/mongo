@@ -845,62 +845,190 @@ TEST(WiredTigerRecordStoreTest, CachedEarliestOplogTimestamp) {
     ServiceContext::UniqueOperationContext op(harnessHelper->newOperationContext());
     auto& ru = *shard_role_details::getRecoveryUnit(op.get());
 
-    // Insert three entries: ts1, ts2, ts3.
-    RecordId rid1, rid2;
-    Timestamp ts1 = [&] {
+    // An aborted insert does not seed the cache.
+    {
         StorageWriteTransaction txn(ru);
-        rid1 = oplogOrderInsertOplog(op.get(), engine, rs, 1);
-        Timestamp ts(static_cast<unsigned long long>(rid1.getLong()));
-        txn.commit();
-        return ts;
-    }();
-    Timestamp ts2 = [&] {
-        StorageWriteTransaction txn(ru);
-        rid2 = oplogOrderInsertOplog(op.get(), engine, rs, 2);
-        Timestamp ts(static_cast<unsigned long long>(rid2.getLong()));
-        txn.commit();
-        return ts;
-    }();
-    Timestamp ts3 = [&] {
-        StorageWriteTransaction txn(ru);
-        auto rid3 = oplogOrderInsertOplog(op.get(), engine, rs, 3);
-        Timestamp ts(static_cast<unsigned long long>(rid3.getLong()));
-        txn.commit();
-        return ts;
-    }();
-
-    // Cache starts null; getEarliestTimestamp() populates it.
+        oplogOrderInsertOplog(op.get(), engine, rs, 1);
+        txn.abort();
+    }
     ASSERT_TRUE(wtRS->getCachedEarliestTimestamp().isNull());
+
+    // Commits out of order: the later record commits first and seeds the cache, then the earlier
+    // record commits and lowers it.
+    RecordId rid2, rid3;
+    Timestamp ts2, ts3;
+    {
+        boost::optional<StorageWriteTransaction> txnA(ru);
+        rid2 = oplogOrderInsertOplog(op.get(), engine, rs, 2);
+        ts2 = Timestamp(static_cast<unsigned long long>(rid2.getLong()));
+        {
+            auto innerClient = harnessHelper->serviceContext()->getService()->makeClient("inner");
+            ServiceContext::UniqueOperationContext opB(
+                harnessHelper->newOperationContext(innerClient.get()));
+            auto& ruB = *shard_role_details::getRecoveryUnit(opB.get());
+            StorageWriteTransaction txnB(ruB);
+            rid3 = oplogOrderInsertOplog(opB.get(), engine, rs, 3);
+            ts3 = Timestamp(static_cast<unsigned long long>(rid3.getLong()));
+            txnB.commit();
+        }
+        ASSERT_EQ(ts3, wtRS->getCachedEarliestTimestamp());
+        txnA->commit();
+    }
+    ASSERT_EQ(ts2, wtRS->getCachedEarliestTimestamp());
+
+    // A later in-order insert does not move the cache.
+    Timestamp ts4;
+    {
+        StorageWriteTransaction txn(ru);
+        auto rid4 = oplogOrderInsertOplog(op.get(), engine, rs, 4);
+        ts4 = Timestamp(static_cast<unsigned long long>(rid4.getLong()));
+        txn.commit();
+    }
+    ASSERT_EQ(ts2, wtRS->getCachedEarliestTimestamp());
+
     auto swTs = wtRS->getEarliestTimestamp(ru);
     ASSERT_OK(swTs);
-    ASSERT_EQ(ts1, swTs.getValue());
-    ASSERT_EQ(ts1, wtRS->getCachedEarliestTimestamp());
+    ASSERT_EQ(ts2, swTs.getValue());
+    ASSERT_EQ(ts2, wtRS->getCachedEarliestTimestamp());
 
     // Committed truncation updates the cache.
     {
         StorageWriteTransaction txn(ru);
-        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid1, 0, -1));
+        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid2, 0, -1));
         txn.commit();
     }
-    ASSERT_EQ(ts2, wtRS->getCachedEarliestTimestamp());
+    ASSERT_EQ(ts3, wtRS->getCachedEarliestTimestamp());
 
     // Rolled-back truncation does not change the cache.
     {
         StorageWriteTransaction txn(ru);
-        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid2, 0, -1));
+        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid3, 0, -1));
         txn.abort();
     }
-    ASSERT_EQ(ts2, wtRS->getCachedEarliestTimestamp());
+    ASSERT_EQ(ts3, wtRS->getCachedEarliestTimestamp());
 
     // Truncation applied while replaying another node's writes (e.g. on standby) must update the
     // cache.
     {
         repl::UnreplicatedWritesBlock writesNotReplicated(op.get());
         StorageWriteTransaction txn(ru);
-        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid2, 0, -1));
+        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid3, 0, -1));
         txn.commit();
     }
-    ASSERT_EQ(ts3, wtRS->getCachedEarliestTimestamp());
+    ASSERT_EQ(ts4, wtRS->getCachedEarliestTimestamp());
+
+    // A full truncation clears the cache on commit. The next insert seeds it again.
+    {
+        StorageWriteTransaction txn(ru);
+        oplogOrderInsertOplog(op.get(), engine, rs, 5);
+        txn.commit();
+    }
+    ASSERT_EQ(ts4, wtRS->getCachedEarliestTimestamp());
+    {
+        StorageWriteTransaction txn(ru);
+        ASSERT_OK(wtRS->truncate(op.get(), ru));
+        txn.abort();
+    }
+    ASSERT_EQ(ts4, wtRS->getCachedEarliestTimestamp());
+    {
+        StorageWriteTransaction txn(ru);
+        ASSERT_OK(wtRS->truncate(op.get(), ru));
+        txn.commit();
+    }
+    ASSERT_TRUE(wtRS->getCachedEarliestTimestamp().isNull());
+
+    RecordId rid6, rid7;
+    Timestamp ts6, ts7;
+    {
+        StorageWriteTransaction txn(ru);
+        rid6 = oplogOrderInsertOplog(op.get(), engine, rs, 6);
+        ts6 = Timestamp(static_cast<unsigned long long>(rid6.getLong()));
+        txn.commit();
+    }
+    ASSERT_EQ(ts6, wtRS->getCachedEarliestTimestamp());
+    {
+        StorageWriteTransaction txn(ru);
+        rid7 = oplogOrderInsertOplog(op.get(), engine, rs, 7);
+        ts7 = Timestamp(static_cast<unsigned long long>(rid7.getLong()));
+        txn.commit();
+    }
+    ASSERT_EQ(ts6, wtRS->getCachedEarliestTimestamp());
+
+    // A reader holding an older snapshot does not move the cache.
+    {
+        auto rawCursor = wtRS->getRawCursor(op.get(), ru, true);
+        ASSERT_TRUE(rawCursor->next().has_value());
+    }
+    auto clientB = harnessHelper->serviceContext()->getService()->makeClient("truncate-client");
+    auto opB = harnessHelper->newOperationContext(clientB.get());
+    auto& ruB = *shard_role_details::getRecoveryUnit(opB.get());
+    {
+        StorageWriteTransaction txnB(ruB);
+        ASSERT_OK(wtRS->rangeTruncate(opB.get(), ruB, RecordId(), rid6, 0, -1));
+        txnB.commit();
+    }
+    ASSERT_EQ(ts7, wtRS->getCachedEarliestTimestamp());
+    auto swStale = wtRS->getEarliestTimestamp(ru);
+    ASSERT_OK(swStale);
+    ASSERT_EQ(ts6, swStale.getValue());
+    ASSERT_EQ(ts7, wtRS->getCachedEarliestTimestamp());
+
+    // Two range truncations in one transaction advance the cache past both ranges.
+    RecordId rid8, rid9;
+    Timestamp ts8, ts9;
+    {
+        StorageWriteTransaction txn(ru);
+        rid8 = oplogOrderInsertOplog(op.get(), engine, rs, 8);
+        ts8 = Timestamp(static_cast<unsigned long long>(rid8.getLong()));
+        txn.commit();
+    }
+    {
+        StorageWriteTransaction txn(ru);
+        rid9 = oplogOrderInsertOplog(op.get(), engine, rs, 9);
+        ts9 = Timestamp(static_cast<unsigned long long>(rid9.getLong()));
+        txn.commit();
+    }
+    ASSERT_EQ(ts7, wtRS->getCachedEarliestTimestamp());
+    {
+        StorageWriteTransaction txn(ru);
+        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid7, 0, -1));
+        ASSERT_OK(wtRS->rangeTruncate(op.get(), ru, RecordId(), rid8, 0, -1));
+        txn.commit();
+    }
+    ASSERT_EQ(ts9, wtRS->getCachedEarliestTimestamp());
+
+    // A full truncation and an insert in one transaction leave the cache at the insert.
+    Timestamp ts10;
+    {
+        StorageWriteTransaction txn(ru);
+        ASSERT_OK(wtRS->truncate(op.get(), ru));
+        auto rid10 = oplogOrderInsertOplog(op.get(), engine, rs, 10);
+        ts10 = Timestamp(static_cast<unsigned long long>(rid10.getLong()));
+        txn.commit();
+    }
+    ASSERT_EQ(ts10, wtRS->getCachedEarliestTimestamp());
+
+    // An insert followed by a full truncation in one transaction does not seed the cache.
+    {
+        StorageWriteTransaction txn(ru);
+        ASSERT_OK(wtRS->truncate(op.get(), ru));
+        txn.commit();
+    }
+    ASSERT_TRUE(wtRS->getCachedEarliestTimestamp().isNull());
+    {
+        StorageWriteTransaction txn(ru);
+        oplogOrderInsertOplog(op.get(), engine, rs, 11);
+        ASSERT_OK(wtRS->truncate(op.get(), ru));
+        txn.commit();
+    }
+    ASSERT_TRUE(wtRS->getCachedEarliestTimestamp().isNull());
+    {
+        StorageWriteTransaction txn(ru);
+        auto rid12 = oplogOrderInsertOplog(op.get(), engine, rs, 12);
+        auto ts12 = Timestamp(static_cast<unsigned long long>(rid12.getLong()));
+        txn.commit();
+        ASSERT_EQ(ts12, wtRS->getCachedEarliestTimestamp());
+    }
 }
 
 TEST(WiredTigerRecordStoreTest, CachedEarliestOplogTimestampNeverMovesBackward) {

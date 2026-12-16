@@ -145,6 +145,7 @@ const dumpInfoFn = function () {
 
 assert.gt(timestampCompare(info.latestOptime, initialInfo.latestOptime), 0, dumpInfoFn);
 assert.eq(timestampCompare(info.earliestOptime, initialInfo.earliestOptime), 0, dumpInfoFn);
+assert.eq(info.earliestOptime, entry, dumpInfoFn);
 
 // Insert some large documents to force the oplog to roll over
 let largeString = new Array(1024 * 10).toString();

@@ -473,6 +473,8 @@ private:
                           std::vector<Record>*,
                           const std::vector<Timestamp>&) override;
 
+    Status _truncate(OperationContext*, RecoveryUnit&) override;
+
     Status _rangeTruncate(OperationContext*,
                           RecoveryUnit&,
                           const RecordId& minRecordId = RecordId(),
@@ -486,9 +488,16 @@ private:
     // instead of stepping over every page an earlier truncate deleted but has not yet reclaimed.
     StatusWith<Timestamp> _readEarliestTimestamp(RecoveryUnit&, const RecordId& after);
 
-    // The earliest record only ever moves forward within a process lifetime, so a value read
-    // through an older snapshot must not replace a newer cached one.
+    // Raises the cached value to 'ts'. Callers pass only values read from a fresh snapshot or from
+    // committed truncation state, never values from a held snapshot.
     void _advanceCachedEarliestTimestamp(Timestamp ts);
+
+    // Sets the cached value to 'ts' only if it still holds 'expected'. Used on truncation commit so
+    // a concurrent insert that lowered the cache is not overwritten.
+    void _setCachedEarliestTimestampIfUnchanged(Timestamp expected, Timestamp ts);
+
+    // Lower the cached value to 'ts', or seed it if empty.
+    void _lowerCachedEarliestTimestamp(Timestamp ts);
 
     Atomic<int64_t> _maxSize;
     Atomic<uint64_t> _cachedEarliestTimestamp{0};

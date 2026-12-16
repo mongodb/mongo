@@ -1495,6 +1495,22 @@ RecordStore::Capped::TruncateAfterResult WiredTigerRecordStore::Capped::_truncat
 void WiredTigerRecordStore::Capped::_handleTruncateAfter(WiredTigerRecoveryUnit&,
                                                          const RecordId& lastKeptId) {}
 
+Status WiredTigerRecordStore::Oplog::_truncate(OperationContext* opCtx, RecoveryUnit& ru) {
+    auto status = WiredTigerRecordStore::_truncate(opCtx, ru);
+    if (!status.isOK()) {
+        return status;
+    }
+    // Reset the cache so the next insert seeds it again.
+    if (ru.inUnitOfWork()) {
+        ru.onCommit([this](OperationContext*, boost::optional<Timestamp>) {
+            _cachedEarliestTimestamp.store(0);
+        });
+    } else {
+        _cachedEarliestTimestamp.store(0);
+    }
+    return status;
+}
+
 Status WiredTigerRecordStore::Oplog::_rangeTruncate(OperationContext* opCtx,
                                                     RecoveryUnit& ru,
                                                     const RecordId& minRecordId,
@@ -1526,10 +1542,10 @@ Status WiredTigerRecordStore::Oplog::_rangeTruncate(OperationContext* opCtx,
             return _readEarliestTimestamp(ru, maxRecordId);
         }();
         if (swTs.isOK()) {
-            ru.onCommit(
-                [this, ts = swTs.getValue()](OperationContext*, boost::optional<Timestamp>) {
-                    _advanceCachedEarliestTimestamp(ts);
-                });
+            ru.onCommit([this, expected = cached, ts = swTs.getValue()](
+                            OperationContext*, boost::optional<Timestamp>) {
+                _setCachedEarliestTimestampIfUnchanged(expected, ts);
+            });
         }
     }
     return status;
@@ -1574,8 +1590,12 @@ WiredTigerRecordStore::Oplog::Oplog(WiredTigerKVEngine* engine,
     sizeRecoveryState(getGlobalServiceContext())
         .markCollectionAsAlwaysNeedsSizeAdjustment(WiredTigerRecordStore::getIdent());
 
-    // Update the cached earliest oplog timestamp.
-    [[maybe_unused]] auto _ = getEarliestTimestamp(ru);
+    // Update the cached earliest oplog timestamp. This read goes through the snapshot the base
+    // constructor opened and advances the cache directly.
+    auto swTs = _readEarliestTimestamp(ru, RecordId());
+    if (swTs.isOK()) {
+        _advanceCachedEarliestTimestamp(swTs.getValue());
+    }
 }
 
 std::unique_ptr<SeekableRecordCursor> WiredTigerRecordStore::Oplog::getRawCursor(
@@ -1688,16 +1708,42 @@ StatusWith<Timestamp> WiredTigerRecordStore::Oplog::_readEarliestTimestamp(Recov
 }
 
 StatusWith<Timestamp> WiredTigerRecordStore::Oplog::getEarliestTimestamp(RecoveryUnit& ru) {
-    auto swTs = _readEarliestTimestamp(ru, RecordId());
-    if (swTs.isOK()) {
-        _advanceCachedEarliestTimestamp(swTs.getValue());
-    }
-    return swTs;
+    // The snapshot may predate a committed insert, so do not advance the cache from this read.
+    return _readEarliestTimestamp(ru, RecordId());
 }
 
 void WiredTigerRecordStore::Oplog::_advanceCachedEarliestTimestamp(Timestamp ts) {
     auto expected = _cachedEarliestTimestamp.load();
     while (ts.asULL() > expected &&
+           !_cachedEarliestTimestamp.compareAndSwap(&expected, ts.asULL())) {
+    }
+}
+
+void WiredTigerRecordStore::Oplog::_setCachedEarliestTimestampIfUnchanged(Timestamp expected,
+                                                                          Timestamp ts) {
+    auto cur = _cachedEarliestTimestamp.load();
+    if (ts.isNull()) {
+        if (cur == expected.asULL()) {
+            _cachedEarliestTimestamp.compareAndSwap(&cur, 0);
+        }
+        return;
+    }
+    // Do not overwrite a value lowered by an insert.
+    while (cur == expected.asULL() ||
+           (expected.asULL() != 0 && expected.asULL() < cur && cur < ts.asULL())) {
+        if (_cachedEarliestTimestamp.compareAndSwap(&cur, ts.asULL())) {
+            return;
+        }
+    }
+}
+
+void WiredTigerRecordStore::Oplog::_lowerCachedEarliestTimestamp(Timestamp ts) {
+    if (ts.isNull()) {
+        return;
+    }
+    auto expected = _cachedEarliestTimestamp.load();
+    // Retry if another thread changed the cache.
+    while ((expected == 0 || ts.asULL() < expected) &&
            !_cachedEarliestTimestamp.compareAndSwap(&expected, ts.asULL())) {
     }
 }
@@ -1796,6 +1842,12 @@ Status WiredTigerRecordStore::Oplog::_insertRecords(OperationContext* opCtx,
             return wtRCToStatus(ret, c->session, "WiredTigerRecordStore::insertRecord");
     }
     _changeNumRecordsAndDataSize(wtRu, nRecords, totalLength);
+
+    // Register always. An earlier truncation in this transaction may clear the cache.
+    auto candidate = Timestamp(static_cast<uint64_t>(records->front().id.getLong()));
+    ru.onCommit([this, candidate](OperationContext*, boost::optional<Timestamp>) {
+        _lowerCachedEarliestTimestamp(candidate);
+    });
 
     return Status::OK();
 }
