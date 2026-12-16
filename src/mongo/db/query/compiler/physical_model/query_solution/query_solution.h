@@ -434,14 +434,17 @@ struct QuerySolutionNodeWithSortSet : public QuerySolutionNode {
  *     return documents in insertion order without a sort.
  *   - kSingleBatch: the find command has singleBatch set, so only the first batch is returned and
  *     the cost of starting parallel workers is not worth paying for it.
+ *   - kLinearizableReadConcern: the operation uses linearizable read concern, which is not
+ *     supported with a parallel plan.
  *   - kPassedHeuristicGates: every gate passed, so the parallel plan was built.
  */
-#define PARALLEL_PLAN_REASON_TABLE(X)                 \
-    X(kQueryKnob, "queryKnob")                        \
-    X(kCollectionSize, "collectionSize")              \
-    X(kUnsupportedNode, "unsupportedNode")            \
-    X(kRequiresNaturalOrder, "requestedNaturalOrder") \
-    X(kSingleBatch, "singleBatch")                    \
+#define PARALLEL_PLAN_REASON_TABLE(X)                      \
+    X(kQueryKnob, "queryKnob")                             \
+    X(kCollectionSize, "collectionSize")                   \
+    X(kUnsupportedNode, "unsupportedNode")                 \
+    X(kRequiresNaturalOrder, "requestedNaturalOrder")      \
+    X(kSingleBatch, "singleBatch")                         \
+    X(kLinearizableReadConcern, "linearizableReadConcern") \
     X(kPassedHeuristicGates, "passedHeuristicGates")
 
 QUERY_UTIL_NAMED_ENUM_DEFINE(ParallelPlanReason, PARALLEL_PLAN_REASON_TABLE)

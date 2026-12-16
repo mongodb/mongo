@@ -6,6 +6,7 @@
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/op_selector.h"
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/required_distribution.h"
 #include "mongo/db/query/query_request_helper.h"
+#include "mongo/db/repl/read_concern_args.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 
@@ -48,6 +49,12 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     const auto& knobs = expCtx->getQueryKnobConfiguration();
     if (!knobs.isParallelQueryEnabled() || knobs.getMaxDegreeOfParallelism() <= 1) {
         return ParallelPlanReason::kQueryKnob;
+    }
+
+    // Linearizable reads must run serially on the primary, so do not build a parallel plan.
+    if (repl::ReadConcernArgs::get(expCtx->getOperationContext()).getLevel() ==
+        repl::ReadConcernLevel::kLinearizableReadConcern) {
+        return ParallelPlanReason::kLinearizableReadConcern;
     }
 
     // The parallel plan cannot yet track where a pipeline extension starts. A non-leading $match

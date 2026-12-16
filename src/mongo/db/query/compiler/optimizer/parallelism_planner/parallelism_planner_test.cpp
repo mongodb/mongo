@@ -12,6 +12,7 @@
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
+#include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/unittest/unittest.h"
@@ -450,6 +451,15 @@ TEST_F(ParallelPlannerTest, RecordsWhenSingleBatchIsRequested) {
     assertSerialPlan(
         *addParallelPlan(collScanSolution(), [](auto& find) { find.setSingleBatch(true); }),
         Reason::kSingleBatch);
+}
+
+TEST_F(ParallelPlannerTest, RecordsWhenReadConcernIsLinearizable) {
+    auto enabled = defaultPQConfig();
+    repl::ReadConcernArgs::get(operationContext()) = repl::ReadConcernArgs::kLinearizable;
+    assertSerialPlan(*addParallelPlan(collScanSolution()), Reason::kLinearizableReadConcern);
+
+    repl::ReadConcernArgs::get(operationContext()) = repl::ReadConcernArgs::kMajority;
+    ASSERT_TRUE(isEligible(collScanSolution()));
 }
 
 TEST_F(ParallelPlannerTest, RecordsWhenTheCollectionIsCapped) {

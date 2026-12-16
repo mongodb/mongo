@@ -305,6 +305,24 @@ describe("gating of parallel collection scans on a replica set", function () {
         assertSerialWithAllowedIndexes([{$natural: 1}, {$natural: -1}], "requestedNaturalOrder");
     });
 
+    it("reports linearizable read concern", function () {
+        const explain = assert.commandWorked(
+            db.runCommand({
+                explain: kFindCmd,
+                verbosity: "queryPlanner",
+                readConcern: {level: "linearizable"},
+            }),
+        );
+        assert.docEq(
+            {decision: "serial", reason: "linearizableReadConcern"},
+            getQueryPlanners(explain)[0].parallelPlanner,
+            "unexpected parallelPlanner",
+            {explain},
+        );
+        const cmd = {...kFindCmd, readConcern: {level: "linearizable"}};
+        assert.eq(kNumDocs, exhaustCursor(db, cmd).length);
+    });
+
     it("never parallelizes an oplog scan", function () {
         const local = db.getSiblingDB("local");
         const cmd = {find: "oplog.rs", filter: {ts: {$gte: Timestamp(0, 1)}}};
