@@ -1066,7 +1066,7 @@ private:
  * 'DeepEqualityHashSet' is a wrapper around 'absl::flat_hash_set' that provides a "truly" deep
  * equality comparison function between its instances. The equality operator in the underlying
  * 'absl::flat_hash_set' type doesn't use the provided equality functor. Instead, it relies on the
- * default comparison function for the key type, which is not preferrable in our usage scenarios.
+ * default comparison function for the key type, which is not preferable in our usage scenarios.
  * This is the main reason for having the 'DeepEqualityHashSet' wrapper type.
  */
 template <class T,
@@ -1074,13 +1074,69 @@ template <class T,
           class Eq = absl::DefaultHashContainerEq<T>,
           class Allocator = std::allocator<T>>
 class DeepEqualityHashSet {
+private:
+    /**
+     * A probe key for heterogeneous lookup via `ProbeHash` and `ProbeEq`.
+     * It hashes as `hash` and compares as `key`.
+     * This lets the container reuse a hash that has already been computed.
+     */
+    template <typename R>
+    struct ProbeKeyBase {
+        explicit(false) operator const T&() const
+        requires std::is_const_v<R>
+        {
+            return key;
+        }
+
+        explicit(false) operator T() &&
+        requires std::negation_v<std::is_const<R>>
+        {
+            return std::move(key);
+        }
+
+        size_t hash;
+        R& key;
+    };
+    /** Converts to `const T&` for lookups. */
+    using ProbeKeyView = ProbeKeyBase<const T>;
+    /** Converts to `T` for inserts, allowing `key` to be moved-from. */
+    using ProbeKeyMove = ProbeKeyBase<T>;
+
+    /** Makes `Hash` transparent for `ProbeKeyBase`. */
+    struct ProbeHash : Hash {
+        using is_transparent = void;
+
+        explicit ProbeHash(Hash hash) : Hash{std::move(hash)} {}
+
+        using Hash::operator();
+
+        template <typename R>
+        size_t operator()(const ProbeKeyBase<R>& k) const noexcept {
+            return k.hash;
+        }
+    };
+
+    /** Makes `Eq` transparent for `ProbeKeyBase`. */
+    struct ProbeEq : Eq {
+        using is_transparent = void;
+
+        explicit ProbeEq(Eq eq) : Eq{std::move(eq)} {}
+
+        using Eq::operator();
+
+        template <typename R>
+        bool operator()(const T& lhs, const ProbeKeyBase<R>& rhs) const {
+            return static_cast<const Eq&>(*this)(lhs, rhs.key);
+        }
+    };
+
 public:
-    using SetType = absl::flat_hash_set<T, Hash, Eq, Allocator>;
+    using SetType = absl::flat_hash_set<T, ProbeHash, ProbeEq, Allocator>;
     using iterator = typename SetType::iterator;
     using const_iterator = typename SetType::const_iterator;
 
-    explicit DeepEqualityHashSet(size_t bucket_count, const Hash& hash, const Eq& eq)
-        : _values(bucket_count, hash, eq) {}
+    DeepEqualityHashSet(size_t bucketCount, Hash hash, Eq eq)
+        : _values(bucketCount, ProbeHash{std::move(hash)}, ProbeEq{std::move(eq)}) {}
 
     Hash hash_function() const {
         return _values.hash_function();
@@ -1097,6 +1153,10 @@ public:
         _values.reserve(n);
     }
 
+    size_t capacity() const {
+        return _values.capacity();
+    }
+
     std::pair<iterator, bool> insert(const T& value) {
         return _values.insert(value);
     }
@@ -1106,14 +1166,30 @@ public:
      * invoke the keyConstructor function to provide the actual data to be inserted. It assumes that
      * the data to be inserted is identical to the key that has been searched.
      * The main purpose is to allow a copy-on-insert operation.
+     * The specified `keyConstructor` must be a callable returning `T`. It is invoked at most once,
+     * and only if `value` is absent. If it throws, the set is unchanged. The value returned by
+     * `keyConstructor` must hash and compare equal to `value`.
+     * The hash of `value` is reused for the new element and is not recomputed.
      */
-    std::pair<iterator, bool> insert_lazy(const T& value, std::function<T()> keyConstructor) {
-        bool inserted = false;
-        auto it = _values.lazy_emplace(value, [&](const SetType::constructor& ctor) {
-            inserted = true;
-            ctor(keyConstructor());
-        });
-        return {it, inserted};
+    std::pair<iterator, bool> insert_lazy(const T& value, auto&& keyConstructor) {
+        auto hash = _values.hash_function()(value);
+        auto it = _values.find(ProbeKeyView{hash, value});
+        if (it != _values.end()) {
+            return {it, false};
+        }
+        // Reserve before the constructor hands over ownership: if the insert below had to grow the
+        // table, a failed allocation would drop the constructed element and leak it. Reserving
+        // first makes the insert unable to rehash, and if the reservation itself throws it does so
+        // before the constructor runs, leaving the container and the caller's value untouched.
+        // This does not resize/rehash on every insert: reserve() is a no-op as long as the table
+        // has spare capacity, and only allocates once the table is out of growth room. When it
+        // does allocate, the container grows to its next capacity, which follows its geometric
+        // (roughly doubling) growth pattern, so insertion stays amortized O(1).
+        _values.reserve(_values.size() + 1);
+        T newKey = keyConstructor();
+        dassert(_values.key_eq()(value, newKey));
+        dassert(_values.hash_function()(newKey) == hash);
+        return _values.insert(ProbeKeyMove{hash, newKey});
     }
 
     bool contains(const T& key) const {
@@ -1150,36 +1226,25 @@ public:
         _values.erase(pos);
     }
 
-    template <class T1, class Hash1, class Eq1, class Allocator1>
-    friend bool operator==(const DeepEqualityHashSet<T1, Hash1, Eq1, Allocator1>& lhs,
-                           const DeepEqualityHashSet<T1, Hash1, Eq1, Allocator1>& rhs) {
-        using SetTp = typename DeepEqualityHashSet<T1, Hash1, Eq1, Allocator1>::SetType;
-        const SetTp* inner = &lhs._values;
-        const SetTp* outer = &rhs._values;
-        if (outer->size() != inner->size()) {
+    friend bool operator==(const DeepEqualityHashSet& lhs, const DeepEqualityHashSet& rhs) {
+        if (lhs.size() != rhs.size()) {
             return false;
         }
 
-        if (outer->capacity() > inner->capacity()) {
-            std::swap(inner, outer);
+        if (rhs.capacity() > lhs.capacity()) {
+            return rhs == lhs;
         }
 
-        for (const auto& e : *outer) {
+        for (const auto& e : rhs) {
             // The equality check in the 'absl::flat_hash_set' type doesn't use the provided
             // equality functor. Instead, it relies on the default comparison function for the key
-            // type, which is not preferrable in our usage scenarios. This is the main reason for
+            // type, which is not preferable in our usage scenarios. This is the main reason for
             // having the 'DeepEqualityHashSet' wrapper type.
-            if (!inner->contains(e)) {
+            if (!lhs.contains(e)) {
                 return false;
             }
         }
         return true;
-    }
-
-    template <class T1, class Hash1, class Eq1, class Allocator1>
-    friend bool operator!=(const DeepEqualityHashSet<T1, Hash1, Eq1, Allocator1>& lhs,
-                           const DeepEqualityHashSet<T1, Hash1, Eq1, Allocator1>& rhs) {
-        return !(lhs == rhs);
     }
 
 private:
@@ -1220,6 +1285,10 @@ public:
 
     void reserve(size_t n) {
         _values.reserve(n);
+    }
+
+    size_t capacity() const {
+        return _values.capacity();
     }
 
     std::pair<iterator, bool> insert(const K& key, const V& val) {
@@ -1264,37 +1333,26 @@ public:
         return _values.end();
     }
 
-    template <class K1, class V1, class Hash1, class Eq1, class Allocator1>
-    friend bool operator==(const DeepEqualityHashMap<K1, V1, Hash1, Eq1, Allocator1>& lhs,
-                           const DeepEqualityHashMap<K1, V1, Hash1, Eq1, Allocator1>& rhs) {
-        using MapTp = typename DeepEqualityHashMap<K1, V1, Hash1, Eq1, Allocator1>::MapType;
-        const MapTp* inner = &lhs._values;
-        const MapTp* outer = &rhs._values;
-        if (outer->size() != inner->size()) {
+    friend bool operator==(const DeepEqualityHashMap& lhs, const DeepEqualityHashMap& rhs) {
+        if (lhs.size() != rhs.size()) {
             return false;
         }
 
-        if (outer->capacity() > inner->capacity()) {
-            std::swap(inner, outer);
+        if (rhs.capacity() > lhs.capacity()) {
+            return rhs == lhs;
         }
 
-        for (const auto& e : *outer) {
+        for (const auto& e : rhs) {
             // The equality check in the 'absl::flat_hash_map' type doesn't use the provided
             // equality functor. Instead, it relies on the default comparison function for the key
-            // type, which is not preferrable in our usage scenarios. This is the main reason for
+            // type, which is not preferable in our usage scenarios. This is the main reason for
             // having the 'DeepEqualityHashMap' wrapper type.
-            auto it = inner->find(e.first);
-            if (it == inner->end() || it->second != e.second) {
+            auto it = lhs.find(e.first);
+            if (it == lhs.end() || it->second != e.second) {
                 return false;
             }
         }
         return true;
-    }
-
-    template <class K1, class V1, class Hash1, class Eq1, class Allocator1>
-    friend bool operator!=(const DeepEqualityHashMap<K1, V1, Hash1, Eq1, Allocator1>& lhs,
-                           const DeepEqualityHashMap<K1, V1, Hash1, Eq1, Allocator1>& rhs) {
-        return !(lhs == rhs);
     }
 
 private:

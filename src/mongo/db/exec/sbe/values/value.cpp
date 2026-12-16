@@ -896,18 +896,14 @@ bool InternalHashSet::push_back_raw(TypeTags tag, Value val) {
 }
 
 bool InternalHashSet::push_back_clone(TypeTags tag, Value val) {
-    if (tag != TypeTags::Nothing) {
-        return _values.insert_lazy({tag, val}, [&]() { return value::copyValue(tag, val); }).second;
+    if (tag == TypeTags::Nothing) {
+        return false;
     }
-
-    return false;
+    return _values.insert_lazy({tag, val}, [&]() { return value::copyValue(tag, val); }).second;
 }
 
 bool InternalHashSet::push_back(TagValueOwned value) {
-    if (value.tag() != TypeTags::Nothing) {
-        return _values.insert_lazy(value.raw(), [&]() { return value.releaseToRaw(); }).second;
-    }
-    return false;
+    return push_back_raw(value.releaseToRaw());
 }
 
 std::pair<TypeTags, Value> makeNewInternalHashSet(TypeTags tag,

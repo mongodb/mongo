@@ -14,10 +14,12 @@
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
+#include <bit>
 #include <functional>
 #include <limits>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 
 namespace mongo::sbe {
@@ -422,6 +424,107 @@ TEST_F(SbeValueTest, InternalHashSetPushBackCloneOwned) {
         {value::TypeTags::StringBig, value::bitcastFrom<const char*>(originalPtr)});
     ASSERT_TRUE(it != set.values().end());
     ASSERT_EQ(value::bitcastTo<const char*>(it->second), originalPtr);
+}
+
+namespace {
+/**
+ * Extended type ops whose makeCopy() always throws a DBException (which is not std::bad_alloc).
+ * Used to force value::copyValue() to throw while a hashed container is being mutated.
+ */
+struct ThrowingCopyTypeOps {
+    static std::pair<value::TypeTags, value::Value> makeCopy(value::Value) {
+        uasserted(13955300, "simulated copyValue() failure");
+    }
+
+    static void release(value::Value) {}
+
+    static std::string print(value::Value) {
+        return "ThrowingCopy";
+    }
+
+    static size_t getApproxSize(value::Value) {
+        return 0;
+    }
+
+    static constexpr value::ExtendedTypeOps typeOps{&makeCopy, &release, &print, &getApproxSize};
+};
+
+/**
+ * RAII helper that installs custom extended type ops for a tag and restores the previously
+ * registered ops on destruction.
+ */
+class ScopedExtendedTypeOpsOverride {
+public:
+    ScopedExtendedTypeOpsOverride(value::TypeTags tag, const value::ExtendedTypeOps* ops)
+        : _tag(tag), _previousOps(value::getExtendedTypeOps(tag)) {
+        value::registerExtendedTypeOps(tag, ops);
+    }
+
+    ~ScopedExtendedTypeOpsOverride() {
+        value::registerExtendedTypeOps(_tag, _previousOps);
+    }
+
+    ScopedExtendedTypeOpsOverride(const ScopedExtendedTypeOpsOverride&) = delete;
+    ScopedExtendedTypeOpsOverride& operator=(const ScopedExtendedTypeOpsOverride&) = delete;
+
+private:
+    const value::TypeTags _tag;
+    const value::ExtendedTypeOps* const _previousOps;
+};
+}  // namespace
+
+TEST_F(SbeValueTest, InternalHashSetPushBackCloneIsExceptionSafe) {
+    // Force value::copyValue() to throw a DBException (a non-std::bad_alloc exception) for values
+    // of a type that can be held by an InternalHashSet.
+    ScopedExtendedTypeOpsOverride overrideOps(value::TypeTags::pcreRegex,
+                                              &ThrowingCopyTypeOps::typeOps);
+
+    value::InternalHashSet set;
+
+    const auto tag = value::TypeTags::pcreRegex;
+    const auto val = value::bitcastFrom<char*>(reinterpret_cast<char*>(0x1));
+
+    ASSERT_THROWS_CODE(set.push_back_clone(tag, val), DBException, 13955300);
+
+    // The failed copy must leave the set unchanged.
+    ASSERT_EQ(set.size(), 0);
+}
+
+TEST_F(SbeValueTest, InsertLazyGrowsCapacityGeometrically) {
+    // Inserting distinct elements one at a time through insert_lazy() must grow the underlying
+    // container's capacity in a geometric (roughly doubling) sequence, not by a single slot per
+    // insert. This pins the amortized O(1) behavior that insert_lazy()'s internal reserve() relies
+    // on, so a change to an exact-fit allocation strategy would be caught here.
+    value::ValueSetType set(0, value::ValueHash(nullptr), value::ValueEq(nullptr));
+
+    static constexpr size_t kNumElements = 10'000;
+
+    // The capacity observed after each insert that changed it, starting with the initial capacity.
+    std::vector<size_t> capacities{set.capacity()};
+    for (size_t i = 0; i < kNumElements; ++i) {
+        const std::pair key{value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(i)};
+        auto [it, inserted] = set.insert_lazy(key, [&]() { return key; });
+        ASSERT_TRUE(inserted);
+        if (set.capacity() != capacities.back()) {
+            capacities.push_back(set.capacity());
+        }
+    }
+
+    ASSERT_EQ(set.size(), static_cast<size_t>(kNumElements));
+
+    ASSERT_THAT(capacities, testing::SizeIs(testing::Lt(2 * std::log2(kNumElements))))
+        << "The capacity must only change a logarithmic number of times";
+
+    // Growth must be geometric rather than linear, but the factor does not have to be 2.
+    // Any factor of at least 1.5 is accepted, including Abseil's (2^k - 1) sequence.
+    for (size_t i = 1; i < capacities.size(); ++i) {
+        ASSERT_GE(2 * capacities[i], 3 * capacities[i - 1])
+            << "Growth steps must increase capacity by a factor of at least 1.5. "
+            << "Capacity sequence: " << testing::PrintToString(capacities);
+    }
+
+    // The final capacity must stay within a small constant factor of the element count.
+    ASSERT_LE(set.capacity(), 4 * static_cast<size_t>(kNumElements));
 }
 
 template <typename... Args>

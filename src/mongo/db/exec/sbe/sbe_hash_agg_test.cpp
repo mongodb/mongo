@@ -285,6 +285,99 @@ void HashAggStageTest::performHashAggWithSpillChecking(
     }
 };
 
+namespace {
+/**
+ * Extended type ops whose makeCopy() always throws a DBException (which is not std::bad_alloc).
+ * Used to force value::copyValue() to throw while a hashed container is being mutated.
+ */
+struct ThrowingCopyTypeOps {
+    static std::pair<value::TypeTags, value::Value> makeCopy(value::Value) {
+        uasserted(13955301, "simulated copyValue() failure");
+    }
+
+    static void release(value::Value) {}
+
+    static std::string print(value::Value) {
+        return "ThrowingCopy";
+    }
+
+    static size_t getApproxSize(value::Value) {
+        return 0;
+    }
+
+    static constexpr value::ExtendedTypeOps typeOps{&makeCopy, &release, &print, &getApproxSize};
+};
+
+/**
+ * RAII helper that installs custom extended type ops for a tag and restores the previously
+ * registered ops on destruction.
+ */
+class ScopedExtendedTypeOpsOverride {
+public:
+    ScopedExtendedTypeOpsOverride(value::TypeTags tag, const value::ExtendedTypeOps* ops)
+        : _tag(tag), _previousOps(value::getExtendedTypeOps(tag)) {
+        value::registerExtendedTypeOps(tag, ops);
+    }
+
+    ~ScopedExtendedTypeOpsOverride() {
+        value::registerExtendedTypeOps(_tag, _previousOps);
+    }
+
+    ScopedExtendedTypeOpsOverride(const ScopedExtendedTypeOpsOverride&) = delete;
+    ScopedExtendedTypeOpsOverride& operator=(const ScopedExtendedTypeOpsOverride&) = delete;
+
+private:
+    const value::TypeTags _tag;
+    const value::ExtendedTypeOps* const _previousOps;
+};
+}  // namespace
+
+TEST_F(HashAggStageTest, OpenIsExceptionSafeWhenGroupByKeyCopyThrows) {
+    // Force value::copyValue() to throw a DBException (not std::bad_alloc) for pcreRegex values.
+    ScopedExtendedTypeOpsOverride overrideOps(value::TypeTags::pcreRegex,
+                                              &ThrowingCopyTypeOps::typeOps);
+
+    // The child yields a single row; a project maps the group-by slot to a pcreRegex constant
+    // whose deep copy throws.
+    auto [inputTag, inputVal] = value::makeNewArray();
+    value::getArrayView(inputVal)->push_back_raw(value::TypeTags::NumberInt32,
+                                                 value::bitcastFrom<int32_t>(1));
+    value::TagValueOwned inputOwned = value::TagValueOwned::fromRaw(inputTag, inputVal);
+
+    auto ctx = makeCompileCtx();
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(inputOwned));
+
+    auto groupBySlot = generateSlotId();
+    auto projStage =
+        makeProjectStage(std::move(scanStage),
+                         kEmptyPlanNodeId,
+                         groupBySlot,
+                         makeE<EConstant>(value::TypeTags::pcreRegex,
+                                          value::bitcastFrom<char*>(reinterpret_cast<char*>(0x1))));
+
+    auto countsSlot = generateSlotId();
+    auto spillSlot = generateSlotId();
+    auto stage =
+        makeS<HashAggStage>(std::move(projStage),
+                            makeSV(groupBySlot),
+                            makeSV(generateSlotId()),
+                            makeHashAggAccumulatorList(std::make_unique<CompiledHashAggAccumulator>(
+                                countsSlot,
+                                spillSlot,
+                                makeFunction(EFn::kSum,
+                                             makeE<EConstant>(value::TypeTags::NumberInt64,
+                                                              value::bitcastFrom<int64_t>(1))),
+                                makeFunction(EFn::kSum, makeVariable(spillSlot)))),
+                            true,
+                            boost::none,
+                            /*allowDiskUse=*/true,
+                            /*yieldPolicy=*/nullptr,
+                            kEmptyPlanNodeId);
+
+    // prepareTree() calls open(), which throws when it tries to copy the group-by key.
+    ASSERT_THROWS_CODE(prepareTree(ctx.get(), stage.get(), countsSlot), DBException, 13955301);
+}
+
 // The SBE HashAggStage's operation memory tracker only pushes memory-usage updates to CurOp when
 // usage crosses a chunk boundary. With a chunk size larger than anything this small aggregation
 // consumes, the tracker never crosses a boundary, so nothing is reported to CurOp while the stage
