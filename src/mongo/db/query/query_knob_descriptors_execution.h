@@ -25,6 +25,10 @@
          kInternalQuerySlotBasedExecutionDisableLookupUnwindPushdownName,                 \
          internalQuerySlotBasedExecutionDisableLookupUnwindPushdown,                      \
          getSbeDisableLookupUnwindPushdownForOp)                                          \
+    KNOB(kSbeDisableStreamingGroup,                                                       \
+         kInternalQuerySbeDisableStreamingGroupName,                                      \
+         internalQuerySbeDisableStreamingGroup,                                           \
+         getSbeDisableStreamingGroup)                                                     \
     KNOB(kSbeDisableTimeSeriesPushdown,                                                   \
          kInternalQuerySlotBasedExecutionDisableTimeSeriesPushdownName,                   \
          internalQuerySlotBasedExecutionDisableTimeSeriesPushdown,                        \

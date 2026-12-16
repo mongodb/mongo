@@ -754,6 +754,17 @@ server_parameters:
                 fcv:
                     min: "9.0"
 
+    internalQuerySbeDisableStreamingGroup:
+        description: "If true, SBE uses hash aggregation instead of streaming aggregation for $group."
+        set_at: [startup, runtime]
+        cpp_varname: "internalQuerySbeDisableStreamingGroup"
+        cpp_vartype: Atomic<bool>
+        default: false
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: sbeDisableStreamingGroup
+
     internalQueryAppendIdToSetWindowFieldsSort:
         mod_visibility: needs_replacement
         description: >-
