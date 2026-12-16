@@ -17,7 +17,6 @@ roles:
           - listCollections
           - listIndexes
           - listSearchIndexes
-          - performRawDataOperations
           - planCacheRead
       - matchType: exact_namespace
         collection: "system.js"
@@ -79,7 +78,6 @@ roles:
           - dropIndex
           - dropSearchIndex
           - createIndex
-          - performRawDataOperations
           - createSearchIndexes
           - enableProfiler
           - listCollections
@@ -130,7 +128,9 @@ roles:
     adminOnly: true
     privileges:
       - matchType: any_normal
-        actions: *readRoleActions
+        actions:
+          - *readRoleActions
+          - performRawDataOperations
       - matchType: cluster
         actions:
           - listDatabases
@@ -138,7 +138,9 @@ roles:
         collection: "system.js"
         actions: *readRoleActions
       - matchType: any_system_buckets
-        actions: *readRoleActions
+        actions:
+          - *readRoleActions
+          - performRawDataOperations
 
   readWriteAnyDatabase:
     adminOnly: true
@@ -205,7 +207,9 @@ roles:
           - listDatabases
           - applyOps
       - matchType: any_normal
-        actions: *dbAdminRoleActions
+        actions:
+          - *dbAdminRoleActions
+          - performRawDataOperations
       - matchType: any_normal
         tenancy: single
         actions: *dbAdminRoleSingleTenantActions
@@ -217,7 +221,9 @@ roles:
           - createCollection
           - dropCollection
       - matchType: any_system_buckets
-        actions: *dbAdminRoleActions
+        actions:
+          - *dbAdminRoleActions
+          - performRawDataOperations
 
   clusterMonitor:
     adminOnly: true
@@ -275,6 +281,13 @@ roles:
       - matchType: database
         db: "local"
         actions: *clusterMonitorRoleDatabaseActions
+      - matchType: database
+        db: "config"
+        actions: &rawDataActions
+          - performRawDataOperations
+      - matchType: database
+        db: "local"
+        actions: *rawDataActions
       - matchType: exact_namespace
         db: "local"
         collection: "system.replset"
@@ -383,6 +396,9 @@ roles:
       - matchType: database
         db: "local"
         actions: *clusterManagerRoleDatabaseActions
+      - matchType: database
+        db: "config"
+        actions: *rawDataActions
       - matchType: exact_namespace
         db: "local"
         collection: "system.replset"

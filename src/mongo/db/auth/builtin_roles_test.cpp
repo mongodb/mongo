@@ -15,6 +15,9 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/unittest/unittest.h"
 
+#include <algorithm>
+#include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -104,7 +107,6 @@ TEST(BuiltinRoles, addPrivilegesForBuiltinRole) {
         ActionType::listCollections,
         ActionType::listIndexes,
         ActionType::listSearchIndexes,
-        ActionType::performRawDataOperations,
         ActionType::planCacheRead,
     });
 
@@ -113,6 +115,45 @@ TEST(BuiltinRoles, addPrivilegesForBuiltinRole) {
         ASSERT((resource == kAdminRsrc) || (resource == kAdminSystemJSRsrc));
         ASSERT(priv.getActions() == expSet);
     }
+}
+
+TEST(BuiltinRoles, performRawDataOperationsOnlyGrantedByAdminOnlyRoles) {
+    // Admin-only roles that are expected to hold performRawDataOperations somewhere. Every other
+    // built-in role, in particular the database-scoped roles (read, readWrite, dbAdmin, dbOwner),
+    // must not.
+    const std::set<std::string> expectedRoles = {
+        "__queryableBackup",
+        "__system",
+        "backup",
+        "clusterAdmin",
+        "clusterManager",
+        "clusterMonitor",
+        "dbAdminAnyDatabase",
+        "readAnyDatabase",
+        "readWriteAnyDatabase",
+        "restore",
+        "root",
+        "searchCoordinator",
+    };
+
+    std::set<std::string> actualRoles;
+    for (const auto& roleName : auth::getBuiltinRoleNamesForDB(DatabaseName::kAdmin)) {
+        PrivilegeVector privs;
+        ASSERT(auth::addPrivilegesForBuiltinRole(roleName, &privs)) << roleName;
+        const bool hasRawData = std::any_of(privs.begin(), privs.end(), [](const Privilege& priv) {
+            return priv.getActions().contains(ActionType::performRawDataOperations);
+        });
+        if (hasRawData) {
+            actualRoles.insert(std::string{roleName.getRole()});
+        }
+    }
+
+    // Roles which are also built in on non-admin databases are not adminOnly.
+    for (const auto& role : actualRoles) {
+        ASSERT_FALSE(auth::isBuiltinRole(RoleName(role, "test")))
+            << role << " is not adminOnly but grants performRawDataOperations";
+    }
+    ASSERT(actualRoles == expectedRoles);
 }
 
 TEST(BuiltinRoles, addSystemBucketsPrivilegesForBuiltinRoleClusterManager) {

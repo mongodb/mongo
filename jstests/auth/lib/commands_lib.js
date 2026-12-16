@@ -11110,6 +11110,13 @@ export const authCommandsLib = {
                     ],
                 },
                 {
+                    // The roles that hold both performRawDataOperations and find are the
+                    // any-database read roles. The database-scoped roles (read, readWrite,
+                    // dbAdmin, dbOwner) must be denied.
+                    runOnDb: firstDbName,
+                    roles: roles_readAny,
+                },
+                {
                     runOnDb: firstDbName,
                     privileges: [
                         {

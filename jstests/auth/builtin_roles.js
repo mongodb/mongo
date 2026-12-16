@@ -66,7 +66,6 @@ function runTest(mongo) {
         "listIndexes",
         "listSearchIndexes",
         "planCacheRead",
-        "performRawDataOperations",
     ];
     const kAdminReadPrivs = [
         {resource: {db: "admin", collection: ""}, actions: kReadRoleActions},
