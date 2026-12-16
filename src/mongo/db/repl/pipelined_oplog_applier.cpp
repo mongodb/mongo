@@ -45,6 +45,7 @@ MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierDrain);
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierSplitTransactionApply);
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierSerializedBatchDrain);
 MONGO_FAIL_POINT_DEFINE(pausePipelinedApplierWorkerBeforeNextBatch);
+MONGO_FAIL_POINT_DEFINE(pausePipelinedOplogApplication);
 
 /**
  * Blocks the calling worker while the 'pausePipelinedApplierWorkerBeforeNextBatch' fail point is
@@ -157,6 +158,10 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
         auto* opCtx = opCtxPtr.get();
         ScopedAdmissionPriority<ExecutionAdmissionContext> priority(
             opCtx, AdmissionContext::Priority::kExempt);
+
+        if (MONGO_unlikely(pausePipelinedOplogApplication.shouldFail())) {
+            pausePipelinedOplogApplication.pauseWhileSet(opCtx);
+        }
 
         auto batch = [&] {
             auto _ = PipelinedApplyOtelMetrics::Timers::batcherWaitMicros();
