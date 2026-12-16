@@ -10,6 +10,8 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
+#include "mongo/db/curop.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/exec/classic/collection_scan.h"
 #include "mongo/db/exec/classic/fetch.h"
@@ -59,6 +61,7 @@
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/storage/snapshot.h"
+#include "mongo/db/topology/cluster_role.h"
 #include "mongo/dbtests/dbtests.h"  // IWYU pragma: keep
 #include "mongo/platform/atomic.h"
 #include "mongo/unittest/death_test.h"
@@ -71,6 +74,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -88,6 +92,7 @@ namespace {
 
 using std::unique_ptr;
 using std::vector;
+using namespace std::literals::string_view_literals;
 
 static const NamespaceString nss =
     NamespaceString::createNamespaceString_forTest("unittests.multi_plan_test");
@@ -1498,6 +1503,335 @@ TEST_F(QueryStageMultiPlanTest, ManagesStateAroundPickingBestPlan) {
     ASSERT_OK(mps->pickBestPlan());
     ASSERT(mps->bestPlanChosen());
     ASSERT_FALSE(mps->isStateSaved());
+}
+
+struct TwoCandidateMultiPlanStage {
+    std::unique_ptr<WorkingSet> sharedWs;
+    std::unique_ptr<MatchExpression> filter;
+    std::unique_ptr<CanonicalQuery> cq;
+    std::unique_ptr<MultiPlanStage> mps;
+};
+
+TwoCandidateMultiPlanStage makeTwoCandidateMultiPlanStage(ExpressionContext* expCtx,
+                                                          const NamespaceString& nss,
+                                                          const CollectionAcquisition& coll,
+                                                          int desiredFooValue) {
+    TwoCandidateMultiPlanStage setup;
+    setup.sharedWs = std::make_unique<WorkingSet>();
+    BSONObj filterObj = BSON("foo" << desiredFooValue);
+    setup.filter = makeMatchExpressionFromFilter(expCtx, filterObj);
+    auto ixScanRoot = getIxScanPlan(expCtx, coll, setup.sharedWs.get(), desiredFooValue);
+    auto collScanRoot = getCollScanPlan(expCtx, coll, setup.sharedWs.get(), setup.filter.get());
+    setup.cq = makeCanonicalQuery(expCtx->getOperationContext(), nss, filterObj);
+    setup.mps = std::make_unique<MultiPlanStage>(
+        expCtx, coll, setup.cq.get(), plan_cache_util::NoopPlanCacheWriter{});
+    setup.mps->addPlan(createQuerySolution(), std::move(ixScanRoot), setup.sharedWs.get());
+    setup.mps->addPlan(createQuerySolution(), std::move(collScanRoot), setup.sharedWs.get());
+    return setup;
+}
+
+size_t getMaxBufferedResultSize(const plan_ranker::CandidatePlan& candidate) {
+    size_t maxSize = 0;
+    for (auto id : candidate.results) {
+        const auto* member = candidate.data->get(id);
+        const size_t size = member->hasObj() ? member->doc.value().getApproximateSize()
+                                             : sizeof(RecordId) + sizeof(WorkingSetID);
+        if (size > maxSize) {
+            maxSize = size;
+        }
+    }
+    return maxSize;
+}
+
+// Reads the process-wide metrics.query.multiPlanner.stoppingCondition.hitStashSizeLimit counter
+// out of the serverStatus metric tree. Returns boost::none when the metric is absent.
+boost::optional<long long> readMPSStashLimitCounter() {
+    const MetricTree::ChildMap* children = &globalMetricTreeSet()[ClusterRole::None].children();
+    const MetricTree::TreeNode* leaf = nullptr;
+    for (std::string_view component :
+         {"metrics"sv, "query"sv, "multiPlanner"sv, "stoppingCondition"sv, "hitStashSizeLimit"sv}) {
+        auto it = children->find(component);
+        if (it == children->end()) {
+            return boost::none;
+        }
+        if (component == "hitStashSizeLimit"sv) {
+            leaf = &it->second;
+            break;
+        }
+        if (!it->second.isSubtree()) {
+            return boost::none;
+        }
+        children = &it->second.getSubtree()->children();
+    }
+    if (!leaf || leaf->isSubtree()) {
+        return boost::none;
+    }
+    BSONObjBuilder bob;
+    leaf->getMetric()->appendTo(bob, "hitStashSizeLimit");
+    BSONObj obj = bob.obj();
+    BSONElement el = obj.getField("hitStashSizeLimit");
+    if (el.eoo()) {
+        return boost::none;
+    }
+    return el.Long();
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSStashByteBudgetStopsTrialEarly) {
+    const int numDocs = 300;
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < numDocs; ++i) {
+        insert(BSON("_id" << i << "foo" << 7 << "pad" << pad));
+    }
+    addIndex(BSON("foo" << 1));
+    auto coll = getCollection();
+
+    constexpr size_t kBudgetBytes = 1024 * 1024;
+    QueryKnobGuardForTest budgetGuard{opCtx.get(),
+                                      "internalQueryClassicPlanEvaluationMaxMemoryBytes",
+                                      static_cast<int>(kBudgetBytes)};
+
+    auto setup = makeTwoCandidateMultiPlanStage(expCtx.get(), nss, coll, 7);
+    auto* mps = setup.mps.get();
+    auto planYieldPolicy = makeClassicYieldPolicy(opCtx.get(),
+                                                  nss,
+                                                  static_cast<PlanStage*>(mps),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get()));
+
+    ASSERT_EQ(mps->numCandidatePlans(), 2u);
+    bool anyStashLimited = false;
+    const size_t numResultsCap = trial_period::getTrialPeriodNumToReturn(*setup.cq);
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        const auto& candidate = mps->getCandidate(i);
+        const size_t maxResultSize = getMaxBufferedResultSize(candidate);
+        ASSERT_LTE(candidate.stashSizeBytes, kBudgetBytes + maxResultSize);
+        if (candidate.stopCondition == MultiPlannerStopCondition::kStashSizeLimit) {
+            anyStashLimited = true;
+            ASSERT_GTE(candidate.stashSizeBytes, kBudgetBytes);
+            ASSERT_LT(candidate.results.size(), numResultsCap);
+        }
+    }
+    ASSERT_TRUE(anyStashLimited);
+    ASSERT_OK(mps->pickBestPlan());
+    ASSERT_TRUE(mps->bestPlanChosen());
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSStashBudgetSmallerThanOneDoc) {
+    const int numDocs = 50;
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < numDocs; ++i) {
+        insert(BSON("_id" << i << "foo" << 7 << "pad" << pad));
+    }
+    addIndex(BSON("foo" << 1));
+    auto coll = getCollection();
+
+    constexpr int kBudgetBytes = 10;
+    QueryKnobGuardForTest budgetGuard{
+        opCtx.get(), "internalQueryClassicPlanEvaluationMaxMemoryBytes", kBudgetBytes};
+
+    auto setup = makeTwoCandidateMultiPlanStage(expCtx.get(), nss, coll, 7);
+    auto* mps = setup.mps.get();
+    auto planYieldPolicy = makeClassicYieldPolicy(opCtx.get(),
+                                                  nss,
+                                                  static_cast<PlanStage*>(mps),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    const auto counterBefore = readMPSStashLimitCounter();
+    ASSERT(counterBefore.has_value()) << "hitStashSizeLimit metric is not registered";
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get()));
+    const auto counterAfter = readMPSStashLimitCounter();
+    ASSERT(counterAfter.has_value());
+    ASSERT_EQ(*counterAfter, *counterBefore + 2);
+
+    ASSERT_EQ(mps->numCandidatePlans(), 2u);
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        const auto& candidate = mps->getCandidate(i);
+        ASSERT_EQ(candidate.results.size(), 1u);
+        ASSERT_EQ(candidate.stopCondition, MultiPlannerStopCondition::kStashSizeLimit);
+        ASSERT_GTE(candidate.stashSizeBytes, static_cast<size_t>(kBudgetBytes));
+    }
+    ASSERT_OK(mps->pickBestPlan());
+    ASSERT_TRUE(mps->bestPlanChosen());
+
+    auto exec = plan_executor_factory::make(std::move(setup.cq),
+                                            std::move(setup.sharedWs),
+                                            std::move(setup.mps),
+                                            coll,
+                                            PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY,
+                                            QueryPlannerParams::DEFAULT,
+                                            nss);
+    int results = 0;
+    BSONObj obj;
+    PlanExecutor::ExecState state;
+    while (PlanExecutor::ADVANCED == (state = exec->getNext(&obj, nullptr))) {
+        ASSERT_EQUALS(obj["foo"].numberInt(), 7);
+        ++results;
+    }
+    ASSERT_EQUALS(PlanExecutor::IS_EOF, state);
+    ASSERT_EQUALS(results, numDocs);
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSAllCandidatesStashLimitedStillRanks) {
+    const int numDocs = 50;
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < numDocs; ++i) {
+        insert(BSON("_id" << i << "foo" << 7 << "pad" << pad));
+    }
+    addIndex(BSON("foo" << 1));
+    auto coll = getCollection();
+
+    constexpr int kBudgetBytes = 10;
+    QueryKnobGuardForTest budgetGuard{
+        opCtx.get(), "internalQueryClassicPlanEvaluationMaxMemoryBytes", kBudgetBytes};
+
+    auto setup = makeTwoCandidateMultiPlanStage(expCtx.get(), nss, coll, 7);
+    auto* mps = setup.mps.get();
+    auto planYieldPolicy = makeClassicYieldPolicy(opCtx.get(),
+                                                  nss,
+                                                  static_cast<PlanStage*>(mps),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    const auto counterBefore = readMPSStashLimitCounter();
+    ASSERT(counterBefore.has_value()) << "hitStashSizeLimit metric is not registered";
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get()));
+    const auto counterAfter = readMPSStashLimitCounter();
+    ASSERT(counterAfter.has_value());
+    ASSERT_EQ(*counterAfter, *counterBefore + 2);
+
+    ASSERT_EQ(mps->numCandidatePlans(), 2u);
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        ASSERT_EQ(mps->getCandidate(i).stopCondition, MultiPlannerStopCondition::kStashSizeLimit);
+    }
+
+    // Every candidate reaching the stash byte budget is not an error: the ranker still picks a
+    // winner from their partial stats.
+    ASSERT_OK(mps->pickBestPlan());
+    ASSERT_TRUE(mps->bestPlanChosen());
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSStashBudgetSurvivesYield) {
+    const int numDocs = 300;
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < numDocs; ++i) {
+        insert(BSON("_id" << i << "foo" << 7 << "pad" << pad));
+    }
+    addIndex(BSON("foo" << 1));
+    auto coll = getCollection();
+
+    constexpr size_t kBudgetBytes = 1024 * 1024;
+    QueryKnobGuardForTest budgetGuard{opCtx.get(),
+                                      "internalQueryClassicPlanEvaluationMaxMemoryBytes",
+                                      static_cast<int>(kBudgetBytes)};
+    // Use a real auto-yield policy with frequent yields. A tiny yield period is not enough on its
+    // own under the system clock, so also set the iteration trigger to yield on every check.
+    unittest::ServerParameterGuard yieldPeriodGuard{"internalQueryExecYieldPeriodMS", 1};
+    unittest::ServerParameterGuard yieldIterationsGuard{"internalQueryExecYieldIterations", 1};
+
+    auto setup = makeTwoCandidateMultiPlanStage(expCtx.get(), nss, coll, 7);
+    auto* mps = setup.mps.get();
+    auto planYieldPolicy = makeClassicYieldPolicy(
+        opCtx.get(), nss, static_cast<PlanStage*>(mps), PlanYieldPolicy::YieldPolicy::YIELD_AUTO);
+
+    const int yieldsBefore = CurOp::get(opCtx.get())->numYields();
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get()));
+    const int yieldsAfter = CurOp::get(opCtx.get())->numYields();
+    ASSERT_GT(yieldsAfter, yieldsBefore);
+
+    const size_t numResultsCap = trial_period::getTrialPeriodNumToReturn(*setup.cq);
+    bool anyStashLimited = false;
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        const auto& candidate = mps->getCandidate(i);
+        const size_t maxResultSize = getMaxBufferedResultSize(candidate);
+        ASSERT_LTE(candidate.stashSizeBytes, kBudgetBytes + maxResultSize);
+        if (candidate.stopCondition == MultiPlannerStopCondition::kStashSizeLimit) {
+            anyStashLimited = true;
+            ASSERT_LT(candidate.results.size(), numResultsCap);
+        }
+    }
+    ASSERT_TRUE(anyStashLimited);
+    ASSERT_OK(mps->pickBestPlan());
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSStashLimitCounterRespectsEofPrecedence) {
+    // MockStage reports isEOF() as soon as its queue is empty, so a single queued document gives
+    // a work() call that both returns a result crossing the tiny stash budget and observes EOF.
+    // EOF must win, and the stash limit counter must not be incremented.
+    insert(BSON("foo" << 0));  // Ensure the collection exists.
+    auto coll = getCollection();
+    auto cq = makeCanonicalQuery(opCtx.get(), nss, BSON("foo" << 0));
+    unique_ptr<WorkingSet> sharedWs(new WorkingSet());
+    auto mps = std::make_unique<MultiPlanStage>(
+        expCtx.get(), coll, cq.get(), plan_cache_util::NoopPlanCacheWriter{});
+
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < 2; ++i) {
+        auto mockStage = std::make_unique<MockStage>(expCtx.get(), sharedWs.get());
+        const auto id = sharedWs->allocate();
+        auto* member = sharedWs->get(id);
+        member->doc.setValue(Document{BSON("_id" << i << "pad" << pad)});
+        sharedWs->transitionToOwnedObj(id);
+        mockStage->enqueueAdvanced(id);
+        mps->addPlan(createQuerySolution(), std::move(mockStage), sharedWs.get());
+    }
+
+    auto planYieldPolicy = makeClassicYieldPolicy(opCtx.get(),
+                                                  nss,
+                                                  static_cast<PlanStage*>(mps.get()),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    trial_period::TrialPhaseConfig trialConfig{.maxNumWorksPerPlan = 100,
+                                               .targetNumResults = 101,
+                                               .isCappedTrialPhase = false,
+                                               .maxStashSizeBytes = 10};
+    const auto counterBefore = readMPSStashLimitCounter();
+    ASSERT(counterBefore.has_value()) << "hitStashSizeLimit metric is not registered";
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get(), trialConfig));
+    const auto counterAfter = readMPSStashLimitCounter();
+    ASSERT(counterAfter.has_value());
+    ASSERT_EQ(*counterAfter, *counterBefore);
+
+    ASSERT_EQ(mps->numCandidatePlans(), 2u);
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        const auto& candidate = mps->getCandidate(i);
+        ASSERT_EQ(candidate.results.size(), 1u);
+        ASSERT_EQ(candidate.stopCondition, MultiPlannerStopCondition::kEof);
+        ASSERT_GTE(candidate.stashSizeBytes, 10u);
+    }
+    ASSERT_OK(mps->pickBestPlan());
+}
+
+TEST_F(QueryStageMultiPlanTest, MPSStashLimitCounterRespectsFullBatchPrecedence) {
+    // With targetNumResults=1, the first result both fills the batch and crosses the tiny stash
+    // budget. Full batch must win, and the stash limit counter must not be incremented.
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < 5; ++i) {
+        insert(BSON("_id" << i << "foo" << 7 << "pad" << pad));
+    }
+    addIndex(BSON("foo" << 1));
+    auto coll = getCollection();
+
+    auto setup = makeTwoCandidateMultiPlanStage(expCtx.get(), nss, coll, 7);
+    auto* mps = setup.mps.get();
+    auto planYieldPolicy = makeClassicYieldPolicy(opCtx.get(),
+                                                  nss,
+                                                  static_cast<PlanStage*>(mps),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    trial_period::TrialPhaseConfig trialConfig{.maxNumWorksPerPlan = 100,
+                                               .targetNumResults = 1,
+                                               .isCappedTrialPhase = false,
+                                               .maxStashSizeBytes = 10};
+    const auto counterBefore = readMPSStashLimitCounter();
+    ASSERT(counterBefore.has_value()) << "hitStashSizeLimit metric is not registered";
+    ASSERT_OK(mps->runTrials(planYieldPolicy.get(), trialConfig));
+    const auto counterAfter = readMPSStashLimitCounter();
+    ASSERT(counterAfter.has_value());
+    ASSERT_EQ(*counterAfter, *counterBefore);
+
+    ASSERT_EQ(mps->numCandidatePlans(), 2u);
+    for (size_t i = 0; i < mps->numCandidatePlans(); ++i) {
+        const auto& candidate = mps->getCandidate(i);
+        ASSERT_EQ(candidate.results.size(), 1u);
+        ASSERT_EQ(candidate.stopCondition, MultiPlannerStopCondition::kFullBatch);
+        ASSERT_GTE(candidate.stashSizeBytes, 10u);
+    }
+    ASSERT_OK(mps->pickBestPlan());
 }
 
 }  // namespace

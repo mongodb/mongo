@@ -210,6 +210,10 @@ struct BaseCandidatePlan {
     // TODO SERVER-131545 Refactor QuerySolution::score into BaseCandidatePlan and unify it with
     // this field as one per-candidate scores record.
     boost::optional<double> adjustedScore;
+    // Total approximate size, in bytes, of the results this candidate has buffered during the
+    // trial period. Never reset; used by the classic multi-planner to enforce the trial stash
+    // byte budget.
+    size_t stashSizeBytes = 0;
 };
 
 using CandidatePlan = BaseCandidatePlan<PlanStage*, WorkingSetID, WorkingSet*>;

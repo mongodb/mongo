@@ -6,6 +6,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/dbhelpers.h"
@@ -29,6 +30,7 @@
 #include "mongo/db/query/plan_cache/plan_cache_key_factory.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/db/query/query_planner_params.h"
 #include "mongo/db/repl/oplog.h"
@@ -37,6 +39,7 @@
 #include "mongo/db/shard_role/shard_catalog/database_holder.h"
 #include "mongo/db/storage/snapshot.h"
 #include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/db/topology/cluster_role.h"
 #include "mongo/dbtests/dbtests.h"  // IWYU pragma: keep
 #include "mongo/platform/atomic.h"
 #include "mongo/unittest/unittest.h"
@@ -46,6 +49,8 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include <boost/optional/optional.hpp>
@@ -69,6 +74,44 @@ std::unique_ptr<CanonicalQuery> canonicalQueryFromFilterObj(OperationContext* op
     return std::make_unique<CanonicalQuery>(CanonicalQueryParams{
         .expCtx = ExpressionContextBuilder{}.fromRequest(opCtx, *findCommand).build(),
         .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
+}
+
+using namespace std::literals::string_view_literals;
+
+// Reads the process-wide metrics.query.multiPlanner.stoppingCondition.cachedPlanHitStashSizeLimit
+// counter out of the serverStatus metric tree. Returns boost::none when the metric is absent.
+boost::optional<long long> readCachedPlanHitStashSizeLimit() {
+    const MetricTree::ChildMap* children = &globalMetricTreeSet()[ClusterRole::None].children();
+    const MetricTree::TreeNode* leaf = nullptr;
+    for (std::string_view component : {"metrics"sv,
+                                       "query"sv,
+                                       "multiPlanner"sv,
+                                       "stoppingCondition"sv,
+                                       "cachedPlanHitStashSizeLimit"sv}) {
+        auto it = children->find(component);
+        if (it == children->end()) {
+            return boost::none;
+        }
+        if (component == "cachedPlanHitStashSizeLimit"sv) {
+            leaf = &it->second;
+            break;
+        }
+        if (!it->second.isSubtree()) {
+            return boost::none;
+        }
+        children = &it->second.getSubtree()->children();
+    }
+    if (!leaf || leaf->isSubtree()) {
+        return boost::none;
+    }
+    BSONObjBuilder bob;
+    leaf->getMetric()->appendTo(bob, "cachedPlanHitStashSizeLimit");
+    BSONObj obj = bob.obj();
+    BSONElement el = obj.getField("cachedPlanHitStashSizeLimit");
+    if (el.eoo()) {
+        return boost::none;
+    }
+    return el.Long();
 }
 }  // namespace
 
@@ -419,6 +462,68 @@ TEST_F(QueryStageCachedPlan, DoesNotThrowOnYieldRecoveryWhenIndexIsDroppedAfterP
 
     restoreTransactionResourcesToOperationContext(opCtx(), std::move(yieldedTransactionResources));
     cachedPlanStage.restoreState(RestoreContext(nullptr));
+}
+
+TEST_F(QueryStageCachedPlan, CachedPlanStashBudgetVerifiesWithoutReplan) {
+    auto collection =
+        acquireCollection(&_opCtx,
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              &_opCtx, nss, AcquisitionPrerequisites::OperationType::kRead),
+                          MODE_IS);
+    ASSERT(collection.exists());
+
+    auto findCommand = std::make_unique<FindCommandRequest>(nss);
+    findCommand->setFilter(fromjson("{a: {$gte: 0}}"));
+    auto cq = std::make_unique<CanonicalQuery>(CanonicalQueryParams{
+        .expCtx = ExpressionContextBuilder{}.fromRequest(opCtx(), *findCommand).build(),
+        .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
+    auto key = plan_cache_key_factory::make<PlanCacheKey>(*cq, collection);
+
+    PlanCache* cache = CollectionQueryInfo::get(collection.getCollectionPtr()).getPlanCache();
+    ASSERT(cache);
+    ASSERT_EQ(cache->get(key).state, PlanCache::CacheEntryState::kNotPresent);
+
+    constexpr int kNumDocs = 300;
+    constexpr size_t kBudgetBytes = 1024 * 1024;
+    QueryKnobGuardForTest budgetGuard{opCtx(),
+                                      "internalQueryClassicPlanEvaluationMaxMemoryBytes",
+                                      static_cast<int>(kBudgetBytes)};
+
+    auto plannerParams = makePlannerParams(collection, *cq);
+    // High enough that only the stash byte budget can end the trial early.
+    const size_t decisionWorks = 1000;
+    auto mockChild = std::make_unique<MockStage>(_expCtx.get(), &_ws);
+    const std::string pad(64 * 1024, 'x');
+    for (int i = 0; i < kNumDocs; ++i) {
+        auto id = _ws.allocate();
+        auto* member = _ws.get(id);
+        member->doc.setValue(Document{BSON("_id" << i << "a" << i << "pad" << pad)});
+        _ws.transitionToOwnedObj(id);
+        mockChild->enqueueAdvanced(id);
+    }
+
+    CachedPlanStage cachedPlanStage(
+        _expCtx.get(), collection, &_ws, cq.get(), decisionWorks, std::move(mockChild));
+
+    const auto counterBefore = readCachedPlanHitStashSizeLimit();
+    ASSERT(counterBefore.has_value()) << "cachedPlanHitStashSizeLimit metric is not registered";
+
+    NoopYieldPolicy yieldPolicy(&_opCtx, _opCtx.getServiceContext()->getFastClockSource());
+    // A non-OK status would mean the stage asked to replan; hitting the byte budget must instead
+    // verify the cached plan with the partial results.
+    ASSERT_OK(cachedPlanStage.pickBestPlan(plannerParams, &yieldPolicy));
+    ASSERT_TRUE(cachedPlanStage.bestPlanChosen());
+
+    const auto counterAfter = readCachedPlanHitStashSizeLimit();
+    ASSERT(counterAfter.has_value());
+    ASSERT_EQ(*counterAfter, *counterBefore + 1);
+
+    // No replan happened, so the plan cache entry state is unchanged.
+    ASSERT_EQ(cache->get(key).state, PlanCache::CacheEntryState::kNotPresent);
+
+    // The verified plan still drains the trial's partial buffer and then serves every document.
+    ASSERT_EQ(getNumResultsForStage(_ws, &cachedPlanStage, cq.get()), kNumDocs);
+    ASSERT_TRUE(cachedPlanStage.isEOF());
 }
 
 }  // namespace QueryStageCachedPlan

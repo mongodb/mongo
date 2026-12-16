@@ -51,6 +51,13 @@ using std::unique_ptr;
 
 
 namespace {
+/**
+ * Approximate per-result byte accounting for working set members that hold no document (e.g.
+ * RID_AND_IDX members produced by a covered index scan). Only the flat proxy fields are counted,
+ * matching the intent of the trial stash byte budget without deep WorkingSet accounting.
+ */
+constexpr size_t kNonObjMemberProxyBytes = sizeof(RecordId) + sizeof(WorkingSetID);
+
 void markShouldCollectTimingInfoOnSubtree(PlanStage* root) {
     root->markShouldCollectTimingInfo();
     for (auto&& child : root->getChildren()) {
@@ -147,6 +154,12 @@ auto& multiPlannerHitEofTotal =
  */
 auto& multiPlannerHitResultsLimitTotal =
     *MetricBuilder<Counter64>{"query.multiPlanner.stoppingCondition.hitResultsLimit"};
+
+/**
+ * Total number of times multiplanning stopped because a plan hit the stash byte limit.
+ */
+auto& multiPlannerHitStashSizeLimitTotal =
+    *MetricBuilder<Counter64>{"query.multiPlanner.stoppingCondition.hitStashSizeLimit"};
 
 /**
  * Total number of times multiplanning stopped because a plan hit the numWorks limit.
@@ -353,11 +366,12 @@ Status MultiPlanStage::runTrials(PlanYieldPolicy* yieldPolicy,
     }
 
     try {
-        // Work the plans, stopping when a plan hits EOF or returns some fixed number of results.
+        // Work the plans, stopping when a plan hits EOF, returns some fixed number of results, or
+        // reaches the stash byte budget.
         size_t ix = 0;
         bool moreToDo = true;
         for (; ix < trialConfig.maxNumWorksPerPlan && moreToDo; ++ix) {
-            moreToDo = workAllPlans(trialConfig.targetNumResults, yieldPolicy);
+            moreToDo = workAllPlans(trialConfig, yieldPolicy);
         }
         auto totalWorks = ix * childrenSize;
 
@@ -387,17 +401,18 @@ Status MultiPlanStage::runTrials(PlanYieldPolicy* yieldPolicy,
             auto& candidate = _candidates[i];
             numDocsFound += candidate.results.size();
             // Every candidate of this phase now has a stop condition. A candidate that ended its
-            // own trial - by reaching EOF or filling the batch - keeps the reason workAllPlans()
-            // recorded. Other candidates that did not end their trial early will get the "no early
-            // exit" reason. In the capped trial flow this may set a no-early-exit condition for a
-            // candidate that a later trial phase resumes and exits early - that phase overwrites it
-            // with the real reason. The capped phase's own value is saved below
-            // ('estimatePhaseStopCondition'). A candidate that failed in a recoverable fashion
-            // already recorded kFailed at the moment it failed - so the status check preserves that
-            // reason rather than overwriting it.
+            // own trial - by reaching EOF, filling the batch, or reaching the stash byte budget -
+            // keeps the reason workAllPlans() recorded. Other candidates that did not end their
+            // trial early will get the "no early exit" reason. In the capped trial flow this may
+            // set a no-early-exit condition for a candidate that a later trial phase resumes and
+            // exits early - that phase overwrites it with the real reason. The capped phase's own
+            // value is saved below ('estimatePhaseStopCondition'). A candidate that failed in a
+            // recoverable fashion already recorded kFailed at the moment it failed - so the status
+            // check preserves that reason rather than overwriting it.
             const bool endedItsOwnTrial =
                 candidate.stopCondition == MultiPlannerStopCondition::kEof ||
-                candidate.stopCondition == MultiPlannerStopCondition::kFullBatch;
+                candidate.stopCondition == MultiPlannerStopCondition::kFullBatch ||
+                candidate.stopCondition == MultiPlannerStopCondition::kStashSizeLimit;
             if (!endedItsOwnTrial && candidate.status.isOK()) {
                 candidate.stopCondition = noEarlyExitCondition;
             }
@@ -481,15 +496,17 @@ void MultiPlanStage::markCBRChoseWinner() {
 trial_period::TrialPhaseConfig MultiPlanStage::getTrialPhaseConfig() const {
     const double collFraction =
         trial_period::getCollFractionPerCandidatePlan(*_query, _candidates.size());
+    const auto& queryKnobConfiguration = _query->getExpCtx()->getQueryKnobConfiguration();
 
     const size_t numWorks = trial_period::getTrialPeriodMaxWorks(
-        opCtx(),
-        collectionPtr(),
-        _query->getExpCtx()->getQueryKnobConfiguration().getPlanEvaluationWorks(),
-        collFraction);
+        opCtx(), collectionPtr(), queryKnobConfiguration.getPlanEvaluationWorks(), collFraction);
 
     size_t numResults = trial_period::getTrialPeriodNumToReturn(*_query);
-    return {numWorks, numResults};
+    const size_t maxStashSizeBytes = trial_period::getEffectiveStashSizeLimitBytes(
+        queryKnobConfiguration.getClassicPlanEvaluationMaxMemoryBytes());
+    return {.maxNumWorksPerPlan = numWorks,
+            .targetNumResults = numResults,
+            .maxStashSizeBytes = maxStashSizeBytes};
 }
 
 Status MultiPlanStage::pickBestPlan() {
@@ -562,7 +579,11 @@ Status MultiPlanStage::pickBestPlan() {
     return Status::OK();
 }
 
-bool MultiPlanStage::workAllPlans(size_t numResults, PlanYieldPolicy* yieldPolicy) {
+bool MultiPlanStage::workAllPlans(const trial_period::TrialPhaseConfig& trialConfig,
+                                  PlanYieldPolicy* yieldPolicy) {
+    const size_t numResults = trialConfig.targetNumResults;
+    const size_t maxStashSizeBytes = trialConfig.maxStashSizeBytes;
+
     bool doneWorking = false;
 
     // Avoid working plans we have rejected.
@@ -612,6 +633,9 @@ bool MultiPlanStage::workAllPlans(size_t numResults, PlanYieldPolicy* yieldPolic
             member->makeObjOwnedIfNeeded();
             candidate.results.push_back(id);
 
+            candidate.stashSizeBytes += member->hasObj() ? member->doc.value().getApproximateSize()
+                                                         : kNonObjMemberProxyBytes;
+
             // Once a plan returns enough results, stop working.
             const bool isEof = candidate.root->isEOF();
             if (candidate.results.size() >= numResults || isEof) {
@@ -623,6 +647,16 @@ bool MultiPlanStage::workAllPlans(size_t numResults, PlanYieldPolicy* yieldPolic
 
                 if (!_shouldNotCollectMetrics) {
                     multiPlannerHitResultsLimitTotal.incrementRelaxed();
+                }
+            } else if (candidate.stashSizeBytes >= maxStashSizeBytes) {
+                // The result that crossed the budget is kept and the candidate is scored on its
+                // partial stats. Reaching this branch means the results/EOF checks above did not
+                // fire, so kEof > kFullBatch > kStashSizeLimit on a single work() call.
+                candidate.stopCondition = MultiPlannerStopCondition::kStashSizeLimit;
+                doneWorking = true;
+
+                if (!_shouldNotCollectMetrics) {
+                    multiPlannerHitStashSizeLimitTotal.incrementRelaxed();
                 }
             }
         } else if (PlanStage::IS_EOF == state) {

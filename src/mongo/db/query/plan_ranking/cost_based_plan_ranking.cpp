@@ -224,7 +224,7 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
         // Choosing MP due to full batch may miss good plans due to data skew or blocking plans.
         LOGV2_INFO(11306807,
                    "Mixed plan ranker chooses MP (1)",
-                   "Reason"_attr = " because of EOF or full batch");
+                   "Reason"_attr = " because of EOF, full batch, or stash limit");
         return getBestMPPlan(opCtx, mp, PlanRankerReason::kMpEarlyExit);
     }
 
@@ -244,7 +244,8 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
                              PlanRankerReason::kInestimableMP,
                              trial_period::TrialPhaseConfig{
                                  .maxNumWorksPerPlan = numWorksPerPlanMP - numWorksPerPlanEst,
-                                 .targetNumResults = numResultsMP});
+                                 .targetNumResults = numResultsMP,
+                                 .maxStashSizeBytes = trialConfig.maxStashSizeBytes});
     }
     auto estRes = estResWithStatus.getValue();
     tassert(11306805,
@@ -319,7 +320,8 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
                              PlanRankerReason::kMpCheaperThanCbr,
                              trial_period::TrialPhaseConfig{
                                  .maxNumWorksPerPlan = numWorksPerPlanMP - numWorksPerPlanEst,
-                                 .targetNumResults = numResultsMP});
+                                 .targetNumResults = numResultsMP,
+                                 .maxStashSizeBytes = trialConfig.maxStashSizeBytes});
     }
 
     // CBR is substantially more efficient than the remaining MP, choose the best plan using CBR

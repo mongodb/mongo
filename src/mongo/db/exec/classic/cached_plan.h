@@ -114,6 +114,10 @@ private:
     // Any results produced during trial period execution are kept here.
     std::queue<WorkingSetID> _results;
 
+    // Total approximate size, in bytes, of the results buffered in '_results' during the trial
+    // period. Used to enforce the classic plan evaluation memory byte budget.
+    size_t _stashSizeBytes = 0;
+
     // Stats
     CachedPlanStats _specificStats;
 

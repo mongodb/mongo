@@ -106,8 +106,8 @@ public:
 
     /**
      * Runs the trial period by working all non-rejected candidate plans in round-robin fashion up
-     * to a total of 'maxNumWorksPerPlan' works per plan or until one plan hits EOF or returns
-     * 'targetNumResults' results.
+     * to a total of 'maxNumWorksPerPlan' works per plan or until one plan hits EOF, returns
+     * 'targetNumResults' results, or buffers results reaching 'maxStashSizeBytes'.
      *
      * If Multiplan rate limiting is enabled, the function attempts to obtain a token per candidate
      * plan to proceed with multiplanning. If not enough tokens are available, the function waits
@@ -241,12 +241,14 @@ private:
     //
 
     /**
-     * Calls work on each child plan in a round-robin fashion. We stop when any plan hits EOF
-     * or returns 'numResults' results.
+     * Calls work on each child plan in a round-robin fashion. We stop when any plan hits EOF,
+     * returns targetNumResults results, or buffers results whose total size reaches the
+     * maxStashSizeBytes budget.
      *
      * Returns true if we need to keep working the plans and false otherwise.
      */
-    bool workAllPlans(size_t numResults, PlanYieldPolicy* yieldPolicy);
+    bool workAllPlans(const trial_period::TrialPhaseConfig& trialConfig,
+                      PlanYieldPolicy* yieldPolicy);
 
     /**
      * Checks whether we need to perform either a timing-based yield or a yield for a document

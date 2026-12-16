@@ -92,7 +92,8 @@ StatusWith<PlanRankingResult> CBRForNoMPResultsStrategy::rankPlans(PlannerData& 
                 query.getExpCtx()->getQueryKnobConfiguration().getPlanEvaluationWorks()) /
             solutionsSize,
         .targetNumResults = trialsConfig.targetNumResults,
-        .isCappedTrialPhase = true};
+        .isCappedTrialPhase = true,
+        .maxStashSizeBytes = trialsConfig.maxStashSizeBytes};
     auto mpTrialsStatus = _multiPlanner->runTrials(cappedTrialsConfig);
     if (!mpTrialsStatus.isOK()) {
         return mpTrialsStatus;
@@ -120,7 +121,8 @@ StatusWith<PlanRankingResult> CBRForNoMPResultsStrategy::rankPlans(PlannerData& 
         return resumeMultiPlannerAndPickBestPlan(
             opCtx,
             {.maxNumWorksPerPlan = remainingMultiPlannerWorksPerPlan,
-             .targetNumResults = trialsConfig.targetNumResults},
+             .targetNumResults = trialsConfig.targetNumResults,
+             .maxStashSizeBytes = trialsConfig.maxStashSizeBytes},
             isExplain,
             stats->earlyExit ? PlanRankerReason::kMpEarlyExit : PlanRankerReason::kMpFoundResult);
     }
@@ -159,7 +161,8 @@ StatusWith<PlanRankingResult> CBRForNoMPResultsStrategy::rankPlans(PlannerData& 
             trialsConfig.maxNumWorksPerPlan - cappedTrialsConfig.maxNumWorksPerPlan;
         auto status =
             _multiPlanner->runTrials({.maxNumWorksPerPlan = remainingMultiPlannerWorksPerPlan,
-                                      .targetNumResults = trialsConfig.targetNumResults});
+                                      .targetNumResults = trialsConfig.targetNumResults,
+                                      .maxStashSizeBytes = trialsConfig.maxStashSizeBytes});
         if (!status.isOK()) {
             return status;
         }
@@ -234,7 +237,8 @@ StatusWith<PlanRankingResult> CBRForNoMPResultsStrategy::rankPlans(PlannerData& 
     auto result =
         resumeMultiPlannerAndPickBestPlan(opCtx,
                                           {.maxNumWorksPerPlan = remainingMultiPlannerWorksPerPlan,
-                                           .targetNumResults = trialsConfig.targetNumResults},
+                                           .targetNumResults = trialsConfig.targetNumResults,
+                                           .maxStashSizeBytes = trialsConfig.maxStashSizeBytes},
                                           isExplain,
                                           PlanRankerReason::kCBRInestimableNode);
     if (!result.isOK()) {

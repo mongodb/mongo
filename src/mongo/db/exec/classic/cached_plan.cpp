@@ -6,6 +6,7 @@
 
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status_with.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/exec/classic/multi_plan.h"
 #include "mongo/db/exec/plan_cache_util.h"
 #include "mongo/db/exec/trial_period_utils.h"
@@ -40,6 +41,22 @@ MONGO_FAIL_POINT_DEFINE(planCacheAlwaysReplanClassic);
 
 namespace mongo {
 
+namespace {
+/**
+ * Approximate per-result byte accounting for working set members that hold no document (e.g.
+ * RID_AND_IDX members produced by a covered index scan). Only the flat proxy fields are counted,
+ * matching the intent of the trial stash byte budget without deep WorkingSet accounting.
+ */
+constexpr size_t kNonObjMemberProxyBytes = sizeof(RecordId) + sizeof(WorkingSetID);
+
+/**
+ * Total number of times cached-plan verification stopped because its buffered trial results
+ * reached the classic plan evaluation memory byte budget.
+ */
+auto& classicCachedPlanHitStashSizeLimitTotal =
+    *MetricBuilder<Counter64>{"query.multiPlanner.stoppingCondition.cachedPlanHitStashSizeLimit"};
+
+}  // namespace
 
 CachedPlanStage::CachedPlanStage(ExpressionContext* expCtx,
                                  CollectionAcquisition collection,
@@ -84,6 +101,11 @@ Status CachedPlanStage::pickBestPlan(const QueryPlannerParams& plannerParams,
     // The trial period ends without replanning if the cached plan produces this many results.
     size_t numResults = trial_period::getTrialPeriodNumToReturn(*_canonicalQuery);
 
+    const size_t maxStashSizeBytes = trial_period::getEffectiveStashSizeLimitBytes(
+        _canonicalQuery->getExpCtx()
+            ->getQueryKnobConfiguration()
+            .getClassicPlanEvaluationMaxMemoryBytes());
+
     for (size_t i = 0; i < maxWorksBeforeReplan; ++i) {
         // Might need to yield between calls to work due to the timer elapsing.
         Status yieldStatus = tryYield(yieldPolicy);
@@ -119,9 +141,23 @@ Status CachedPlanStage::pickBestPlan(const QueryPlannerParams& plannerParams,
             member->makeObjOwnedIfNeeded();
             _results.push(id);
 
+            _stashSizeBytes += member->hasObj() ? member->doc.value().getApproximateSize()
+                                                : kNonObjMemberProxyBytes;
+
             if (_results.size() >= numResults) {
                 // Once a plan returns enough results, stop working. There is no need to replan.
                 _bestPlanChosen = true;
+                return Status::OK();
+            }
+
+            if (_stashSizeBytes >= maxStashSizeBytes) {
+                // The buffered results reached the classic plan evaluation byte budget. Verify the
+                // plan with the partial results instead of replanning: large results mean the plan
+                // produces large documents, not that it is a bad plan, and replanning would only
+                // re-accumulate the same trial stash. Checked after the numResults exit so a full
+                // batch wins when both fire on the same result.
+                _bestPlanChosen = true;
+                classicCachedPlanHitStashSizeLimitTotal.incrementRelaxed();
                 return Status::OK();
             }
         } else if (PlanStage::IS_EOF == state) {

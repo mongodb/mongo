@@ -43,6 +43,8 @@ function assertClassicMultiPlannerMetrics(multiPlannerMetrics, expectedCount) {
     assert.eq(multiPlannerMetrics.stoppingCondition.hitEof, expectedCount * 2);
     assert.eq(multiPlannerMetrics.stoppingCondition.hitResultsLimit, 0);
     assert.eq(multiPlannerMetrics.stoppingCondition.hitWorksLimit, 0);
+    assert.eq(multiPlannerMetrics.stoppingCondition.hitStashSizeLimit, 0);
+    assert.eq(multiPlannerMetrics.stoppingCondition.cachedPlanHitStashSizeLimit, 0);
     // The multiplanner chose all of these plans, so nothing is attributed to CBR.
     assert.eq(multiPlannerMetrics.cbrChosenMicros, 0);
     assert.eq(multiPlannerMetrics.cbrChosenWorks, 0);
@@ -140,6 +142,8 @@ assert.soon(
         hitEof: 4,
         hitWorksLimit: 1,
         hitResultsLimit: 0,
+        hitStashSizeLimit: 0,
+        cachedPlanHitStashSizeLimit: 0,
     });
     assert.eq(multiPlannerMetrics.choseWinningPlan, 3);
 }
@@ -164,6 +168,8 @@ assert.soon(
         hitEof: 4,
         hitWorksLimit: 1,
         hitResultsLimit: 2,
+        hitStashSizeLimit: 0,
+        cachedPlanHitStashSizeLimit: 0,
     });
     assert.eq(multiPlannerMetrics.choseWinningPlan, 4);
 }

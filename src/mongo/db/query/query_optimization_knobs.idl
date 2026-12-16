@@ -206,6 +206,28 @@ server_parameters:
                 fcv:
                     min: "9.0"
 
+    internalQueryClassicPlanEvaluationMaxMemoryBytes:
+        description: >-
+            In the classic engine, stop trialing a candidate plan once the total size of its
+            buffered trial results reaches this many bytes. Applies to multi-planner trials
+            (including trials for queries that may later run in SBE) and cached-plan
+            verification trials. The candidate is scored on its partial stats, as with the
+            SBE counterpart. 0 disables the byte cap.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQueryClassicPlanEvaluationMaxMemoryBytes"
+        cpp_vartype: Atomic<int>
+        default:
+            expr: 100 * 1024 * 1024
+        validator:
+            gte: 0
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: classicPlanEvaluationMaxMemoryBytes
+                pqs_settable: true
+                fcv:
+                    min: "9.0"
+
     internalQueryPlanTieBreakingWithIndexHeuristics:
         description: >-
             Tie-breaking rules which choose the plan that fetches the smallest number of

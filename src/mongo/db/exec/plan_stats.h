@@ -764,7 +764,8 @@ struct MultiPlanStats : public SpecificStats {
     int64_t numResultsFound = 0;
     // Number of candidate plans considered.
     int numCandidatePlans = 0;
-    // True if we exited the multi-planner early due to one plan hitting EOF or filling a batch
+    // True if we exited the multi-planner early due to one plan hitting EOF, filling a batch, or
+    // reaching the stash byte budget.
     bool earlyExit = false;
 };
 
@@ -805,9 +806,10 @@ struct MultiPlanStats : public SpecificStats {
     /* among the rejected plans, with the partial counters it accumulated before failing and no */ \
     /* score, since a failed candidate is never scored. */                                        \
     X(kFailed, "failed")                                                                          \
-    /* The candidate stopped because the results it had stashed reached the trial's memory cap.  */\
-    /* SBE-only: the SBE trial buffers whole documents and caps their total size, which the      */ \
-    /* classic trial has no counterpart for. */                                               \
+    /* The candidate stopped because the results it had stashed reached the trial's memory cap.  */ \
+    /* Both engines cap the total size of buffered trial results: the classic trial uses         */ \
+    /* 'internalQueryClassicPlanEvaluationMaxMemoryBytes' and the SBE trial uses                 */ \
+    /* 'internalQuerySBEPlanEvaluationMaxMemoryBytes'.                                           */ \
     X(kStashSizeLimit, "stashSizeLimit")
 // clang-format on
 

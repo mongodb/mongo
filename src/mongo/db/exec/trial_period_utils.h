@@ -9,6 +9,7 @@
 #include "mongo/util/modules.h"
 
 #include <cstddef>
+#include <limits>
 
 namespace mongo {
 class Collection;
@@ -26,7 +27,22 @@ struct TrialPhaseConfig {
     // True if this trial phase uses a capped subset of the total work budget for the query,
     // with the expectation that the same multi-planner may be resumed in a later trial phase.
     bool isCappedTrialPhase{false};
+
+    // The maximum total approximate size, in bytes, of the results a candidate plan may buffer
+    // during the trial period. Once the accumulated size reaches this limit, the trial stops
+    // early. Defaults to the maximum value, which disables the byte cap.
+    size_t maxStashSizeBytes = std::numeric_limits<size_t>::max();
 };
+
+/**
+ * Converts the configured classic plan evaluation memory byte budget into the effective trial
+ * stash size limit. A configured value of 0 disables the byte cap, represented as the maximum
+ * size_t value so that trial code can simply compare the accumulated size against the limit.
+ */
+inline size_t getEffectiveStashSizeLimitBytes(int maxStashSizeBytes) {
+    return maxStashSizeBytes == 0 ? std::numeric_limits<size_t>::max()
+                                  : static_cast<size_t>(maxStashSizeBytes);
+}
 
 /**
  * Returns the number of times that we are willing to work a plan during a trial period.

@@ -44,6 +44,10 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalQuerySBEPlanEvaluationMaxMemoryBytesName,                               \
          internalQuerySBEPlanEvaluationMaxMemoryBytes,                                    \
          getSbePlanEvaluationMaxMemoryBytes)                                              \
+    KNOB(kClassicPlanEvaluationMaxMemoryBytes,                                            \
+         kInternalQueryClassicPlanEvaluationMaxMemoryBytesName,                           \
+         internalQueryClassicPlanEvaluationMaxMemoryBytes,                                \
+         getClassicPlanEvaluationMaxMemoryBytes)                                          \
     KNOB(kPlanTieBreakingWithIndexHeuristics,                                             \
          kInternalQueryPlanTieBreakingWithIndexHeuristicsName,                            \
          internalQueryPlanTieBreakingWithIndexHeuristics,                                 \
