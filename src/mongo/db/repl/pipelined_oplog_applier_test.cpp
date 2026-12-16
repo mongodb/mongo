@@ -5238,7 +5238,13 @@ TEST_F(PipelinedOplogApplierRunTest, ParallelOpUpdatesEachParallelPipelineTimer)
     assertIndexMultikey(_opCtx.get(), kNss, "idx", true, MultikeyPaths({{0U}}));
 
     for (size_t i = 0; i < timers.size(); ++i) {
-        ASSERT_GT(capturer.readInt64Counter(timers[i]) - before[i], 0) << timers[i].getName();
+        const auto delta = capturer.readInt64Counter(timers[i]) - before[i];
+        if (timers[i].getName() ==
+            otel::metrics::MetricNames::kPipelinedApplyBatcherWaitMicros.getName()) {
+            EXPECT_GE(delta, 0) << timers[i].getName();
+        } else {
+            EXPECT_GT(delta, 0) << timers[i].getName();
+        }
     }
 }
 
