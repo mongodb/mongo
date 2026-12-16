@@ -823,6 +823,95 @@ public:
     ExternalStateForTest::Options getExternalStateOptions() const override {
         return {.documentsToCopy = documentsToCopy, .documentsDelta = documentsDelta};
     }
+
+    std::set<ShardId> getParticipantShardIds() {
+        const auto shardIds = getShardIds();
+        return {shardIds.begin(), shardIds.end()};
+    }
+
+    void assertNoInitializeCommandSent() {
+        ASSERT_EQ(rpcRunner()->getDonorInitializeCommandCount(), 0);
+        ASSERT_EQ(rpcRunner()->getRecipientInitializeCommandCount(), 0);
+    }
+
+    /**
+     * Verifies that the operation was aborted on every participant shard, whether or not it was
+     * informed of the operation, and that the abort cleaned up after it and left the collection as
+     * it was.
+     */
+    void assertAbortedOnAllParticipantsAndCleanedUp(OperationContext* opCtx) {
+        ASSERT_EQ(rpcRunner()->getAbortTargetShards(), getParticipantShardIds());
+        checkCoordinatorDocumentRemoved(opCtx);
+
+        const auto collectionEntry = getCollectionCatalogEntry(opCtx);
+        ASSERT_TRUE(collectionEntry.getAllowChunkOperations());
+        ASSERT_BSONOBJ_EQ(collectionEntry.getKeyPattern().toBSON(), _oldShardKey.toBSON());
+        ASSERT_EQ(collectionEntry.getUuid(), _originalUUID);
+    }
+
+    /**
+     * Fails over a coordinator that persisted kPreparingToDonate but has not informed any
+     * participant, and returns the recovered coordinator, paused in its initialization chain by
+     * pauseAfterInsertCoordinatorDoc, which the caller must disable. The causality barrier of the
+     * recovered coordinator has not run yet, so the caller can queue a failure for it.
+     */
+    std::shared_ptr<ReshardingCoordinator> recoverCoordinatorPausedInInitialization() {
+        auto opCtx = operationContext();
+        PauseDuringStateTransitions stateTransitionsGuard{controller(),
+                                                          CoordinatorStateEnum::kPreparingToDonate};
+
+        // Stop the coordinator once it persisted kPreparingToDonate, before it informs a
+        // participant.
+        auto pauseBeforeTellDonorToRefresh =
+            globalFailPointRegistry().find("pauseBeforeTellDonorToRefresh");
+        auto timesEnteredTellFailPoint =
+            pauseBeforeTellDonorToRefresh->setMode(FailPoint::alwaysOn, 0);
+
+        auto coordinator = initializeAndGetCoordinator();
+        auto instanceId =
+            BSON(ReshardingCoordinatorDocument::kReshardingUUIDFieldName << _reshardingUUID);
+
+        stateTransitionsGuard.wait(CoordinatorStateEnum::kPreparingToDonate);
+        stateTransitionsGuard.unset(CoordinatorStateEnum::kPreparingToDonate);
+        waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+        pauseBeforeTellDonorToRefresh->waitForTimesEntered(timesEnteredTellFailPoint + 1);
+
+        stepDown(opCtx);
+        pauseBeforeTellDonorToRefresh->setMode(FailPoint::off, 0);
+        const auto deposedCoordinatorStatus = coordinator->getCompletionFuture().getNoThrow();
+        ASSERT_EQ(deposedCoordinatorStatus, ErrorCodes::CallbackCanceled)
+            << deposedCoordinatorStatus;
+        coordinator.reset();
+
+        // The deposed coordinator resumes from its pause once it is deposed, and must not inform
+        // a participant.
+        assertNoInitializeCommandSent();
+
+        auto pauseAfterInsertCoordinatorDoc =
+            globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc");
+        auto timesEnteredFailPoint =
+            pauseAfterInsertCoordinatorDoc->setMode(FailPoint::alwaysOn, 0);
+        stepUp(opCtx);
+        pauseAfterInsertCoordinatorDoc->waitForTimesEntered(timesEnteredFailPoint + 1);
+        return getCoordinator(opCtx, instanceId);
+    }
+
+    /**
+     * Makes every Initialize command fail with a non-retryable error. A test in which no
+     * participant may be informed uses it so that a coordinator which informs one anyway aborts
+     * with this error instead of carrying on. The test then fails on the unexpected abort reason
+     * instead of waiting for an operation that never completes.
+     */
+    void failInitializeCommandsOnAllParticipants() {
+        const Status error(ErrorCodes::InvalidOptions,
+                           "Simulating a shard that must not be informed");
+        for (const auto& shardId : getParticipantShardIds()) {
+            rpcRunner()->failCommandOnShard(
+                ShardsvrReshardDonorInitialize::kCommandName, shardId, error);
+            rpcRunner()->failCommandOnShard(
+                ShardsvrReshardRecipientInitialize::kCommandName, shardId, error);
+        }
+    }
 };
 
 class ReshardingCoordinatorServiceCriticalSectionWithBlockingDeltaTest
@@ -1989,6 +2078,126 @@ TEST_F(ReshardingCoordinatorServiceTest, CausalityBarrierSkippedOnInitialRun) {
 TEST_F(ReshardingCoordinatorServiceTest, CausalityBarrierInvokedOnRecovery) {
     runReshardingToCompletionWithFailoverAt(CoordinatorStateEnum::kPreparingToDonate);
     ASSERT_EQ(externalState()->getCausalityBarrierInvokeCount(), 1);
+}
+
+// A non-retryable failure of the causality barrier run by a coordinator recovered in
+// kPreparingToDonate must abort the operation without informing participants.
+TEST_F(ReshardingCoordinatorServiceTest, FailureAfterPreparingToDonateOnRecoveryAbortsOperation) {
+    auto opCtx = operationContext();
+    auto coordinator = recoverCoordinatorPausedInInitialization();
+    externalState()->pushCausalityBarrierError(ErrorCodes::InternalError);
+    failInitializeCommandsOnAllParticipants();
+
+    globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc")->setMode(FailPoint::off, 0);
+
+    auto completionStatus = coordinator->getCompletionFuture().getNoThrow();
+    ASSERT_EQ(completionStatus, ErrorCodes::InternalError) << completionStatus;
+    ASSERT_STRING_CONTAINS(completionStatus.reason(), "Simulating causality barrier failure");
+    ASSERT_EQ(externalState()->getCausalityBarrierInvokeCount(), 1);
+
+    assertNoInitializeCommandSent();
+    assertAbortedOnAllParticipantsAndCleanedUp(opCtx);
+}
+
+// A retryable failure of the causality barrier must not abort the operation: the coordinator
+// retries, and informs participants as it does without a failure.
+TEST_F(ReshardingCoordinatorServiceTest,
+       TransientFailureAfterPreparingToDonateOnRecoveryIsRetried) {
+    auto opCtx = operationContext();
+    auto coordinator = recoverCoordinatorPausedInInitialization();
+    externalState()->pushCausalityBarrierError(ErrorCodes::HostUnreachable);
+
+    globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc")->setMode(FailPoint::off, 0);
+    makeDonorsReadyToDonateWithAssert(opCtx);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCloning);
+
+    // The barrier failed once and succeeded on the retry, and the operation was not aborted.
+    ASSERT_EQ(externalState()->getCausalityBarrierInvokeCount(), 2);
+    ASSERT_TRUE(rpcRunner()->getAbortTargetShards().empty());
+
+    // The recovered coordinator informs participants after the retry.
+    ASSERT_GT(rpcRunner()->getDonorInitializeCommandCount(), 0);
+    ASSERT_GT(rpcRunner()->getRecipientInitializeCommandCount(), 0);
+
+    coordinator->abort({resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
+    ASSERT_EQ(coordinator->getCompletionFuture().getNoThrow(),
+              ErrorCodes::ReshardCollectionAborted);
+}
+
+// Complements SkipsParticipantWaitOnAbort by aborting a coordinator that recovered after a failover
+// and is still initializing. The abort must not inform participants of the operation.
+TEST_F(ReshardingCoordinatorServiceTest,
+       UserAbortOfRecoveredCoordinatorPausedInInitializationReturnsAbortReason) {
+    auto opCtx = operationContext();
+    auto coordinator = recoverCoordinatorPausedInInitialization();
+
+    coordinator->abort({resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
+    globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc")->setMode(FailPoint::off, 0);
+
+    auto completionStatus = coordinator->getCompletionFuture().getNoThrow();
+    ASSERT_EQ(completionStatus, ErrorCodes::ReshardCollectionAborted) << completionStatus;
+
+    assertNoInitializeCommandSent();
+    assertAbortedOnAllParticipantsAndCleanedUp(opCtx);
+}
+
+// A coordinator that fails to initialize one recipient with a non-retryable error aborts the
+// operation, and the abort still reaches every participant shard, including that recipient.
+TEST_F(ReshardingCoordinatorServiceTest,
+       UnrecoverableInitializeFailureOnSomeRecipientsAbortsOperation) {
+    auto opCtx = operationContext();
+    rpcRunner()->failCommandOnShard(
+        ShardsvrReshardRecipientInitialize::kCommandName,
+        makeDefaultReshardingOptions().recipientShardIds.back(),
+        Status(ErrorCodes::InternalError, "Simulating a recipient that fails to initialize"));
+
+    auto coordinator = initializeAndGetCoordinator();
+    auto completionStatus = coordinator->getCompletionFuture().getNoThrow();
+    ASSERT_EQ(completionStatus, ErrorCodes::InternalError) << completionStatus;
+    ASSERT_STRING_CONTAINS(completionStatus.reason(), "Simulating a recipient that fails");
+
+    assertAbortedOnAllParticipantsAndCleanedUp(opCtx);
+}
+
+// A coordinator that fails over again while aborting after the failure of its causality barrier
+// resumes the abort, reports the original error and sends no Initialize command.
+TEST_F(ReshardingCoordinatorServiceTest, FailoverWhileAbortingAfterFailureOnRecoveryResumesAbort) {
+    auto opCtx = operationContext();
+    auto coordinator = recoverCoordinatorPausedInInitialization();
+    externalState()->pushCausalityBarrierError(ErrorCodes::InternalError);
+    auto instanceId =
+        BSON(ReshardingCoordinatorDocument::kReshardingUUIDFieldName << _reshardingUUID);
+
+    failInitializeCommandsOnAllParticipants();
+
+    // Keep the abort from completing by making it fail with a retryable error on a participant.
+    rpcRunner()->failCommandOnShard(
+        ShardsvrAbortReshardCollection::kCommandName,
+        makeDefaultReshardingOptions().recipientShardIds.back(),
+        Status(ErrorCodes::HostUnreachable, "Simulating an unreachable shard"));
+    globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc")->setMode(FailPoint::off, 0);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kAborting);
+
+    stepDown(opCtx);
+    const auto deposedCoordinatorStatus = coordinator->getCompletionFuture().getNoThrow();
+    ASSERT_EQ(deposedCoordinatorStatus, ErrorCodes::CallbackCanceled) << deposedCoordinatorStatus;
+    coordinator.reset();
+
+    auto coordinatorDoc = getCoordinatorDoc(opCtx);
+    ASSERT_EQ(coordinatorDoc.getState(), CoordinatorStateEnum::kAborting);
+    ASSERT(coordinatorDoc.getAbortReason());
+
+    rpcRunner()->clearCommandFailures();
+
+    stepUp(opCtx);
+    coordinator = getCoordinator(opCtx, instanceId);
+
+    auto completionStatus = coordinator->getCompletionFuture().getNoThrow();
+    ASSERT_EQ(completionStatus, ErrorCodes::InternalError) << completionStatus;
+    ASSERT_STRING_CONTAINS(completionStatus.reason(), "Simulating causality barrier failure");
+
+    assertNoInitializeCommandSent();
+    assertAbortedOnAllParticipantsAndCleanedUp(opCtx);
 }
 
 class ReshardingCoordinatorServiceFailCloningVerificationTest

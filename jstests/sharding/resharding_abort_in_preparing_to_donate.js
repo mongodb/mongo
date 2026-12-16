@@ -3,6 +3,9 @@
  * preparing-to-donate but before it has flushed its state change to prompt participant state
  * machine creation. See SERVER-56936 for more details.
  *
+ * The participants are never informed of the operation, so they must receive the abort command and
+ * find no state machine to abort.
+ *
  * @tags: [
  *   uses_atclustertime
  * ]
@@ -33,12 +36,19 @@ const mongos = sourceCollection.getMongo();
 const topology = DiscoverTopology.findConnectedNodes(mongos);
 const configsvr = new Mongo(topology.configsvr.nodes[0]);
 
+// Logged by a shard when it receives _shardsvrAbortReshardCollection.
+const kAbortCommandReceivedLogId = 12992410;
+// Logged by a shard when it aborts the recipient / donor state machine of an operation.
+const kAbortingRecipientLogId = 5663800;
+const kAbortingDonorLogId = 5663801;
+
 const pauseAfterPreparingToDonateFP = configureFailPoint(
     configsvr,
     "reshardingPauseCoordinatorAfterPreparingToDonate",
 );
 
 let awaitAbort;
+let reshardingUUID;
 reshardingTest.withReshardingInBackground(
     {
         newShardKeyPattern: {newKey: 1},
@@ -49,12 +59,11 @@ reshardingTest.withReshardingInBackground(
     },
     () => {
         pauseAfterPreparingToDonateFP.wait();
-        assert.neq(
-            null,
-            mongos.getCollection("config.reshardingOperations").findOne({
-                ns: originalCollectionNs,
-            }),
-        );
+        const coordinatorDoc = mongos.getCollection("config.reshardingOperations").findOne({
+            ns: originalCollectionNs,
+        });
+        assert.neq(null, coordinatorDoc);
+        reshardingUUID = coordinatorDoc._id;
         // Signaling abort will cause the
         // pauseAfterPreparingToDonateFP to throw, implicitly
         // allowing the coordinator to make progress without
@@ -79,5 +88,23 @@ reshardingTest.withReshardingInBackground(
 
 awaitAbort();
 pauseAfterPreparingToDonateFP.off();
+
+// The coordinator aborted before it informed any participant. Every participant shard received the
+// abort command, but none had a state machine for the operation to abort.
+// A UUID in a log attribute is serialized as {uuid: {$uuid: "<hyphenated hex>"}}.
+const reshardingUUIDString = reshardingUUID.toString().split('"')[1];
+const isThisOperation = (attr) => attr?.uuid?.$uuid === reshardingUUIDString;
+new Set([...donorShardNames, ...recipientShardNames]).forEach((shardName) => {
+    const shardPrimary = new Mongo(topology.shards[shardName].primary);
+    checkLog.containsJson(shardPrimary, kAbortCommandReceivedLogId, {
+        reshardingUUID: isThisOperation,
+    });
+    for (const logId of [kAbortingRecipientLogId, kAbortingDonorLogId]) {
+        assert(
+            !checkLog.checkContainsOnceJson(shardPrimary, logId, {reshardingUUID: isThisOperation}),
+            `${shardName} aborted a state machine for an operation it was not informed of (${logId})`,
+        );
+    }
+});
 
 reshardingTest.teardown();

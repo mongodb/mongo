@@ -335,11 +335,9 @@ private:
         const std::shared_ptr<executor::ScopedTaskExecutor>& executor, const Status& status);
 
     /*
-     * Runs abort cleanup logic when both the coordinator and participants are aware of the
-     * resharding operation.
-     *
-     * Only safe to call if the coordinator progressed past kInitializing before encountering an
-     * unrecoverable error.
+     * Runs abort cleanup logic once the coordinator has transitioned to kPreparingToDonate, which
+     * is when the participants become known. They may not yet be aware of the operation; a shard
+     * without a state machine for it ignores the abort.
      */
     ExecutorFuture<void> _onAbortCoordinatorAndParticipants(
         const std::shared_ptr<executor::ScopedTaskExecutor>& executor, const Status& status);

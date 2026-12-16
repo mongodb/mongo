@@ -34,6 +34,7 @@
 #include "mongo/executor/mock_async_rpc.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/platform/atomic_word.h"
+#include "mongo/s/async_rpc_shard_targeter.h"
 #include "mongo/s/request_types/abort_reshard_collection_gen.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/unittest/assert.h"
@@ -44,9 +45,11 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -284,13 +287,21 @@ public:
                                                             std::shared_ptr<executor::TaskExecutor>,
                                                             CancellationToken) override {
         _causalityBarrierInvokeCount.fetch_add(1);
-        class NoOpBarrier : public CausalityBarrier {
+        class BarrierForTest : public CausalityBarrier {
         public:
-            // Unit tests have no real shard servers. Skip the no-op retryable write to avoid
-            // network errors.
-            void perform(OperationContext*, const OperationSessionInfo&) override {}
+            explicit BarrierForTest(ExternalStateForTest* externalState)
+                : _externalState(externalState) {}
+
+            // Unit tests have no shard servers, so the retryable write is omitted and only a
+            // failure of the barrier is simulated.
+            void perform(OperationContext*, const OperationSessionInfo&) override {
+                _externalState->_maybeThrowQueuedCausalityBarrierError();
+            }
+
+        private:
+            ExternalStateForTest* const _externalState;
         };
-        return std::make_unique<NoOpBarrier>();
+        return std::make_unique<BarrierForTest>(this);
     }
 
     int getCausalityBarrierInvokeCount() const {
@@ -299,6 +310,15 @@ public:
 
     void throwUnrecoverableErrorIn(CoordinatorStateEnum phase, ExternalFunction func) {
         _errorFunction = std::make_tuple(phase, func);
+    }
+
+    /**
+     * Fails the next causality barrier with 'errorCode'. Each call queues one more failure, so an
+     * error that is retried successfully can be simulated by queuing a retryable one.
+     */
+    void pushCausalityBarrierError(ErrorCodes::Error errorCode) {
+        std::lock_guard lk(_mutex);
+        _causalityBarrierErrors.push_back(errorCode);
     }
 
     void waitUntilBlockedInGetDocumentsToCopy(OperationContext* opCtx) {
@@ -356,6 +376,21 @@ private:
 
     std::vector<ErrorCodes::Error> _resumeMigrationsErrors;
 
+    std::deque<ErrorCodes::Error> _causalityBarrierErrors;
+
+    void _maybeThrowQueuedCausalityBarrierError() {
+        ErrorCodes::Error errorCode;
+        {
+            std::lock_guard lk(_mutex);
+            if (_causalityBarrierErrors.empty()) {
+                return;
+            }
+            errorCode = _causalityBarrierErrors.front();
+            _causalityBarrierErrors.pop_front();
+        }
+        uasserted(errorCode, "Simulating causality barrier failure");
+    }
+
     CoordinatorStateEnum _getCurrentPhaseOnDisk(OperationContext* opCtx) {
         DBDirectClient client(opCtx);
         auto doc = client.findOne(NamespaceString::kConfigReshardingOperationsNamespace, BSONObj{});
@@ -399,6 +434,10 @@ private:
  * Wraps a delegate AsyncRPCRunner and asserts that every command sent by the
  * ReshardingCoordinator carries both `lsid` and `txnNumber` (i.e. OperationSessionInfo),
  * which are required for replay protection.
+ *
+ * It also records the commands the coordinator sends to shards, for tests to inspect: how many
+ * clone and initialize commands were sent, and which shards were sent an abort.
+ * failCommandOnShard() makes a command sent to a given shard fail instead of being delivered.
  */
 class OsiCheckingAsyncRPCRunner : public async_rpc::detail::AsyncRPCRunner {
 public:
@@ -419,6 +458,12 @@ public:
         if (cmdName == ShardsvrReshardRecipientClone::kCommandName) {
             _recipientCloneCommandCount.fetchAndAdd(1);
         }
+        if (cmdName == ShardsvrReshardDonorInitialize::kCommandName) {
+            _donorInitializeCommandCount.fetchAndAdd(1);
+        }
+        if (cmdName == ShardsvrReshardRecipientInitialize::kCommandName) {
+            _recipientInitializeCommandCount.fetchAndAdd(1);
+        }
         if (cmdName == ShardsvrAbortReshardCollection::kCommandName) {
             _abortCommandCount.fetchAndAdd(1);
         }
@@ -426,6 +471,21 @@ public:
             << "ReshardingCoordinator RPC '" << cmdName << "' missing lsid (OSI)";
         ASSERT(cmdBSON.hasField("txnNumber"))
             << "ReshardingCoordinator RPC '" << cmdName << "' missing txnNumber (OSI)";
+
+        if (auto error = _recordAbortTargetAndMaybeFail(cmdName, targeter)) {
+            // The shard does not receive the command: fail it the way the real runner does, with
+            // a RemoteCommandExecutionError that wraps the injected error.
+            return ExecutorFuture<void>(exec).then(
+                [error = std::move(*error)]() -> async_rpc::detail::AsyncRPCInternalResponse {
+                    const HostAndPort target("localhost", serverGlobalParams.port);
+                    const auto reply = BSON("ok" << 0 << "code" << static_cast<int>(error.code())
+                                                 << "errmsg" << error.reason());
+                    uassertStatusOK(async_rpc::detail::makeErrorIfNeeded(
+                        executor::RemoteCommandResponse(target, reply, Microseconds(1))));
+                    MONGO_UNREACHABLE;
+                });
+        }
+
         return _inner->_sendCommand(std::move(exec),
                                     std::move(token),
                                     opCtx,
@@ -441,13 +501,73 @@ public:
         return _recipientCloneCommandCount.load();
     }
 
+    int getDonorInitializeCommandCount() const {
+        return _donorInitializeCommandCount.load();
+    }
+
+    int getRecipientInitializeCommandCount() const {
+        return _recipientInitializeCommandCount.load();
+    }
+
+    /**
+     * Returns the shards targeted by abort commands.
+     */
+    std::set<ShardId> getAbortTargetShards() const {
+        std::lock_guard lk(_mutex);
+        return _abortTargetShards;
+    }
+
+    /**
+     * Fails the commands named 'cmdName' sent to 'shardId' with 'error' instead of delivering them.
+     * A retryable 'error' makes the coordinator keep retrying the command.
+     */
+    void failCommandOnShard(std::string_view cmdName, const ShardId& shardId, Status error) {
+        tassert(13994900, "Cannot fail a command with an OK status", !error.isOK());
+        std::lock_guard lk(_mutex);
+        _commandFailures.insert_or_assign({std::string{cmdName}, shardId}, std::move(error));
+    }
+
+    void clearCommandFailures() {
+        std::lock_guard lk(_mutex);
+        _commandFailures.clear();
+    }
+
     int getAbortCommandCount() const {
         return _abortCommandCount.load();
     }
 
 private:
+    /**
+     * Records the shard an abort command is sent to. Returns the error to respond with if the
+     * command is to be failed.
+     */
+    boost::optional<Status> _recordAbortTargetAndMaybeFail(std::string_view cmdName,
+                                                           async_rpc::Targeter* targeter) {
+        auto shardTargeter = dynamic_cast<async_rpc::ShardIdTargeter*>(targeter);
+        if (!shardTargeter) {
+            return boost::none;
+        }
+        const auto& shardId = shardTargeter->getShardId();
+
+        std::lock_guard lk(_mutex);
+        if (cmdName == ShardsvrAbortReshardCollection::kCommandName) {
+            _abortTargetShards.insert(shardId);
+        }
+        if (auto it = _commandFailures.find({std::string{cmdName}, shardId});
+            it != _commandFailures.end()) {
+            return it->second;
+        }
+        return boost::none;
+    }
+
     std::unique_ptr<async_rpc::detail::AsyncRPCRunner> _inner;
     AtomicWord<int> _recipientCloneCommandCount{0};
+    AtomicWord<int> _donorInitializeCommandCount{0};
+    AtomicWord<int> _recipientInitializeCommandCount{0};
+
+    mutable std::mutex _mutex;
+    std::set<ShardId> _abortTargetShards;
+    std::map<std::pair<std::string, ShardId>, Status> _commandFailures;
     AtomicWord<int> _abortCommandCount{0};
 };
 

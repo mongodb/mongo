@@ -430,13 +430,15 @@ ExecutorFuture<void> ReshardingCoordinator::_initializeCoordinator(
                 return ExecutorFuture<void>(**executor, status);
             }
 
-            if (_coordinatorDoc.getState() != CoordinatorStateEnum::kPreparingToDonate) {
+            // Inform participants only on success. Uninformed shards ignore onError's abort.
+            if (!status.isOK() ||
+                _coordinatorDoc.getState() != CoordinatorStateEnum::kPreparingToDonate) {
                 return ExecutorFuture<void>(**executor, status);
             }
 
-            // Regardless of error or non-error, guarantee that once the coordinator
-            // completes its transition to kPreparingToDonate, participants are aware of
-            // the resharding operation and their state machines are created.
+            // On success, guarantee that once the coordinator completes its transition to
+            // kPreparingToDonate, participants are aware of the resharding operation and their
+            // state machines are created.
             return _tellAllParticipantsReshardingStarted(executor);
         })
         .onError([this, executor](Status status) {
@@ -976,17 +978,13 @@ ExecutorFuture<void> ReshardingCoordinator::_onAbortCoordinatorOnly(
 
 ExecutorFuture<void> ReshardingCoordinator::_onAbortCoordinatorAndParticipants(
     const std::shared_ptr<executor::ScopedTaskExecutor>& executor, const Status& status) {
-    // Participants should never be waited upon to complete the abort if they were never made aware
-    // of the resharding operation (the coordinator flushing its state change to
-    // kPreparingToDonate).
     invariant(_coordinatorDoc.getState() >= CoordinatorStateEnum::kPreparingToDonate);
 
     return resharding::WithAutomaticRetry([this, executor, status] {
                return ExecutorFuture<void>(**executor)
                    .then([this, executor, status] {
                        if (_coordinatorDoc.getState() != CoordinatorStateEnum::kAborting) {
-                           // The coordinator only transitions into kAborting if there are
-                           // participants to wait on before transitioning to kDone.
+                           // Persist the abort decision and reason before telling participants.
                            _updateCoordinatorDocStateAndCatalogEntries(
                                [=, this](OperationContext* opCtx, TxnNumber txnNumber) {
                                    auto previousPhase = _coordinatorDao.getPhase(opCtx, txnNumber);
@@ -2335,7 +2333,7 @@ void ReshardingCoordinator::_validatePreTransition(const ReshardingCoordinatorDo
 
 void ReshardingCoordinator::_reportPostTransitionViolation(CoordinatorStateEnum to,
                                                            const Status& status) {
-    // TODO(SERVER-139949): Throw on kPreparingToDonate once its errors are no longer dropped.
+    // TODO(SERVER-141967): Throw on kPreparingToDonate now that its errors are no longer dropped.
     if (to == CoordinatorStateEnum::kInitializing || to == CoordinatorStateEnum::kCloning ||
         to == CoordinatorStateEnum::kApplying || to == CoordinatorStateEnum::kBlockingWrites) {
         tassert(status);
