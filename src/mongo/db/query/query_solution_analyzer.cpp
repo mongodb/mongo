@@ -111,6 +111,15 @@ bool StateMachineMatcher::matchesPredicate(const StateMachine::Edge& edge,
                     "The SortWithoutAbsorbedLimit predicate can only be applied to SORT nodes",
                     node.getType() == STAGE_SORT_DEFAULT);
             return static_cast<const SortNode&>(node).limit == 0;
+        case PredicateType::kForwardUnboundedNonClusteredCollScan: {
+            tassert(12594102,
+                    "The ForwardUnboundedNonClusteredCollScan predicate can only be applied to "
+                    "COLLSCAN nodes",
+                    node.getType() == STAGE_COLLSCAN);
+            const auto& csn = static_cast<const CollectionScanNode&>(node);
+            return csn.direction == CollectionScanParams::FORWARD && !csn.isClustered &&
+                csn.rangeList.isUnbounded() && !csn.resumeScanPoint;
+        }
     }
 
     MONGO_UNREACHABLE;
@@ -165,6 +174,8 @@ void StateMachineMatcher::dumpStates() {
             std::cout << "  Stage(" << stage << ")";
             if (edge.predicate == PredicateType::kSortWithoutAbsorbedLimit) {
                 std::cout << " + SortWithoutAbsorbedLimit";
+            } else if (edge.predicate == PredicateType::kForwardUnboundedNonClusteredCollScan) {
+                std::cout << " + ForwardUnboundedNonClusteredCollScan";
             }
 
             std::cout << " [" << range.min << ", " << range.max << ") -> State " << nextState

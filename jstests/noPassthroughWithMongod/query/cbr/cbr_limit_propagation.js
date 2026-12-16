@@ -13,10 +13,11 @@ import helpers, {
     filter,
 } from "jstests/noPassthroughWithMongod/query/cbr/cbr_expect_helpers.js";
 import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 // SBE explain does not report CBR estimates for the winning plan, which this test asserts on.
 // TODO SERVER-137714: Remove this early exit once legacy SBE explain reports these estimates.
-if (checkSbeFullyEnabled(db)) {
+if (checkSbeFullyEnabled(db) || FeatureFlagUtil.isPresentAndEnabled(db, "CollscansInSbe")) {
     jsTest.log.info(
         `Skipping ${jsTestName()}: SBE explain lacks CBR estimates for the winning plan`,
     );

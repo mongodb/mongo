@@ -21,7 +21,6 @@ import {getExplainPipelineFromAggregationResult} from "jstests/aggregation/extra
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {
     getAllNodeExplains,
-    getEngine,
     aggPlanHasStage,
     getAggPlanStage,
     getAggPlanStages,
@@ -335,14 +334,11 @@ function getExplainWithLookupOnShards(pipeline) {
 
 function getMatchFilter(explain) {
     const singleShardExplain = getAllNodeExplains(explain)[0];
-    const engine = getEngine(singleShardExplain);
-    const matchStageName = engine == "classic" ? "$match" : "MATCH";
-    const matchStage = getAggPlanStage(singleShardExplain, matchStageName, true);
-    if (engine == "classic") {
-        return matchStage["$match"];
-    } else {
-        return matchStage.filter;
+    const classicMatchStage = getAggPlanStage(singleShardExplain, "$match", true);
+    if (classicMatchStage) {
+        return classicMatchStage["$match"];
     }
+    return getAggPlanStage(singleShardExplain, "MATCH", true).filter;
 }
 
 function getCollScanFilter(explain) {

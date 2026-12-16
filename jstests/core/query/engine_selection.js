@@ -46,6 +46,7 @@ const ffSbeEfficientBoundaryMaterialization = FeatureFlagUtil.isPresentAndEnable
     "SbeEfficientBoundaryMaterialization",
 );
 const lookupUnwindPushesDown = ffSbeEqLookupUnwindHashJoin && ffSbeEfficientBoundaryMaterialization;
+const ffCollscansInSbe = FeatureFlagUtil.isPresentAndEnabled(db, "CollscansInSbe");
 const sbeFullyEnabled = ffSbeFull || trySbeEngineSet;
 
 const coll = db.coll;
@@ -94,9 +95,10 @@ const ixScanSortLimitFetchShape = [{$match: {y: {$gt: 5}}}, {$sort: {z: 1}}, {$l
 // SKIP shapes
 const ixScanSkipFetchShape = [{$match: {a: 1}}, {$skip: 1}];
 
+// featureFlagCollscansInSbe runs these find layers in SBE on their own, which the push down model
+// below doesn't describe. collscans_in_sbe.js covers them.
 const allShapes = [
-    collscanShape,
-    collScanSortShape,
+    ...(ffCollscansInSbe ? [] : [collscanShape, collScanSortShape]),
     basicIxScanShape,
     ixScanUnionOnSameIndexShape,
     ixScanUnionFetchShape,

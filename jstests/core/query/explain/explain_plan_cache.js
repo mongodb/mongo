@@ -28,16 +28,19 @@ import {
     getRejectedPlans,
     getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 
-const shouldGenerateSbePlan = checkSbeFullyEnabled(db);
 const coll = db.explain_plan_cache;
+
+function getWinningPlanForCacheCheck(explain) {
+    const winningPlan = getQueryPlanner(explain).winningPlan;
+    return winningPlan && winningPlan.hasOwnProperty("queryPlan")
+        ? winningPlan
+        : getWinningPlanFromExplain(explain);
+}
 
 // Assert the winning plan is cached and rejected are not.
 function assertWinningPlanCacheStatus(explain, status) {
-    const winningPlan = shouldGenerateSbePlan
-        ? getQueryPlanner(explain).winningPlan
-        : getWinningPlanFromExplain(explain);
+    const winningPlan = getWinningPlanForCacheCheck(explain);
     assert.eq(winningPlan.isCached, status, explain);
     for (let rejectedPlan of getRejectedPlans(explain)) {
         rejectedPlan = getRejectedPlan(rejectedPlan);
@@ -47,9 +50,7 @@ function assertWinningPlanCacheStatus(explain, status) {
 
 // Assert the winning plan is not cached and a rejected plan using the given name is cached.
 function assertRejectedPlanCached(explain, indexName) {
-    const winningPlan = shouldGenerateSbePlan
-        ? getQueryPlanner(explain).winningPlan
-        : getWinningPlanFromExplain(explain);
+    const winningPlan = getWinningPlanForCacheCheck(explain);
     assert(!winningPlan.isCached, explain);
     for (const rejectedPlan of getRejectedPlans(explain)) {
         const inputStage = getRejectedPlan(rejectedPlan).inputStage;

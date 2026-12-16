@@ -199,6 +199,7 @@ struct Range {
 enum class PredicateType {
     kNone,
     kSortWithoutAbsorbedLimit,
+    kForwardUnboundedNonClusteredCollScan,
 };
 
 /**

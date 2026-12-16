@@ -5,6 +5,7 @@
  * ]
  */
 
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getWinningPlanFromExplain, isCollscan} from "jstests/libs/query/analyze_plan.js";
 import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {describe, it} from "jstests/libs/mochalite.js";
@@ -18,6 +19,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 assert.commandWorked(coll.createIndex({"a.b": 1}));
 
 const isSbeEnabled = checkSbeFullyEnabled(db);
+const collscansInSbe = FeatureFlagUtil.isPresentAndEnabled(db, "CollscansInSbe");
 
 describe("Index-ineligible predicates under $not do not get tagged with an index", function () {
     const assertUsesCollScan = (pred, collation = {}) => {
@@ -75,7 +77,7 @@ describe("Index-ineligible predicates under $not do not get tagged with an index
     });
 
     // These hit uassert 40353 with SBE fully enabled.
-    if (!isSbeEnabled) {
+    if (!isSbeEnabled && !collscansInSbe) {
         it("should not use an index with $elemMatch + $not + $_internalExprEq-null", function () {
             assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprEq: null}}}});
         });
@@ -163,7 +165,7 @@ describe("Index-eligible predicates under $not do get tagged with an index", fun
     });
 
     // These hit uassert 40353 with SBE fully enabled.
-    if (!isSbeEnabled) {
+    if (!isSbeEnabled && !collscansInSbe) {
         it("should use an index with $elemMatch + $not + $_internalExprGt-null", function () {
             assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprGt: null}}}});
         });

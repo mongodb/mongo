@@ -50,3 +50,4 @@
 - featureFlagTimeseriesMetaSortedBuckets
 # TODO SERVER-141656: Remove once development of concurrent resharding resumes.
 - featureFlagConcurrentResharding
+- featureFlagCollscansInSbe

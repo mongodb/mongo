@@ -592,6 +592,13 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: in_development
 
+    featureFlagCollscansInSbe:
+        description: "Feature flag to execute a subset of collection scans in SBE, without the presence of a $group or $lookup"
+        cpp_varname: gFeatureFlagCollscansInSbe
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development
+
     featureFlagSbeBatchedCollScan:
         description: "Feature flag to read records from the storage engine in batches in forward SBE collection scans."
         cpp_varname: gFeatureFlagSbeBatchedCollScan

@@ -4,6 +4,7 @@
 #include "mongo/db/query/engine_selection_plan.h"
 
 #include "mongo/bson/json.h"
+#include "mongo/db/exec/collection_scan_common.h"
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
@@ -13,6 +14,7 @@
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution_test_util.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_test_service_context.h"
+#include "mongo/db/query/record_id_range_list.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -104,6 +106,16 @@ public:
                                                       LimitSkipParameterization::Disabled,
                                                       kSortMaxMemoryUsageBytes);
         return std::make_unique<FetchNode>(std::move(sort), nss);
+    }
+
+    // Builds SORT -> COLLSCAN, with a SORT node of type 'SortNodeType' on {a: 1}.
+    template <class SortNodeType>
+    std::unique_ptr<QuerySolutionNode> makeSortCollScanNode() {
+        return std::make_unique<SortNodeType>(std::make_unique<CollectionScanNode>(nss),
+                                              fromjson("{a: 1}"),
+                                              /*limit=*/0,
+                                              LimitSkipParameterization::Disabled,
+                                              kSortMaxMemoryUsageBytes);
     }
 
     std::unique_ptr<QuerySolutionNode> makeProjectFetchIxScanNode(
@@ -203,6 +215,7 @@ protected:
         "featureFlagSbeEqLookupUnwindLocalComplexDataAccessPlans", true};
     unittest::ServerParameterGuard _efficientMaterializationParamGuard{
         "featureFlagSbeEfficientBoundaryMaterialization", true};
+    unittest::ServerParameterGuard _collscansInSbeParamGuard{"featureFlagCollscansInSbe", false};
 };
 
 // Test selection of IXSCAN + FETCH + LU plans.
@@ -860,6 +873,102 @@ TEST_F(EngineSelectionPlanFixture, StagesAboveLuAreLeftToClassic) {
     auto result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kSbe);
     ASSERT_EQ(result.planPushdownRoot, luPtr);
+}
+
+// A find layer made of a forward, unbounded COLLSCAN over a non-clustered collection, alone or
+// under a SORT, runs in SBE when featureFlagCollscansInSbe is on, and in classic when it is off.
+TEST_F(EngineSelectionPlanFixture, CollScanFindLayerGatedByCollscansInSbeFlag) {
+    for (bool flagOn : {true, false}) {
+        unittest::ServerParameterGuard flag{"featureFlagCollscansInSbe", flagOn};
+        std::unique_ptr<QuerySolutionNode> roots[] = {
+            std::make_unique<CollectionScanNode>(nss),
+            makeSortCollScanNode<SortNodeDefault>(),
+            makeSortCollScanNode<SortNodeSimple>(),
+        };
+        for (auto& root : roots) {
+            auto solution = makePlan(std::move(root));
+            IncrementalFeatureRolloutContext ctx;
+            auto result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+            ASSERT_EQ(result.engine, flagOn ? EngineChoice::kSbe : EngineChoice::kClassic)
+                << solution->toString();
+            ASSERT_EQ(result.planPushdownRoot, flagOn ? solution->root() : nullptr)
+                << solution->toString();
+        }
+    }
+}
+
+// A find layer whose COLLSCAN is backward, over a clustered collection, has RecordId bounds or
+// resumes from a RecordId, or that has any stage other than a SORT on top of the COLLSCAN, stays in
+// classic.
+TEST_F(EngineSelectionPlanFixture, CollScanFindLayerRejectsOtherScansAndShapes) {
+    unittest::ServerParameterGuard collscansInSbeOn{"featureFlagCollscansInSbe", true};
+
+    QueryTestServiceContext serviceCtx;
+    auto opCtx = serviceCtx.makeOperationContext();
+    auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx.get()).ns(nss).build();
+
+    auto backward = std::make_unique<CollectionScanNode>(nss);
+    backward->direction = CollectionScanParams::BACKWARD;
+    auto clustered = std::make_unique<CollectionScanNode>(nss);
+    clustered->isClustered = true;
+    RecordIdRange range;
+    range.maybeNarrowMin(RecordIdBound(RecordId(1)), /*inclusive=*/true);
+    auto bounded = std::make_unique<CollectionScanNode>(nss);
+    bounded->rangeList = RecordIdRangeList(std::move(range));
+    auto resumed = std::make_unique<CollectionScanNode>(nss);
+    resumed->resumeScanPoint = ResumeScanPoint{RecordId(1)};
+    auto projected = std::make_unique<ProjectionNodeSimple>(
+        makeSortCollScanNode<SortNodeDefault>(),
+        nullptr,
+        projection_ast::parseAndAnalyze(
+            expCtx, fromjson("{a: 1}"), ProjectionPolicies::findProjectionPolicies()));
+
+    std::unique_ptr<QuerySolutionNode> roots[] = {std::move(backward),
+                                                  std::move(clustered),
+                                                  std::move(bounded),
+                                                  std::move(resumed),
+                                                  std::move(projected)};
+    for (auto& root : roots) {
+        auto solution = makePlan(std::move(root));
+        IncrementalFeatureRolloutContext ctx;
+        auto result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+        ASSERT_EQ(result.engine, EngineChoice::kClassic) << solution->toString();
+        ASSERT_EQ(result.planPushdownRoot, nullptr) << solution->toString();
+    }
+}
+
+// When no pipeline stage above a collection scan find layer is pushed down, the find layer is
+// pushed down on its own. When one is, the top of the SBE section is chosen as without the flag.
+TEST_F(EngineSelectionPlanFixture, CollScanFindLayerUnderPipelineStages) {
+    unittest::ServerParameterGuard collscansInSbeOn{"featureFlagCollscansInSbe", true};
+
+    QueryTestServiceContext serviceCtx;
+    auto opCtx = serviceCtx.makeOperationContext();
+    auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx.get()).ns(nss).build();
+
+    // An UNWIND is not pushed down.
+    {
+        auto findLayer = std::make_unique<CollectionScanNode>(nss);
+        const auto* dan = findLayer.get();
+        auto solution = makePlan(std::make_unique<UnwindNode>(
+            std::move(findLayer),
+            UnwindNode::UnwindSpec{FieldPath("a"), /*preserveNullAndEmptyArrays=*/false}));
+        IncrementalFeatureRolloutContext ctx;
+        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        ASSERT_EQ(result.engine, EngineChoice::kSbe);
+        ASSERT_EQ(result.planPushdownRoot, dan);
+    }
+
+    // A GROUP is pushed down.
+    {
+        auto findLayer = std::make_unique<CollectionScanNode>(nss);
+        const auto* dan = findLayer.get();
+        auto solution = makePlan(makeSimpleGroupNode(std::move(findLayer), expCtx));
+        IncrementalFeatureRolloutContext ctx;
+        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        ASSERT_EQ(result.engine, EngineChoice::kSbe);
+        ASSERT_EQ(result.planPushdownRoot, solution->root());
+    }
 }
 
 }  // namespace mongo

@@ -83,19 +83,43 @@ StateMachine makeLookupUnwindRule(IncrementalFeatureRolloutContext& ifrContext) 
     return sm;
 }
 
+// Builds a state machine rule that matches a forward, unbounded COLLSCAN over
+// a non-clustered collection, which may apply a filter, optionally under a SORT.
+StateMachine makeCollScanFindLayerRule() {
+    static constexpr auto kCollScanPredicate = PredicateType::kForwardUnboundedNonClusteredCollScan;
+
+    StateMachine sm;
+    sm.addMatch(sm.addState(sm.getStartState(), STAGE_COLLSCAN, 0, kCollScanPredicate));
+
+    const int sortDefaultState = sm.addState(sm.getStartState(), STAGE_SORT_DEFAULT, 0);
+    sm.addMatch(sm.addState(sortDefaultState, STAGE_COLLSCAN, 0, kCollScanPredicate));
+
+    const int sortSimpleState = sm.addState(sm.getStartState(), STAGE_SORT_SIMPLE, 0);
+    sm.addMatch(sm.addState(sortSimpleState, STAGE_COLLSCAN, 0, kCollScanPredicate));
+
+    sm.shrinkToFit();
+    return sm;
+}
+
 /**
  * This pattern matches when SBE must be used for the input plan. The matched node points to the
  * top of the section that will be pushed down to SBE.
  *
  * An $LU stage is only pushed down if it is the first SBE-eligible stage. When an $LU is pushed
  * down, no further stages are pushed.
+ *
+ * When no pipeline stage requires SBE, a find layer matched by makeCollScanFindLayerRule() is still
+ * pushed down on its own if `featureFlagCollscansInSbe` is enabled, leaving every stage above it in
+ * classic.
  */
 class PlanPushdownSelector {
 public:
     PlanPushdownSelector(bool containsLuPattern,
+                         bool isCollScanFindLayer,
                          const QuerySolutionNode* dataAccessNode,
                          IncrementalFeatureRolloutContext& ifrContext)
         : _containsLuPattern(containsLuPattern),
+          _isCollScanFindLayer(isCollScanFindLayer),
           _dataAccessNode(dataAccessNode),
           _ifrContext(ifrContext) {}
 
@@ -133,8 +157,19 @@ public:
     }
 
     void finish(RuleEngine& engine) {
-        if (_sbeStatus == SbeStatus::kEnabled && _cutPoint)
+        // If we decided to enable SBE during traversal, match on the cut point. Otherwise,
+        // our final check before we fail to match is to check if the find layer is SBE
+        // eligible on its own (collscan).
+        if (_sbeStatus == SbeStatus::kEnabled && _cutPoint) {
             engine.match(_cutPoint);
+        } else if (_isCollScanFindLayer &&
+                   _ifrContext.getSavedFlagValue(feature_flags::gFeatureFlagCollscansInSbe)) {
+            LOGV2_DEBUG(14125700,
+                        5,
+                        "Engine selection: pushing down the collection scan find layer on its own",
+                        "node"_attr = redact(_dataAccessNode->toString()));
+            engine.match(_dataAccessNode);
+        }
     }
 
 private:
@@ -200,6 +235,9 @@ private:
 
     // 'true' when the solution tree contains a LookupUnwind access plan pattern, 'false' otherwise.
     bool _containsLuPattern = false;
+
+    // 'true' when the find layer is a collscan or collscan-sort
+    bool _isCollScanFindLayer = false;
 
     // The root of the data access plan, which the pipeline stages were added on top of.
     const QuerySolutionNode* _dataAccessNode;
@@ -336,8 +374,14 @@ EngineSelectionResult engineSelectionForPlan(const QuerySolution* solution,
                 "Engine selection analyzed plan for LU pattern",
                 "containsLuPattern"_attr = containsLuPattern);
 
+    // TODO SERVER-141235 merge LU and collscan QSN analysis into one pass.
+    static const StateMachine kCollScanFindLayerRule = makeCollScanFindLayerRule();
+    const bool isCollScanFindLayer = treeMatchesAny(
+        dataAccessNode, /*allowEarlyExit=*/true, StateMachineMatcher(kCollScanFindLayerRule));
+
     const QuerySolutionNode* planPushdownRoot = treeSearch(
-        solution->root(), PlanPushdownSelector(containsLuPattern, dataAccessNode, ifrContext));
+        solution->root(),
+        PlanPushdownSelector(containsLuPattern, isCollScanFindLayer, dataAccessNode, ifrContext));
 
     if (planPushdownRoot) {
         LOGV2_DEBUG(13022706,
