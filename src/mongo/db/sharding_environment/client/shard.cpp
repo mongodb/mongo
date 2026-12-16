@@ -535,6 +535,22 @@ Status Shard::runAggregation(
     std::function<bool(const std::vector<BSONObj>& batch,
                        const boost::optional<BSONObj>& postBatchResumeToken)> onBatch,
     std::function<void(const Status&)> onRetry) {
+    return runAggregation(
+        opCtx,
+        aggRequest,
+        retryPolicy,
+        [onBatch = std::move(onBatch)](const std::vector<BSONObj>& batch,
+                                       const AggregationBatchInfo& info) {
+            return onBatch(batch, info.postBatchResumeToken);
+        },
+        std::move(onRetry));
+}
+
+Status Shard::runAggregation(OperationContext* opCtx,
+                             const AggregateCommandRequest& aggRequest,
+                             RetryPolicy retryPolicy,
+                             AggregationBatchCallback onBatch,
+                             std::function<void(const Status&)> onRetry) {
     Shard::RetryStrategy::RequestStartTransactionState isStartTransaction =
         Shard::RetryStrategy::extractRequestTransactionState(aggRequest.getGenericArguments());
     RetryStrategyWithFailureRetryHook retryStrategy{
@@ -613,8 +629,7 @@ StatusWith<std::vector<BSONObj>> Shard::runAggregationWithResult(
     const AggregateCommandRequest& aggRequest,
     Shard::RetryPolicy retryPolicy) {
     std::vector<BSONObj> aggResult;
-    auto callback = [&aggResult](const std::vector<BSONObj>& batch,
-                                 const boost::optional<BSONObj>& postBatchResumeToken) {
+    auto callback = [&aggResult](const std::vector<BSONObj>& batch, const AggregationBatchInfo&) {
         aggResult.insert(aggResult.end(),
                          std::make_move_iterator(batch.begin()),
                          std::make_move_iterator(batch.end()));

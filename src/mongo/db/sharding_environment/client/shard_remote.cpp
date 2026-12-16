@@ -82,6 +82,29 @@ BSONObj appendMaxTimeToCmdObj(Milliseconds maxTimeMSOverride, const BSONObj& cmd
     return updatedCmdBuilder.obj();
 }
 
+Shard::AggregationBatchInfo makeAggregationBatchInfo(const Fetcher::QueryResponse& data) {
+    Shard::AggregationBatchInfo info;
+
+    // The "postBatchResumeToken" is the highest _id seen in the collection scan. The
+    // document with that _id  may or may not be part of the batch itself.
+    // (a) It could be that the document got filtered out from the batch due
+    //     to $match.
+    // (b) It could be that the document just hasn't been yet in the batch due to response
+    //     size limit.
+    // Due to (b), it is only correct to consult the postBatchResumeToken when the batch is
+    // empty.
+    if (data.documents.empty()) {
+        info.postBatchResumeToken = data.otherFields.postBatchResumeToken;
+    }
+
+    if (auto elem = data.otherFields.metadata[LogicalTime::kOperationTimeFieldName];
+        elem.type() == BSONType::timestamp) {
+        info.operationTime = elem.timestamp();
+    }
+
+    return info;
+}
+
 }  // unnamed namespace
 
 ShardRemote::ShardRemote(const ShardId& id,
@@ -388,8 +411,7 @@ RetryStrategy::Result<std::monostate> ShardRemote::_runAggregation(
     OperationContext* opCtx,
     const TargetingMetadata& targetingMetadata,
     const AggregateCommandRequest& aggRequest,
-    std::function<bool(const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken)> callback) {
+    AggregationBatchCallback callback) {
 
     BSONObj readPrefMetadata;
 
@@ -443,17 +465,9 @@ RetryStrategy::Result<std::monostate> ShardRemote::_runAggregation(
         }
 
         try {
-            // The "postBatchResumeToken" is the highest _id seen in the collection scan. The
-            // document with that _id  may or may not be part of the batch itself.
-            // (a) It could be that the document got filtered out from the batch due
-            //     to $match.
-            // (b) It could be that the document just hasn't been yet in the batch due to response
-            //     size limit.
-            // Due to (b), it is only correct to consult the postBatchResumeToken when the batch is
-            // empty.
-            boost::optional<BSONObj> postBatchResumeToken =
-                data.documents.empty() ? data.otherFields.postBatchResumeToken : boost::none;
-            if (!callback(data.documents, postBatchResumeToken)) {
+            const auto info = makeAggregationBatchInfo(data);
+
+            if (!callback(data.documents, info)) {
                 *nextAction = Fetcher::NextAction::kNoAction;
             }
         } catch (...) {

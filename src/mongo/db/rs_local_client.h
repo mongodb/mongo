@@ -61,11 +61,9 @@ public:
         const boost::optional<BSONObj>& hint = boost::none,
         const boost::optional<BSONObj>& projection = boost::none);
 
-    Status runAggregation(
-        OperationContext* opCtx,
-        const AggregateCommandRequest& aggRequest,
-        std::function<bool(const std::vector<BSONObj>& batch,
-                           const boost::optional<BSONObj>& postBatchResumeToken)> callback);
+    Status runAggregation(OperationContext* opCtx,
+                          const AggregateCommandRequest& aggRequest,
+                          Shard::AggregationBatchCallback callback);
 
 private:
     /**

@@ -54,8 +54,7 @@ RetryStrategy::Result<std::monostate> ConfigShardWrapper::_runAggregation(
     OperationContext* opCtx,
     const TargetingMetadata& targetingMetadata,
     const AggregateCommandRequest& aggRequest,
-    std::function<bool(const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken)> callback) {
+    AggregationBatchCallback callback) {
     return _configShard->_runAggregation(opCtx, targetingMetadata, aggRequest, std::move(callback));
 }
 

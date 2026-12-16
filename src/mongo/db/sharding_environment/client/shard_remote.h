@@ -121,8 +121,7 @@ private:
         OperationContext* opCtx,
         const TargetingMetadata& targetingMetadata,
         const AggregateCommandRequest& aggRequest,
-        std::function<bool(const std::vector<BSONObj>& batch,
-                           const boost::optional<BSONObj>& postBatchResumeToken)> callback) final;
+        AggregationBatchCallback callback) final;
 
 
     StatusWith<AsyncCmdHandle> _scheduleCommand(

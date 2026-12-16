@@ -100,6 +100,17 @@ public:
         repl::OpTime opTime;
     };
 
+    /**
+     * Information about an aggregation batch other than its documents.
+     */
+    struct AggregationBatchInfo {
+        boost::optional<BSONObj> postBatchResumeToken;
+        boost::optional<Timestamp> operationTime;
+    };
+
+    using AggregationBatchCallback =
+        std::function<bool(const std::vector<BSONObj>& batch, const AggregationBatchInfo& info)>;
+
     enum class RetryPolicy {
         /**
          * Safe to retry the command if a retryable error occurs.
@@ -446,6 +457,16 @@ public:
         std::function<void(const Status&)> onRetry);
 
     /**
+     * Same as above, but `onBatch` is called with an AggregationBatchInfo describing each batch
+     * rather than just its resume token.
+     */
+    Status runAggregation(OperationContext* opCtx,
+                          const AggregateCommandRequest& aggRequest,
+                          RetryPolicy retryPolicy,
+                          AggregationBatchCallback onBatch,
+                          std::function<void(const Status&)> onRetry);
+
+    /**
      * Synchronously run an aggregation request like runAggregation, but return a vector containing
      * every BSON object from every batch processed during aggregation.
      */
@@ -573,8 +594,7 @@ private:
         OperationContext* opCtx,
         const TargetingMetadata& targetingMetadata,
         const AggregateCommandRequest& aggRequest,
-        std::function<bool(const std::vector<BSONObj>& batch,
-                           const boost::optional<BSONObj>& postBatchResumeToken)> callback) = 0;
+        AggregationBatchCallback callback) = 0;
 
     /**
      * Identifier of the shard as obtained from the configuration data (i.e. shard0000).

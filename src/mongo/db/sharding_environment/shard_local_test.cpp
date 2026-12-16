@@ -410,5 +410,26 @@ TEST_F(ShardLocalTest, QueryRestoresOriginalReadSource) {
     }
 }
 
+TEST_F(ShardLocalTest, RunAggregationReportsOperationTime) {
+    NamespaceString nss = NamespaceString::createNamespaceString_forTest("admin.bar");
+    ASSERT_OK(runFindAndModifyRunCommand(
+                  nss, BSON("fooItem" << 1), BSON("$set" << BSON("fooRandom" << 254)))
+                  .getStatus());
+    const auto committedOpTime = advanceCommittedSnapshot();
+
+    boost::optional<Timestamp> operationTime;
+    ASSERT_OK(_shardLocal->runAggregation(
+        _opCtx.get(),
+        AggregateCommandRequest(nss, std::vector<BSONObj>()),
+        Shard::RetryPolicy::kIdempotent,
+        [&](const std::vector<BSONObj>&, const Shard::AggregationBatchInfo& info) {
+            operationTime = info.operationTime;
+            return true;
+        },
+        [](const Status&) {}));
+
+    ASSERT_EQ(operationTime, committedOpTime.getTimestamp());
+}
+
 }  // namespace
 }  // namespace mongo

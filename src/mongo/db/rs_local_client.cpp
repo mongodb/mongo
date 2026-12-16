@@ -203,11 +203,9 @@ RetryStrategy::Result<Shard::QueryResponse> RSLocalClient::queryOnce(
     }
 }
 
-Status RSLocalClient::runAggregation(
-    OperationContext* opCtx,
-    const AggregateCommandRequest& aggRequest,
-    std::function<bool(const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken)> callback) {
+Status RSLocalClient::runAggregation(OperationContext* opCtx,
+                                     const AggregateCommandRequest& aggRequest,
+                                     Shard::AggregationBatchCallback callback) {
     /* We use DBDirectClient to read locally, which uses the readSource/readTimestamp set on the
      * opCtx rather than applying the readConcern specified in the command. This is not
      * consistent with any remote client. We extract the readConcern from the request and apply
@@ -270,7 +268,7 @@ Status RSLocalClient::runAggregation(
         }
 
         try {
-            if (!callback(batchDocs, boost::none)) {
+            if (!callback(batchDocs, {.operationTime = cursor->getOperationTime()})) {
                 break;
             }
         } catch (const DBException& ex) {

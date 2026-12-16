@@ -571,6 +571,74 @@ TEST_F(ShardRemoteTest, RunAggregationHonorsServerBaseBackoffMS) {
     ASSERT_THROWS_CODE(future.default_timed_get(), DBException, kSystemOverloadedErrorCode);
 }
 
+class ShardRemoteAggregationBatchInfoTest : public ShardRemoteTest {
+protected:
+    Shard::AggregationBatchInfo runAggregationAndGetBatchInfo(
+        const BSONObj& cursorBatch, boost::optional<Timestamp> operationTime) {
+        auto future = launchAsync([&] {
+            auto shard =
+                unittest::assertGet(shardRegistry()->getShard(operationContext(), kConfigShard));
+            Shard::AggregationBatchInfo batchInfo;
+            uassertStatusOK(shard->runAggregation(
+                operationContext(),
+                AggregateCommandRequest(
+                    NamespaceString::createNamespaceString_forTest(kNamespaceName),
+                    std::vector<BSONObj>()),
+                Shard::RetryPolicy::kIdempotent,
+                [&](const std::vector<BSONObj>&, const Shard::AggregationBatchInfo& info) {
+                    batchInfo = info;
+                    return true;
+                },
+                [](const Status&) {}));
+            return batchInfo;
+        });
+
+        onCommand([&](const executor::RemoteCommandRequest&) {
+            BSONObjBuilder response;
+            response.append("cursor", cursorBatch);
+            if (operationTime) {
+                response.append("operationTime", *operationTime);
+            }
+            response.append("ok", 1);
+            return response.obj();
+        });
+
+        return future.default_timed_get();
+    }
+};
+
+TEST_F(ShardRemoteAggregationBatchInfoTest, EmptyBatchReportsResumeTokenAndOperationTime) {
+    const auto resumeToken = BSON("ts" << Timestamp(10, 1));
+    const auto operationTime = Timestamp(12, 3);
+
+    auto info = runAggregationAndGetBatchInfo(
+        BSON("firstBatch" << BSONArray() << "id" << 0LL << "ns" << kNamespaceName
+                          << "postBatchResumeToken" << resumeToken),
+        operationTime);
+
+    ASSERT_BSONOBJ_EQ(resumeToken, *info.postBatchResumeToken);
+    ASSERT_EQ(operationTime, *info.operationTime);
+}
+
+TEST_F(ShardRemoteAggregationBatchInfoTest, NonEmptyBatchOmitsResumeToken) {
+    const auto operationTime = Timestamp(12, 3);
+
+    auto info = runAggregationAndGetBatchInfo(
+        BSON("firstBatch" << BSON_ARRAY(BSON("_id" << 1)) << "id" << 0LL << "ns" << kNamespaceName
+                          << "postBatchResumeToken" << BSON("ts" << Timestamp(10, 1))),
+        operationTime);
+
+    ASSERT_FALSE(info.postBatchResumeToken);
+    ASSERT_EQ(operationTime, *info.operationTime);
+}
+
+TEST_F(ShardRemoteAggregationBatchInfoTest, MissingOperationTimeIsNone) {
+    auto info = runAggregationAndGetBatchInfo(
+        BSON("firstBatch" << BSONArray() << "id" << 0LL << "ns" << kNamespaceName), boost::none);
+
+    ASSERT_FALSE(info.operationTime);
+}
+
 TEST_F(ShardRemoteTest, RunExhaustiveCursorCommandErrorOverloadedRetryTimeLimited) {
     constexpr auto shortButSignificantDeadline = Milliseconds{200};
     auto _ = Interruptible::DeadlineGuard{*operationContext(),

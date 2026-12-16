@@ -97,10 +97,9 @@ RetryStrategy::Result<std::monostate> ShardLocal::_runAggregation(
     OperationContext* opCtx,
     const TargetingMetadata& targetingMetadata,
     const AggregateCommandRequest& aggRequest,
-    std::function<bool(const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken)> callback) {
+    AggregationBatchCallback callback) {
     // TODO: SERVER-104141 return the result of runAggregation directly.
-    auto status = _rsLocalClient.runAggregation(opCtx, aggRequest, callback);
+    auto status = _rsLocalClient.runAggregation(opCtx, aggRequest, std::move(callback));
     if (status.isOK()) {
         return std::monostate{};
     }
