@@ -61,12 +61,13 @@ checkRuntime(findDocument(conn, "foo", 42).cursor.metrics, 1000 * 1000);
 
 import contextlib
 import io
+import logging
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from types import FunctionType
-from typing import Optional, TypedDict
+from typing import Any, Optional, TypedDict
 
 # Permit imports from "buildscripts".
 sys.path.append(os.path.normpath(os.path.join(os.path.abspath(__file__), "../../..")))
@@ -81,7 +82,7 @@ class Declarations(TypedDict):
     enums: set[str]
 
 
-def object_to_dts(obj: common.SourceLocation):
+def object_to_dts(obj: common.SourceLocation) -> str:
     def indented(text: str, indent: int):
         return text.replace("\n", "\n" + "\t" * indent)
 
@@ -91,12 +92,13 @@ def object_to_dts(obj: common.SourceLocation):
             or (obj.default is not None)
             or (
                 isinstance(obj.type, syntax.FieldTypeSingle)
-                and obj.type.type_name.startswith("optional")
+                and (obj.type.type_name or "").startswith("optional")
             )
         )
 
     if isinstance(obj, syntax.FieldType):
         if isinstance(obj, syntax.FieldTypeSingle):
+            assert obj.type_name is not None
             return obj.type_name
         if isinstance(obj, syntax.FieldTypeArray):
             return f"({object_to_dts(obj.element_type)})[]"
@@ -107,6 +109,7 @@ def object_to_dts(obj: common.SourceLocation):
     if isinstance(obj, syntax.Field):
         description = (" " + (obj.description).replace("\n", "\n * ")) if obj.description else ""
         out = f"\n/** (field){description} */\n"
+        assert obj.type is not None
         out += f"{obj.name}{'?' if field_is_optional(obj) else ''}: {object_to_dts(obj.type)};"
         return out
 
@@ -136,13 +139,13 @@ def object_to_dts(obj: common.SourceLocation):
         description_with_fields = indented(get_description_with_fields(), 2)
         reply_type = obj.reply_type or "object"
 
-        namespace = (
-            1
-            if obj.namespace == "ignored"
-            else object_to_dts(obj.type)
-            if obj.namespace == "type"
-            else "NamespaceString"
-        )
+        if obj.namespace == "ignored":
+            namespace = "1"
+        elif obj.namespace == "type":
+            assert obj.type is not None
+            namespace = object_to_dts(obj.type)
+        else:
+            namespace = "NamespaceString"
 
         out = "interface Commands {\n\n"
         out += f"\t/** {description} */\n" if description else ""
@@ -156,7 +159,7 @@ def object_to_dts(obj: common.SourceLocation):
         return out
 
     if isinstance(obj, syntax.Enum):
-        return f"type {obj.name} = " + " | ".join(f'"{v.value}"' for v in obj.values) + ";"
+        return f"type {obj.name} = " + " | ".join(f'"{v.value}"' for v in obj.values or []) + ";"
 
     raise ValueError("Unexpected object type: " + type(obj).__name__)
 
@@ -165,7 +168,7 @@ def gen_dts_from_file(
     input_file: str, existing_decls: Optional[Declarations] = None
 ) -> dict[str, int]:
     if not os.path.exists(input_file):
-        logging.error('File "%s" not found', args.input_file)
+        logging.error('File "%s" not found', input_file)
         return {}
 
     with io.open(input_file, encoding="utf-8") as f:
@@ -176,15 +179,15 @@ def gen_dts_from_file(
 
 def gen_dts(
     parsed_doc: syntax.IDLParsedSpec,
-    open_func: FunctionType = io.open,
-    exists_func: FunctionType = os.path.exists,
+    open_func: Callable[..., Any] = io.open,
+    exists_func: Callable[[str], bool] = os.path.exists,
     ignore_imported=False,
     existing_decls: Optional[Declarations] = None,
 ) -> dict[str, int]:
     if parsed_doc.errors:
         parsed_doc.errors.dump_errors()
 
-    symbols = parsed_doc.spec.symbols
+    symbols = parsed_doc.get_spec().symbols
     declarations = existing_decls or {"structs": set(), "enums": set(), "commands": set()}
     base = "src/mongo/shell/%s_gen.d.ts"
 
@@ -241,12 +244,12 @@ def gen_dts_files():
         os.remove("src/mongo/shell/commands_gen.d.ts")
         os.remove("src/mongo/shell/enums_gen.d.ts")
 
-    declarations = {"structs": set(), "enums": set(), "commands": set()}
+    declarations = Declarations(structs=set(), enums=set(), commands=set())
     # Parse all IDL files in the src directory.
     for file in [*Path("src").rglob("*.idl")]:
         with open(file, "r", encoding="utf-8") as f:
             try:
-                print_progress(file, gen_dts_from_file(file, declarations))
+                print_progress(file, gen_dts_from_file(str(file), declarations))
             except Exception as e:
                 print(" " * COLS, end="\r")
                 print(str(e))

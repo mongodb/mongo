@@ -67,7 +67,7 @@ def is_third_party_idl(idl_path: str) -> bool:
     return False
 
 
-def get_all_feature_flags(idl_dirs: list[str] = None):
+def get_all_feature_flags(idl_dirs: list[str] | None = None):
     """Generate a dict of all feature flags with their default value."""
     default_idl_dirs = ["src", "buildscripts"]
 
@@ -86,7 +86,7 @@ def get_all_feature_flags(idl_dirs: list[str] = None):
                     continue
             with open(idl_path) as idl_file:
                 doc = parser.parse_file(idl_file, idl_path)
-            for feature_flag in doc.spec.feature_flags:
+            for feature_flag in doc.get_spec().feature_flags:
                 all_flags[feature_flag.name] = feature_flag
 
     return all_flags

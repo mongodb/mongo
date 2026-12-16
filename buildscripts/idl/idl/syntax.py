@@ -15,19 +15,7 @@ from typing import Any, cast
 from . import common, errors
 
 
-class IDLParsedSpec(object):
-    """A parsed IDL document or a set of errors if parsing failed."""
-
-    def __init__(self, spec: "IDLSpec", error_collection: errors.ParserErrorCollection) -> None:
-        """Must specify either an IDL document or errors, not both."""
-        assert (spec is None and error_collection is not None) or (
-            spec is not None and error_collection is None
-        )
-        self.spec = spec
-        self.errors = error_collection
-
-
-class IDLSpec(object):
+class IDLSpec:
     """
     The in-memory representation of an IDL file.
 
@@ -44,7 +32,26 @@ class IDLSpec(object):
         self.feature_flags: list[FeatureFlag] = []
 
 
-def parse_array_variant_types(name: str) -> list[str]:
+class IDLParsedSpec:
+    """A parsed IDL document or a set of errors if parsing failed."""
+
+    def __init__(
+        self, spec: IDLSpec | None, error_collection: errors.ParserErrorCollection | None
+    ) -> None:
+        """Must specify either an IDL document or errors, not both."""
+        assert (spec is None and error_collection is not None) or (
+            spec is not None and error_collection is None
+        )
+        self.spec = spec
+        self.errors = error_collection
+
+    def get_spec(self) -> IDLSpec:
+        """Return the spec, which is only set when there are no errors."""
+        assert self.spec is not None
+        return self.spec
+
+
+def parse_array_variant_types(name: str) -> list[str] | None:
     """Parse a type name of the form 'array<variant<type1, type2, ...>>' and extract types."""
     if not name.startswith("array<variant<") and not name.endswith(">>"):
         return None
@@ -63,7 +70,7 @@ def parse_array_variant_types(name: str) -> list[str]:
     return variant_types
 
 
-def parse_array_type(name: str) -> str:
+def parse_array_type(name: str) -> str | None:
     """Parse a type name of the form 'array<type>' and extract type."""
     if not name.startswith("array<") and not name.endswith(">"):
         return None
@@ -88,7 +95,7 @@ def _item_and_type(dic: dict[Any, list[Any]]) -> Iterator[tuple[Any, Any]]:
     return itertools.chain.from_iterable((_zip_scalar(value, key) for (key, value) in dic.items()))
 
 
-class SymbolTable(object):
+class SymbolTable:
     """
     IDL Symbol Table.
 
@@ -157,21 +164,21 @@ class SymbolTable(object):
         for idltype in imported_symbols.types:
             self.add_type(ctxt, idltype)
 
-    def get_struct(self, name: str) -> "Struct":
+    def get_struct(self, name: str) -> "Struct | None":
         """Get the struct from the SymbolTable's struct list based on the struct name."""
         for struct in self.structs:
             if struct.name == name:
                 return struct
         return None
 
-    def get_generic_argument_list(self, name: str) -> "Struct":
+    def get_generic_argument_list(self, name: str) -> "Struct | None":
         """Get a generic argument list from the SymbolTable based on the list name."""
         for gen_arg_list in self.generic_argument_lists:
             if gen_arg_list.name == name:
                 return gen_arg_list
         return None
 
-    def get_generic_reply_field_list(self, name: str) -> "Struct":
+    def get_generic_reply_field_list(self, name: str) -> "Struct | None":
         """Get a generic reply field list from the SymbolTable based on the list name."""
         for gen_reply_field_list in self.generic_reply_field_lists:
             if gen_reply_field_list.name == name:
@@ -216,9 +223,13 @@ class SymbolTable(object):
                     if len(variant.variant_struct_types) > 0:
                         # Check if we are adding a duplicate first field name since that would
                         # cause parsing ambiguity.
+                        # Structs in a variant have at least one field.
+                        assert alternative_type.fields
                         first_element = alternative_type.fields[0].name
                         if first_element in [
-                            elem.fields[0].name for elem in variant.variant_struct_types
+                            elem.fields[0].name
+                            for elem in variant.variant_struct_types
+                            if elem.fields
                         ]:
                             ctxt.add_variant_structs_error(location, field_name)
                             continue
@@ -234,7 +245,9 @@ class SymbolTable(object):
                     bson_serialization_type = []
                     # If alternative_type is an array, element type could be Struct or Type.
                     if isinstance(base_type, Type):
-                        bson_serialization_type = cast(Type, base_type).bson_serialization_type
+                        # The parser requires bson_serialization_type on every type.
+                        assert base_type.bson_serialization_type is not None
+                        bson_serialization_type = base_type.bson_serialization_type
 
                 variant.bson_serialization_type.extend(bson_serialization_type)
 
@@ -258,6 +271,7 @@ class SymbolTable(object):
 
         assert isinstance(field_type, FieldTypeSingle)
         type_name = field_type.type_name
+        assert type_name is not None  # Always set by the parser for a type being resolved.
         if type_name.startswith("array<"):
             # The caller should've already stripped "array<...>" from type_name, this may be an
             # illegal nested array like "array<array<...>>".
@@ -295,12 +309,12 @@ class Global(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Global."""
-        self.cpp_namespace: str = None
+        self.cpp_namespace: str | None = None
         self.cpp_includes: list[str] = []
-        self.mod_visibility: str = None
-        self.configs: ConfigGlobal = None
+        self.mod_visibility: str | None = None
+        self.configs: ConfigGlobal | None = None
 
-        super(Global, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class Import(common.SourceLocation):
@@ -316,7 +330,7 @@ class Import(common.SourceLocation):
         # All imports directly or indirectly included
         self.dependencies: list[str] = []
 
-        super(Import, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class Type(common.SourceLocation):
@@ -330,22 +344,22 @@ class Type(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Type."""
-        self.name: str = None
-        self.cpp_type: str = None
-        self.bson_serialization_type: list[str] = None
+        self.name: str
+        self.cpp_type: str | None = None
+        self.bson_serialization_type: list[str] | None = None
         # A view type means the type could act as a view upon unowned data. The member is used to
         # determine whether BSONObj anchors are needed for memory safety.
         # TODO(SERVER-133051): Make is_view required.
         self.is_view: bool = True
-        self.bindata_subtype: str = None
-        self.serializer: str = None
-        self.deserializer: str = None
-        self.description: str = None
+        self.bindata_subtype: str | None = None
+        self.serializer: str | None = None
+        self.deserializer: str | None = None
+        self.description: str | None = None
         self.deserialize_with_tenant: bool = False
-        self.default: str = None
+        self.default: str | None = None
         self.internal_only: bool = False
 
-        super(Type, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class ArrayType(Type):
@@ -353,9 +367,7 @@ class ArrayType(Type):
 
     def __init__(self, element_type: "Struct | Type") -> None:
         """Construct an ArrayType."""
-        super(ArrayType, self).__init__(
-            element_type.file_name, element_type.line, element_type.column
-        )
+        super().__init__(element_type.file_name, element_type.line, element_type.column)
         self.name = f"array<{element_type.name}>"
         self.element_type = element_type
         if isinstance(element_type, Type):
@@ -371,7 +383,7 @@ class VariantType(Type):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a VariantType."""
-        super(VariantType, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
         self.name = "variant"
         self.variant_types: list[Type] = []
         self.variant_struct_types: list[Struct] = []
@@ -387,14 +399,14 @@ class Validator(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Validator."""
-        # Don't lint gt/lt as bad attibute names.
-        self.gt: Expression = None
-        self.lt: Expression = None
-        self.gte: Expression = None
-        self.lte: Expression = None
-        self.callback: str = None
+        # Don't lint gt/lt as bad attribute names.
+        self.gt: Expression | None = None
+        self.lt: Expression | None = None
+        self.gte: Expression | None = None
+        self.lte: Expression | None = None
+        self.callback: str | None = None
 
-        super(Validator, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def __eq__(self, other):
         return (
@@ -422,18 +434,18 @@ class Field(common.SourceLocation):
     populated.
     """
 
-    def __init__(self, file_name: str, line: int, column: int) -> None:
+    def __init__(self, file_name: str, line: int, column: int, name: str) -> None:
         """Construct a Field."""
-        self.name: str = None
-        self.cpp_name: str = None
-        self.description: str = None
-        self.type: FieldType = None
+        self.name = name
+        self.cpp_name: str | None = None
+        self.description: str | None = None
+        self.type: FieldType | None = None
         self.ignore: bool = False
         self.optional: bool = False
-        self.default: str = None
+        self.default: str | None = None
         self.supports_doc_sequence: bool = False
         self.comparison_order: int = -1
-        self.validator: Validator = None
+        self.validator: Validator | None = None
         self.non_const_getter: bool = False
         self.unstable: bool | None = None
         self.stability: str | None = None
@@ -450,7 +462,7 @@ class Field(common.SourceLocation):
 
         self.hidden: bool = False
 
-        super(Field, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class ChainedStruct(common.SourceLocation):
@@ -462,10 +474,10 @@ class ChainedStruct(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Type."""
-        self.name: str = None
-        self.cpp_name: str = None
+        self.name: str
+        self.cpp_name: str | None = None
 
-        super(ChainedStruct, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class Struct(common.SourceLocation):
@@ -475,38 +487,38 @@ class Struct(common.SourceLocation):
     All fields are either required or have a non-None default.
     """
 
-    def __init__(self, file_name: str, line: int, column: int) -> None:
+    def __init__(self, file_name: str, line: int, column: int, name: str) -> None:
         """Construct a Struct."""
-        self.name: str = None
-        self.description: str = None
+        self.name = name
+        self.description: str | None = None
         self.strict: bool = True
         self.immutable: bool = False
         self.inline_chained_structs: bool = True
         self.generate_comparison_operators: bool = False
-        self.chained_structs: list[ChainedStruct] = None
-        self.fields: list[Field] = None
+        self.chained_structs: list[ChainedStruct] | None = None
+        self.fields: list[Field] | None = None
         self.allow_global_collection_name: bool = False
         self.non_const_getter: bool = False
-        self.cpp_validator_func: str = None
+        self.cpp_validator_func: str | None = None
         self.is_command_reply: bool = False
         self.is_catalog_ctxt: bool = False
         self.is_generic_cmd_list: str | None = None
-        self.unsafe_dangerous_disable_extra_field_duplicate_checks: bool = None
+        self.unsafe_dangerous_disable_extra_field_duplicate_checks: bool | None = None
 
         # Command only property
-        self.cpp_name: str = None
-        self.mod_visibility: str = None
+        self.cpp_name: str | None = None
+        self.mod_visibility: str | None = None
 
         # Internal property that is not represented as syntax. An imported struct is read from an
         # imported file, and no code is generated for it.
         self.imported: bool = False
 
         # Internal property: cpp_namespace from globals section
-        self.cpp_namespace: str = None
+        self.cpp_namespace: str | None = None
 
         self.query_shape_component: bool = False
 
-        super(Struct, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class Privilege(common.SourceLocation):
@@ -515,12 +527,12 @@ class Privilege(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Privilege."""
 
-        self.resource_pattern: str = None
-        self.action_type: list[str] = None
+        self.resource_pattern: str | None = None
+        self.action_type: list[str] | None = None
         # This is a parser only field so users can add new agg stages.
-        self.agg_stage: str = None
+        self.agg_stage: str | None = None
 
-        super(Privilege, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def __str__(self) -> str:
         """
@@ -529,7 +541,7 @@ class Privilege(common.SourceLocation):
         Example privilege message:
         location: test.idl: (17, 4), resource_pattern: exact_namespace, action_type: ['find', 'insert', 'update', 'remove'], agg_stage: None
         """
-        location = super(Privilege, self).__str__()
+        location = super().__str__()
         msg = "location: %s, resource_pattern: %s, action_type: %s, agg_stage: %s" % (
             location,
             self.resource_pattern,
@@ -545,10 +557,10 @@ class AccessCheck(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an AccessCheck."""
 
-        self.check: str = None
-        self.privilege: Privilege = None
+        self.check: str | None = None
+        self.privilege: Privilege | None = None
 
-        super(AccessCheck, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def __str__(self) -> str:
         """
@@ -557,7 +569,7 @@ class AccessCheck(common.SourceLocation):
         Example access check message:
         location: test.idl: (17, 4), check: get_single_user, privilege: (location: test.idl: (18, 6), resource_pattern: exact_namespace, action_type: ['find', 'insert', 'update', 'remove'], agg_stage: None
         """
-        location = super(AccessCheck, self).__str__()
+        location = super().__str__()
         msg = "location: %s, check: %s, privilege: %s" % (location, self.check, self.privilege)
         return msg  # type: ignore
 
@@ -568,12 +580,12 @@ class AccessChecks(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an AccessChecks."""
 
-        self.ignore: bool = None
-        self.none: bool = None
-        self.simple: AccessCheck = None
-        self.complex: list[AccessCheck] = None
+        self.ignore: bool | None = None
+        self.none: bool | None = None
+        self.simple: AccessCheck | None = None
+        self.complex: list[AccessCheck] | None = None
 
-        super(AccessChecks, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def get_access_check_type(self) -> str:
         """Get type of AccessChecks."""
@@ -595,17 +607,17 @@ class Command(Struct):
     Namespace is required.
     """
 
-    def __init__(self, file_name: str, line: int, column: int) -> None:
+    def __init__(self, file_name: str, line: int, column: int, name: str) -> None:
         """Construct a Command."""
-        self.namespace: str = None
-        self.command_name: str = None
-        self.command_alias: str = None
+        self.namespace: str | None = None
+        self.command_name: str | None = None
+        self.command_alias: str | None = None
         self.type: FieldType | None = None
-        self.reply_type: str = None
-        self.api_version: str = None
+        self.reply_type: str | None = None
+        self.api_version: str | None = None
         self.is_deprecated: bool = False
-        self.access_check: AccessChecks = None
-        super(Command, self).__init__(file_name, line, column)
+        self.access_check: AccessChecks | None = None
+        super().__init__(file_name, line, column, name)
 
 
 class FieldListEntry(common.SourceLocation):
@@ -613,10 +625,10 @@ class FieldListEntry(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a FieldListEntry."""
-        self.name: str = None
+        self.name: str
         self.forward_to_shards: bool = False
         self.forward_from_shards: bool = False
-        super(FieldListEntry, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class EnumValue(common.SourceLocation):
@@ -628,12 +640,12 @@ class EnumValue(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Enum."""
-        self.name: str = None
-        self.description: str = None
-        self.value: str = None
-        self.extra_data: dict[str, Any] = None
+        self.name: str
+        self.description: str | None = None
+        self.value: str | None = None
+        self.extra_data: dict[str, Any] | None = None
 
-        super(EnumValue, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def __eq__(self, other):
         return (
@@ -654,22 +666,22 @@ class Enum(common.SourceLocation):
     All fields are either required or have a non-None default.
     """
 
-    def __init__(self, file_name: str, line: int, column: int) -> None:
+    def __init__(self, file_name: str, line: int, column: int, name: str) -> None:
         """Construct an Enum."""
-        self.name: str = None
-        self.description: str = None
-        self.type: str = None
-        self.values: list[EnumValue] = None
-        self.mod_visibility: str = None
+        self.name = name
+        self.description: str | None = None
+        self.type: str | None = None
+        self.values: list[EnumValue] | None = None
+        self.mod_visibility: str | None = None
 
         # Internal property that is not represented as syntax. An imported enum is read from an
         # imported file, and no code is generated for it.
         self.imported: bool = False
 
         # Internal property: cpp_namespace from globals section
-        self.cpp_namespace: str = None
+        self.cpp_namespace: str | None = None
 
-        super(Enum, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class Condition(common.SourceLocation):
@@ -677,13 +689,13 @@ class Condition(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Condition."""
-        self.expr: str = None
-        self.constexpr: str = None
-        self.preprocessor: str = None
-        self.feature_flag: str = None
-        self.min_fcv: str = None
+        self.expr: str | None = None
+        self.constexpr: str | None = None
+        self.preprocessor: str | None = None
+        self.feature_flag: str | None = None
+        self.min_fcv: str | None = None
 
-        super(Condition, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class FieldType(common.SourceLocation):
@@ -699,9 +711,9 @@ class FieldTypeSingle(FieldType):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a FieldTypeSingle."""
-        self.type_name: str = None
+        self.type_name: str | None = None
 
-        super(FieldTypeSingle, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def debug_string(self):
         """Display this field type in error messages."""
@@ -715,9 +727,7 @@ class FieldTypeArray(FieldType):
         """Construct a FieldTypeArray."""
         self.element_type: FieldTypeSingle | FieldTypeVariant = element_type
 
-        super(FieldTypeArray, self).__init__(
-            element_type.file_name, element_type.line, element_type.column
-        )
+        super().__init__(element_type.file_name, element_type.line, element_type.column)
 
     def debug_string(self):
         """Display this field type in error messages."""
@@ -731,7 +741,7 @@ class FieldTypeVariant(FieldType):
         """Construct a FieldTypeVariant."""
         self.variant: list[FieldType] = []
 
-        super(FieldTypeVariant, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def debug_string(self):
         """Display this field type in error messages."""
@@ -744,11 +754,11 @@ class Expression(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct an Expression."""
 
-        self.literal: str = None
-        self.expr: str = None
+        self.literal: str | None = None
+        self.expr: str | None = None
         self.is_constexpr: bool = True
 
-        super(Expression, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
     def __eq__(self, other):
         return (
@@ -771,14 +781,14 @@ class ServerParameterClass(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ServerParameterClass."""
 
-        self.name: str = None
-        self.data: str = None
+        self.name: str
+        self.data: str | None = None
         self.override_ctor: bool = False
         self.override_set: bool = False
         self.override_validate: bool = False
         self.override_warn_if_deprecated: bool = False
 
-        super(ServerParameterClass, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class ServerParameter(common.SourceLocation):
@@ -786,29 +796,29 @@ class ServerParameter(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ServerParameter."""
-        self.name: str = None
-        self.set_at: list[str] = None
-        self.description: str = None
-        self.cpp_vartype: str = None
-        self.cpp_varname: str = None
-        self.mod_visibility: str = None
-        self.cpp_class: ServerParameterClass = None
-        self.condition: Condition = None
+        self.name: str
+        self.set_at: list[str] | None = None
+        self.description: str | None = None
+        self.cpp_vartype: str | None = None
+        self.cpp_varname: str | None = None
+        self.mod_visibility: str | None = None
+        self.cpp_class: ServerParameterClass | None = None
+        self.condition: Condition | None = None
         self.deprecated_name: list[str] = []
-        self.redact: bool = None
-        self.omit_in_ftdc: bool = None
+        self.redact: bool | None = None
+        self.omit_in_ftdc: bool | None = None
         self.test_only: bool = False
-        self.default: Expression = None
+        self.default: Expression | None = None
 
         # Only valid if cpp_varname is specified.
-        self.validator: Validator = None
-        self.on_update: str = None
+        self.validator: Validator | None = None
+        self.on_update: str | None = None
 
         self.is_deprecated: bool = False
 
-        self.annotations: dict[str, Any] = None
+        self.annotations: dict[str, Any] | None = None
 
-        super(ServerParameter, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class FeatureFlag(common.SourceLocation):
@@ -816,19 +826,19 @@ class FeatureFlag(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a FeatureFlag."""
-        self.name: str = None
-        self.description: str = None
-        self.cpp_varname: str = None
-        self.mod_visibility: str = None
-        self.default: Expression = None
-        self.version: str = None
-        self.fcv_gated: Expression = None
-        self.enable_on_transitional_fcv_UNSAFE: bool = None
+        self.name: str
+        self.description: str | None = None
+        self.cpp_varname: str | None = None
+        self.mod_visibility: str | None = None
+        self.default: Expression | None = None
+        self.version: str | None = None
+        self.fcv_gated: Expression | None = None
+        self.enable_on_transitional_fcv_UNSAFE: bool | None = None
         self.incremental_rollout_phase: str | None = None
         self.serialize_on_outgoing_requests: bool | None = None
         self.check_against_fcv: str | None = None
 
-        super(FeatureFlag, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class GlobalInitializer(common.SourceLocation):
@@ -837,11 +847,11 @@ class GlobalInitializer(common.SourceLocation):
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a GlobalInitializer."""
 
-        self.name: str = None
-        self.register: str = None
-        self.store: str = None
+        self.name: str | None = None
+        self.register: str | None = None
+        self.store: str | None = None
 
-        super(GlobalInitializer, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class ConfigGlobal(common.SourceLocation):
@@ -849,11 +859,11 @@ class ConfigGlobal(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ConfigGlobal."""
-        self.section: str = None
+        self.section: str | None = None
         self.source: list[str] = []
-        self.initializer: GlobalInitializer = None
+        self.initializer: GlobalInitializer | None = None
 
-        super(ConfigGlobal, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)
 
 
 class ConfigOption(common.SourceLocation):
@@ -861,31 +871,31 @@ class ConfigOption(common.SourceLocation):
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a ConfigOption."""
-        self.name: str = None
+        self.name: str
         self.deprecated_name: list[str] = []
-        self.short_name: str = None
-        self.single_name: str = None
+        self.short_name: str | None = None
+        self.single_name: str | None = None
         self.deprecated_short_name: list[str] = []
 
-        self.description: Expression = None
-        self.section: str = None
-        self.arg_vartype: str = None
-        self.cpp_vartype: str = None
-        self.cpp_varname: str = None
-        self.mod_visibility: str = None
-        self.condition: Condition = None
+        self.description: Expression | None = None
+        self.section: str | None = None
+        self.arg_vartype: str | None = None
+        self.cpp_vartype: str | None = None
+        self.cpp_varname: str | None = None
+        self.mod_visibility: str | None = None
+        self.condition: Condition | None = None
 
         self.conflicts: list[str] = []
         self.requires: list[str] = []
         self.hidden: bool = False
         self.redact: bool = False
-        self.default: Expression = None
-        self.implicit: Expression = None
+        self.default: Expression | None = None
+        self.implicit: Expression | None = None
         self.source: list[str] = []
-        self.canonicalize: str = None
+        self.canonicalize: str | None = None
 
-        self.duplicate_behavior: str = None
-        self.positional: str = None
-        self.validator: Validator = None
+        self.duplicate_behavior: str | None = None
+        self.positional: str | None = None
+        self.validator: Validator | None = None
 
-        super(ConfigOption, self).__init__(file_name, line, column)
+        super().__init__(file_name, line, column)

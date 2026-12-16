@@ -20,7 +20,7 @@ import re
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -169,7 +169,8 @@ class AllowedNewPrivilege:
 
     @classmethod
     def create_from(cls, privilege: syntax.Privilege):
-        return cls(privilege.resource_pattern, privilege.action_type, privilege.agg_stage)
+        assert privilege.resource_pattern is not None
+        return cls(privilege.resource_pattern, get_action_types(privilege), privilege.agg_stage)
 
 
 ALLOWED_NEW_ACCESS_CHECK_PRIVILEGES: dict[str, list[AllowedNewPrivilege]] = dict(
@@ -215,7 +216,9 @@ class FieldCompatibility:
             # special case for optionalBool type, because it is compatible
             # with bool type, but has bson_serialization_type == 'any'
             # which is not supported by many checks
-            self.field_type = syntax.Type(field_type.file_name, field_type.line, field_type.column)
+            self.field_type = syntax.Type(
+                self.field_type.file_name, self.field_type.line, self.field_type.column
+            )
             self.field_type.name = "bool"
             self.field_type.bson_serialization_type = ["bool"]
             self.optional = True
@@ -251,7 +254,14 @@ def is_stable(stability: Optional[str]) -> bool:
 
 def get_new_commands(
     ctxt: IDLCompatibilityContext, new_idl_dir: str, import_directories: list[str]
-) -> tuple[dict[str, syntax.Command], dict[str, syntax.IDLParsedSpec], dict[str, str]]:
+) -> tuple[
+    dict[str, syntax.Command],
+    dict[str, syntax.IDLParsedSpec],
+    dict[str, str],
+    dict[str, syntax.ServerParameter],
+    dict[str, syntax.IDLParsedSpec],
+    dict[str, str],
+]:
     """Get new IDL commands and check validity."""
     new_commands: dict[str, syntax.Command] = dict()
     new_command_file: dict[str, syntax.IDLParsedSpec] = dict()
@@ -277,10 +287,12 @@ def get_new_commands(
                     new_idl_file.errors.dump_errors()
                     raise ValueError(f"Cannot parse {new_idl_file_path}")
 
-                for new_cmd in new_idl_file.spec.symbols.commands:
+                for new_cmd in new_idl_file.get_spec().symbols.commands:
                     # Ignore imported commands as they will be processed in their own file.
                     if new_cmd.api_version == "" or new_cmd.imported:
                         continue
+
+                    assert new_cmd.command_name is not None and new_cmd.api_version is not None
 
                     if new_cmd.api_version != "1":
                         # We're not ready to handle future API versions yet.
@@ -299,7 +311,7 @@ def get_new_commands(
                     new_command_file[new_cmd.command_name] = new_idl_file
                     new_command_file_path[new_cmd.command_name] = new_idl_file_path
 
-                for new_param in new_idl_file.spec.server_parameters:
+                for new_param in new_idl_file.get_spec().server_parameters:
                     # Ignore imported parameters as they will be processed in their own file.
                     for name in [new_param.name] + new_param.deprecated_name:
                         if name in new_parameters:
@@ -329,7 +341,7 @@ def get_chained_struct(
 ) -> Optional[Union[syntax.Enum, syntax.Struct, syntax.Type]]:
     """Resolve and get chained type or struct from the IDL file."""
     parser_ctxt = errors.ParserContext(idl_file_path, errors.ParserErrorCollection())
-    resolved = idl_file.spec.symbols.resolve_type_from_name(
+    resolved = idl_file.get_spec().symbols.resolve_type_from_name(
         parser_ctxt,
         chained_struct,
         chained_struct.name,
@@ -345,7 +357,8 @@ def get_field_type(
 ) -> Optional[Union[syntax.Enum, syntax.Struct, syntax.Type]]:
     """Resolve and get field type of a field from the IDL file."""
     parser_ctxt = errors.ParserContext(idl_file_path, errors.ParserErrorCollection())
-    field_type = idl_file.spec.symbols.resolve_field_type(
+    assert field.type is not None
+    field_type = idl_file.get_spec().symbols.resolve_field_type(
         parser_ctxt, field, field.name, field.type
     )
     if parser_ctxt.errors.has_errors():
@@ -358,8 +371,8 @@ def check_subset(
     cmd_name: str,
     field_name: str,
     type_name: str,
-    sub_list: list[Union[str, syntax.EnumValue]],
-    super_list: list[Union[str, syntax.EnumValue]],
+    sub_list: Sequence[str | syntax.EnumValue],
+    super_list: Sequence[str | syntax.EnumValue],
     file_path: str,
 ):
     """Check if sub_list is a subset of the super_list and log an error if not."""
@@ -376,8 +389,8 @@ def check_superset(
     ctxt: IDLCompatibilityContext,
     cmd_name: str,
     type_name: str,
-    super_list: list[Union[str, syntax.EnumValue]],
-    sub_list: list[Union[str, syntax.EnumValue]],
+    super_list: Sequence[str | syntax.EnumValue],
+    sub_list: Sequence[str | syntax.EnumValue],
     file_path: str,
     param_name: Optional[str],
     is_command_parameter: bool,
@@ -387,7 +400,7 @@ def check_superset(
         construct_cmd_param_type_str(cmd_name, param_name, type_name), []
     )
 
-    missing_elts: set(Union[str, syntax.EnumValue]) = set(sub_list).difference(super_list)
+    missing_elts: set[str | syntax.EnumValue] = set(sub_list).difference(super_list)
     names_of_missing_elts: set[str] = set(
         map(lambda elt: elt if isinstance(elt, str) else elt.name, missing_elts)
     )
@@ -410,6 +423,9 @@ def check_reply_field_type_recursive(
 
     ignore_list_name: str = cmd_name + "-reply-" + field_name
 
+    assert isinstance(old_field_type, syntax.Type)  # Callers dispatch on the old type.
+    assert new_field_type is not None  # Callers reject unresolved types.
+
     # If the old field is unstable, we only add errors related to the use of 'any' as the
     # bson_serialization_type. For all other errors, we check that the old field is stable
     # before adding an error.
@@ -426,6 +442,9 @@ def check_reply_field_type_recursive(
                 new_field.idl_file_path,
             )
         return
+
+    assert old_field_type.bson_serialization_type is not None
+    assert new_field_type.bson_serialization_type is not None
 
     # If bson_serialization_type switches from 'any' to non-any type.
     if (
@@ -666,6 +685,8 @@ def check_reply_field_type(ctxt: IDLCompatibilityContext, field_pair: FieldCompa
         and ignore_list_name not in IGNORE_STABLE_TO_UNSTABLE_LIST
     ):
         if isinstance(new_field_type, syntax.Enum):
+            assert new_field_type.values is not None
+            assert old_field_type.values is not None
             check_subset(
                 ctxt,
                 cmd_name,
@@ -734,6 +755,7 @@ def check_array_type(
         return ArrayTypeCheckResult.FALSE
 
     if (not old_is_array or not new_is_array) and not old_field_unstable:
+        assert old_type is not None and new_type is not None  # Unresolved types are not reported.
         ctxt.add_type_not_array_error(
             symbol,
             cmd_name,
@@ -906,6 +928,9 @@ def check_param_or_command_type_recursive(
 
     ignore_list_name: str = cmd_name + "-param-" + param_name if is_command_parameter else cmd_name
 
+    assert isinstance(old_type, syntax.Type)  # Callers dispatch on the old type.
+    assert new_type is not None  # Callers reject unresolved types.
+
     # If the old field is unstable, we only add errors related to the use of 'any' as the
     # bson_serialization_type. For all other errors, we check that the old field is stable
     # before adding an error.
@@ -924,6 +949,9 @@ def check_param_or_command_type_recursive(
                 is_command_parameter,
             )
         return
+
+    assert old_type.bson_serialization_type is not None
+    assert new_type.bson_serialization_type is not None
 
     # If bson_serialization_type switches from 'any' to non-any type.
     if "any" in old_type.bson_serialization_type and "any" not in new_type.bson_serialization_type:
@@ -1211,6 +1239,8 @@ def check_param_or_command_type(
         and ignore_list_name not in IGNORE_STABLE_TO_UNSTABLE_LIST
     ):
         if isinstance(new_type, syntax.Enum):
+            assert new_type.values is not None
+            assert old_type.values is not None
             check_superset(
                 ctxt,
                 cmd_name,
@@ -1311,7 +1341,8 @@ def get_all_struct_fields(
     for chained_struct in struct.chained_structs or []:
         resolved_chained_struct = get_chained_struct(chained_struct, idl_file, idl_file_path)
         if resolved_chained_struct is not None:
-            for field in resolved_chained_struct.fields:
+            assert isinstance(resolved_chained_struct, syntax.Struct)  # Chained types are structs.
+            for field in resolved_chained_struct.fields or []:
                 all_fields.append(field)
 
     return all_fields
@@ -1354,8 +1385,8 @@ def check_command_params_or_type_struct_fields(
             # been injected as a generic argument. This is needed for commands like aggregate that previously defined
             # some of the generic arguments explicitly in their command IDL definition.
             if is_command_parameter:
-                for generic_arg_struct in new_idl_file.spec.symbols.generic_argument_lists:
-                    for arg in generic_arg_struct.fields:
+                for generic_arg_struct in new_idl_file.get_spec().symbols.generic_argument_lists:
+                    for arg in generic_arg_struct.fields or []:
                         if arg.name == old_field.name:
                             return False
             return True
@@ -1556,12 +1587,15 @@ def check_namespace(
     """Check compatibility between old and new namespace."""
     old_namespace = old_cmd.namespace
     new_namespace = new_cmd.namespace
+    cmd_name = old_cmd.command_name
+
+    assert old_namespace is not None and new_namespace is not None and cmd_name is not None
 
     # IDL parser already checks that namespace must be one of these 4 types.
     if old_namespace == common.COMMAND_NAMESPACE_IGNORED:
         if new_namespace != common.COMMAND_NAMESPACE_IGNORED:
             ctxt.add_new_namespace_incompatible_error(
-                old_cmd.command_name, old_namespace, new_namespace, new_idl_file_path
+                cmd_name, old_namespace, new_namespace, new_idl_file_path
             )
     elif old_namespace == common.COMMAND_NAMESPACE_CONCATENATE_WITH_DB_OR_UUID:
         if new_namespace not in (
@@ -1569,12 +1603,12 @@ def check_namespace(
             common.COMMAND_NAMESPACE_CONCATENATE_WITH_DB_OR_UUID,
         ):
             ctxt.add_new_namespace_incompatible_error(
-                old_cmd.command_name, old_namespace, new_namespace, new_idl_file_path
+                cmd_name, old_namespace, new_namespace, new_idl_file_path
             )
     elif old_namespace == common.COMMAND_NAMESPACE_CONCATENATE_WITH_DB:
         if new_namespace == common.COMMAND_NAMESPACE_TYPE:
             ctxt.add_new_namespace_incompatible_error(
-                old_cmd.command_name, old_namespace, new_namespace, new_idl_file_path
+                cmd_name, old_namespace, new_namespace, new_idl_file_path
             )
     elif old_namespace == common.COMMAND_NAMESPACE_TYPE:
         old_type = get_field_type(old_cmd, old_idl_file, old_idl_file_path)
@@ -1589,17 +1623,17 @@ def check_namespace(
 
             check_param_or_command_type(
                 ctxt,
-                FieldCompatibilityPair(old, new, old_cmd.command_name, ""),
+                FieldCompatibilityPair(old, new, cmd_name, ""),
                 is_command_parameter=False,
             )
 
         # If old type is "namespacestring", the new namespace can be changed to any
         # of the other namespace types.
-        elif old_type.name != "namespacestring":
+        elif old_type is None or old_type.name != "namespacestring":
             # Otherwise, the new namespace can only be changed to "ignored".
             if new_namespace != common.COMMAND_NAMESPACE_IGNORED:
                 ctxt.add_new_namespace_incompatible_error(
-                    old_cmd.command_name, old_namespace, new_namespace, new_idl_file_path
+                    cmd_name, old_namespace, new_namespace, new_idl_file_path
                 )
     else:
         assert False, "unrecognized namespace option"
@@ -1625,7 +1659,7 @@ def check_error_reply(
             # updated to require something that isn't present in older IDL files.
             raise ValueError(f"Cannot parse {old_basic_types_path}")
 
-        old_error_reply_struct = old_idl_file.spec.symbols.get_struct("ErrorReply")
+        old_error_reply_struct = old_idl_file.get_spec().symbols.get_struct("ErrorReply")
 
         if old_error_reply_struct is None:
             ctxt.add_missing_error_reply_struct_error(old_basic_types_path)
@@ -1641,7 +1675,7 @@ def check_error_reply(
                     new_idl_file.errors.dump_errors()
                     raise ValueError(f"Cannot parse {new_basic_types_path}")
 
-                new_error_reply_struct = new_idl_file.spec.symbols.get_struct("ErrorReply")
+                new_error_reply_struct = new_idl_file.get_spec().symbols.get_struct("ErrorReply")
                 if new_error_reply_struct is None:
                     ctxt.add_missing_error_reply_struct_error(new_basic_types_path)
                 else:
@@ -1660,6 +1694,12 @@ def check_error_reply(
     return ctxt.errors
 
 
+def get_action_types(privilege: syntax.Privilege) -> list[str]:
+    """Return the action types of a privilege."""
+    assert privilege.action_type is not None
+    return privilege.action_type
+
+
 def split_complex_checks(
     complex_checks: list[syntax.AccessCheck],
 ) -> tuple[list[str], list[syntax.Privilege]]:
@@ -1668,7 +1708,7 @@ def split_complex_checks(
     privileges = [x.privilege for x in complex_checks if x.privilege is not None]
     # Sort the list of privileges by the length of the action_type list, in decreasing order
     # so that two lists of privileges can be compared later.
-    return checks, sorted(privileges, key=lambda x: len(x.action_type), reverse=True)
+    return checks, sorted(privileges, key=lambda x: len(get_action_types(x)), reverse=True)
 
 
 def map_complex_access_check_name(name: str) -> str:
@@ -1688,6 +1728,7 @@ def check_complex_checks(
 ) -> None:
     """Check the compatibility between complex access checks of the old and new command."""
     cmd_name = cmd.command_name
+    assert cmd_name is not None
     old_checks, old_privileges = split_complex_checks(old_complex_checks)
     new_checks, new_privileges = split_complex_checks(new_complex_checks)
     old_checks_normalized = {map_complex_access_check_name(name) for name in old_checks}
@@ -1721,8 +1762,8 @@ def check_complex_checks(
             for new_privilege in new_privileges:
                 for old_privilege in old_privileges:
                     if new_privilege.resource_pattern == old_privilege.resource_pattern and set(
-                        new_privilege.action_type
-                    ).issubset(old_privilege.action_type):
+                        get_action_types(new_privilege)
+                    ).issubset(get_action_types(old_privilege)):
                         old_privileges.remove(old_privilege)
                         break
                 else:
@@ -1731,9 +1772,9 @@ def check_complex_checks(
 
 def split_complex_checks_agg_stages(
     complex_checks: list[syntax.AccessCheck],
-) -> dict[str, list[syntax.AccessCheck]]:
+) -> dict[str | None, list[syntax.AccessCheck]]:
     """Split a list of AccessChecks into a map keyed by aggregation stage (defaults to None)."""
-    complex_checks_agg_stages: dict[str, list[syntax.AccessCheck]] = dict()
+    complex_checks_agg_stages: dict[str | None, list[syntax.AccessCheck]] = dict()
     for access_check in complex_checks:
         agg_stage = None
         if access_check.privilege is not None:
@@ -1772,13 +1813,14 @@ def check_complex_checks_agg_stages(
 
 def check_security_access_checks(
     ctxt: IDLCompatibilityContext,
-    old_access_checks: syntax.AccessChecks,
-    new_access_checks: syntax.AccessChecks,
+    old_access_checks: syntax.AccessChecks | None,
+    new_access_checks: syntax.AccessChecks | None,
     cmd: syntax.Command,
     new_idl_file_path: str,
 ) -> None:
     """Check the compatibility between security access checks of the old and new command."""
     cmd_name = cmd.command_name
+    assert cmd_name is not None
     if old_access_checks is not None and new_access_checks is not None:
         old_access_check_type = old_access_checks.get_access_check_type()
         new_access_check_type = new_access_checks.get_access_check_type()
@@ -1801,13 +1843,17 @@ def check_security_access_checks(
                     new_privilege = new_simple_check.privilege
                     if old_privilege is not None and new_privilege is not None:
                         if old_privilege.resource_pattern != new_privilege.resource_pattern:
+                            assert old_privilege.resource_pattern is not None
+                            assert new_privilege.resource_pattern is not None
                             ctxt.add_resource_pattern_not_equal_error(
                                 cmd_name,
                                 old_privilege.resource_pattern,
                                 new_privilege.resource_pattern,
                                 new_idl_file_path,
                             )
-                        if not set(new_privilege.action_type).issubset(old_privilege.action_type):
+                        if not set(get_action_types(new_privilege)).issubset(
+                            get_action_types(old_privilege)
+                        ):
                             ctxt.add_new_action_types_not_subset_error(cmd_name, new_idl_file_path)
 
             old_complex_checks = old_access_checks.complex
@@ -1874,10 +1920,12 @@ def check_compatibility(
                     # recently updated to require something that isn't present in older IDL files.
                     raise ValueError(f"Cannot parse {old_idl_file_path}")
 
-                for old_cmd in old_idl_file.spec.symbols.commands:
+                for old_cmd in old_idl_file.get_spec().symbols.commands:
                     # Ignore imported commands as they will be processed in their own file.
                     if old_cmd.api_version == "" or old_cmd.imported:
                         continue
+
+                    assert old_cmd.command_name is not None and old_cmd.api_version is not None
 
                     # Ignore select commands that were removed after being added to the strict API.
                     # Only commands that were never visible to the end-user in previous releases
@@ -1906,14 +1954,18 @@ def check_compatibility(
                         continue
 
                     new_cmd = new_commands[old_cmd.command_name]
+                    assert new_cmd.command_name is not None
                     new_idl_file = new_command_file[old_cmd.command_name]
                     new_idl_file_path = new_command_file_path[old_cmd.command_name]
 
                     if not old_cmd.strict and new_cmd.strict:
                         ctxt.add_command_strict_true_error(new_cmd.command_name, new_idl_file_path)
 
-                    old_reply = old_idl_file.spec.symbols.get_struct(old_cmd.reply_type)
-                    new_reply = new_idl_file.spec.symbols.get_struct(new_cmd.reply_type)
+                    # Stable API commands always have a reply type.
+                    assert old_cmd.reply_type is not None and new_cmd.reply_type is not None
+                    old_reply = old_idl_file.get_spec().symbols.get_struct(old_cmd.reply_type)
+                    new_reply = new_idl_file.get_spec().symbols.get_struct(new_cmd.reply_type)
+                    assert old_reply is not None and new_reply is not None
 
                     # Check compatibility of command's parameters.
                     check_command_params_or_type_struct_fields(
@@ -1954,7 +2006,7 @@ def check_compatibility(
                     )
 
                 # Make sure no server parameters were removed
-                for old_param in old_idl_file.spec.server_parameters:
+                for old_param in old_idl_file.get_spec().server_parameters:
                     # we don't care if test only parameters are removed
                     if old_param.test_only:
                         continue
@@ -2020,21 +2072,26 @@ def get_generic_arguments(
             # Before 8.0.0rc4
             ("generic_args_api_v1", "generic_reply_fields_api_v1"),
         ]
+        generic_arguments = None
+        generic_reply_fields = None
         for args_struct, reply_struct in struct_names:
-            generic_arguments = parsed_idl_file.spec.symbols.get_generic_argument_list(args_struct)
+            generic_arguments = parsed_idl_file.get_spec().symbols.get_generic_argument_list(
+                args_struct
+            )
             if generic_arguments is None:
                 continue
             else:
-                generic_reply_fields = parsed_idl_file.spec.symbols.get_generic_reply_field_list(
-                    reply_struct
+                generic_reply_fields = (
+                    parsed_idl_file.get_spec().symbols.get_generic_reply_field_list(reply_struct)
                 )
                 break
 
-        for argument in generic_arguments.fields:
+        assert generic_arguments is not None and generic_reply_fields is not None
+        for argument in generic_arguments.fields or []:
             if is_stable(argument.stability):
                 arguments.add(argument.name)
 
-        for reply_field in generic_reply_fields.fields:
+        for reply_field in generic_reply_fields.fields or []:
             if is_stable(reply_field.stability):
                 reply_fields.add(reply_field.name)
 

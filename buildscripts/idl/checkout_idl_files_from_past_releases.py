@@ -57,7 +57,7 @@ def get_tags() -> list[str]:
 
         # Initialize a results dict that points each FCV to a tuple of
         # (candidate_tag, is_prerelease_version).
-        results = {fcv: (None, True) for fcv in fcvs}
+        results: dict[Version, tuple[str | None, bool]] = {fcv: (None, True) for fcv in fcvs}
 
         # For each generic FCV, this algorithm fetches the latest released tag for that version. If
         # there are no released versions for a FCV, this algorithm fetches the tag for the latest

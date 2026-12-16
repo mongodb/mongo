@@ -27,9 +27,9 @@ class DictionaryImportResolver(idl.parser.ImportResolverBase):
     def __init__(self, import_dict: dict[str, str]) -> None:
         """Construct a DictionaryImportResolver."""
         self._import_dict = import_dict
-        super(DictionaryImportResolver, self).__init__()
+        super().__init__()
 
-    def resolve(self, base_file: str, imported_file_name: str) -> str:
+    def resolve(self, base_file: str, imported_file_name: str) -> str | None:
         """Return the complete path to an imported file name."""
         if imported_file_name not in self._import_dict:
             return None

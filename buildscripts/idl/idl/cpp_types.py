@@ -58,7 +58,9 @@ class CppTypeBase(metaclass=ABCMeta):
 
     def __init__(self, field: ast.Field, cpp_type_name: str) -> None:
         """Construct a CppTypeBase."""
+        assert field.type is not None  # C++ types are only requested for fields with a type.
         self._field = field
+        self._field_type = field.type
         self._cpp_type_name = cpp_type_name
 
     @abstractmethod
@@ -129,7 +131,7 @@ class _CppTypeBasic(CppTypeBase):
         return self.get_type_name()
 
     def return_by_reference(self) -> bool:
-        return not is_primitive_type(self.get_type_name()) and not self._field.type.is_enum
+        return not is_primitive_type(self.get_type_name()) and not self._field_type.is_enum
 
     def is_view_type(self) -> bool:
         return False
@@ -158,7 +160,7 @@ class _CppTypeView(CppTypeBase):
     ) -> None:
         self._storage_type = storage_type
         self._view_type = view_type
-        super(_CppTypeView, self).__init__(field, cpp_type_name)
+        super().__init__(field, cpp_type_name)
 
     def get_type_name(self) -> str:
         return self._storage_type
@@ -197,7 +199,7 @@ class _CppTypeVector(CppTypeBase):
     """Base type for C++ Std::Vector Types information."""
 
     def __init__(self, field: ast.Field) -> None:
-        super(_CppTypeVector, self).__init__(field, "std::vector<std::uint8_t>")
+        super().__init__(field, "std::vector<std::uint8_t>")
 
     def get_type_name(self) -> str:
         return self._cpp_type_name
@@ -237,7 +239,7 @@ class _CppTypeDelegating(CppTypeBase):
 
     def __init__(self, base: CppTypeBase, field: ast.Field, cpp_type_name: str) -> None:
         self._base = base
-        super(_CppTypeDelegating, self).__init__(field, cpp_type_name)
+        super().__init__(field, cpp_type_name)
 
     def get_type_name(self) -> str:
         return self._base.get_type_name()
@@ -263,9 +265,7 @@ class _CppTypeDelegating(CppTypeBase):
     def get_setter_body(self, member_name: str, validator_method_name: str) -> str:
         return self._base.get_setter_body(member_name, validator_method_name)
 
-    def get_storage_type_setter_body(
-        self, member_name: str, validator_method_name: str
-    ) -> str | None:
+    def get_storage_type_setter_body(self, member_name: str, validator_method_name: str) -> str:
         return self._base.get_storage_type_setter_body(member_name, validator_method_name)
 
     def get_transform_to_getter_type(self, expression: str) -> str | None:
@@ -347,7 +347,9 @@ if ({member_name}.is_initialized()) {{
             return f"return {self.get_getter_setter_type()}{{ {member_name} }};"
         return f"return {member_name};"
 
-    def _get_setter_body(self, member_name: str, validator_method_name: str, convert: str) -> str:
+    def _get_setter_body(
+        self, member_name: str, validator_method_name: str, convert: str | None
+    ) -> str:
         if convert or validator_method_name:
             if not convert:
                 convert = "*value"
@@ -391,6 +393,8 @@ def get_cpp_type_from_cpp_type_name(
 
 def get_cpp_type_without_optional(field: ast.Field) -> CppTypeBase:
     """Get the C++ Type information for the given field but ignore optional."""
+    assert field.type is not None  # C++ types are only requested for fields with a type.
+    assert field.type.cpp_type is not None  # Only variants and structs without one are bound.
     return get_cpp_type_from_cpp_type_name(field, field.type.cpp_type, field.type.is_array)
 
 
@@ -400,6 +404,7 @@ def get_cpp_type(field: ast.Field) -> CppTypeBase:
     cpp_type_info = get_cpp_type_without_optional(field)
 
     if field.optional:
+        assert field.type is not None and field.type.cpp_type is not None
         return _CppTypeOptional(cpp_type_info, field, field.type.cpp_type)
 
     return cpp_type_info
@@ -447,6 +452,7 @@ def _call_method_or_global_function(
     enum deserializers/serializers which are not methods.
     """
     method_name = ast_type.serializer
+    assert method_name is not None  # Callers check for a serializer.
     serialization_context = "getSerializationContext()" if ast_type.deserialize_with_tenant else ""
     shape_options = ""
     if should_shapify:
@@ -474,7 +480,7 @@ class _CommonBsonCppTypeBase(BsonCppTypeBase):
 
     def __init__(self, ast_type: ast.Type, deserialize_method_name: str) -> None:
         self._deserialize_method_name = deserialize_method_name
-        super(_CommonBsonCppTypeBase, self).__init__(ast_type)
+        super().__init__(ast_type)
 
     def gen_deserializer_expression(
         self, indented_writer: writer.IndentedTextWriter, object_instance: str
@@ -520,6 +526,7 @@ class _ObjectBsonCppTypeBase(BsonCppTypeBase):
         should_shapify: bool = False,
         is_catalog_ctxt: bool = False,
     ) -> str:
+        assert self._ast_type.serializer is not None  # Only generated for a type with a serializer.
         method_name = writer.get_method_name(self._ast_type.serializer)
         function_arguments = []
         # SerializationContext is tied to tenant deserialization
@@ -558,6 +565,7 @@ class _ArrayBsonCppTypeBase(BsonCppTypeBase):
         should_shapify: bool = False,
         is_catalog_ctxt: bool = False,
     ) -> str:
+        assert self._ast_type.serializer is not None  # Only generated for a type with a serializer.
         method_name = writer.get_method_name(self._ast_type.serializer)
         indented_writer.write_line(f"BSONArray localArray({expression}.{method_name}());")
         return "localArray"
@@ -589,6 +597,7 @@ class _BinDataBsonCppTypeBase(BsonCppTypeBase):
         else:
             indented_writer.write_line(f"ConstDataRange tempCDR({expression});")
 
+        assert self._ast_type.bindata_subtype is not None  # Required for bindata types.
         subtype = bson.cpp_bindata_subtype_type_name(self._ast_type.bindata_subtype)
         return f"BSONBinData(tempCDR.data(), tempCDR.length(), {subtype})"
 

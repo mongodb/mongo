@@ -15,19 +15,19 @@ from typing import Any
 from . import binder, errors, generator, parser, syntax
 
 
-class CompilerArgs(object):
+class CompilerArgs:
     """Set of compiler arguments."""
 
     def __init__(self) -> None:
         """Create a container for compiler arguments."""
-        self.import_directories: list[str] = None
-        self.input_file: str = None
-        self.target_arch: str = None
+        self.import_directories: list[str]
+        self.input_file: str
+        self.target_arch: str | None = None
 
-        self.output_source: str = None
-        self.output_header: str = None
-        self.output_base_dir: str = None
-        self.output_suffix: str = None
+        self.output_source: str | None = None
+        self.output_header: str | None = None
+        self.output_base_dir: str | None = None
+        self.output_suffix: str
 
         self.write_dependencies: bool = False
         self.write_dependencies_inline: bool = False
@@ -40,7 +40,7 @@ class CompilerImportResolver(parser.ImportResolverBase):
         """Construct a ImportResolver."""
         self._import_directories = import_directories
 
-        super(CompilerImportResolver, self).__init__()
+        super().__init__()
 
     def resolve(self, base_file: str, imported_file_name: str) -> str:
         """Return the complete path to an imported file name."""
@@ -179,6 +179,7 @@ def compile_idl(args: CompilerArgs) -> bool:
         source_file_name = file_name_prefix + ".cpp"
         header_file_name = file_name_prefix + ".h"
     else:
+        assert args.output_header is not None  # Specified together with output_source.
         source_file_name = args.output_source
         header_file_name = args.output_header
 
@@ -192,19 +193,20 @@ def compile_idl(args: CompilerArgs) -> bool:
         )
 
         if not parsed_doc.errors:
+            spec = parsed_doc.get_spec()
             if args.write_dependencies or args.write_dependencies_inline:
-                _write_dependencies(parsed_doc.spec, args.write_dependencies_inline)
+                _write_dependencies(spec, args.write_dependencies_inline)
 
                 # Stop compiling if we only need to scan import dependencies
                 if args.write_dependencies:
                     return True
 
-            _update_import_includes(args, parsed_doc.spec, header_file_name)
+            _update_import_includes(args, spec, header_file_name)
 
-            bound_doc = binder.bind(parsed_doc.spec)
+            bound_doc = binder.bind(spec)
             if not bound_doc.errors:
                 generator.generate_code(
-                    bound_doc.spec,
+                    bound_doc.get_spec(),
                     args.target_arch,
                     args.output_base_dir,
                     header_file_name,

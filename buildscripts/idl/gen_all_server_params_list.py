@@ -15,7 +15,7 @@ from buildscripts.idl import lib
 from buildscripts.idl.idl import parser
 
 
-def gen_all_server_params(idl_dirs: list[str] = None):
+def gen_all_server_params(idl_dirs: list[str] | None = None):
     """Generate a list of all server parameters."""
     default_idl_dirs = ["src"]
 
@@ -34,7 +34,7 @@ def gen_all_server_params(idl_dirs: list[str] = None):
                     continue
             with open(idl_path) as idl_file:
                 doc = parser.parse_file(idl_file, idl_path)
-            for server_param in doc.spec.server_parameters:
+            for server_param in doc.get_spec().server_parameters:
                 all_params.append(server_param.name)
                 # Deprecated names are still accepted by the server, so they must be listed too.
                 all_params.extend(server_param.deprecated_name)

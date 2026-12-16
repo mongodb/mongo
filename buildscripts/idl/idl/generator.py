@@ -107,7 +107,7 @@ def _std_array_expr(value_type: str, elems: list[str]) -> str:
     return f"std::array<{value_type}, {len(elems)}>{{{elem_str}}}"
 
 
-def _get_bson_type_check(bson_element: str, ctxt_name: str, ast_type: ast.Type) -> str:
+def _get_bson_type_check(bson_element: str, ctxt_name: str, ast_type: ast.Type) -> str | None:
     """Get the C++ bson type check for a Type."""
     # Deduplicate the types in the array, preserving declaration order so the generated code is
     # deterministic
@@ -126,6 +126,7 @@ def _get_bson_type_check(bson_element: str, ctxt_name: str, ast_type: ast.Type) 
                 bson_element,
                 bson.cpp_bson_type_name(bson_types[0]),
             )
+        assert ast_type.bindata_subtype is not None  # Required for bindata types.
         return "MONGO_likely(%s.checkAndAssertBinDataType(%s, %s))" % (
             ctxt_name,
             bson_element,
@@ -224,7 +225,7 @@ class _FastFieldUsageChecker(_FieldUsageCheckerBase):
     """
 
     def __init__(self, indented_writer: writer.IndentedTextWriter, fields: list[ast.Field]) -> None:
-        super(_FastFieldUsageChecker, self).__init__(indented_writer)
+        super().__init__(indented_writer)
 
         num_internal_only = len(
             [field.name for field in fields if field.type and field.type.internal_only]
@@ -312,7 +313,7 @@ class _SlowFieldUsageChecker(_FastFieldUsageChecker):
     """
 
     def __init__(self, indented_writer: writer.IndentedTextWriter, fields: list[ast.Field]) -> None:
-        super(_SlowFieldUsageChecker, self).__init__(indented_writer, fields)
+        super().__init__(indented_writer, fields)
 
         self._writer.write_line("std::set<std::string_view> usedFieldSet;")
 
@@ -329,7 +330,7 @@ def _get_field_usage_checker(
 
 
 # Turn a python string into a C++ literal.
-def _encaps(val: str) -> str:
+def _encaps(val: str | None) -> str:
     if val is None:
         return '""'
 
@@ -341,7 +342,7 @@ def _encaps(val: str) -> str:
 
 
 # Turn a list of pything strings into a C++ initializer list.
-def _encaps_list(vals: list[str]) -> str:
+def _encaps_list(vals: list[str] | None) -> str:
     if vals is None:
         return "{}"
 
@@ -358,7 +359,7 @@ def _get_expression(expr: ast.Expression) -> str:
     return "([]{ constexpr auto value = %s; return value; })()" % expr.expr
 
 
-class _CppFileWriterBase(object):
+class _CppFileWriterBase:
     """
     C++ File writer.
 
@@ -402,7 +403,7 @@ class _CppFileWriterBase(object):
         self._writer.write_unindented_line('#include "%s"' % (include))
 
     def gen_namespace_block(
-        self, namespace: str, mod_visibility: str = None
+        self, namespace: str, mod_visibility: str | None = None
     ) -> writer.NamespaceScopeBlock:
         """Generate a namespace block."""
         namespace_list = namespace.split("::")
@@ -412,7 +413,11 @@ class _CppFileWriterBase(object):
         )
 
     def get_initializer_lambda(
-        self, decl: str, unused: bool = False, return_type: str = None, capture_ref: bool = False
+        self,
+        decl: str,
+        unused: bool = False,
+        return_type: str | None = None,
+        capture_ref: bool = False,
     ) -> writer.IndentedScopedBlock:
         """Generate an indented block lambda initializing an outer scope variable."""
         prefix = "[[maybe_unused]] " if unused else ""
@@ -429,7 +434,9 @@ class _CppFileWriterBase(object):
             self._writer.write_line(" * " + desc)
         self._writer.write_line(" */")
 
-    def _block(self, opening: str, closing: str) -> writer.IndentedScopedBlock | writer.EmptyBlock:
+    def _block(
+        self, opening: str | None, closing: str
+    ) -> writer.IndentedScopedBlock | writer.EmptyBlock:
         """Generate an indented block if opening is not empty."""
         if not opening:
             return writer.EmptyBlock()
@@ -437,7 +444,7 @@ class _CppFileWriterBase(object):
         return writer.IndentedScopedBlock(self._writer, opening, closing)
 
     def _predicate(
-        self, check_str: str, use_else_if: bool = False, constexpr: bool = False
+        self, check_str: str | None, use_else_if: bool = False, constexpr: bool = False
     ) -> writer.IndentedScopedBlock | writer.EmptyBlock:
         """
         Generate an if block if the condition is not-empty.
@@ -464,7 +471,7 @@ class _CppFileWriterBase(object):
         return writer.IndentedScopedBlock(self._writer, "else {", "}")
 
     def _condition(
-        self, condition: ast.Condition, preprocessor_only: bool = False
+        self, condition: ast.Condition | None, preprocessor_only: bool = False
     ) -> writer.WriterBlock:
         """Generate one or more blocks for multiple conditional types."""
 
@@ -496,7 +503,7 @@ def get_all_structs(spec: ast.IDLAST):
     return spec.structs + cast(list[ast.Struct], spec.commands)
 
 
-def make_mod_tag(vis: str):
+def make_mod_tag(vis: str | None) -> str:
     if vis is None:
         return ""
     tag, paren, rest = vis.partition("(")
@@ -620,6 +627,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
     def gen_getter(self, struct: ast.Struct, field: ast.Field) -> None:
         """Generate the C++ getter definition for a field."""
+        assert field.type is not None  # Only ignored fields lack a type.
         cpp_type_info = cpp_types.get_cpp_type(field)
         param_type = cpp_type_info.get_getter_setter_type()
         member_name = _get_field_member_name(field)
@@ -735,6 +743,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
     def gen_member(self, field: ast.Field) -> None:
         """Generate the C++ class member definition for a field."""
+        assert field.type is not None  # Only ignored fields lack a type.
         cpp_type_info = cpp_types.get_cpp_type(field)
         member_type = cpp_type_info.get_storage_type()
         member_name = _get_field_member_name(field)
@@ -834,6 +843,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
     def gen_enum_functions(self, idl_enum: ast.Enum) -> None:
         """Generate the declaration for an enum's supporting functions."""
         enum_type_info = enum_types.get_type_info(idl_enum)
+        assert enum_type_info is not None  # Unsupported enum types are rejected by the binder.
         mod_tag = make_mod_tag(idl_enum.mod_visibility)
 
         self._writer.write_line(
@@ -858,6 +868,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
     def gen_enum_declaration(self, idl_enum: ast.Enum) -> None:
         """Generate the declaration for an enum."""
         enum_type_info = enum_types.get_type_info(idl_enum)
+        assert enum_type_info is not None  # Unsupported enum types are rejected by the binder.
         enum_name = enum_type_info.get_cpp_type_name()
         mod_tag = make_mod_tag(idl_enum.mod_visibility)
 
@@ -942,9 +953,9 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         self,
         name: str,
         suffix: str,
-        expr: ast.Expression,
-        condition: ast.Condition,
-        mod_visibility: str,
+        expr: ast.Expression | None,
+        condition: ast.Condition | None,
+        mod_visibility: str | None,
     ) -> None:
         """Generate exports for default initializer."""
         if not (name and expr and expr.export):
@@ -958,7 +969,11 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         self.write_empty_line()
 
     def _gen_extern_declaration(
-        self, vartype: str, varname: str, condition: ast.Condition, mod_visibility: str
+        self,
+        vartype: str | None,
+        varname: str | None,
+        condition: ast.Condition | None,
+        mod_visibility: str | None,
     ) -> None:
         """Generate externs for storage declaration."""
         if (vartype is None) or (varname is None):
@@ -1057,7 +1072,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         self._writer.write_line("template <typename Derived>")
 
     def gen_derived_class_declaration_block(
-        self, class_name: str, mod_visibility: str
+        self, class_name: str, mod_visibility: str | None
     ) -> writer.IndentedScopedBlock:
         """Generate a command's base class declaration block."""
         return writer.IndentedScopedBlock(
@@ -1088,7 +1103,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
             self._writer.write_line("return %s;" % value)
 
     def gen_invocation_base_class_declaration(
-        self, command: ast.Command, mod_visibility: str
+        self, command: ast.Command, mod_visibility: str | None
     ) -> None:
         """Generate the InvocationBaseGen class for a command's base class."""
         class_declaration = f"class {make_mod_tag(mod_visibility)}InvocationBaseGen : public _TypedCommandInvocationBase {{"
@@ -1132,6 +1147,9 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
             # Write type aliases for Request and Reply.
             self.gen_type_alias_declaration("Request", command.cpp_name)
+            assert command.reply_type is not None  # Commands with an API version have a reply.
+            assert command.reply_type.type is not None
+            assert command.reply_type.type.cpp_type is not None
             self.gen_type_alias_declaration("Reply", command.reply_type.type.cpp_type)
 
             # Generate a constructor for generated derived class if command alias is specified.
@@ -1287,6 +1305,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
             self.write_empty_line()
 
             for idl_enum in spec.enums:
+                assert idl_enum.description is not None
                 self.gen_description_comment(idl_enum.description)
                 self.gen_enum_declaration(idl_enum)
                 self._writer.write_empty_line()
@@ -1295,6 +1314,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
                 self._writer.write_empty_line()
 
             for struct in get_all_structs(spec):
+                assert struct.description is not None
                 self.gen_description_comment(struct.description)
                 with self.gen_class_declaration_block(struct):
                     self.write_unindented_line("public:")
@@ -1303,6 +1323,8 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
                     if isinstance(struct, ast.Command):
                         if struct.reply_type:
                             # Alias the reply type as a named type for commands
+                            assert struct.reply_type.type is not None
+                            assert struct.reply_type.type.cpp_type is not None
                             self.gen_type_alias_declaration(
                                 "Reply", struct.reply_type.type.cpp_type
                             )
@@ -1436,6 +1458,9 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         with self.gen_namespace_block("mongo"):
             for idl_enum in spec.enums:
                 enum_type_info = enum_types.get_type_info(idl_enum)
+                assert (
+                    enum_type_info is not None
+                )  # Unsupported enum types are rejected by the binder.
                 cpp_namespace = idl_enum.cpp_namespace
                 cpp_name = enum_type_info.get_cpp_type_name()
                 full_cpp_name = "::{}::{}".format(cpp_namespace, cpp_name)
@@ -1453,7 +1478,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     def __init__(self, indented_writer: writer.IndentedTextWriter, target_arch: str) -> None:
         """Create a C++ .cpp file code writer."""
         self._target_arch = target_arch
-        super(_CppSourceFileWriter, self).__init__(indented_writer)
+        super().__init__(indented_writer)
 
     def gen_field_info(self, struct: ast.Struct) -> None:
         """Generates a definition of struct's `FieldInfo` nested type.
@@ -1572,6 +1597,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
         # Call a static class method with the signature:
         # Class Class::method(const BSONElement& value)
+        assert ast_type.deserializer is not None  # Handled above when there is none.
         method_name = writer.get_method_name_from_qualified_method_name(ast_type.deserializer)
 
         if ast_type.deserialize_with_tenant:
@@ -1588,7 +1614,9 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         is_catalog_ctxt: bool,
     ) -> None:
         """Generate the C++ deserializer piece for an array field."""
+        assert field.type is not None  # Only ignored fields lack a type.
         assert ast_type.is_array
+        assert ast_type.cpp_type is not None  # Bound types have a cpp_type.
         cpp_type_info = cpp_types.get_cpp_type_from_cpp_type_name(field, ast_type.cpp_type, True)
         cpp_type = cpp_type_info.get_type_name()
 
@@ -1673,6 +1701,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         is_catalog_ctxt: bool,
     ) -> None:
         """Generate the C++ deserializer piece for a variant field."""
+        assert field.type is not None  # Only ignored fields lack a type.
         self._writer.write_empty_line()
         self._writer.write_line("const BSONType variantType = %s.type();" % (bson_element,))
 
@@ -1819,7 +1848,10 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 )
 
     def _gen_usage_check(
-        self, field: ast.Field, bson_element: str, field_usage_check: _FieldUsageCheckerBase
+        self,
+        field: ast.Field,
+        bson_element: str,
+        field_usage_check: _FieldUsageCheckerBase | None,
     ) -> None:
         """Generate the field usage check and insert the required field check."""
         if field_usage_check:
@@ -1834,7 +1866,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         field_type: ast.Type,
         bson_object: str,
         bson_element: str,
-        field_usage_check: _FieldUsageCheckerBase,
+        field_usage_check: _FieldUsageCheckerBase | None,
         tenant: str,
         is_command_field: bool = False,
         check_type: bool = True,
@@ -1887,6 +1919,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 # entering a nested document.
                 expression = "%s::parse(%s, ctxt, dctx)" % (field_type.cpp_type, bson_object)
             else:
+                assert field_type.deserializer is not None  # Non-struct chained types have one.
                 method_name = writer.get_method_name_from_qualified_method_name(
                     field_type.deserializer
                 )
@@ -1938,6 +1971,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def gen_doc_sequence_deserializer(self, field: ast.Field, tenant: str) -> None:
         """Generate the C++ deserializer piece for a C++ mongo::OpMsg::DocumentSequence."""
+        assert field.type is not None  # Only ignored fields lack a type.
         cpp_type_info = cpp_types.get_cpp_type(field)
         cpp_type = cpp_type_info.get_type_name()
 
@@ -2167,6 +2201,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         """Generate the command field deserializer."""
 
         if isinstance(struct, ast.Command) and struct.command_field:
+            assert struct.command_field.type is not None  # A command field has a type.
             with self._block("{", "}"):
                 self.gen_field_deserializer(
                     struct.command_field,
@@ -2232,6 +2267,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 field_usage_check.add(field, "element")
                 self._writer.write_line("// ignore field")
             else:
+                assert field.type is not None  # Only ignored fields lack a type.
                 self.gen_field_deserializer(
                     field,
                     field.type,
@@ -2302,11 +2338,15 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         # Parse chained types always here
         for field in struct.fields:
             if not field.chained or (
-                field.chained and field.type.is_struct and struct.inline_chained_structs
+                field.chained
+                and field.type is not None
+                and field.type.is_struct
+                and struct.inline_chained_structs
             ):
                 continue
 
             # Simply generate deserializers since these are all 'any' types
+            assert field.type is not None  # Chained fields have a type.
             self.gen_field_deserializer(
                 field,
                 field.type,
@@ -2340,10 +2380,13 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 and struct.namespace != common.COMMAND_NAMESPACE_IGNORED
             ):
                 if struct.namespace == common.COMMAND_NAMESPACE_TYPE:
-                    cpp_type_info = cpp_types.get_cpp_type(struct.command_field)
+                    command_field = struct.command_field
+                    # The type namespace requires a command field, and it has a type.
+                    assert command_field is not None and command_field.type is not None
+                    cpp_type_info = cpp_types.get_cpp_type(command_field)
 
-                    if struct.command_field.type.cpp_type and cpp_types.is_primitive_scalar_type(
-                        struct.command_field.type.cpp_type
+                    if command_field.type.cpp_type and cpp_types.is_primitive_scalar_type(
+                        command_field.type.cpp_type
                     ):
                         self._writer.write_line(
                             "auto localCmdType = mongo::idl::preparsedValue<%s>();"
@@ -2390,6 +2433,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         self, op: str, limit: ast.Expression, field: ast.Field, optional_param: str
     ) -> None:
         """Throw an error on comparison failure."""
+        assert field.type is not None  # Only ignored fields lack a type.
         cpp_type_info = cpp_types.get_cpp_type_without_optional(field)
         param_type = cpp_type_info.get_storage_type()
 
@@ -2406,6 +2450,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     ) -> None:
         """Generate non-trivial field validators."""
         validator = field.validator
+        assert validator is not None  # Only generated for fields with a validator.
 
         cpp_type_info = cpp_types.get_cpp_type_without_optional(field)
         param_type = cpp_type_info.get_storage_type()
@@ -2477,7 +2522,9 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             if not struct.fields:
                 return
             # if the only field is an internal only field, there's also nothing to deserialize
-            if len(struct.fields) == 1 and any(field.type.internal_only for field in struct.fields):
+            if len(struct.fields) == 1 and any(
+                field.type is not None and field.type.internal_only for field in struct.fields
+            ):
                 return
 
             # Deserialize all the fields
@@ -2502,15 +2549,15 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             return
 
         struct_type_info = struct_types.get_struct_info(struct)
+        static_method = struct_type_info.get_op_msg_request_deserializer_static_method()
+        method = struct_type_info.get_op_msg_request_deserializer_method()
+        assert static_method is not None and method is not None  # Commands have request methods.
 
         self.get_bson_deserializer_static_common(
-            struct,
-            struct_type_info.get_op_msg_request_deserializer_static_method(),
-            struct_type_info.get_op_msg_request_deserializer_method(),
-            _StructDataOwnership.VIEW,
+            struct, static_method, method, _StructDataOwnership.VIEW
         )
 
-        func_def = struct_type_info.get_op_msg_request_deserializer_method().get_definition()
+        func_def = method.get_definition()
         with self._block("%s {" % (func_def), "}"):
             # Deserialize all the fields
             field_usage_check = self._gen_fields_deserializer_common(
@@ -2573,17 +2620,19 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def _gen_serializer_method_custom(self, field: ast.Field, is_catalog_ctxt: bool) -> None:
         """Generate the serialize method definition for a custom type."""
+        field_type = field.type
+        assert field_type is not None  # Only ignored fields lack a type.
 
         # Generate custom serialization
         field_name = _get_field_constant_name(field)
         access_member = _access_member(field)
 
         # Is this a scalar bson C++ type?
-        bson_cpp_type = cpp_types.get_bson_cpp_type(field.type)
+        bson_cpp_type = cpp_types.get_bson_cpp_type(field_type)
 
         # Object types need to go through the generic custom serialization code below
         if bson_cpp_type and bson_cpp_type.has_serializer():
-            if field.type.is_array:
+            if field_type.is_array:
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
@@ -2615,11 +2664,11 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 else:
                     assert False
 
-        elif field.type.bson_serialization_type[0] == "any":
+        elif field_type.bson_serialization_type[0] == "any":
 
             def maybe_add_serialization_context(*args):
                 """Append 'SerializationContext' arg if needed."""
-                if field.type.deserialize_with_tenant:
+                if field_type.deserialize_with_tenant:
                     args += ("_serializationContext",)
                 return args
 
@@ -2645,14 +2694,14 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     truncated_serializer = writer.get_method_name(serializer)
                     return f"{subject}.{truncated_serializer}({generate_args_template(*args)});"
 
-            if field.type.is_array:
+            if field_type.is_array:
                 # Array variants - we pass an array builder
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
                 with self._block(f"for (const auto& item : {access_member}) {{", "}"):
                     template = generate_call_site(
-                        field.type.serializer,
+                        field_type.serializer,
                         "item",
                         "&arrayBuilder",
                     )
@@ -2660,18 +2709,19 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             else:
                 # Non-array variants - we pass the field name they should use, and a BSONObjBuilder.
                 template = generate_call_site(
-                    field.type.serializer, access_member, field_name, "builder"
+                    field_type.serializer, access_member, field_name, "builder"
                 )
                 self._writer.write_line(template)
 
         else:
-            method_name = writer.get_method_name(field.type.serializer)
+            assert field_type.serializer is not None  # Custom serialization needs a serializer.
+            method_name = writer.get_method_name(field_type.serializer)
 
             if field.chained:
                 # Just directly call the serializer for chained structs without opening up a
                 # nested document.
                 self._writer.write_line(f"{access_member}.{method_name}(builder);")
-            elif field.type.is_array:
+            elif field_type.is_array:
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
@@ -2685,6 +2735,8 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def _gen_serializer_method_struct(self, field: ast.Field) -> None:
         """Generate the serialize method definition for a struct type."""
+        field_type = field.type
+        assert field_type is not None  # Only ignored fields lack a type.
 
         field_name = _get_field_constant_name(field)
         access_member = _access_member(field)
@@ -2697,7 +2749,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             else:
                 self._writer.write_line(f"{access_member}.serialize(builder, options);")
 
-        elif field.type.is_array:
+        elif field_type.is_array:
             self._writer.write_line(
                 f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
             )
@@ -2738,11 +2790,14 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     def _gen_serializer_method_variant_helper(
         self, field: ast.Field, field_name: str, access_member: str, builder: str = "builder"
     ) -> None:
+        field_type = field.type
+        assert field_type is not None  # Only ignored fields lack a type.
         with self._block("visit(OverloadedVisitor{", f"}}, {access_member});"):
             for variant_type in itertools.chain(
-                field.type.variant_types,
-                field.type.variant_struct_types if field.type.variant_struct_types else [],
+                field_type.variant_types,
+                field_type.variant_struct_types if field_type.variant_struct_types else [],
             ):
+                assert variant_type.cpp_type is not None  # Bound types have a cpp_type.
                 cpp_type = (
                     "std::vector<" + variant_type.cpp_type + ">"
                     if variant_type.is_array
@@ -2754,10 +2809,10 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     param_opt = ", options"
                 with self._block(f"[{builder}{param_opt}](const {cpp_type}& value) {{", "},"):
                     bson_cpp_type = cpp_types.get_bson_cpp_type(variant_type)
-                    if field.type.is_variant and field.type.is_array:
+                    if field_type.is_variant and field_type.is_array:
                         self._writer.write_line(f"value.serialize({builder});")
                     elif bson_cpp_type and bson_cpp_type.has_serializer():
-                        assert not field.type.is_array
+                        assert not field_type.is_array
                         expression = bson_cpp_type.gen_serializer_expression(
                             self._writer,
                             "value",
@@ -2794,29 +2849,31 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def _gen_serializer_method_common(self, field: ast.Field, is_catalog_ctxt: bool) -> None:
         """Generate the serialize method definition."""
+        field_type = field.type
+        assert field_type is not None  # Only ignored fields lack a type.
 
         member_name = _get_field_member_name(field)
 
         # Is this a scalar bson C++ type?
-        bson_cpp_type = cpp_types.get_bson_cpp_type(field.type)
+        bson_cpp_type = cpp_types.get_bson_cpp_type(field_type)
 
-        needs_custom_serializer = field.type.serializer or (
+        needs_custom_serializer = field_type.serializer or (
             bson_cpp_type and bson_cpp_type.has_serializer()
         )
 
         optional_block_start = None
         if field.optional:
             optional_block_start = "if (%s) {" % (member_name)
-        elif field.type.is_struct or needs_custom_serializer or field.type.is_array:
+        elif field_type.is_struct or needs_custom_serializer or field_type.is_array:
             # Introduce a new scope for required nested object serialization.
             optional_block_start = "{"
 
         with self._block(optional_block_start, "}"):
-            if not field.type.is_struct:
+            if not field_type.is_struct:
                 if needs_custom_serializer:
                     self._gen_serializer_method_custom(field, is_catalog_ctxt)
-                elif field.type.is_variant:
-                    if field.type.is_array:
+                elif field_type.is_variant:
+                    if field_type.is_array:
                         # For array of variants, is_variant == is_array == True.
                         self._gen_serializer_method_array_variant(field)
                     else:
@@ -2832,7 +2889,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     elif field.query_shape == ast.QueryShapeFieldType.LITERAL:
                         # serializeLiteral expects an ImplicitValue, which can't be constructed with an int64_t
                         expression_cast = ""
-                        if field.type.cpp_type == "std::int64_t":
+                        if field_type.cpp_type == "std::int64_t":
                             expression_cast = "(long long)"
                         self._writer.write_line(
                             "options.serializeLiteral(%s%s).serializeForIDL(%s, builder);"
@@ -2942,11 +2999,12 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def _gen_doc_sequence_serializer(self, struct: ast.Struct) -> None:
         """Generate the serialize method portion for fields which can be document sequence."""
-
         for field in struct.fields:
             if not field.supports_doc_sequence:
                 continue
 
+            field_type = field.type
+            assert field_type is not None  # Only ignored fields lack a type.
             member_name = _get_field_member_name(field)
 
             optional_block_start = "{"
@@ -2960,8 +3018,8 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 )
 
                 with self._block(f"for (const auto& item : {_access_member(field)}) {{", "}"):
-                    if not field.type.is_struct:
-                        if field.type.is_variant:
+                    if not field_type.is_struct:
+                        if field_type.is_variant:
                             # _gen_serializer_method_variant expects builder to be a pointer.
                             self._writer.write_line("BSONObjBuilder objBuilder;")
                             self._writer.write_line("BSONObjBuilder* builder = &objBuilder;")
@@ -2973,10 +3031,10 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                             self._writer.write_line(
                                 "documentSequence.objs.push_back(builder->obj());"
                             )
-                        elif field.type.serializer:
+                        elif field_type.serializer:
                             self._writer.write_line(
                                 "documentSequence.objs.push_back(item.%s());"
-                                % (writer.get_method_name(field.type.serializer))
+                                % (writer.get_method_name(field_type.serializer))
                             )
                         else:
                             self._writer.write_line("documentSequence.objs.push_back(item);")
@@ -2996,10 +3054,10 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             return
 
         struct_type_info = struct_types.get_struct_info(struct)
+        method = struct_type_info.get_op_msg_request_serializer_method()
+        assert method is not None  # Commands have request methods.
 
-        with self._block(
-            "%s {" % (struct_type_info.get_op_msg_request_serializer_method().get_definition()), "}"
-        ):
+        with self._block("%s {" % (method.get_definition()), "}"):
             self._writer.write_line("BSONObjBuilder localBuilder;")
 
             with self._block("{", "}"):
@@ -3046,6 +3104,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     def gen_enum_definition(self, idl_enum: ast.Enum) -> None:
         """Generate the definitions for an enum's supporting functions."""
         enum_type_info = enum_types.get_type_info(idl_enum)
+        assert enum_type_info is not None  # Unsupported enum types are rejected by the binder.
 
         enum_type_info.gen_deserializer_adl_hook_definition(self._writer)
         self._writer.write_empty_line()
@@ -3097,6 +3156,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         with self._block(block_name, "}};"):
             sorted_entries = sorted(struct.fields, key=lambda f: f.name)
             for entry in sorted_entries:
+                assert entry.generic_field_info is not None  # Generic list entries have info.
                 self._writer.write_line(
                     f'{{"{entry.name}", {"true" if entry.generic_field_info.get_should_forward() else "false"} }},'
                 )
@@ -3183,6 +3243,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
     def _gen_server_parameter_specialized(self, param: ast.ServerParameter) -> None:
         """Generate a specialized ServerParameter."""
+        assert param.cpp_class is not None  # Only specialized parameters have a class.
         self._writer.write_line(
             "auto sp = std::make_unique<%s>(%s, %s);"
             % (param.cpp_class.name, _encaps(param.name), param.set_at)
@@ -3203,6 +3264,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     def _gen_server_parameter_class_definitions(self, param: ast.ServerParameter) -> None:
         """Generate storage for default and/or append method for a specialized ServerParameter."""
         cls = param.cpp_class
+        assert cls is not None  # Only specialized parameters have a class.
         is_cluster_param = param.set_at == "ServerParameterType::kClusterWide"
 
         if param.default or param.redact or is_cluster_param:
@@ -3328,6 +3390,7 @@ return std::move({varname});""")
         ):
             # ServerParameter instances.
             for param_no, param in enumerate(params):
+                assert param.description is not None
                 self.gen_description_comment(param.description)
                 with self._condition(param.condition):
                     unused = not (param.test_only or param.deprecated_name)
@@ -3372,6 +3435,8 @@ return std::move({varname});""")
             else opt.cpp_vartype
         )
 
+        description = opt.description
+        assert description is not None  # Bound from a required field.
         with self._condition(opt.condition):
             with self._block(section, ";"):
                 self._writer.write_line(
@@ -3379,7 +3444,7 @@ return std::move({varname});""")
                     + f".addOptionChaining({_encaps(opt.name)},"
                     + f"                   {_encaps(opt.short_name)},"
                     + f"                   moe::{opt.arg_vartype},"
-                    + f"                   {_get_expression(opt.description)},"
+                    + f"                   {_get_expression(description)},"
                     + f"                   {_encaps_list(opt.deprecated_name)},"
                     + f"                   {_encaps_list(opt.deprecated_short_name)})"
                 )
@@ -3632,6 +3697,7 @@ return std::move({varname});""")
             self.write_empty_line()
 
             for idl_enum in spec.enums:
+                assert idl_enum.description is not None
                 self.gen_description_comment(idl_enum.description)
                 self.gen_enum_definition(idl_enum)
 
@@ -3730,7 +3796,7 @@ def _generate_source(
 def generate_code(
     spec: ast.IDLAST,
     target_arch: str,
-    output_base_dir: str,
+    output_base_dir: str | None,
     header_file_name: str,
     source_file_name: str,
 ) -> None:

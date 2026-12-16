@@ -24,7 +24,12 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
 
     def __init__(self, idl_enum: syntax.Enum | ast.Enum) -> None:
         """Construct a EnumTypeInfoBase."""
+        # An enum that reaches code generation was validated to have a type and values.
+        assert idl_enum.type is not None
+        assert idl_enum.values is not None
         self._enum = idl_enum
+        self._type: str = idl_enum.type
+        self._values: list[syntax.EnumValue] | list[ast.EnumValue] = idl_enum.values
 
     def get_qualified_cpp_type_name(self) -> str:
         """Get the fully qualified C++ type name for an enum."""
@@ -95,12 +100,20 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
         with writer.IndentedScopedBlock(
             indented_writer, f"{mod_tag}inline constexpr std::array {cpp_type}_values{{", "};"
         ):
-            for e in self._enum.values:
+            for e in self._values:
                 indented_writer.write_line(f"{cpp_type}::{e.name},")
+
+    def _get_value_strings(self) -> list[str]:
+        """Return the value of each enum value, in declaration order."""
+        value_strings: list[str] = []
+        for e in self._values:
+            assert e.value is not None
+            value_strings.append(e.value)
+        return value_strings
 
     def _get_populated_extra_values(self) -> list[syntax.EnumValue | ast.EnumValue]:
         """Filter the enum values to just those containing extra_data."""
-        return [val for val in self._enum.values if val.extra_data is not None]
+        return [val for val in self._values if val.extra_data is not None]
 
     def get_extra_data_declaration(self, mod_tag: str) -> str | None:
         """Get the get_extra_data function declaration minus trailing semicolon."""
@@ -123,6 +136,7 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
         #
         with writer.NamespaceScopeBlock(indented_writer, [""]):
             for enum_value in extra_values:
+                assert enum_value.extra_data is not None  # Filtered by _get_populated_extra_values.
                 indented_writer.write_line("// %s" % json.dumps(enum_value.extra_data))
 
                 bson_value = "".join(
@@ -146,11 +160,11 @@ class EnumTypeInfoBase(object, metaclass=ABCMeta):
                     indented_writer.write_line(
                         f"case {enum_name}::{enum_value.name}: return {data_name};"
                     )
-                if len(extra_values) != len(self._enum.values):
+                if len(extra_values) != len(self._values):
                     # One or more enums does not have associated extra data.
                     indented_writer.write_line("default: return BSONObj();")
 
-            if len(extra_values) == len(self._enum.values):
+            if len(extra_values) == len(self._values):
                 # All enum cases handled, the compiler should know this.
                 indented_writer.write_line("MONGO_UNREACHABLE;")
 
@@ -162,7 +176,7 @@ class _EnumTypeInt(EnumTypeInfoBase, metaclass=ABCMeta):
         return common.title_case(self._enum.name)
 
     def get_bson_types(self) -> list[str]:
-        return [self._enum.type]
+        return [self._type]
 
     def get_cpp_value_assignment(self, enum_value: ast.EnumValue) -> str:
         return " = %s" % (enum_value.value)
@@ -222,7 +236,7 @@ class _EnumTypeString(EnumTypeInfoBase, metaclass=ABCMeta):
         return f"{common.title_case(self._enum.name)}Enum"
 
     def get_bson_types(self) -> list[str]:
-        return [self._enum.type]
+        return [self._type]
 
     def get_cpp_value_assignment(self, enum_value: ast.EnumValue) -> str:
         return ""
@@ -239,7 +253,7 @@ class _EnumTypeString(EnumTypeInfoBase, metaclass=ABCMeta):
             with writer.IndentedScopedBlock(
                 indented_writer, f"constexpr std::array {cpp_type}_names{{", "};"
             ):
-                for e in self._enum.values:
+                for e in self._values:
                     indented_writer.write_line(f'std::string_view{{"{e.value}"}},')
         indented_writer.write_empty_line()
 
@@ -257,7 +271,7 @@ class _EnumTypeString(EnumTypeInfoBase, metaclass=ABCMeta):
                 "value",
                 "onMatch({})",
                 "onFail()",
-                [e.value for e in self._enum.values],
+                self._get_value_strings(),
             )
 
     def get_serializer_adl_hook_declaration(self, mod_tag: str) -> str:

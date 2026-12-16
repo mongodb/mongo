@@ -421,6 +421,15 @@ exclude = [
 ]
 pythonVersion  = "3.13"
 
+# The `buildscripts/idl/...` subtree is checked with the pyright defaults.
+# The rest of the repo turns off several checks.
+[[tool.pyright.executionEnvironments]]
+root = "buildscripts/idl"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
+root = "."
+
 # These should be set to "error" for basic functionality
 reportInvalidTypeForm = "none"
 reportMissingImports = "none"

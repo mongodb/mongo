@@ -17,7 +17,7 @@ import yaml
 from . import common, cpp_types, errors, syntax
 
 
-class _RuleDesc(object):
+class _RuleDesc:
     """
     Describe a simple parser rule for the generic YAML node parser.
 
@@ -39,19 +39,19 @@ class _RuleDesc(object):
         self,
         node_type: str,
         required: int = OPTIONAL,
-        mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any] = None,
-        sequence_parser_func: Callable[[errors.ParserContext, yaml.nodes.SequenceNode], Any] = None,
+        mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any]
+        | None = None,
+        sequence_parser_func: Callable[[errors.ParserContext, yaml.nodes.SequenceNode], Any]
+        | None = None,
     ) -> None:
         """Construct a parser rule description."""
         assert required in (_RuleDesc.REQUIRED, _RuleDesc.OPTIONAL)
 
         self.node_type: str = node_type
         self.required: int = required
-        self.mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any] = (
-            mapping_parser_func
-        )
+        self.mapping_parser_func = mapping_parser_func
 
-        def default_seq_parser(ctxt, node):
+        def default_seq_parser(ctxt: errors.ParserContext, node: yaml.nodes.SequenceNode) -> Any:
             return ctxt.get_list(node)
 
         self.sequence_parser_func: Callable[
@@ -110,11 +110,13 @@ def _generic_parser(
                         ctxt, second_node
                     )
             elif rule_desc.node_type == "scalar_or_mapping":
+                assert rule_desc.mapping_parser_func is not None  # Required for mapping rules.
                 if ctxt.is_scalar_or_mapping_node(second_node, first_name):
                     syntax_node.__dict__[first_name] = rule_desc.mapping_parser_func(
                         ctxt, second_node
                     )
             elif rule_desc.node_type == "mapping":
+                assert rule_desc.mapping_parser_func is not None  # Required for mapping rules.
                 if ctxt.is_mapping_node(second_node, first_name):
                     syntax_node.__dict__[first_name] = rule_desc.mapping_parser_func(
                         ctxt, second_node
@@ -223,8 +225,8 @@ _mod_visibility_pattern = re.compile(
 
 
 def _validate_mod_visibility(
-    ctxt: errors.ParserContext, mod_visibility: str, node: yaml.nodes.Node
-):
+    ctxt: errors.ParserContext, mod_visibility: str | None, node: yaml.nodes.Node
+) -> None:
     if mod_visibility is not None and not _mod_visibility_pattern.fullmatch(mod_visibility):
         ctxt.add_bad_visibility(node, mod_visibility)
 
@@ -246,7 +248,7 @@ def _parse_global(
         "global",
         idlglobal,
         {
-            "cpp_namespace": _RuleDesc("scalar"),
+            "cpp_namespace": _RuleDesc("scalar", _RuleDesc.REQUIRED),
             "cpp_includes": _RuleDesc("scalar_or_sequence"),
             "configs": _RuleDesc("mapping", mapping_parser_func=_parse_config_global),
             "mod_visibility": _RuleDesc("scalar"),
@@ -265,7 +267,7 @@ def _parse_imports(
 ) -> None:
     """Parse an imports section in the IDL file."""
     if not ctxt.is_scalar_sequence(node, "imports"):
-        imports = syntax.Import(ctxt.file_name, None, None)
+        imports = syntax.Import(ctxt.file_name, 0, 0)
         imports.imports = []
         spec.imports = imports
     else:
@@ -441,8 +443,7 @@ def _parse_field(
     node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
 ) -> syntax.Field:
     """Parse a field in a struct/command in the IDL file."""
-    field = syntax.Field(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    field.name = name
+    field = syntax.Field(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
     _generic_parser(
         ctxt,
@@ -491,8 +492,9 @@ def _parse_fields(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> l
 
         if second_node.id == "scalar":
             # Like "fieldName: typeName".
-            field = syntax.Field(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-            field.name = first_name
+            field = syntax.Field(
+                ctxt.file_name, node.start_mark.line, node.start_mark.column, first_name
+            )
             single_type = syntax.FieldTypeSingle(
                 ctxt.file_name, node.start_mark.line, node.start_mark.column
             )
@@ -547,7 +549,7 @@ def _parse_chained_struct(
         "chain",
         chain,
         {
-            "cpp_name": _RuleDesc("scalar"),
+            "cpp_name": _RuleDesc("scalar", _RuleDesc.REQUIRED),
         },
     )
 
@@ -596,8 +598,7 @@ def _parse_struct(
     if not ctxt.is_mapping_node(node, "struct"):
         return
 
-    struct = syntax.Struct(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    struct.name = name
+    struct = syntax.Struct(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
     _generic_parser(
         ctxt,
@@ -709,8 +710,7 @@ def _parse_enum(
     if not ctxt.is_mapping_node(node, "enum"):
         return
 
-    idl_enum = syntax.Enum(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    idl_enum.name = name
+    idl_enum = syntax.Enum(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
     _generic_parser(
         ctxt,
@@ -733,7 +733,9 @@ def _parse_enum(
     spec.symbols.add_enum(ctxt, idl_enum)
 
 
-def _parse_privilege(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Privilege:
+def _parse_privilege(
+    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
+) -> syntax.Privilege | None:
     """Parse a access check section in a struct in the IDL file."""
 
     if not ctxt.is_mapping_node(node, "privilege"):
@@ -758,7 +760,7 @@ def _parse_privilege(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -
 
 def _parse_privilege_or_check(
     ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
-) -> syntax.AccessCheck:
+) -> syntax.AccessCheck | None:
     """Parse a privilege section in an access_check in the IDL file."""
 
     access_check = syntax.AccessCheck(ctxt.file_name, node.start_mark.line, node.start_mark.column)
@@ -787,12 +789,13 @@ def _parse_complex_sequence(
     ctxt: errors.ParserContext, node: yaml.nodes.SequenceNode
 ) -> list[syntax.AccessCheck]:
     """Parse a variant field type's alternative types."""
-    return [_parse_privilege_or_check(ctxt, child) for child in node.value]
+    checks = (_parse_privilege_or_check(ctxt, child) for child in node.value)
+    return [check for check in checks if check is not None]
 
 
 def _parse_access_checks(
     ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
-) -> syntax.AccessChecks:
+) -> syntax.AccessChecks | None:
     """Parse an access check section in a struct in the IDL file."""
 
     access_checks = syntax.AccessChecks(
@@ -838,8 +841,7 @@ def _parse_command(
     if not ctxt.is_mapping_node(node, "command"):
         return
 
-    command = syntax.Command(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    command.name = name
+    command = syntax.Command(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
     _generic_parser(
         ctxt,
@@ -1108,6 +1110,7 @@ def _propagate_globals(spec: syntax.IDLSpec) -> None:
         idlenum.cpp_namespace = cpp_namespace
 
     for idltype in spec.symbols.types:
+        assert idltype.cpp_type is not None
         idltype.cpp_type = _prefix_with_namespace(cpp_namespace, idltype.cpp_type)
 
 
@@ -1189,8 +1192,8 @@ class ImportResolverBase(object, metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def resolve(self, base_file: str, imported_file_name: str) -> str:
-        """Return the complete path to an imported file name."""
+    def resolve(self, base_file: str, imported_file_name: str) -> str | None:
+        """Return the complete path to an imported file name, or None if it cannot be found."""
         pass
 
     @abstractmethod
@@ -1219,16 +1222,18 @@ def parse(
     if root_doc.errors:
         return root_doc
 
-    imports: list[tuple[common.SourceLocation, str, str]] = []
+    root_spec = root_doc.get_spec()
 
-    if root_doc.spec.symbols.commands:
+    imports: list[tuple[common.SourceLocation | None, str, str]] = []
+
+    if root_spec.symbols.commands:
         imports.append((None, input_file_name, common.GENERIC_ARGS_FILENAME))
 
     needs_include: list[str] = []
-    if root_doc.spec.imports:
+    if root_spec.imports:
         imports += [
-            (root_doc.spec.imports, input_file_name, import_file_name)
-            for import_file_name in root_doc.spec.imports.imports
+            (root_spec.imports, input_file_name, import_file_name)
+            for import_file_name in root_spec.imports.imports
         ]
 
     resolved_file_names: list[str] = []
@@ -1247,6 +1252,7 @@ def parse(
         # Check for already resolved file
         resolved_file_name = resolver.resolve(base_file_name, imported_file_name)
         if not resolved_file_name:
+            assert import_location is not None  # The generic arguments file always resolves.
             ctxt.add_cannot_find_import(import_location, imported_file_name)
             return syntax.IDLParsedSpec(None, ctxt.errors)
 
@@ -1265,37 +1271,42 @@ def parse(
         if parsed_doc.errors:
             return parsed_doc
 
+        parsed_spec = parsed_doc.get_spec()
+
         # We need to generate includes for imported IDL files which have structs or enums.
         if base_file_name == input_file_name and (
-            parsed_doc.spec.symbols.structs or parsed_doc.spec.symbols.enums
+            parsed_spec.symbols.structs or parsed_spec.symbols.enums
         ):
             needs_include.append(imported_file_name)
 
         # Add other imported files to the list of files to parse
-        if parsed_doc.spec.imports:
+        if parsed_spec.imports:
             imports += [
-                (parsed_doc.spec.imports, resolved_file_name, import_file_name)
-                for import_file_name in parsed_doc.spec.imports.imports
+                (parsed_spec.imports, resolved_file_name, import_file_name)
+                for import_file_name in parsed_spec.imports.imports
             ]
 
         # Merge cpp_includes as needed
-        if parsed_doc.spec.globals and parsed_doc.spec.globals.cpp_includes:
-            root_doc.spec.globals.cpp_includes = list(
-                set(root_doc.spec.globals.cpp_includes + parsed_doc.spec.globals.cpp_includes)
+        if parsed_spec.globals and parsed_spec.globals.cpp_includes:
+            assert root_spec.globals is not None  # An imported globals section needs a root one.
+            root_spec.globals.cpp_includes = list(
+                set(root_spec.globals.cpp_includes + parsed_spec.globals.cpp_includes)
             )
 
         # Merge symbol tables together
-        root_doc.spec.symbols.add_imported_symbol_table(ctxt, parsed_doc.spec.symbols)
+        root_spec.symbols.add_imported_symbol_table(ctxt, parsed_spec.symbols)
         if ctxt.errors.has_errors():
             return syntax.IDLParsedSpec(None, ctxt.errors)
 
     # Resolve the direct imports which contain structs for root document so they can be translated
     # into include file paths in generated code.
     for needs_include_name in needs_include:
-        resolved_file_name = resolver.resolve(base_file_name, needs_include_name)
-        root_doc.spec.imports.resolved_imports.append(resolved_file_name)
+        resolved_file_name = resolver.resolve(input_file_name, needs_include_name)
+        assert root_spec.imports is not None  # Only imports are included.
+        assert resolved_file_name is not None  # It resolved above when it was first imported.
+        root_spec.imports.resolved_imports.append(resolved_file_name)
 
-    if root_doc.spec.imports:
-        root_doc.spec.imports.dependencies = resolved_file_names
+    if root_spec.imports:
+        root_spec.imports.dependencies = resolved_file_names
 
     return root_doc

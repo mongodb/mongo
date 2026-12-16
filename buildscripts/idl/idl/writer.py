@@ -58,7 +58,7 @@ def get_method_name_from_qualified_method_name(name: str) -> str:
     return name[len(prefix) :]
 
 
-class IndentedTextWriter(object):
+class IndentedTextWriter:
     """
     A simple class to manage writing indented lines of text.
 
@@ -96,7 +96,7 @@ class IndentedTextWriter(object):
         self._stream.write("\n")
 
 
-class WriterBlock(object):
+class WriterBlock:
     """Interface for block types below."""
 
     def __enter__(self) -> None:

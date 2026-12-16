@@ -48,14 +48,15 @@ def get_command_definitions(
 
     LOGGER.info("Searching for command definitions in %s", directory)
 
-    def gen():
-        for idl_path in sorted(list_idls(directory)):
-            if not is_test_or_third_party_idl(idl_path):
-                for command in parse_idl(idl_path, import_directories).spec.symbols.commands:
-                    if command.api_version == api_version:
-                        yield command.command_name, command
-
-    idl_commands = dict(gen())
+    idl_commands: dict[str, syntax.Command] = {}
+    for idl_path in sorted(list_idls(directory)):
+        if is_test_or_third_party_idl(idl_path):
+            continue
+        spec = parse_idl(idl_path, import_directories).get_spec()
+        for command in spec.symbols.commands:
+            if command.api_version == api_version:
+                assert command.command_name is not None
+                idl_commands[command.command_name] = command
     LOGGER.debug("Found %s IDL commands in API Version %s", len(idl_commands), api_version)
     return idl_commands
 

@@ -32,7 +32,7 @@ def camel_case(name: str) -> str:
     return name[0:1].lower() + name[1:]
 
 
-def qualify_cpp_name(cpp_namespace: str, cpp_type_name: str) -> str:
+def qualify_cpp_name(cpp_namespace: str | None, cpp_type_name: str) -> str:
     """Preprend a type name with a C++ namespace if cpp_namespace is not None."""
     if cpp_namespace:
         return cpp_namespace + "::" + cpp_type_name
@@ -40,7 +40,7 @@ def qualify_cpp_name(cpp_namespace: str, cpp_type_name: str) -> str:
     return cpp_type_name
 
 
-class SourceLocation(object):
+class SourceLocation:
     """Source location information about an idl.syntax or idl.AST object."""
 
     def __init__(self, file_name: str, line: int, column: int) -> None:

@@ -765,7 +765,7 @@ class TestGenerator(testcase.IDLTestcase):
         # we want to test our own structs and commands in `idl_defs`.
         idl_file.clear_structs_and_commands()
         idl_file.merge_with_idl_string(idl_defs)
-        return self.assert_generate(idl_file.stream())
+        return self.assert_generate(str(idl_file))
 
     def test_validator_bind_integer_literals(self) -> None:
         """Test validator binds integer literals from validator expressions to integers."""
@@ -1860,7 +1860,7 @@ class TestGenerator(testcase.IDLTestcase):
 class TestAnnotationsCodegen(testcase.IDLTestcase):
     """Direct unit tests for the _gen_annotations_* helpers on _CppSourceFileWriter."""
 
-    def _emit(self, key: object, value: object, depth: int = 0) -> str:
+    def _emit(self, key: str | None, value: object, depth: int = 0) -> str:
         """Run _gen_annotations_elem on a fresh writer and return the generated text."""
         stream = io.StringIO()
         source_writer = idl.generator._CppSourceFileWriter(

@@ -24,7 +24,7 @@ else:
 sys.path.append(os.path.normpath(os.path.join(os.path.abspath(__file__), "../../../../")))
 from collections import defaultdict
 
-from buildscripts.idl.gen_dts import gen_dts, object_to_dts, parser, syntax
+from buildscripts.idl.gen_dts import Declarations, gen_dts, object_to_dts, parser, syntax
 from buildscripts.idl.idl.compiler import CompilerImportResolver
 
 
@@ -38,7 +38,7 @@ class TestGenDTS(testcase.IDLTestcase):
 
     def _test_object_to_dts(self, idl: Iterable[str], expected_result: Iterable[str]) -> None:
         """Tests if object_to_dts returned an expected result from parsing an IDL string."""
-        symbol_table = self._parse_idl("\n".join(idl)).spec.symbols
+        symbol_table = self._parse_idl("\n".join(idl)).get_spec().symbols
         outputs = []
         for symbol_type in ("structs", "commands", "enums"):
             outputs += (
@@ -85,7 +85,7 @@ class TestGenDTS(testcase.IDLTestcase):
         enums: Iterable[str] = tuple(),
     ) -> None:
         """Tests if multiple IDL files generate an expected output across the 3 generated files."""
-        declarations = {"structs": set(), "enums": set(), "commands": set()}
+        declarations = Declarations(structs=set(), enums=set(), commands=set())
         mock_fs = TestGenDTS._create_mock_filesystem()
         for idl in idls:
             idl = self._parse_idl("\n".join(idl))
@@ -96,13 +96,13 @@ class TestGenDTS(testcase.IDLTestcase):
         self.assertEqual(mock_fs.files["src/mongo/shell/enums_gen.d.ts"], "\n".join(enums))
         self.assertEqual(mock_fs.files["src/mongo/shell/commands_gen.d.ts"], "\n".join(commands))
 
-    def _get_generic_idl_with_header(self) -> tuple[str]:
+    def _get_generic_idl_with_header(self) -> tuple[str, ...]:
         """Returns a header necessary to use commands in an IDL."""
         return ("global:", "    cpp_namespace: 'mongo'", "", "imports: []", "")
 
     def _get_command_idl_text(
         self, name: str, description: str, namespace: str = "ignored"
-    ) -> tuple[str]:
+    ) -> tuple[str, ...]:
         """Returns a command IDL declaration with a given name, description, and namespace."""
         return (
             "commands:",
@@ -116,7 +116,7 @@ class TestGenDTS(testcase.IDLTestcase):
 
     def _get_command_idl_with_header(
         self, name: str, description: str, namespace: str = "ignored"
-    ) -> tuple[str]:
+    ) -> tuple[str, ...]:
         """Returns a command IDL declaration with a given name, description, and namespace, with the necessary headers."""
         return (
             "global:",

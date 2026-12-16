@@ -26,6 +26,7 @@ def _get_arg_for_field(field: ast.Field) -> str:
     # Use the storage type for the constructor argument since the generated code will use std::move.
     member_type = cpp_type_info.get_storage_type()
 
+    assert field.cpp_name is not None  # Bound fields are named.
     return "%s %s" % (member_type, common.camel_case(field.cpp_name))
 
 
@@ -43,7 +44,7 @@ def _get_serialization_ctx_arg():
     return "boost::optional<SerializationContext> serializationContext = boost::none"
 
 
-class ArgumentInfo(object):
+class ArgumentInfo:
     """Class that encapsulates information about an argument to a method."""
 
     def __init__(self, arg: str) -> None:
@@ -64,7 +65,7 @@ class ArgumentInfo(object):
         return "%s %s" % (self.type, self.name)  # type: ignore
 
 
-class MethodInfo(object):
+class MethodInfo:
     """Class that encapslates information about a method and how to declare, define, and call it."""
 
     def __init__(
@@ -72,7 +73,7 @@ class MethodInfo(object):
         class_name: str,
         method_name: str,
         args: list[str],
-        return_type: str = None,
+        return_type: str | None = None,
         static: bool = False,
         const: bool = False,
         explicit: bool = False,
@@ -351,7 +352,7 @@ class _CommandBaseTypeInfo(_StructTypeInfo):
         """Create a _CommandBaseTypeInfo instance."""
         self._command = command
 
-        super(_CommandBaseTypeInfo, self).__init__(command)
+        super().__init__(command)
 
     def get_op_msg_request_serializer_method(self) -> MethodInfo | None:
         return MethodInfo(
@@ -393,7 +394,7 @@ class _IgnoredCommandTypeInfo(_CommandBaseTypeInfo):
         """Create a _IgnoredCommandTypeInfo instance."""
         self._command = command
 
-        super(_IgnoredCommandTypeInfo, self).__init__(command)
+        super().__init__(command)
 
     def get_serializer_method(self) -> MethodInfo:
         return MethodInfo(
@@ -421,10 +422,13 @@ class _IgnoredCommandTypeInfo(_CommandBaseTypeInfo):
 
 def _get_command_type_parameter(command: ast.Command, gen_header: bool = False) -> str:
     """Get the parameter for the command type."""
-    cpp_type_info = cpp_types.get_cpp_type(command.command_field)
+    command_field = command.command_field
+    assert command_field is not None  # Only commands with a type have a command parameter.
+    assert command_field.cpp_name is not None  # Bound fields are named.
+    cpp_type_info = cpp_types.get_cpp_type(command_field)
     # Use the storage type for the constructor argument since the generated code will use std::move.
     member_type = cpp_type_info.get_storage_type()
-    result = f"{member_type} {common.camel_case(command.command_field.cpp_name)}"
+    result = f"{member_type} {common.camel_case(command_field.cpp_name)}"
     if not gen_header or "&" in result:
         result = "const " + result
     return result
@@ -437,7 +441,7 @@ class _CommandFromType(_CommandBaseTypeInfo):
         """Create a _CommandFromType instance."""
         assert command.command_field
         self._command = command
-        super(_CommandFromType, self).__init__(command)
+        super().__init__(command)
 
     def get_constructor_method(self, gen_header: bool = False) -> MethodInfo:
         class_name = common.title_case(self._struct.cpp_name)
@@ -504,7 +508,7 @@ class _CommandWithNamespaceTypeInfo(_CommandBaseTypeInfo):
         """Create a _CommandWithNamespaceTypeInfo instance."""
         self._command = command
 
-        super(_CommandWithNamespaceTypeInfo, self).__init__(command)
+        super().__init__(command)
 
     @staticmethod
     def _get_nss_param(gen_header):
@@ -602,7 +606,7 @@ class _CommandWithUUIDNamespaceTypeInfo(_CommandBaseTypeInfo):
         """Create a _CommandWithUUIDNamespaceTypeInfo instance."""
         self._command = command
 
-        super(_CommandWithUUIDNamespaceTypeInfo, self).__init__(command)
+        super().__init__(command)
 
     @staticmethod
     def _get_nss_param(gen_header):

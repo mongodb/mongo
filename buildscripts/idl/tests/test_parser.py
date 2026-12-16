@@ -49,6 +49,7 @@ class TestParser(testcase.IDLTestcase):
         self.assert_parse(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             cpp_includes: 'foo'""")
         )
 
@@ -56,6 +57,7 @@ class TestParser(testcase.IDLTestcase):
         self.assert_parse(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             cpp_includes:
                 - 'bar'
                 - 'foo'""")
@@ -70,6 +72,15 @@ class TestParser(testcase.IDLTestcase):
         global: foo
             """),
             idl.errors.ERROR_ID_IS_NODE_TYPE,
+        )
+
+        # Missing cpp_namespace
+        self.assert_parse_fail(
+            textwrap.dedent("""
+        global:
+            cpp_includes: 'foo'
+            """),
+            idl.errors.ERROR_ID_MISSING_REQUIRED_FIELD,
         )
 
         # Duplicate globals
@@ -96,6 +107,7 @@ class TestParser(testcase.IDLTestcase):
         self.assert_parse_fail(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             cpp_includes: 'foo'
             cpp_includes: 'foo'"""),
             idl.errors.ERROR_ID_DUPLICATE_NODE,
@@ -109,6 +121,7 @@ class TestParser(testcase.IDLTestcase):
                 - 'foo'
                 - 'bar'"""),
             idl.errors.ERROR_ID_IS_NODE_TYPE,
+            multiple=True,
         )
 
         # cpp_namespace as a map
@@ -118,12 +131,14 @@ class TestParser(testcase.IDLTestcase):
             cpp_namespace:
                 name: 'foo'"""),
             idl.errors.ERROR_ID_IS_NODE_TYPE,
+            multiple=True,
         )
 
         # cpp_includes as a map
         self.assert_parse_fail(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             cpp_includes:
                 inc1: 'foo'"""),
             idl.errors.ERROR_ID_IS_NODE_TYPE_SCALAR_OR_SEQUENCE,
@@ -133,6 +148,7 @@ class TestParser(testcase.IDLTestcase):
         self.assert_parse_fail(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             cpp_includes:
                - inc1: 'foo'"""),
             idl.errors.ERROR_ID_IS_NODE_TYPE,
@@ -142,6 +158,7 @@ class TestParser(testcase.IDLTestcase):
         self.assert_parse_fail(
             textwrap.dedent("""
         global:
+            cpp_namespace: 'foo'
             bar: 'foo'
             """),
             idl.errors.ERROR_ID_UNKNOWN_NODE,
@@ -703,6 +720,20 @@ class TestParser(testcase.IDLTestcase):
                     foo: bar
         """),
             idl.errors.ERROR_ID_IS_NODE_TYPE,
+        )
+
+        # Chained struct in mapping form is missing cpp_name
+        self.assert_parse_fail(
+            textwrap.dedent("""
+        structs:
+            foo1:
+                description: foo
+                chained_structs:
+                    chained: {}
+                fields:
+                    foo: bar
+        """),
+            idl.errors.ERROR_ID_MISSING_REQUIRED_FIELD,
         )
 
         # Duplicate chained structs

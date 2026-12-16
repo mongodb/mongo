@@ -114,7 +114,7 @@ class IDLCompatibilityCheckerError(Exception):
     pass
 
 
-class IDLCompatibilityError(object):
+class IDLCompatibilityError:
     """
     IDLCompatibilityError represents an error from the IDL compatibility checker.
 
@@ -162,7 +162,7 @@ class IDLCompatibilityError(object):
         return msg
 
 
-class IDLCompatibilityErrorCollection(object):
+class IDLCompatibilityErrorCollection:
     """Collection of IDL compatibility errors with source context information."""
 
     def __init__(self) -> None:
@@ -295,7 +295,7 @@ class IDLCompatibilityAbort(SystemExit):
         self.errors = errors
 
 
-class IDLCompatibilityContext(object):
+class IDLCompatibilityContext:
     """
     IDL compatibility current file and error context.
 
@@ -1446,7 +1446,7 @@ class IDLCompatibilityContext(object):
         )
 
     def add_check_not_equal_error(
-        self, command_name: str, old_check: str, new_check: str, file: str
+        self, command_name: str, old_check: str | None, new_check: str | None, file: str
     ) -> None:
         """Add an error about the command access_check check not being equal."""
         self._add_error(
