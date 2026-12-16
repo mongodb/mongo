@@ -1231,7 +1231,8 @@ void ReshardingCoordinator::_insertCoordDocAndChangeOrigCollEntry() {
 
     if (postCheckBefore) {
         auto opCtx = _makeOperationContext();
-        _validatePostTransition(opCtx.get(), *postCheckBefore, _coordinatorDoc);
+        _validatePostTransition(
+            opCtx.get(), *postCheckBefore, _coordinatorDoc, _gatherTransitionFacts());
     }
 
     pauseAfterInsertCoordinatorDoc.pauseWhileSet();
@@ -2289,10 +2290,16 @@ bool ReshardingCoordinator::_shouldValidateTransitions() const {
 
 CoordinatorTransitionFacts ReshardingCoordinator::_gatherTransitionFacts() const {
     CoordinatorTransitionFacts facts;
+    // A set handle is enough: the timer is cancelled only when the run chain completes, and a
+    // fired timer aborts the resharding.
+    facts.criticalSectionTimeoutScheduled = static_cast<bool>(_criticalSectionTimeoutCbHandle);
     {
         std::lock_guard lg(_fulfillmentMutex);
         auto canEnterCritical = _canEnterCritical.getFuture();
         facts.canEnterCritical = canEnterCritical.isReady() && canEnterCritical.getNoThrow().isOK();
+        auto coordinatorDocWritten = _coordinatorDocWrittenPromise.getFuture();
+        facts.coordinatorDocWrittenFulfilled =
+            coordinatorDocWritten.isReady() && coordinatorDocWritten.getNoThrow().isOK();
     }
     return facts;
 }

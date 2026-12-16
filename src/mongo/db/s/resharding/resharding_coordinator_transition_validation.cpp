@@ -414,6 +414,14 @@ const CoordinatorPreConstraint kHasCriticalSectionExpiresAt{
         return transitionViolation("criticalSectionExpiresAt is unset");
     }};
 
+const CoordinatorPreConstraint kCriticalSectionTimeoutScheduled{
+    "criticalSectionTimeoutScheduled", [](const CoordinatorPreTransitionInput& in) -> Status {
+        if (in.facts.criticalSectionTimeoutScheduled) {
+            return Status::OK();
+        }
+        return transitionViolation("critical section timeout callback is not scheduled");
+    }};
+
 const CoordinatorPreConstraint kAllRecipientsStrictlyConsistent{
     "allRecipientsStrictlyConsistent", [](const CoordinatorPreTransitionInput& in) -> Status {
         return checkParticipantsAtLeast(
@@ -538,6 +546,7 @@ ConstraintResult validateEnteringCommitting(const CoordinatorPreTransitionInput&
         .require(kHasCloneTimestamp)
         .require(kCopyProgressUnchanged)
         .require(kCriticalSectionExpiresAtUnchanged)
+        .require(kCriticalSectionTimeoutScheduled)
         .require(kNoAbortReason)
         .result();
 }
@@ -715,6 +724,14 @@ const CoordinatorPostConstraint kSessionReleased{
         }
         return Status::OK();
     }};
+const CoordinatorPostConstraint kCoordinatorDocWrittenFulfilled{
+    "coordinatorDocWrittenFulfilled", [](const CoordinatorPostTransitionInput& in) -> Status {
+        if (in.facts.coordinatorDocWrittenFulfilled) {
+            return Status::OK();
+        }
+        return transitionViolation("coordinator document written promise is not fulfilled");
+    }};
+
 
 /**
  * Every edge requires the durable document to exist (or be gone after done) and match what the
@@ -729,6 +746,10 @@ TransitionCheck<CoordinatorPostTransitionInput> postCheck(
 
 ConstraintResult validatePostInstalled(const CoordinatorPostTransitionInput& in) {
     return postCheck(in).result();
+}
+
+ConstraintResult validatePostInitializing(const CoordinatorPostTransitionInput& in) {
+    return postCheck(in).require(kCoordinatorDocWrittenFulfilled).result();
 }
 
 ConstraintResult validatePostPreparingToDonate(const CoordinatorPostTransitionInput& in) {
@@ -888,7 +909,7 @@ coordinatorTransitionValidators() {
     static StaticImmortal validators =
         std::map<CoordinatorTransitionEdge, CoordinatorTransitionValidators>{
             // Forward edges.
-            {{kUnused, kInitializing}, {&validateEnteringInitializing, &validatePostInstalled}},
+            {{kUnused, kInitializing}, {&validateEnteringInitializing, &validatePostInitializing}},
             {{kInitializing, kPreparingToDonate},
              {&validateEnteringPreparingToDonate, &validatePostPreparingToDonate}},
             {{kPreparingToDonate, kCloning}, {&validateEnteringCloning}},

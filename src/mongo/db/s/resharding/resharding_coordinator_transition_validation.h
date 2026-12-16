@@ -28,6 +28,12 @@ struct CoordinatorTransitionFacts {
     bool tempChunksExist = false;
     bool sourceChunksExist = false;
     int64_t tempTagsCount = 0;
+    // Pre only, committing. True if the critical section timeout callback was scheduled. The
+    // validator does not check that it is pending: a callback that fires aborts the operation.
+    bool criticalSectionTimeoutScheduled = false;
+    // Post only, initializing. True if the coordinator document written promise is fulfilled with
+    // success, which happens once the initial coordinator document exists.
+    bool coordinatorDocWrittenFulfilled = false;
 };
 
 struct CoordinatorPreTransitionInput {

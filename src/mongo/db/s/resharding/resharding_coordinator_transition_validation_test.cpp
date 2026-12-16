@@ -56,7 +56,9 @@ const std::vector<CoordinatorStateEnum> kAllStates{
 CoordinatorTransitionFacts factsFor(CoordinatorStateEnum to) {
     return {.canEnterCritical = to == kBlockingWrites,
             .expectedTempZoneCount =
-                to == kPreparingToDonate ? boost::optional<int64_t>(kTempZoneCount) : boost::none};
+                to == kPreparingToDonate ? boost::optional<int64_t>(kTempZoneCount) : boost::none,
+            .criticalSectionTimeoutScheduled = to == kCommitting,
+            .coordinatorDocWrittenFulfilled = to == kInitializing};
 }
 
 DonorShardContext makeDonorContext(DonorStateEnum state) {
@@ -624,7 +626,8 @@ TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitRequiresStrict
     recipients[0].getMutableState().setState(RecipientStateEnum::kApplying);
     proposed.setRecipientShards(std::move(recipients));
 
-    assertViolated({"allRecipientsStrictlyConsistent"}, validate(docAt(kBlockingWrites), proposed));
+    assertViolated({"allRecipientsStrictlyConsistent"},
+                   validate(docAt(kBlockingWrites), proposed, factsFor(kCommitting)));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitForbidsParticipantAbortReasons) {
@@ -633,7 +636,8 @@ TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitForbidsPartici
     recipients[0].getMutableState().setAbortReason(kAbortReason);
     proposed.setRecipientShards(std::move(recipients));
 
-    assertViolated({"noParticipantAbortReason"}, validate(docAt(kBlockingWrites), proposed));
+    assertViolated({"noParticipantAbortReason"},
+                   validate(docAt(kBlockingWrites), proposed, factsFor(kCommitting)));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitRequiresCloneTimestamp) {
@@ -642,7 +646,7 @@ TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitRequiresCloneT
     auto proposed = docAt(kCommitting);
     proposed.setCloneTimestamp(boost::none);
 
-    assertViolated({"hasCloneTimestamp"}, validate(before, proposed));
+    assertViolated({"hasCloneTimestamp"}, validate(before, proposed, factsFor(kCommitting)));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, RequiresCriticalSectionExpiryUnchanged) {
@@ -650,7 +654,15 @@ TEST(ReshardingCoordinatorTransitionValidationTest, RequiresCriticalSectionExpir
     proposed.setCriticalSectionExpiresAt(Date_t::fromMillisSinceEpoch(999));
 
     assertViolated({"criticalSectionExpiresAtUnchanged"},
-                   validate(docAt(kBlockingWrites), proposed));
+                   validate(docAt(kBlockingWrites), proposed, factsFor(kCommitting)));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, EnteringCommitRequiresCriticalSectionTimeout) {
+    auto facts = factsFor(kCommitting);
+    facts.criticalSectionTimeoutScheduled = false;
+
+    assertViolated({"criticalSectionTimeoutScheduled"},
+                   validate(docAt(kBlockingWrites), docAt(kCommitting), facts));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, RejectsEmptyParticipantLists) {
@@ -659,13 +671,13 @@ TEST(ReshardingCoordinatorTransitionValidationTest, RejectsEmptyParticipantLists
     noRecipients.setRecipientShards({});
     assertViolated(
         {"participantIdsUnchanged", "allRecipientsStrictlyConsistent", "noParticipantAbortReason"},
-        validate(noRecipients, withState(noRecipients, kCommitting)));
+        validate(noRecipients, withState(noRecipients, kCommitting), factsFor(kCommitting)));
 
     auto noDonors = docAt(kCommitting);
     noDonors.setState(kBlockingWrites);
     noDonors.setDonorShards({});
     assertViolated({"participantIdsUnchanged", "noParticipantAbortReason"},
-                   validate(noDonors, withState(noDonors, kCommitting)));
+                   validate(noDonors, withState(noDonors, kCommitting), factsFor(kCommitting)));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedWithoutParticipantsAddsNone) {
@@ -776,7 +788,7 @@ TEST(ReshardingCoordinatorTransitionValidationTest,
     }
     proposed.setDonorShards(std::move(donors));
 
-    ASSERT_OK(validate(before, proposed).status);
+    ASSERT_OK(validate(before, proposed, factsFor(kCommitting)).status);
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, ReportsAllViolationsTogether) {
@@ -1055,6 +1067,14 @@ TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedRequiresDocum
     post.durable = proposed;
 
     assertPostViolated({"durableDocState"}, validatePost(before, proposed, post));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresCoordinatorDocWritten) {
+    auto facts = factsFor(kInitializing);
+    facts.coordinatorDocWrittenFulfilled = false;
+
+    assertPostViolated({"coordinatorDocWrittenFulfilled"},
+                       validatePost(docAt(kUnused), docAt(kInitializing), facts));
 }
 
 const std::map<ShardId, int64_t> kFetchedDocumentsToCopy{{ShardId("donor0"), 10},
