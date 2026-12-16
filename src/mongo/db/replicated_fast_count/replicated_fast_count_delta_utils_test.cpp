@@ -2763,6 +2763,17 @@ DEATH_TEST_F(AggregateSizeCountFromOplogTxnVisibilityDeathTest,
     aggregateCollectionReplicatedMetadataDeltas(oplogCursor, Timestamp::min());
 }
 
+DEATH_TEST_F(AggregateSizeCountFromOplogTxnVisibilityDeathTest,
+             CommitTransactionInProcessOplogEntryAsserts,
+             "14103100") {
+    // commitTransaction entries are handled by tryFastCommitTxn() in the streaming accumulator and
+    // must never reach processOplogEntry().
+    const Timestamp ts1{1, 1};
+    const auto commitEntry = makeCommitTxnOplogEntry(ts1, {}, opTimeAt(ts1));
+    ReplicatedMetadataDeltas deltas;
+    processOplogEntry(commitEntry, deltas);
+}
+
 TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest,
        NoSessionPartialTxnChainAccountedForAtTerminalEntry) {
     // Verifies that large batched operations (partialTxn: true, no lsid/txnNumber) are tracked

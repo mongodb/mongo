@@ -246,47 +246,18 @@ boost::optional<CollectionReplicatedMetadata> extractReplicatedMetadataForOpImpl
         .hash = perOpMd->getH()};
 }
 
-// Unpacks MultiOpSizeMetadata from a commitTransaction entry and records per-collection deltas.
-int extractReplicatedMetadataDeltasForCommitTxn(
-    const repl::OplogEntry& entry, ReplicatedMetadataDeltas& replicatedMetadataDeltasOut) {
-    tassert(12406401,
-            "extractReplicatedMetadataDeltasForCommitTxn called on non-commitTransaction entry",
-            entry.getCommandType() == repl::OplogEntry::CommandType::kCommitTransaction);
-    const auto& sizeMd = entry.getSizeMetadata();
-    if (!sizeMd) {
-        return 0;
-    }
-    tassert(12406405,
-            "commitTransaction entry must not carry SingleOpSizeMetadata",
-            std::holds_alternative<std::vector<MultiOpSizeMetadata>>(sizeMd.value()));
-
-    const auto& multiMd = std::get<std::vector<MultiOpSizeMetadata>>(sizeMd.value());
-    int processed = 0;
-    for (const auto& meta : multiMd) {
-        // TODO SERVER-133315: Fold the transaction's accumulated hash in from MultiOpSizeMetadata's
-        // `h` field.
-        recordCollectionReplicatedMetadataDelta(
-            meta.getUuid(),
-            CollectionReplicatedMetadata{
-                .sizeCount = CollectionSizeCount{.size = meta.getSz(), .count = meta.getCt()},
-                .hash = boost::none},
-            replicatedMetadataDeltasOut);
-        ++processed;
-    }
-    return processed;
-}
-
 }  // namespace
 
 // Processes a single oplog entry and accumulates its size/count contribution into
-// 'replicatedMetadataDeltasOut'. Handles applyOps (including nested), commitTransaction, CRUD
-// operations, and truncateRange operations targeting the oplog. Non-oplog truncateRange operations
-// are ignored.
+// 'replicatedMetadataDeltasOut'. Handles applyOps (including nested), CRUD operations, and
+// truncateRange operations targeting the oplog. Non-oplog truncateRange operations are ignored.
 int processOplogEntry(const repl::OplogEntry& entry,
                       ReplicatedMetadataDeltas& replicatedMetadataDeltasOut) {
-    if (entry.getCommandType() == repl::OplogEntry::CommandType::kCommitTransaction) {
-        return extractReplicatedMetadataDeltasForCommitTxn(entry, replicatedMetadataDeltasOut);
-    }
+    // commitTransaction entries are handled by tryFastCommitTxn() in the streaming accumulator;
+    // a commitTransaction must never interleave with an open partialTxn chain and reach Layer 3.
+    tassert(14103100,
+            "Unexpected commitTransaction entry in processOplogEntry",
+            entry.getCommandType() != repl::OplogEntry::CommandType::kCommitTransaction);
     if (entry.getCommandType() == repl::OplogEntry::CommandType::kApplyOps) {
         return extractReplicatedMetadataDeltasForApplyOps(entry, replicatedMetadataDeltasOut);
     }
