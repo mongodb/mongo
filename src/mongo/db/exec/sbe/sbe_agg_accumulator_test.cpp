@@ -146,6 +146,9 @@ std::vector<Sequence> sequences() {
             result.push_back(sequence({first.view(), second.view()}));
         }
     }
+    result.push_back(sequence({TagValueView::numberInt64(std::numeric_limits<int64_t>::max()),
+                               TagValueView::numberInt64(1),
+                               TagValueView::numberInt64(-1)}));
     return result;
 }
 
@@ -164,6 +167,13 @@ bool identical(TagValueView lhs, TagValueView rhs) {
                                           return identical({left.first, left.second},
                                                            {right.first, right.second});
                                       });
+        case value::TypeTags::NumberDouble: {
+            if (std::isnan(value::bitcastTo<double>(lhs.value)) &&
+                std::isnan(value::bitcastTo<double>(rhs.value))) {
+                return true;
+            }
+            return lhs.value == rhs.value;
+        }
         case value::TypeTags::NumberDecimal:
             return value::bitcastTo<Decimal128>(lhs.value).isBinaryEqual(
                 value::bitcastTo<Decimal128>(rhs.value));
@@ -445,6 +455,152 @@ protected:
         });
     }
 
+    TagValueOwned mergeAndFinalize(AggAccumulator& accumulator,
+                                   const std::vector<TagValueOwned>& partials) {
+        return withState(accumulator, [&](std::byte* buffer) {
+            for (const auto& partial : partials) {
+                accumulator.mergePartial(buffer, partial.view());
+            }
+            value::OwnedValueAccessor result;
+            accumulator.finalize(buffer, result);
+            return result.copyOrMoveValue();
+        });
+    }
+
+    TagValueOwned mergeAndFinalize(AggAccumulator& accumulator, const TagValueOwned& partial) {
+        std::vector<TagValueOwned> partials;
+        partials.push_back(partial.copy());
+        return mergeAndFinalize(accumulator, partials);
+    }
+
+    TagValueOwned getPartial(AggAccumulator& accumulator, const Sequence& inputs) {
+        return withState(accumulator, [&](std::byte* buffer) {
+            accumulate(accumulator, buffer, inputs);
+            return accumulator.serializePartial(buffer);
+        });
+    }
+
+    // For each sequence, accumulate all the values, serialize and merge once, compare results.
+    // Also do some extra checks like serializing the partial twice and again after merging.
+    void checkSinglePartialSerialization(const AggAccumulator& prototype) {
+        for (const auto& inputs : sequences()) {
+            auto accumulator = prototype.clone();
+            auto expected = run(*accumulator, inputs);
+            auto partial = getPartial(*accumulator, inputs);
+
+            auto actual = mergeAndFinalize(*accumulator, partial);
+            ASSERT_THAT(expected.view(), IdenticalTo(actual.view())) << "inputs: " << inputs;
+
+            // Serializing again should return the same value
+            withState(*accumulator, [&](std::byte* buffer) {
+                accumulate(*accumulator, buffer, inputs);
+                ASSERT_THAT(partial.view(),
+                            IdenticalTo(accumulator->serializePartial(buffer).view()));
+            });
+
+            // Serializing after merging should also return the same value
+            auto reserializedPartial = withState(*accumulator, [&](std::byte* buffer) {
+                accumulator->mergePartial(buffer, partial.view());
+                return accumulator->serializePartial(buffer);
+            });
+            auto refinalized = mergeAndFinalize(*accumulator, reserializedPartial);
+            ASSERT_THAT(expected.view(), IdenticalTo(refinalized.view())) << "inputs: " << inputs;
+        }
+    }
+
+    // For each sequence, accumulate all the values, serialize, then merge with the result of an
+    // empty partial result.
+    void checkMergeWithEmptyRange(const AggAccumulator& prototype) {
+        for (const auto& inputs : sequences()) {
+            auto accumulator = prototype.clone();
+            auto expected = run(*accumulator, inputs);
+            std::vector<TagValueOwned> partials;
+            partials.push_back(getPartial(*accumulator, {}));      // empty
+            partials.push_back(getPartial(*accumulator, inputs));  // result
+            partials.push_back(getPartial(*accumulator, {}));      // empty again
+            auto actual = mergeAndFinalize(*accumulator, partials);
+            ASSERT_THAT(expected.view(), IdenticalTo(actual.view())) << "inputs: " << inputs;
+        }
+    }
+
+    // For each sequence, accumulate and serialize each value separately, merge them all together,
+    // and compare the result.
+    void checkPerElementPartialSerialization(const AggAccumulator& prototype) {
+        for (const auto& inputs : sequences()) {
+            if (inputs.size() <= 1) {
+                continue;  // equivalent to test that accumulates together
+            }
+            auto accumulator = prototype.clone();
+            auto expected = run(*accumulator, inputs);
+            std::vector<TagValueOwned> partials;
+            for (const auto& input : inputs) {
+                partials.push_back(getPartial(*accumulator, sequence({input.view()})));
+            }
+            auto actual = mergeAndFinalize(*accumulator, partials);
+            ASSERT_THAT(expected.view(), IdenticalTo(actual.view())) << "inputs: " << inputs;
+        }
+    }
+
+    // Split each sequence into two ranges, serialize each range, then merge together and finalize.
+    void checkSplitPartialSerializationMatchesExpected(const AggAccumulator& prototype) {
+        for (const auto& inputs : sequences()) {
+            if (inputs.size() <= 2) {
+                continue;  // equivalent to tests that accumulate whole range or individual elems
+            }
+            auto accumulator = prototype.clone();
+            auto expected = run(*accumulator, inputs);
+
+            size_t split = inputs.size() / 2;
+            Sequence left;
+            Sequence right;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                (i < split ? left : right).push_back(inputs[i].view().copy());
+            }
+            std::vector<TagValueOwned> partials;
+            partials.push_back(getPartial(*accumulator, left));
+            partials.push_back(getPartial(*accumulator, right));
+
+            auto actual = mergeAndFinalize(*accumulator, partials);
+
+            ASSERT_THAT(expected.view(), IdenticalTo(actual.view())) << "inputs: " << inputs;
+        }
+    }
+
+    void checkMergedResult(const AggAccumulator& prototype,
+                           std::initializer_list<std::initializer_list<TagValueView>> groups,
+                           std::initializer_list<TagValueView> expected) {
+        auto accumulator = prototype.clone();
+        std::vector<TagValueOwned> partials;
+        for (auto group : groups) {
+            partials.push_back(getPartial(*accumulator, sequence(group)));
+        }
+        auto actual = mergeAndFinalize(*accumulator, partials);
+        ASSERT_TRUE(std::ranges::any_of(expected, [&](auto result) {
+            return identical(result, actual.view());
+        })) << actual.view();
+    }
+
+    // Merging a partial accounts for the same heap memory as accumulating its inputs, and none is
+    // left after finalizing.
+    void checkHeapMemUsageAfterMerge(AggAccumulator& accumulator) {
+        Sequence strings;
+        strings.push_back(bigString());
+        size_t expected = 0;
+        auto partial = withState(accumulator, [&](std::byte* buffer) {
+            accumulate(accumulator, buffer, strings);
+            expected = accumulator.heapMemUsage(buffer);
+            return accumulator.serializePartial(buffer);
+        });
+        ASSERT_GT(expected, 0u);
+        withState(accumulator, [&](std::byte* buffer) {
+            accumulator.mergePartial(buffer, partial.view());
+            ASSERT_EQ(expected, accumulator.heapMemUsage(buffer));
+            value::OwnedValueAccessor result;
+            accumulator.finalize(buffer, result);
+            ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+        });
+    }
+
 private:
     value::SlotIdGenerator _ids;
     std::unique_ptr<RuntimeEnvironment> _env = std::make_unique<RuntimeEnvironment>();
@@ -479,6 +635,91 @@ TEST_F(AggAccumulatorTest, SumEstimateSizeCountsTheConcreteAccumulator) {
     ASSERT_EQ(sizeof(CompactSumHashAggAccumulatorTerminal) + inputSize(), terminal.estimateSize());
     auto partial = sumAccumulator<CompactSumHashAggAccumulatorPartial>();
     ASSERT_EQ(sizeof(CompactSumHashAggAccumulatorPartial) + inputSize(), partial.estimateSize());
+}
+
+TEST_F(AggAccumulatorTest, SumTerminalSinglePartialSerialization) {
+    checkSinglePartialSerialization(sumAccumulator<CompactSumHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, SumTerminalEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(sumAccumulator<CompactSumHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, SumTerminalOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(sumAccumulator<CompactSumHashAggAccumulatorTerminal>());
+}
+
+// For some inputs, $sum returns different results depending on how the inputs are grouped into
+// partials and merged, because floating-point addition is not associative, and a sum of 64-bit
+// integers can overflow in one order but not another. Merging can also split the same total between
+// the sum and the addend of a partial in different ways. The helpers above expect merging to match
+// accumulating all the inputs at once, so the tests below directly list the results that each
+// grouping can produce.
+
+auto i32 = [](int32_t v) {
+    return TagValueView::numberInt32(v);
+};
+auto i64 = [](int64_t v) {
+    return TagValueView::numberInt64(v);
+};
+auto dbl = [](double v) {
+    return TagValueView::numberDouble(v);
+};
+auto sumArray = [](int32_t type, double sum, double addend) {
+    return array({i32(type), dbl(sum), dbl(addend)});
+};
+
+TEST_F(AggAccumulatorTest, SumTerminalPartialSerialization) {
+    auto terminal = sumAccumulator<CompactSumHashAggAccumulatorTerminal>();
+
+    checkMergedResult(terminal, {{i32(1), i32(2)}, {i32(3)}}, {i32(6)});
+    checkMergedResult(terminal, {{i32(INT32_MAX)}, {i32(1)}}, {i64(int64_t{INT32_MAX} + 1)});
+    checkMergedResult(terminal, {{dbl(1.5)}, {dbl(2.25)}}, {dbl(3.75)});
+    checkMergedResult(terminal, {{i32(2)}, {decimal("1.5").view()}}, {decimal("3.5").view()});
+    checkMergedResult(terminal, {{TagValueView::null()}, {i32(4)}}, {i32(4)});
+
+    auto max = dbl(std::numeric_limits<double>::max());
+    auto inf = std::numeric_limits<double>::infinity();
+
+    // Adding infinity of the opposite sign to an overflowed sum gives NaN, but infinity added to a
+    // finite value stays infinite. (max + max) + -inf is NaN and max + (max + -inf) is -inf.
+    checkMergedResult(terminal,
+                      {{max}, {max, dbl(-inf)}},
+                      {dbl(std::numeric_limits<double>::quiet_NaN()), dbl(-inf)});
+}
+
+TEST_F(AggAccumulatorTest, SumPartialPartialSerialization) {
+    auto partial = sumAccumulator<CompactSumHashAggAccumulatorPartial>();
+
+    checkMergedResult(partial, {{i32(1), i32(2)}, {i32(3)}}, {sumArray(16, 6, 0).view()});
+    checkMergedResult(partial, {{i64(2)}, {dbl(3.5)}}, {sumArray(1, 5.5, 0).view()});
+
+    auto max = dbl(std::numeric_limits<double>::max());
+    auto inf = std::numeric_limits<double>::infinity();
+    auto int64Max = static_cast<double>(INT64_MAX);
+
+    // Two double max values overflow to an infinite sum. The addend is 0 or NaN depending on
+    // whether the overflow happened while accumulating or while merging.
+    checkMergedResult(partial,
+                      {{max}, {max, max}},
+                      {sumArray(1, inf, 0).view(),
+                       sumArray(1, inf, std::numeric_limits<double>::quiet_NaN()).view()});
+    // Adding -inf as well gives a NaN sum if the overflow happens first, and -inf otherwise.
+    checkMergedResult(partial,
+                      {{max}, {max, dbl(-inf)}},
+                      {sumArray(1, std::numeric_limits<double>::quiet_NaN(), 0).view(),
+                       sumArray(1, -inf, std::numeric_limits<double>::quiet_NaN()).view()});
+    // The int64 values cancel to -2 but overflow if added in a different order, so the total is
+    // split between the sum and the addend in different ways.
+    checkMergedResult(partial,
+                      {{i32(-1)}, {i64(INT64_MAX), i64(INT64_MIN)}},
+                      {sumArray(18, -2, 0).view(), sumArray(18, 0, -2).view()});
+    // The rounding error from adding a double to a large integer is kept in the addend, and the
+    // addend differs in its low-order bits depending on the order of the additions.
+    checkMergedResult(
+        partial,
+        {{i32(1)}, {i64(INT64_MAX), dbl(0.1)}},
+        {sumArray(1, int64Max, 0.1).view(), sumArray(1, int64Max, 0.09999999999999998).view()});
 }
 
 TEST_F(AggAccumulatorTest, AccumulatorsSharingABufferKeepSeparateStates) {
@@ -615,6 +856,62 @@ TEST_F(AggAccumulatorTest, CountPromotesResult) {
                 IdenticalTo(TagValueView::numberDouble(std::ldexp(1.0, 63))));
 }
 
+TEST_F(AggAccumulatorTest, CountPartialSerializeMergePreservesFullNativeState) {
+    const auto position = CompactStateLayout{}.add<uint64_t>();
+    auto accumulator = countAccumulator<CompactCountHashAggAccumulatorTerminal>();
+    for (uint64_t count : {uint64_t{0},
+                           uint64_t{1},
+                           uint64_t{std::numeric_limits<int32_t>::max()} + 1,
+                           (uint64_t{1} << 53) + 1,
+                           uint64_t{std::numeric_limits<int64_t>::max()},
+                           (uint64_t{1} << 63) + 1,
+                           std::numeric_limits<uint64_t>::max()}) {
+        // The finalized count is a rounded double above INT64_MAX, so check the native state too.
+        auto partial = withState(accumulator, [&](std::byte* buffer) {
+            position(buffer) = count;
+            return accumulator.serializePartial(buffer);
+        });
+        withState(accumulator, [&](std::byte* buffer) {
+            accumulator.mergePartial(buffer, partial.view());
+            ASSERT_EQ(count, position(buffer));
+        });
+    }
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalSinglePartialSerialization) {
+    checkSinglePartialSerialization(countAccumulator<CompactCountHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(countAccumulator<CompactCountHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(countAccumulator<CompactCountHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, CountTerminalSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(
+        countAccumulator<CompactCountHashAggAccumulatorTerminal>());
+}
+
+TEST_F(AggAccumulatorTest, CountPartialSinglePartialSerialization) {
+    checkSinglePartialSerialization(countAccumulator<CompactCountHashAggAccumulatorPartial>());
+}
+
+TEST_F(AggAccumulatorTest, CountPartialEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(countAccumulator<CompactCountHashAggAccumulatorPartial>());
+}
+
+TEST_F(AggAccumulatorTest, CountPartialOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(countAccumulator<CompactCountHashAggAccumulatorPartial>());
+}
+
+TEST_F(AggAccumulatorTest, CountPartialSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(
+        countAccumulator<CompactCountHashAggAccumulatorPartial>());
+}
+
 TEST_F(AggAccumulatorTest, Push) {
     auto push = pushAccumulator();
     ASSERT_FALSE(layoutOf(push).triviallyDestructible());
@@ -642,6 +939,35 @@ TEST_F(AggAccumulatorTest, PushSizeCap) {
     ASSERT_BSONOBJ_EQ(BSON("" << BSON_ARRAY(1 << 2)), toBson(compactPush(inputs, cap + 1).view()));
 }
 
+TEST_F(AggAccumulatorTest, PushSinglePartialSerialization) {
+    checkSinglePartialSerialization(pushAccumulator());
+}
+
+TEST_F(AggAccumulatorTest, PushEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(pushAccumulator());
+}
+
+TEST_F(AggAccumulatorTest, PushOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(pushAccumulator());
+}
+
+TEST_F(AggAccumulatorTest, PushSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(pushAccumulator());
+}
+
+TEST_F(AggAccumulatorTest, PushPartialSerializeMergeEnforcesCombinedCap) {
+    const int32_t cap = 2 * value::getApproximateSize(value::TypeTags::NumberInt32, 0);
+    auto accumulator = pushAccumulator(cap);
+    auto first = getPartial(accumulator, sequence({TagValueView::numberInt32(1)}));
+    auto second = getPartial(accumulator, sequence({TagValueView::numberInt32(2)}));
+    withState(accumulator, [&](std::byte* buffer) {
+        accumulator.mergePartial(buffer, first.view());
+        ASSERT_THROWS_CODE(accumulator.mergePartial(buffer, second.view()),
+                           DBException,
+                           ErrorCodes::ExceededMemoryLimit);
+    });
+}
+
 TEST_F(AggAccumulatorTest, PushHeapMemUsage) {
     auto accumulator = pushAccumulator();
     withState(accumulator, [&](std::byte* buffer) {
@@ -667,6 +993,11 @@ TEST_F(AggAccumulatorTest, PushHeapMemUsage) {
         accumulate(accumulator, buffer, strings);
         ASSERT_EQ(slots() + payload, accumulator.heapMemUsage(buffer));
     });
+}
+
+TEST_F(AggAccumulatorTest, PushHeapMemUsageAfterMerge) {
+    auto accumulator = pushAccumulator();
+    checkHeapMemUsageAfterMerge(accumulator);
 }
 
 TEST_F(AggAccumulatorTest, PushHeapMemUsageIsZeroAfterFinalize) {
@@ -738,6 +1069,28 @@ TEST_F(AggAccumulatorTest, FirstHeapMemUsageUnchangedByLaterInputs) {
     });
 }
 
+TEST_F(AggAccumulatorTest, FirstHeapMemUsageAfterMerge) {
+    auto accumulator = inputAccumulator<CompactFirstHashAggAccumulator>();
+    checkHeapMemUsageAfterMerge(accumulator);
+}
+
+TEST_F(AggAccumulatorTest, FirstSinglePartialSerialization) {
+    checkSinglePartialSerialization(inputAccumulator<CompactFirstHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, FirstEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(inputAccumulator<CompactFirstHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, FirstOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(inputAccumulator<CompactFirstHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, FirstSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(
+        inputAccumulator<CompactFirstHashAggAccumulator>());
+}
+
 TEST_F(AggAccumulatorTest, LastMatchesExpected) {
     checkMatchesExpected<CompactLastHashAggAccumulator>(vmLast);
 }
@@ -761,6 +1114,28 @@ TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterOverwrite) {
         accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
         ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
     });
+}
+
+TEST_F(AggAccumulatorTest, LastHeapMemUsageAfterMerge) {
+    auto accumulator = inputAccumulator<CompactLastHashAggAccumulator>();
+    checkHeapMemUsageAfterMerge(accumulator);
+}
+
+TEST_F(AggAccumulatorTest, LastSinglePartialSerialization) {
+    checkSinglePartialSerialization(inputAccumulator<CompactLastHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, LastEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(inputAccumulator<CompactLastHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, LastOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(inputAccumulator<CompactLastHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, LastSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(
+        inputAccumulator<CompactLastHashAggAccumulator>());
 }
 
 TEST_F(AggAccumulatorTest, MinMatchesVm) {
@@ -807,6 +1182,42 @@ TEST_F(AggAccumulatorTest, MinHeapMemUsageAfterOverwrite) {
         accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
         ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
     });
+}
+
+TEST_F(AggAccumulatorTest, MinHeapMemUsageAfterMerge) {
+    auto accumulator = inputAccumulator<CompactMinHashAggAccumulator>();
+    checkHeapMemUsageAfterMerge(accumulator);
+}
+
+TEST_F(AggAccumulatorTest, MinSinglePartialSerialization) {
+    checkSinglePartialSerialization(inputAccumulator<CompactMinHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MinEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(inputAccumulator<CompactMinHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MinOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(inputAccumulator<CompactMinHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MinSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(inputAccumulator<CompactMinHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MinPartialSerializeMergeUsesCollator) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    auto accumulator = collatedMinAccumulator(collator);
+    std::vector<TagValueOwned> partials;
+    partials.push_back(getPartial(
+        accumulator,
+        sequence({TagValueOwned::fromRaw(value::makeNewString("long-owned-string-az")).view()})));
+    partials.push_back(getPartial(
+        accumulator,
+        sequence({TagValueOwned::fromRaw(value::makeNewString("long-owned-string-by")).view()})));
+    // The reversing collation orders "by" before "az", unlike the binary order.
+    ASSERT_BSONOBJ_EQ(BSON("" << "long-owned-string-by"),
+                      toBson(mergeAndFinalize(accumulator, partials).view()));
 }
 
 TEST_F(AggAccumulatorTest, SumAndPushLayout) {

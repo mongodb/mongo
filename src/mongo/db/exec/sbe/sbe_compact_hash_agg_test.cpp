@@ -112,6 +112,12 @@ protected:
         return value::TagValueMaybeOwned::nothing();
     }
 
+    value::TagValueOwned serializePartialState(const CountedState& state) const final {
+        return value::TagValueOwned::nothing();
+    }
+
+    void mergePartialState(CountedState& state, value::TagValueView partial) const final {}
+
     size_t stateHeapMemUsage(const CountedState& state) const final {
         return 0;
     }

@@ -56,6 +56,19 @@ public:
 
     virtual void finalize(std::byte* buffer, value::OwnedValueAccessor& result) const = 0;
 
+    /**
+     * Serializes the current state into an owning intermediate value for spilling. The result is
+     * independent of the accumulator and its state buffer.
+     */
+    virtual value::TagValueOwned serializePartial(const std::byte* buffer) const = 0;
+
+    /**
+     * Merges a value produced by serializePartial into the current state without consuming it.
+     * For order-sensitive accumulators (ex. $first and $topN), partial results must be merged in
+     * the same order that they arrived in.
+     */
+    virtual void mergePartial(std::byte* buffer, value::TagValueView partial) const = 0;
+
     virtual size_t heapMemUsage(const std::byte* buffer) const = 0;
 
     virtual size_t estimateSize() const = 0;
@@ -102,6 +115,14 @@ public:
         result.reset(finalizeState(_position(buffer)));
     }
 
+    value::TagValueOwned serializePartial(const std::byte* buffer) const final {
+        return serializePartialState(_position(buffer));
+    }
+
+    void mergePartial(std::byte* buffer, value::TagValueView partial) const final {
+        mergePartialState(_position(buffer), partial);
+    }
+
     size_t heapMemUsage(const std::byte* buffer) const final {
         return stateHeapMemUsage(_position(buffer));
     }
@@ -111,6 +132,8 @@ protected:
                                  State& state,
                                  Interruptible* interruptible) const = 0;
     virtual value::TagValueMaybeOwned finalizeState(State& state) const = 0;
+    virtual value::TagValueOwned serializePartialState(const State& state) const = 0;
+    virtual void mergePartialState(State& state, value::TagValueView partial) const = 0;
     virtual size_t stateHeapMemUsage(const State& state) const = 0;
 
 private:
@@ -129,6 +152,12 @@ protected:
     void accumulateState(vm::ByteCode& bytecode,
                          value::DoubleDoubleSumState& state,
                          Interruptible* interruptible) const final;
+
+    value::TagValueOwned serializePartialState(
+        const value::DoubleDoubleSumState& state) const final;
+
+    void mergePartialState(value::DoubleDoubleSumState& state,
+                           value::TagValueView partial) const final;
 
     size_t stateHeapMemUsage(const value::DoubleDoubleSumState& state) const final {
         return 0;
@@ -181,6 +210,9 @@ protected:
     void accumulateState(vm::ByteCode&, uint64_t& count, Interruptible*) const final {
         ++count;
     }
+
+    value::TagValueOwned serializePartialState(const uint64_t& count) const final;
+    void mergePartialState(uint64_t& count, value::TagValueView partial) const final;
 
     size_t stateHeapMemUsage(const uint64_t&) const final {
         return 0;
@@ -247,6 +279,9 @@ protected:
 
     value::TagValueMaybeOwned finalizeState(CompactPushState& state) const final;
 
+    value::TagValueOwned serializePartialState(const CompactPushState& state) const final;
+    void mergePartialState(CompactPushState& state, value::TagValueView partial) const final;
+
     size_t stateHeapMemUsage(const CompactPushState& state) const final;
 
     std::string getDebugName() const final {
@@ -280,6 +315,9 @@ protected:
 
     value::TagValueMaybeOwned finalizeState(CompactFirstState& state) const final;
 
+    value::TagValueOwned serializePartialState(const CompactFirstState& state) const final;
+    void mergePartialState(CompactFirstState& state, value::TagValueView partial) const final;
+
     size_t stateHeapMemUsage(const CompactFirstState& state) const final;
 
     std::string getDebugName() const final {
@@ -309,6 +347,9 @@ protected:
                          Interruptible* interruptible) const final;
 
     value::TagValueMaybeOwned finalizeState(CompactLastState& state) const final;
+
+    value::TagValueOwned serializePartialState(const CompactLastState& state) const final;
+    void mergePartialState(CompactLastState& state, value::TagValueView partial) const final;
 
     size_t stateHeapMemUsage(const CompactLastState& state) const final;
 
@@ -346,6 +387,9 @@ protected:
 
     value::TagValueMaybeOwned finalizeState(CompactMinState& state) const final;
 
+    value::TagValueOwned serializePartialState(const CompactMinState& state) const final;
+    void mergePartialState(CompactMinState& state, value::TagValueView partial) const final;
+
     size_t stateHeapMemUsage(const CompactMinState& state) const final;
 
     std::string getDebugName() const final {
@@ -353,6 +397,9 @@ protected:
     }
 
 private:
+    // Updates the current min value with the input, ignoring nullish inputs.
+    void updateMin(CompactMinState& state, value::TagValueMaybeOwned input) const;
+
     boost::optional<value::SlotId> _collatorSlot;
     value::SlotAccessor* _collatorAccessor = nullptr;
 };
