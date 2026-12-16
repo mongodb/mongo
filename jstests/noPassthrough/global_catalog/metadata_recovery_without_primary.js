@@ -5,6 +5,7 @@
  *
  * @tags: [
  *   requires_fcv_90,
+ *   requires_mongobridge,
  *   requires_persistence,
  * ]
  */
