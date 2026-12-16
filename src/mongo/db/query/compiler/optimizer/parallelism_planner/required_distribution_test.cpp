@@ -3,10 +3,14 @@
 
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/required_distribution.h"
 
+#include "mongo/db/pipeline/expression_context_builder.h"
+#include "mongo/db/query/compiler/logical_model/projection/projection_parser.h"
+#include "mongo/db/query/compiler/logical_model/projection/projection_policies.h"
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/parallel_planner_test_utils.h"
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/parallelism_planner_context.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution_test_util.h"
+#include "mongo/db/query/query_test_service_context.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 
@@ -16,6 +20,22 @@ namespace mongo::parallelism_planner {
 namespace {
 
 const ParallelismPlannerContext kParallelCtx{kMaxDoPForTests};
+
+/**
+ * Builds a ProjectionNodeDefault with 'projObj' over 'child'.
+ */
+std::unique_ptr<QuerySolutionNode> projectionOver(std::unique_ptr<QuerySolutionNode> child,
+                                                  const BSONObj& projObj) {
+    QueryTestServiceContext serviceCtx;
+    auto opCtx = serviceCtx.makeOperationContext();
+    const auto expCtx = ExpressionContextBuilder{}
+                            .opCtx(opCtx.get())
+                            .ns(NamespaceString::createNamespaceString_forTest("test.dummy"))
+                            .build();
+    auto proj = projection_ast::parseAndAnalyze(expCtx, projObj, ProjectionPolicies{});
+    return std::make_unique<ProjectionNodeDefault>(
+        std::move(child), /*fullExpression=*/nullptr, std::move(proj));
+}
 
 TEST(DistributionDescTest, BroadcastProducesReplicatedDistribution) {
     auto out = toOutputDistribution(ExchangeRouting::broadcast());
@@ -250,6 +270,46 @@ TEST(PlanDistributionTest, RepartitionIsNeverSortPreserving) {
     auto sorted = insertExchangeFor(std::make_unique<MockSortedNode>(scan(), BSON("a" << 1)),
                                     RequiredDistribution::hashOn({FieldPath("a")}));
     ASSERT_TRUE(sorted->providedSorts().getBaseSortPattern().isEmpty());
+}
+
+TEST(PlanDistributionTest, ProjectionOverScanStaysRoundRobin) {
+    auto root = projectionOver(scan(), BSON("a" << 1));
+    planDistribution(*root, kParallelCtx);
+    ASSERT_EQ(root->distribution(), DistributionDesc::roundRobin());
+    ASSERT_EQ(root->children[0]->getType(), STAGE_COLLSCAN);
+}
+
+TEST(PlanDistributionTest, ProjectionKeepsPartitioningWhenItRetainsTheKeys) {
+    auto hashed = insertExchangeFor(scan(), RequiredDistribution::hashOn({FieldPath("a")}));
+    auto root = projectionOver(std::move(hashed), BSON("a" << 1 << "b" << 1));
+    planDistribution(*root, kParallelCtx);
+    ASSERT_EQ(root->distribution(), DistributionDesc::hashOn({FieldPath("a")}));
+}
+
+TEST(PlanDistributionTest, ProjectionDroppingAKeyLosesPartitioning) {
+    auto hashed = insertExchangeFor(scan(), RequiredDistribution::hashOn({FieldPath("a")}));
+    auto root = projectionOver(std::move(hashed), BSON("b" << 1));
+    planDistribution(*root, kParallelCtx);
+    ASSERT_EQ(root->distribution(), DistributionDesc::roundRobin());
+
+    auto exclusion = projectionOver(
+        insertExchangeFor(scan(), RequiredDistribution::hashOn({FieldPath("a")})), BSON("a" << 0));
+    planDistribution(*exclusion, kParallelCtx);
+    ASSERT_EQ(exclusion->distribution(), DistributionDesc::roundRobin());
+}
+
+TEST(PlanDistributionTest, ProjectionPreservesKeylessDistributions) {
+    auto replicated = insertExchangeFor(scan(), RequiredDistribution::replicated());
+    auto root = projectionOver(std::move(replicated), BSON("b" << 1));
+    planDistribution(*root, kParallelCtx);
+    ASSERT_EQ(root->distribution(), DistributionDesc::replicated());
+}
+
+TEST(ChildRequirementsTest, ProjectionImposesNothingOnItsInput) {
+    auto root = projectionOver(scan(), BSON("a" << 1));
+    auto reqs = childRequirements(*root);
+    ASSERT_EQ(reqs.size(), 1u);
+    ASSERT_EQ(reqs[0].type, RequiredDistribution::Type::Any);
 }
 
 TEST(ChildRequirementsTest, PassThroughNodesImposeNothingOnTheirInput) {

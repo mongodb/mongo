@@ -1276,6 +1276,10 @@ struct ProjectionNodeDefault final : ProjectionNode {
         return STAGE_PROJECTION_DEFAULT;
     }
 
+    bool isParallelEligible() const final {
+        return true;
+    }
+
     std::unique_ptr<QuerySolutionNode> clone() const final;
 
     std::string_view projectionImplementationTypeToString() const final {
@@ -1317,6 +1321,10 @@ struct ProjectionNodeSimple final : ProjectionNode {
 
     StageType getType() const override {
         return STAGE_PROJECTION_SIMPLE;
+    }
+
+    bool isParallelEligible() const final {
+        return true;
     }
 
     std::unique_ptr<QuerySolutionNode> clone() const final;

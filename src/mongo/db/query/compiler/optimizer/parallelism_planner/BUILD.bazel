@@ -40,6 +40,7 @@ mongo_cc_unit_test(
     tags = ["mongo_unittest_sixth_group"],
     deps = [
         ":parallelism_planner",
+        "//src/mongo/db/query:query_test_service_context",
         "//src/mongo/db/query/compiler/physical_model/query_solution:query_solution_test_util",
     ],
 )

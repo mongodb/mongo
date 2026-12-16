@@ -239,6 +239,36 @@ describe("gating of parallel collection scans", function () {
         });
     });
 
+    describe("when the query has a projection", function () {
+        const projectionCmd = {...kFindCmd, projection: {a: 1, _id: 0}};
+
+        it("runs the projection on the workers below the gather", function () {
+            const planner = explainParallelPlanner(db, projectionCmd);
+            assert.eq("parallel", planner?.decision, "expected a parallel plan", {planner});
+
+            const gather = planner.parallelPlan;
+            assert.eq("EXCHANGE", gather.stage, "unexpected root stage", {planner});
+            assert.eq("gather", gather.routing, "unexpected routing", {planner});
+            assert.eq("PROJECTION_SIMPLE", gather.inputStage.stage, "unexpected input", {planner});
+            assert.docEq(
+                {type: "roundRobin"},
+                gather.inputStage.distribution,
+                "unexpected projection distribution",
+            );
+        });
+
+        it("returns the same results as the serial plan", function () {
+            const sortByA = (docs) => [...docs].sort((l, r) => l.a - r.a);
+            const results = sortByA(exhaustCursor(db, projectionCmd));
+            assert.eq(kNumDocs, results.length);
+            assert.docEq(
+                sortByA(kDocs.map((doc) => ({a: doc.a}))),
+                results,
+                "unexpected projected results",
+            );
+        });
+    });
+
     describe("when the collection is clustered", function () {
         const clusteredName = "clustered";
 

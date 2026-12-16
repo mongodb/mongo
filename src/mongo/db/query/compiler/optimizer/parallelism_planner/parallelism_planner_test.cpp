@@ -6,6 +6,8 @@
 #include "mongo/db/matcher/expression_always_boolean.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/query/canonical_query.h"
+#include "mongo/db/query/compiler/logical_model/projection/projection_parser.h"
+#include "mongo/db/query/compiler/logical_model/projection/projection_policies.h"
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/parallel_planner_test_utils.h"
 #include "mongo/db/query/compiler/optimizer/parallelism_planner/required_distribution.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
@@ -76,6 +78,15 @@ protected:
                 << nodeStageTypeToString(&node) << " child " << i;
             assertEveryEdgeSatisfiesItsRequirement(*node.children[i]);
         }
+    }
+
+    std::unique_ptr<QuerySolutionNode> projectionOver(std::unique_ptr<QuerySolutionNode> child,
+                                                      const BSONObj& projObj) {
+        auto expCtx = make_intrusive<ExpressionContextForTest>(operationContext(), kNss);
+        auto proj = projection_ast::parseAndAnalyze(
+            expCtx, projObj, ProjectionPolicies::findProjectionPolicies());
+        return std::make_unique<ProjectionNodeSimple>(
+            std::move(child), /*fullExpression=*/nullptr, std::move(proj));
     }
 
     // Whether query settings index hints were applied. Tests set this before planning.
@@ -163,6 +174,31 @@ TEST_F(ParallelPlannerTest, EveryEdgeSatisfiesItsRequirementAfterPlanning) {
         ASSERT_TRUE(solution->hasParallelRoot());
         assertEveryEdgeSatisfiesItsRequirement(*solution->parallelRoot());
     }
+}
+
+TEST_F(ParallelPlannerTest, ProjectionStaysInsideTheParallelSection) {
+    auto enabled = defaultPQConfig();
+    const auto solution =
+        addParallelPlan(solutionWithRoot(projectionOver(matchOver(scan()), BSON("a" << 1))));
+
+    // GATHER -> PROJECTION -> MATCH -> COLLSCAN: the projection runs on the workers.
+    ASSERT_TRUE(solution->hasParallelRoot());
+    const auto* root = solution->parallelRoot();
+    ASSERT_EQ(root->getType(), STAGE_EXCHANGE);
+    const auto* projection = root->children[0].get();
+    ASSERT_EQ(projection->getType(), STAGE_PROJECTION_SIMPLE);
+    ASSERT_EQ(projection->distribution(), DistributionDesc::roundRobin());
+    ASSERT_EQ(projection->children[0]->getType(), STAGE_MATCH);
+    assertEveryEdgeSatisfiesItsRequirement(*root);
+
+    // The serial plan is left untouched.
+    ASSERT_EQ(solution->root()->getType(), STAGE_PROJECTION_SIMPLE);
+}
+
+TEST_F(ParallelPlannerTest, ProjectionOverAnIneligibleNodeStaysSerial) {
+    auto enabled = defaultPQConfig();
+    ASSERT_FALSE(
+        isEligible(solutionWithRoot(projectionOver(ineligibleOver(scan()), BSON("a" << 1)))));
 }
 
 TEST_F(ParallelPlannerTest, PlainCollectionScanPassesEveryGate) {

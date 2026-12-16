@@ -7,6 +7,8 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
 
+#include <algorithm>
+
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -54,6 +56,8 @@ std::vector<RequiredDistribution> childRequirements(const QuerySolutionNode& par
         case STAGE_COLLSCAN:
         case STAGE_MATCH:
         case STAGE_SHARDING_FILTER:
+        case STAGE_PROJECTION_DEFAULT:
+        case STAGE_PROJECTION_SIMPLE:
         case STAGE_EXCHANGE:
             return std::vector<RequiredDistribution>(parent.children.size(),
                                                      RequiredDistribution::any());
@@ -87,6 +91,24 @@ std::unique_ptr<QuerySolutionNode> insertExchangeFor(std::unique_ptr<QuerySoluti
 
     auto exchange = std::make_unique<ExchangeNode>(std::move(child), std::move(routing));
     return exchange;
+}
+
+/**
+ * A projection never moves a row to a different worker, but it can drop or overwrite a field the
+ * input is partitioned on.
+ */
+DistributionDesc projectionDistribution(const ProjectionNode& node) {
+    const auto& input = node.children[0]->distribution();
+    if (input.type != DistributionType::HashPartitioned &&
+        input.type != DistributionType::RangePartitioned) {
+        return input;
+    }
+
+    // Retain the partitioning iff the keys are fully covered by the projection.
+    const bool keysRetained = std::all_of(input.keys.begin(), input.keys.end(), [&](auto& key) {
+        return node.proj.isFieldRetainedExactly(key.fullPath());
+    });
+    return keysRetained ? input : DistributionDesc::roundRobin();
 }
 
 void planDistribution(QuerySolutionNode& node, const ParallelismPlannerContext& ctx) {
@@ -125,6 +147,11 @@ void planDistribution(QuerySolutionNode& node, const ParallelismPlannerContext& 
         case STAGE_MATCH:
         case STAGE_SHARDING_FILTER:
             node.setDistribution(node.children[0]->distribution());
+            break;
+
+        case STAGE_PROJECTION_DEFAULT:
+        case STAGE_PROJECTION_SIMPLE:
+            node.setDistribution(projectionDistribution(static_cast<const ProjectionNode&>(node)));
             break;
 
         // Every node type that opts in to isParallelEligible() needs a case above.

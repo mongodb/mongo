@@ -2991,9 +2991,9 @@ TEST(QuerySolutionTest, ParallelEligibleNodes) {
     auto [filter, projection] = createMatchExprAndProjection(BSONObj(), BSON("a" << 1));
     ASSERT_TRUE(MatchNode(scan(), filter->clone()).isParallelEligible());
 
-    // Projections can overwrite or drop a partitioning key, so they are not eligible yet.
-    ASSERT_FALSE(ProjectionNodeDefault(scan(), filter.get(), projection).isParallelEligible());
-    ASSERT_FALSE(ProjectionNodeSimple(scan(), filter.get(), projection).isParallelEligible());
+    ASSERT_TRUE(ProjectionNodeDefault(scan(), filter.get(), projection).isParallelEligible());
+    ASSERT_TRUE(ProjectionNodeSimple(scan(), filter.get(), projection).isParallelEligible());
+    // A covered projection reads index keys, so it needs an index scan, which is not supported yet.
     ASSERT_FALSE(ProjectionNodeCovered(scan(), filter.get(), projection, BSON("a" << 1))
                      .isParallelEligible());
 
