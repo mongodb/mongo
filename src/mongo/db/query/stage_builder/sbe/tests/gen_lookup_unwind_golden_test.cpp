@@ -2,18 +2,21 @@
 // SPDX-License-Identifier: SSPL-1.0
 
 /**
- * Golden tests for $lookup + $unwind plans. Each test covers one cell of the grid
- * {flat or dotted 'as'} x {preserveNullAndEmptyArrays or not} x {includeArrayIndex or not} x
- * {no stage or one stage following the $unwind}, and runs it under every join strategy. The golden
- * output holds each strategy's plan and the results, which must agree across strategies.
+ * Golden tests for $lookup with or without an absorbed $unwind. Each unwind test covers a cell of
+ * the grid {flat or dotted 'as'} x {preserveNullAndEmptyArrays or not} x {includeArrayIndex or not}
+ * x {no stage or one stage following the $unwind}, and runs it under every join strategy. The
+ * golden output holds each strategy's plan and the results, which must agree across strategies.
  */
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/json.h"
+#include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/exec/document_value/value_comparator.h"
 #include "mongo/db/exec/sbe/sbe_unittest_assert.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
+#include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/pipeline/optimization/optimize.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/pipeline/sbe_pushdown.h"
@@ -22,10 +25,12 @@
 #include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/query_planner.h"
 #include "mongo/db/query/query_planner_params.h"
+#include "mongo/db/query/stage_builder/sbe/gen_helpers.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -95,7 +100,7 @@ std::vector<BSONObj> arrayToVector(std::string_view json) {
     return objs;
 }
 
-std::vector<BSONObj> followerStages(Follower follower, std::string_view as) {
+std::vector<BSONObj> followerStages(Follower follower, std::string_view as, bool withUnwind) {
     const std::string deeper = std::string{as} + ".c";
     switch (follower) {
         case Follower::kNone:
@@ -103,6 +108,10 @@ std::vector<BSONObj> followerStages(Follower follower, std::string_view as) {
         case Follower::kProject:
             return {BSON("$project" << BSON("_id" << 0 << "lkey" << 1 << as << 1))};
         case Follower::kAddFields:
+            if (!withUnwind) {
+                return {BSON("$addFields"
+                             << BSON("computed" << BSON("$size" << "$" + std::string{as})))};
+            }
             return {BSON("$addFields"
                          << BSON("computed" << BSON("$add" << BSON_ARRAY("$n" << "$" + deeper))))};
         case Follower::kMatchOnIndex:
@@ -145,9 +154,13 @@ const EqLookupNode* findEqLookup(const QuerySolutionNode* node) {
     return nullptr;
 }
 
-class LookupUnwindStrategyGoldenTest : public GoldenSbeStageBuilderTestFixture {
+class LookupStrategyGoldenTest : public GoldenSbeStageBuilderTestFixture {
 public:
-    void runGrid(std::string_view as, bool preserve, std::string_view index, Follower follower) {
+    void runGrid(std::string_view as,
+                 bool preserve,
+                 std::string_view index,
+                 Follower follower,
+                 bool withUnwind) {
         createCollection(arrayToVector(kLocalDocs), boost::none);
         for (auto strategy : kStrategies) {
             createSecondaryCollection(
@@ -163,12 +176,14 @@ public:
             unwind.append("includeArrayIndex", index);
         }
         const BSONObj unwindStage = BSON("$unwind" << unwind.obj());
-        const auto follow = followerStages(follower, as);
+        const auto follow = followerStages(follower, as, withUnwind);
         auto pipeline = [&](std::string_view from) {
             std::vector<BSONObj> stages{
                 BSON("$lookup" << BSON("from" << from << "localField" << "lkey" << "foreignField"
-                                              << "fkey" << "as" << as)),
-                unwindStage};
+                                              << "fkey" << "as" << as))};
+            if (withUnwind) {
+                stages.push_back(unwindStage);
+            }
             stages.insert(stages.end(), follow.begin(), follow.end());
             return stages;
         };
@@ -185,12 +200,19 @@ public:
                 << "## " << EqLookupNode::serializeLookupStrategy(strategy) << std::endl;
             auto run = runStrategy(strategy,
                                    pipeline(EqLookupNode::serializeLookupStrategy(strategy)),
-                                   std::make_unique<CollectionScanNode>(_nss));
+                                   std::make_unique<CollectionScanNode>(_nss),
+                                   withUnwind);
+            if (!withUnwind) {
+                ASSERT_TRUE(run);
+            }
             if (!run) {
                 out << "Pipeline is not entirely pushed down to SBE." << std::endl;
                 continue;
             }
             out << run->explain;
+            if (!withUnwind) {
+                run->results = sortMatches(run->results.view(), FieldPath(as));
+            }
             auto sorted = sortArray(run->results.view());
             if (reference) {
                 ASSERT_SBE_VALUE_EQ(sorted.view(), reference->view());
@@ -212,9 +234,25 @@ public:
     }
 
 protected:
+    static sbe::value::TagValueOwned sortMatches(sbe::value::TagValueView results,
+                                                 const FieldPath& as) {
+        BSONArrayBuilder input;
+        sbe::bson::convertToBsonArr(input, sbe::value::getArrayView(results.value));
+        BSONArrayBuilder normalized;
+        for (const auto& row : input.arr()) {
+            MutableDocument doc{Document(row.Obj())};
+            auto matches = doc.peek().getNestedField(as).getArray();
+            std::sort(matches.begin(), matches.end(), ValueComparator::kInstance.getLessThan());
+            doc.setNestedField(as, Value(std::move(matches)));
+            normalized.append(doc.freeze().toBson());
+        }
+        return sbe::value::TagValueOwned::fromRaw(stage_builder::makeValue(normalized.arr()));
+    }
+
     boost::optional<PlanRun> runStrategy(Strategy strategy,
                                          const std::vector<BSONObj>& stages,
-                                         std::unique_ptr<QuerySolutionNode> local) {
+                                         std::unique_ptr<QuerySolutionNode> local,
+                                         bool withUnwind = true) {
         const auto foreign = foreignNss(strategy);
         boost::intrusive_ptr<ExpressionContext> expCtx =
             make_intrusive<ExpressionContextForTest>(operationContext(), _nss);
@@ -251,6 +289,7 @@ protected:
 
         const auto* lookup = findEqLookup(solution->root());
         ASSERT_TRUE(lookup);
+        ASSERT_EQ(lookup->getType(), withUnwind ? STAGE_EQ_LOOKUP_UNWIND : STAGE_EQ_LOOKUP);
         ASSERT_EQ(EqLookupNode::serializeLookupStrategy(lookup->lookupStrategy),
                   EqLookupNode::serializeLookupStrategy(strategy));
 
@@ -271,8 +310,8 @@ protected:
 };
 
 #define LOOKUP_UNWIND_TEST(As, Preserve, Index, Follow)                   \
-    TEST_F(LookupUnwindStrategyGoldenTest, As##Preserve##Index##Follow) { \
-        runGrid(k##As, k##Preserve, k##Index, Follower::k##Follow);       \
+    TEST_F(LookupStrategyGoldenTest, As##Preserve##Index##Follow) {       \
+        runGrid(k##As, k##Preserve, k##Index, Follower::k##Follow, true); \
     }
 
 #define LOOKUP_UNWIND_FOLLOWERS(As, Preserve, Index)      \
@@ -294,6 +333,16 @@ protected:
 
 LOOKUP_UNWIND_PRESERVE(Flat)
 LOOKUP_UNWIND_PRESERVE(Dotted)
+
+#define PLAIN_LOOKUP_TEST(As, Follow)                                      \
+    TEST_F(LookupStrategyGoldenTest, Plain##As##Follow) {                  \
+        runGrid(k##As, kNoPreserve, kNoIndex, Follower::k##Follow, false); \
+    }
+
+PLAIN_LOOKUP_TEST(Flat, None)
+PLAIN_LOOKUP_TEST(Flat, AddFields)
+PLAIN_LOOKUP_TEST(Flat, MatchDeeper)
+PLAIN_LOOKUP_TEST(Dotted, Project)
 
 LOOKUP_UNWIND_TEST(Flat, Preserve, IndexOnAs, Project)
 LOOKUP_UNWIND_TEST(Flat, Preserve, IndexOnAs, AddFields)
@@ -357,7 +406,7 @@ std::unique_ptr<MergeSortNode> makeMergeSortNode(std::unique_ptr<QuerySolutionNo
 /**
  * Golden tests for a $lookup + $unwind over different local access paths.
  */
-class LookupUnwindLocalAccessGoldenTest : public LookupUnwindStrategyGoldenTest {
+class LookupUnwindLocalAccessGoldenTest : public LookupStrategyGoldenTest {
 public:
     void runLocalAccess(LocalAccess access) {
         createCollection({}, _localIndex);
