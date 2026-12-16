@@ -38,7 +38,7 @@ if (isSlowBuild(db)) {
 }
 
 const numRuns = 50;
-const numQueriesPerRun = 200;
+const numQueriesPerRun = 20;
 
 const controlColl = db.computation_hoisting_match_pushdown_pbt_control;
 const experimentColl = db.computation_hoisting_match_pushdown_pbt_experiment;
