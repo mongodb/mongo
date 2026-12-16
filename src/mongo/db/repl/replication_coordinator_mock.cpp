@@ -167,7 +167,8 @@ void ReplicationCoordinatorMock::stepDown(
     bool force,
     const Milliseconds& waitTime,
     const Milliseconds& stepdownTime,
-    boost::optional<int> fassertOnLockTimeoutForStepDownOverride) {}
+    boost::optional<int> fassertOnLockTimeoutForStepDownOverride,
+    boost::optional<PriorityTakeoverRequest> takeover) {}
 
 bool ReplicationCoordinatorMock::isWritablePrimaryForReportingPurposes() {
     // TODO
