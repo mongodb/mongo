@@ -80,6 +80,12 @@ describe("listDatabases filter on mongos", function () {
                 .getDB(dbOnBoth)
                 .shardedColl.insertMany([{x: -3}, {x: -2}, {x: -1}, {x: 1}, {x: 2}, {x: 3}]),
         );
+
+        // DSC reports sizeOnDisk from the last checkpoint. Checkpoint both shards before
+        // comparing sizes across commands or comparing the total with each shard's size.
+        for (const rs of [this.st.rs0, this.st.rs1]) {
+            assert.commandWorked(rs.getPrimary().adminCommand({fsync: 1}));
+        }
     });
 
     after(function () {
