@@ -370,6 +370,72 @@ void finish(BucketCatalog& catalog, std::shared_ptr<WriteBatch> batch) {
     }
 }
 
+void prepareMetaSortedCommit(BucketCatalog& catalog,
+                             std::shared_ptr<MetaSortedWriteBatch> batch,
+                             const StringDataComparator* comparator) {
+    // TODO: Handle aborted batches, cleared buckets and concurrent prepared batches, as
+    // prepareCommit() does. For now these cases are unsupported and fail with a tassert.
+    tassert(14092500,
+            "Cannot prepare a meta-sorted batch that has already finished",
+            !isWriteBatchFinished(*batch));
+
+    auto& stripe = *catalog.stripes[internal::getStripeNumber(catalog, batch->bucketId)];
+    std::lock_guard stripeLock{stripe.mutex};
+
+    auto it = stripe.openMetaSortedBucketsById.find(batch->partitionedId);
+    tassert(14092501,
+            "Cannot prepare a meta-sorted batch for a bucket that is not open",
+            it != stripe.openMetaSortedBucketsById.end());
+    MetaSortedBucket& bucket = *it->second;
+    tassert(14092502,
+            "Cannot prepare a meta-sorted batch while another batch is prepared on the bucket",
+            !bucket.preparedBatch);
+
+    bucket.preparedBatch = batch;
+    bucket.batches.erase(batch->opId);
+
+    prepareWriteBatchForCommit(catalog.trackingContexts, *batch, bucket, comparator);
+}
+
+void finishMetaSorted(BucketCatalog& catalog, std::shared_ptr<MetaSortedWriteBatch> batch) {
+    invariant(!isWriteBatchFinished(*batch));
+
+    finishWriteBatch(*batch);
+
+    auto& stripe = *catalog.stripes[internal::getStripeNumber(catalog, batch->bucketId)];
+    std::lock_guard stripeLock{stripe.mutex};
+
+    auto it = stripe.openMetaSortedBucketsById.find(batch->partitionedId);
+    invariant(it != stripe.openMetaSortedBucketsById.end());
+    MetaSortedBucket& bucket = *it->second;
+
+    // Move BSONColumnBuilders from WriteBatch to Bucket.
+    // See corollary in prepareWriteBatchForCommit().
+    bucket.bucketIsSortedByTime = batch->bucketIsSortedByTime;
+    bucket.size -= batch->sizes.uncommittedMeasurementEstimate;
+    bucket.size += batch->sizes.uncommittedVerifiedSize;
+    bucket.measurementMap = std::move(batch->measurementMap);
+    bucket.preparedBatch.reset();
+    bucket.numCommittedMeasurements += batch->measurements.size();
+
+    auto& stats = batch->stats;
+    stats.incNumCommits();
+    if (batch->numPreviouslyCommittedMeasurements == 0) {
+        stats.incNumBucketInserts();
+    } else {
+        stats.incNumBucketUpdates();
+    }
+    if (batch->openedDueToMetadata) {
+        stats.incNumBucketsOpenedDueToMetadata();
+    }
+    stats.incNumMeasurementsCommitted(batch->measurements.size());
+
+    if (allCommitted(bucket) && bucket.rolloverReason != RolloverReason::kNone) {
+        // The bucket was marked for rollover and has no outstanding commits, so close it.
+        internal::rollover(catalog, stripe, stripeLock, bucket, bucket.rolloverReason);
+    }
+}
+
 void abort(BucketCatalog& catalog, std::shared_ptr<WriteBatch> batch, const Status& status) {
     invariant(batch);
 

@@ -229,6 +229,22 @@ Status prepareCommit(BucketCatalog& catalog,
 void finish(BucketCatalog& catalog, std::shared_ptr<WriteBatch> batch);
 
 /**
+ * Prepares a batch of a meta-sorted bucket for commit, moving it from the bucket's 'batches' to its
+ * 'preparedBatch'. This is the simplified counterpart of prepareCommit(): the bucket must be open
+ * in the catalog and must have no other prepared batch.
+ */
+void prepareMetaSortedCommit(BucketCatalog& catalog,
+                             std::shared_ptr<MetaSortedWriteBatch> batch,
+                             const StringDataComparator* comparator);
+
+/**
+ * Finishes committing a meta-sorted batch: moves the column builders back to the bucket, updates
+ * the bucket's size and committed measurement count, and records stats. The batch must have been
+ * prepared by prepareMetaSortedCommit().
+ */
+void finishMetaSorted(BucketCatalog& catalog, std::shared_ptr<MetaSortedWriteBatch> batch);
+
+/**
  * Aborts the given write batch and any other outstanding (unprepared) batches on the same bucket,
  * using the provided status.
  */

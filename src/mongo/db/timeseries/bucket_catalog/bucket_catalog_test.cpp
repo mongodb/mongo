@@ -85,6 +85,12 @@ protected:
                                                    const BucketKey& key,
                                                    Date_t time);
 
+    // Stages one measurement per element of 'times' for _metaValue into the eligible meta-sorted
+    // bucket for the window containing 'times[0]', creating the bucket on first use. Returns the
+    // resulting batch; 'bucket' is set to the bucket it was staged into.
+    std::shared_ptr<MetaSortedWriteBatch> _stageMetaSortedBatch(const std::vector<Date_t>& times,
+                                                                MetaSortedBucket*& bucket);
+
     void _commit(const NamespaceString& ns,
                  const std::shared_ptr<WriteBatch>& batch,
                  uint16_t numPreviouslyCommittedMeasurements,
@@ -346,6 +352,43 @@ MetaSortedBucket& BucketCatalogTest::_allocateMetaSortedBucket(BatchedInsertCont
                                     time,
                                     _getCollator(_ns1),
                                     ctx.stats);
+}
+
+std::shared_ptr<MetaSortedWriteBatch> BucketCatalogTest::_stageMetaSortedBatch(
+    const std::vector<Date_t>& times, MetaSortedBucket*& bucket) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    std::vector<BSONObj> measurements;
+    for (auto time : times) {
+        measurements.push_back(BSON(_timeField << time << _metaField << _metaValue << "v" << 1));
+    }
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                               _uuid1,
+                                               tsOptions,
+                                               measurements,
+                                               /*startIndex=*/0,
+                                               measurements.size(),
+                                               /*indices=*/{},
+                                               errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(contexts.size(), 1U);
+    auto& context = contexts[0];
+
+    auto& stripe = *_bucketCatalog->stripes[context.stripeNumber];
+    std::lock_guard stripeLock{stripe.mutex};
+    bucket = &_getEligibleMetaSortedBucket(context, times[0]);
+    size_t curPosition = 0;
+    auto batch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                              _opCtx->getOpID(),
+                                                              _getCollator(_ns1),
+                                                              context,
+                                                              stripeLock,
+                                                              _storageCacheSizeBytes,
+                                                              *bucket,
+                                                              curPosition);
+    ASSERT_TRUE(batch);
+    ASSERT_EQ(curPosition, measurements.size());
+    return batch;
 }
 
 void BucketCatalogTest::_stageMetaSortedWrites(BatchedInsertContext& ctx,
@@ -6207,6 +6250,62 @@ TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketReportsOpenedDueToMetadata)
 
 #undef META_SORTED_TEST_CTX
 
+TEST_F(BucketCatalogTest, PrepareAndFinishMetaSortedBatches) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    MetaSortedBucket* bucket = nullptr;
+
+    // The first batch is an insert: nothing is committed yet.
+    auto batch1 = _stageMetaSortedBatch({windowStart, windowStart + Minutes{10}}, bucket);
+    ASSERT_EQ(bucket->batches.size(), 1U);
+    const int32_t sizeBeforeCommit = bucket->size;
+
+    prepareMetaSortedCommit(*_bucketCatalog, batch1, _getCollator(_ns1));
+    ASSERT_EQ(bucket->preparedBatch, batch1);
+    ASSERT_TRUE(bucket->batches.empty());
+    ASSERT_EQ(batch1->numPreviouslyCommittedMeasurements, 0U);
+    ASSERT_FALSE(batch1->min.isEmpty());
+    ASSERT_FALSE(batch1->max.isEmpty());
+    ASSERT_FALSE(isWriteBatchFinished(*batch1));
+
+    // The write path records the compressed size delta before the batch is finished.
+    batch1->sizes.uncommittedVerifiedSize = 100;
+    finishMetaSorted(*_bucketCatalog, batch1);
+    ASSERT_FALSE(bucket->preparedBatch);
+    ASSERT_EQ(bucket->numCommittedMeasurements, 2U);
+    ASSERT_EQ(bucket->size, sizeBeforeCommit - batch1->sizes.uncommittedMeasurementEstimate + 100);
+    ASSERT_TRUE(isWriteBatchFinished(*batch1));
+    ASSERT_OK(getWriteBatchStatus(*batch1));
+
+    // A later batch for the same bucket sees the committed measurements, so it is an update.
+    auto batch2 = _stageMetaSortedBatch({windowStart + Minutes{20}}, bucket);
+    prepareMetaSortedCommit(*_bucketCatalog, batch2, _getCollator(_ns1));
+    ASSERT_EQ(batch2->numPreviouslyCommittedMeasurements, 2U);
+    ASSERT_EQ(bucket->preparedBatch, batch2);
+
+    finishMetaSorted(*_bucketCatalog, batch2);
+    ASSERT_FALSE(bucket->preparedBatch);
+    ASSERT_EQ(bucket->numCommittedMeasurements, 3U);
+    ASSERT_TRUE(isWriteBatchFinished(*batch2));
+
+    // A bucket marked for rollover is removed from the catalog once its last batch commits.
+    auto& stripe =
+        *_bucketCatalog->stripes[internal::getStripeNumber(*_bucketCatalog, batch2->bucketId)];
+    const auto partitionedId = batch2->partitionedId;
+    auto batch3 = _stageMetaSortedBatch({windowStart + Minutes{30}}, bucket);
+    prepareMetaSortedCommit(*_bucketCatalog, batch3, _getCollator(_ns1));
+    bucket->rolloverReason = RolloverReason::kCount;
+    const auto closedDueToCountBefore = _getExecutionStat(_uuid1, kNumClosedDueToCount);
+    const auto activeBucketsBefore = _getExecutionStat(_uuid1, kNumActiveBuckets);
+    finishMetaSorted(*_bucketCatalog, batch3);
+    ASSERT_TRUE(isWriteBatchFinished(*batch3));
+    {
+        std::lock_guard lk{stripe.mutex};
+        ASSERT_FALSE(stripe.openMetaSortedBucketsById.contains(partitionedId));
+    }
+    // Closing through rollover() records the rollover reason, as the classic finish() does.
+    ASSERT_EQ(_getExecutionStat(_uuid1, kNumClosedDueToCount), closedDueToCountBefore + 1);
+    ASSERT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), activeBucketsBefore - 1);
+}
 
 TEST_F(BucketCatalogTest, PrepareInsertsToBucketsSimpleOneFullBucket) {
     auto tsOptions = _getTimeseriesOptions(_ns1);
