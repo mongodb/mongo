@@ -268,34 +268,15 @@ function runAggregations(allowDiskUse, forceSpilling) {
      * after these won't ever use block processing.
      */
     let numPipelinesRun = 0;
-    for (let i1 = 0; i1 < projectMatchStages.length; i1++) {
-        const stage1 = projectMatchStages[i1];
-        for (let i2 = 0; i2 < projectMatchStages.length; i2++) {
-            const stage2 = projectMatchStages[i2];
-
-            // If these two stages don't match, skip running the query.
-            if (!stageRequirementsMatch(stage1, stage2)) {
+    for (const prefixStage of projectMatchStages) {
+        for (const groupStage of groupStages) {
+            // Any prior stage doesn't satify the requirements of a following stage, don't run
+            // the query.
+            if (!stageRequirementsMatch(prefixStage, groupStage)) {
                 continue;
             }
-
-            // Don't put the same stage twice in a row, it'll just be deduplicated in pipeline
-            // optimization.
-            if (i1 === i2) {
-                continue;
-            }
-            for (const groupStage of groupStages) {
-                // Any prior stage doesn't satify the requirements of a following stage, don't run
-                // the query.
-                if (
-                    !stageRequirementsMatch(stage1, groupStage) ||
-                    !stageRequirementsMatch(stage2, groupStage)
-                ) {
-                    continue;
-                }
-                const pipeline = [stage1.stage, stage2.stage, groupStage.stage];
-                compareClassicAndBP(pipeline, allowDiskUse);
-                ++numPipelinesRun;
-            }
+            compareClassicAndBP([prefixStage.stage, groupStage.stage], allowDiskUse);
+            ++numPipelinesRun;
         }
     }
 
