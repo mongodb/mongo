@@ -2572,6 +2572,25 @@ TEST_F(QueryPlannerTest,
         "}}");
 }
 
+TEST_F(QueryPlannerTest, WholeIndexScanForSortKeepsStringInInFetchWithMatchingCollatedIndex) {
+    params.mainCollectionInfo.options &= ~QueryPlannerParams::INCLUDE_COLLSCAN;
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    addIndex(BSON("a" << 1 << "b" << 1), &collator);
+
+    runQueryAsCommand(
+        fromjson("{find: 'testns', filter: {b: {$in: ['x', 'y']}}, collation: {locale: 'reverse'}, "
+                 "sort: {'a': 1}}"));
+    assertNumSolutions(1U);
+    assertSolutionExists(
+        "{fetch: {"
+        "   filter: {b: {$in: ['x', 'y']}}, "
+        "   collation: {locale: 'reverse'}, "
+        "   node: {ixscan: {"
+        "       pattern: {a: 1, b: 1}"
+        "   }}"
+        "}}");
+}
+
 // Existence checking predicates need fetching since indexes cannot distinguish between null and non
 // existing.
 

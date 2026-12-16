@@ -433,7 +433,11 @@ try {
      * @param {object}   query          - Query filter.
      * @param {object}   projection     - Projection to apply.
      * @param {string}   description    - Label used in failure messages.
-     * @param {object}   [indexOptions] - Options forwarded to createIndex (e.g. sparse, partial).
+     * @param {object}   [indexOptions] - Options forwarded to createIndex (e.g. sparse, partial,
+     *                                   collation).
+     * @param {object}   [collectionOptions] - Options forwarded to createCollection (e.g. a default
+     *                                   collation inherited by indexes without their own).
+     * @param {object}   [queryCollation] - Collation applied to the find() only.
      * @param {boolean}  [assertSameMembers=true] - When false, only compares result lengths (used for
      *                                   cases affected by SERVER-12869 null/missing ambiguity).
      */
@@ -444,13 +448,20 @@ try {
         projection,
         description,
         indexOptions = {},
+        collectionOptions = {},
+        queryCollation,
         assertSameMembers = true,
     }) {
         coll.drop();
+        assert.commandWorked(db.createCollection(coll.getName(), collectionOptions));
         assert.commandWorked(coll.createIndex(index, indexOptions));
         assert.commandWorked(coll.insertMany(docs));
-        const ixResults = coll.find(query, projection).sort({a: 1}).toArray();
-        const csResults = coll.find(query, projection).sort({a: 1}).hint({$natural: 1}).toArray();
+        const find = () => {
+            const cursor = coll.find(query, projection).sort({a: 1});
+            return queryCollation ? cursor.collation(queryCollation) : cursor;
+        };
+        const ixResults = find().toArray();
+        const csResults = find().hint({$natural: 1}).toArray();
         if (assertSameMembers) {
             assert.sameMembers(
                 ixResults,
@@ -641,6 +652,60 @@ try {
         projection: {a: 1, b: 1, _id: 0},
         assertSameMembers: false,
     });
+
+    // Regression tests for SERVER-140602: filters on a collated index must not be evaluated on the index keys, since they
+    // are collation comparison keys and not the original values.
+    {
+        const enUS = {locale: "en"};
+        const collationScenarios = [
+            {
+                name: "index collation on simple collection",
+                indexOptions: {collation: enUS},
+                queryCollation: enUS,
+            },
+            {
+                name: "index inherits collection collation",
+                collectionOptions: {collation: enUS},
+                queryCollation: enUS,
+            },
+            {
+                name: "index inherits collection collation, query uses default",
+                collectionOptions: {collation: enUS},
+            },
+            {
+                name: "query collation mismatches index collation",
+                indexOptions: {collation: enUS},
+                queryCollation: {locale: "fr"},
+            },
+        ];
+        const collatedDocs = Array.from({length: 20}, (_, i) => ({a: i, b: "b" + i, c: i}));
+        const inValues = ["b3", "b7", "b19"];
+        const collatedCases = [
+            {description: "$in on collated index", query: {b: {$in: inValues}}},
+            {description: "$eq on collated index", query: {b: "b3"}},
+            {description: "$gte on collated index", query: {b: {$gte: "b5"}}},
+            {description: "$nin on collated index", query: {b: {$nin: inValues}}},
+            {description: "$not $eq on collated index", query: {b: {$not: {$eq: "b3"}}}},
+            {description: "$or on collated index", query: {$or: [{b: "b3"}, {b: "b7"}]}},
+            {
+                description: "string and non-indexed predicates on collated index",
+                query: {b: {$in: inValues}, c: {$gte: 0}},
+            },
+        ];
+        for (const scenario of collationScenarios) {
+            for (const {description, query} of collatedCases) {
+                const {name, ...options} = scenario;
+                jsTest.log.info("Running collated index case", {description, scenario: name});
+                runCorrectnessTest({
+                    description: `${description} (${name})`,
+                    docs: collatedDocs,
+                    index: {a: 1, b: 1},
+                    query,
+                    ...options,
+                });
+            }
+        }
+    }
 
     // --- Tests verifying the optimization is NOT applied for special index types ---
     // Each case sets up its own collection, runs an explain, and asserts that no filter was

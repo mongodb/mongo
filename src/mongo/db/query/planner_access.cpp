@@ -2610,6 +2610,7 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAccess::pushdownFilterToFullIxsca
     // TODO SERVER-103592 optimize also OR expressions.
     if (index.type == IndexType::INDEX_BTREE && !index.multikey &&
         !params.mainCollectionInfo.stats.isTimeseries &&
+        CollatorInterface::isSimpleCollator(index.collator) &&
         filter->matchType() != MatchExpression::OR) {
         QueryPlannerIXSelect::rateIndices(filter.get(), /*prefix=*/"", {index}, queryContext);
         QueryPlannerIXSelect::stripInvalidAssignments(filter.get(), {index});
