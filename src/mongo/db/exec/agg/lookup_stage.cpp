@@ -183,19 +183,14 @@ LookupResultCache LookUpStage::makeResultCache(
     //        - View resolution is only done at parse-time when
     //          `featureFlagExtensionsInsideHybridSearch` is on. We gate on this flag for that
     //          reason.
-    //   - The operation is not in a multi-document transaction, where a cached result could
-    //     predate the transaction's own later writes to the foreign collection.
     //   - The stage is not executing on a router.
     //   - An optimized build is being used. This way we can maintain coverage of $lookup without
     //     the cache when kDebugBuild=true.
     auto ifrCtx = pExpCtx->getIfrContext();
     const bool hybridSearchFlagEnabled = ifrCtx &&
         ifrCtx->getSavedFlagValue(feature_flags::gFeatureFlagExtensionsInsideHybridSearch);
-    auto* opCtx = pExpCtx->getOperationContext();
-    const bool inMultiDocumentTransaction = opCtx && opCtx->inMultiDocumentTransaction();
     if (!hasLocalFieldForeignFieldJoin() || hasUserPipeline || !_letVariables.empty() ||
-        !hybridSearchFlagEnabled || _fromNsIsAView || inMultiDocumentTransaction ||
-        pExpCtx->getInRouter() || kDebugBuild) {
+        !hybridSearchFlagEnabled || _fromNsIsAView || pExpCtx->getInRouter() || kDebugBuild) {
         return LookupResultCache::createDisabled();
     }
 

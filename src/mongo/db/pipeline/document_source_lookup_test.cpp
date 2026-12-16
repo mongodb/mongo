@@ -2071,6 +2071,29 @@ TEST_F(DocumentSourceLookUpTest, ResultCacheDisabledWhenForeignNamespaceIsView) 
     ASSERT_FALSE(lookupStage->resultCacheEnabled_forTest());
 }
 
+TEST_F(DocumentSourceLookUpTest, ResultCacheEnabledInMultiDocumentTransaction) {
+    if (kDebugBuild) {
+        // The $lookup result cache is not used in debug builds.
+        GTEST_SKIP();
+    }
+    auto expCtx = getExpCtx();
+    expCtx->getOperationContext()->setInMultiDocumentTransaction();
+    NamespaceString fromNs =
+        NamespaceString::createNamespaceString_forTest(boost::none, "test", "coll");
+    expCtx->setResolvedNamespaces(ResolvedNamespaceMap{{fromNs, {fromNs, std::vector<BSONObj>()}}});
+    expCtx->setMongoProcessInterface(std::make_shared<DocumentSourceLookupMockMongoInterface>(
+        std::deque<DocumentSource::GetNextResult>{}));
+
+    auto lookupDS = makeLookUpFromJson(
+        "{$lookup: {from: 'coll', localField: 'x', foreignField: '_id', as: 'as'}}", expCtx);
+
+    auto mockLocalStage = exec::agg::MockStage::createForTest({"{x: 1}"}, expCtx);
+    auto stage = exec::agg::buildStageAndStitch(lookupDS, mockLocalStage);
+    auto lookupStage = boost::dynamic_pointer_cast<exec::agg::LookUpStage>(stage);
+    ASSERT(lookupStage);
+    ASSERT_TRUE(lookupStage->resultCacheEnabled_forTest());
+}
+
 TEST_F(DocumentSourceLookUpTest, ResultCacheDoesNotCacheArrayLocalFieldValue) {
     if (kDebugBuild) {
         // The $lookup result cache is not used in debug builds.
