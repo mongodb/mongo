@@ -203,8 +203,8 @@ Type Type::numbers(Extent extent) {
     return Type(TypeSet::numbers(extent));
 }
 
-Type Type::fromValue(const Value& value) {
-    if (!value.isObject()) {
+Type Type::fromValue(const Value& value, bool populateObjectFields) {
+    if (!value.isObject() || !populateObjectFields) {
         return Type(TypeSet::fromValue(value));
     }
     detail::Shape shape;
@@ -215,7 +215,7 @@ Type Type::fromValue(const Value& value) {
             // Duplicate fields are not handled, return broad object type.
             return Type(BSONType::object, Extent::kSubset);
         }
-        storeField(shape, fieldName, fromValue(fieldValue));
+        storeField(shape, fieldName, fromValue(fieldValue, populateObjectFields));
     }
     return Type(TypeSet::fromValue(value), std::move(shape));
 }

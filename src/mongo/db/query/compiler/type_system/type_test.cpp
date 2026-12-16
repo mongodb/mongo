@@ -1260,6 +1260,34 @@ TEST(TypeTest, FromValueOfDocumentHasClosedShapeOfItsFields) {
               "{a: int(S), b: {c: string(S)}, d: array(S)}");
 }
 
+TEST(TypeTest, FromValueOfDocumentWithoutPopulatedFieldsIsObjectSubset) {
+    auto type =
+        Type::fromValue(parseDocument("{a: 1, b: {c: 'str'}}"), /* populateObjectFields */ false);
+    ASSERT_EQ(type.toDebugString(), "object(S)");
+}
+
+TEST(TypeTest, FromValueOfDeeplyNestedDocumentWithoutPopulatedFieldsIsObjectSubset) {
+    auto type = Type::fromValue(parseDocument("{a: {b: {c: {d: [1, {e: 2}]}}}, f: null}"),
+                                /* populateObjectFields */ false);
+    ASSERT_EQ(type.toDebugString(), "object(S)");
+}
+
+TEST(TypeTest, FromValueOfEmptyDocumentWithoutPopulatedFieldsIsObjectSubset) {
+    auto type = Type::fromValue(parseDocument("{}"), /* populateObjectFields */ false);
+    ASSERT_EQ(type.toDebugString(), "object(S)");
+}
+
+TEST(TypeTest, FromValueOfDocumentWithDuplicateFieldWithoutPopulatedFieldsIsObjectSubset) {
+    auto document = Value(BSON("a" << 1 << "a" << "str"));
+    auto type = Type::fromValue(document, /* populateObjectFields */ false);
+    ASSERT_EQ(type.toDebugString(), "object(S)");
+}
+
+TEST(TypeTest, FromValueOfScalarIgnoresPopulateObjectFields) {
+    ASSERT_EQ(Type::fromValue(Value(5), /* populateObjectFields */ false).toDebugString(),
+              "int(S)");
+}
+
 TEST(TypeTest, FromValueOfEmptyDocumentHasNoField) {
     ASSERT_EQ(Type::fromValue(parseDocument("{}")), closedObject({}));
 }

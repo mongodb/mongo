@@ -108,8 +108,9 @@ public:
      * A type covering the type of 'value'. Generally a kSubset, except for singleton types.
      * If 'value' contains a Document, returns an object type covering the document with fields of
      * the corresponding types and with no additional fields (Open::kNo).
+     * When 'populateObjectFields' is true, the fields of an object type are populated.
      */
-    static Type fromValue(const Value& value);
+    static Type fromValue(const Value& value, bool populateObjectFields = true);
 
     /// A type covering every value of every type named by 'matcherTypeSet'.
     static Type fromMatcherTypeSet(const MatcherTypeSet& matcherTypeSet);

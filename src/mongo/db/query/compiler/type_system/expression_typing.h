@@ -15,6 +15,7 @@ namespace mongo::pipeline::type_system {
  * A FieldPathExpression returns the type of the path, when evaluated on the document 'inputType'.
  * A CompareExpression of type $eq always evaluates to a boolean, regardless of the input.
  * A ExpressionConstant always evaluates to the type of its constant value.
+ * When 'populateObjectFields' is true, the fields of an object type are populated.
  *
  * Examples:
  * - getOutputType({a: int, ...}, '$a') -> int
@@ -22,8 +23,10 @@ namespace mongo::pipeline::type_system {
  * - getOutputType(object, {$const: 5}) -> int(S)
  * - getOutputType(object, {$const: null}) -> null
  * - getOutputType(object, {$and: []}) -> bool(S)
+ * - getOutputType(object, {$const: {a: 1}}) -> {a: int(S)}
+ * - getOutputType(object, {$const: {a: 1}}, false) -> object(S)
  */
-Type getOutputType(const Type& inputType, const Expression* expr);
+Type getOutputType(const Type& inputType, const Expression* expr, bool populateObjectFields = true);
 
 /**
  * Returns the type of the document 'inputType' describes, refined by the knowledge that 'expr'

@@ -25,7 +25,8 @@ struct GetOutputTypeExpressionVisitor final
     : public SelectiveConstExpressionVisitorBase<GetOutputTypeExpressionVisitor> {
     using SelectiveConstExpressionVisitorBase<GetOutputTypeExpressionVisitor>::visit;
 
-    GetOutputTypeExpressionVisitor(const Type& inputType) : inputType(inputType) {}
+    GetOutputTypeExpressionVisitor(const Type& inputType, bool populateObjectFields)
+        : inputType(inputType), populateObjectFields(populateObjectFields) {}
 
     template <typename T>
     void visitDefault(const T*) {
@@ -33,7 +34,7 @@ struct GetOutputTypeExpressionVisitor final
     }
 
     void visit(const ExpressionConstant* expr) override {
-        outputType = Type::fromValue(expr->getValue());
+        outputType = Type::fromValue(expr->getValue(), populateObjectFields);
     }
 
     void visit(const ExpressionArray*) override {
@@ -85,6 +86,7 @@ struct GetOutputTypeExpressionVisitor final
     }
 
     const Type& inputType;
+    const bool populateObjectFields;
     Type outputType{Type::any()};
     /// Whether the visited expression is modelled.
     bool modelled = true;
@@ -151,7 +153,8 @@ boost::optional<ComparisonOperands> findComparisonOperands(
         return boost::none;
     }
 
-    Type otherType = getOutputType(inputType, children[1 - pathIndex].get());
+    Type otherType =
+        getOutputType(inputType, children[1 - pathIndex].get(), /* populateObjectFields */ false);
     if (otherType == Type::any()) {
         return boost::none;
     }
@@ -288,14 +291,14 @@ struct NarrowTypeExpressionVisitor final
 
 }  // namespace
 
-Type getOutputType(const Type& inputType, const Expression* expr) {
+Type getOutputType(const Type& inputType, const Expression* expr, bool populateObjectFields) {
     // A document which cannot exist cannot be evaluated on.
     if (inputType.isNever()) {
         return Type::never();
     }
     tassert(13598201, "Input type must be an object type", inputType.hasOnlyType(BSONType::object));
 
-    GetOutputTypeExpressionVisitor visitor(inputType);
+    GetOutputTypeExpressionVisitor visitor(inputType, populateObjectFields);
     expr->acceptVisitor(&visitor);
     if (!visitor.modelled) {
         LOGV2_DEBUG(13985901,

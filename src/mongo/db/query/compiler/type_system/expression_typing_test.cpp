@@ -148,6 +148,34 @@ TEST(ExpressionTypingTest, AllElementsTrueOutputTypeIsBoolean) {
         "{flag: bool(S), ...}");
 }
 
+static std::string outputTypeWithoutPopulatedFields(const std::string& json) {
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto expr = parseExpr(fromjson(json), *expCtx);
+    return getOutputType(Type::anyObject(), expr.get(), /* populateObjectFields */ false)
+        .toDebugString();
+}
+
+TEST(ExpressionTypingTest, ConstantOutputTypeWithoutPopulatedFieldsIsObjectSubset) {
+    ASSERT_EQ(outputTypeWithoutPopulatedFields("{$const: {a: 1}}"), "object(S)");
+}
+
+TEST(ExpressionTypingTest, NestedConstantOutputTypeWithoutPopulatedFieldsIsObjectSubset) {
+    ASSERT_EQ(outputTypeWithoutPopulatedFields("{$const: {a: {b: {c: 'str'}}, d: [{e: 1}]}}"),
+              "object(S)");
+}
+
+TEST(ExpressionTypingTest, EmptyConstantOutputTypeWithoutPopulatedFieldsIsObjectSubset) {
+    ASSERT_EQ(outputTypeWithoutPopulatedFields("{$const: {}}"), "object(S)");
+}
+
+TEST(ExpressionTypingTest, ScalarConstantOutputTypeIgnoresPopulateObjectFields) {
+    ASSERT_EQ(outputTypeWithoutPopulatedFields("{$const: 5}"), "int(S)");
+}
+
+TEST(ExpressionTypingTest, ArrayConstantOutputTypeIgnoresPopulateObjectFields) {
+    ASSERT_EQ(outputTypeWithoutPopulatedFields("{$const: [{a: 1}, 'str']}"), "array(S)");
+}
+
 TEST(ExpressionTypingTest, ConstantOutputType) {
     ASSERT_EQ(outputTypeDebugString("{$const: 5}"), "int(S)");
     ASSERT_EQ(outputTypeDebugString("{$const: null}"), "null");
