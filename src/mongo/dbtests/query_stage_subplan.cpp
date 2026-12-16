@@ -8,6 +8,7 @@
 #include "mongo/db/client.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/exec/classic/plan_stage.h"
+#include "mongo/db/exec/classic/sort.h"
 #include "mongo/db/exec/classic/subplan.h"
 #include "mongo/db/exec/classic/subplanning_utils.h"
 #include "mongo/db/exec/classic/working_set.h"
@@ -31,14 +32,19 @@
 #include "mongo/dbtests/dbtests.h"  // IWYU pragma: keep
 #include "mongo/platform/atomic.h"
 #include "mongo/rpc/op_msg.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <boost/optional/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
@@ -48,6 +54,50 @@ namespace {
 
 static const NamespaceString nss =
     NamespaceString::createNamespaceString_forTest("unittests.QueryStageSubplan");
+
+class AutoYieldPolicy final : public MockYieldPolicy {
+public:
+    AutoYieldPolicy(OperationContext* opCtx, ClockSource* clockSource)
+        // This policy is not downgraded to INTERRUPT_ONLY by the dbtest fixture's write locks.
+        // Both virtual methods are overridden, so no timeout is actually triggered.
+        : MockYieldPolicy(opCtx, clockSource, PlanYieldPolicy::YieldPolicy::ALWAYS_TIME_OUT) {}
+
+    bool doShouldYieldOrInterrupt(OperationContext*) override {
+        return true;
+    }
+
+    Status yieldOrInterrupt(OperationContext*,
+                            const std::function<void()>&,
+                            RestoreContext::RestoreType,
+                            const std::function<void()>& = nullptr) override {
+        return Status::OK();
+    }
+};
+
+void appendSortYieldCounts(const PlanStage& stage, std::vector<uint64_t>& yieldCounts) {
+    if (stage.stageType() == STAGE_SORT_DEFAULT || stage.stageType() == STAGE_SORT_SIMPLE) {
+        yieldCounts.push_back(static_cast<const SortStage&>(stage).numYieldPolicyYieldsForTest());
+    }
+    for (const auto& child : stage.getChildren()) {
+        appendSortYieldCounts(*child, yieldCounts);
+    }
+}
+
+std::vector<uint64_t> getCandidateSortYieldCounts(const MultiPlanStage& multiPlanStage) {
+    std::vector<uint64_t> yieldCounts;
+    for (const auto& candidate : multiPlanStage.getChildren()) {
+        appendSortYieldCounts(*candidate, yieldCounts);
+    }
+    return yieldCounts;
+}
+
+void assertEachSortCandidateYielded(const std::vector<uint64_t>& yieldCounts,
+                                    size_t expectedNumCandidates) {
+    ASSERT_EQ(yieldCounts.size(), expectedNumCandidates);
+    ASSERT_TRUE(std::all_of(yieldCounts.begin(), yieldCounts.end(), [](auto numYields) {
+        return numYields > 0;
+    })) << ::testing::PrintToString(yieldCounts);
+}
 
 class QueryStageSubplanTest : public unittest::Test {
 public:
@@ -544,6 +594,115 @@ TEST_F(QueryStageSubplanTest, QueryStageSubplanPlanRootedOrNE) {
     }
 
     ASSERT_EQ(numResults, 4U);
+}
+
+TEST_F(QueryStageSubplanTest, SortCandidatesReceiveYieldPolicy) {
+    dbtests::WriteContextForTests ctx(opCtx(), nss.ns_forTest());
+    addIndex(BSON("a" << 1));
+    addIndex(BSON("a" << 1 << "b" << 1));
+    addIndex(BSON("c" << 1));
+    addIndex(BSON("c" << 1 << "b" << 1));
+
+    // Reverse the sort input so every candidate reaches the sorter's 4096-comparison checkpoint.
+    constexpr int kDocuments = 8192;
+    for (int i = 0; i < kDocuments; ++i) {
+        insert(BSON("a" << 1 << "c" << 1 << "d" << kDocuments - i));
+    }
+
+    auto findCommand = std::make_unique<FindCommandRequest>(nss);
+    findCommand->setFilter(fromjson("{$or: [{a: 1}, {c: 1}]}"));
+    findCommand->setSort(BSON("d" << 1));
+    auto cq = std::make_unique<CanonicalQuery>(CanonicalQueryParams{
+        .expCtx = ExpressionContextBuilder{}.fromRequest(opCtx(), *findCommand).build(),
+        .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
+
+    auto collection = ctx.getCollection();
+    auto plannerParams = makePlannerParams(collection, *cq);
+    WorkingSet ws;
+
+    // A branch's MultiPlanStage is destroyed after planning, so observe each candidate in the
+    // plan-selection callback. These counts include only yields initiated by SORT, not saves
+    // initiated by MultiPlanStage itself.
+    std::vector<std::vector<uint64_t>> branchSortYields;
+    SubplanStage::PlanSelectionCallbacks callbacks{
+        .onPickPlanForBranch =
+            [&](const CanonicalQuery&,
+                MultiPlanStage& multiPlanStage,
+                std::unique_ptr<plan_ranker::PlanRankingDecision>,
+                std::vector<plan_ranker::CandidatePlan>&) {
+                branchSortYields.push_back(getCandidateSortYieldCounts(multiPlanStage));
+            },
+        .onPickPlanWholeQuery = plan_cache_util::NoopPlanCacheWriter{},
+    };
+    auto subplan = std::make_unique<SubplanStage>(
+        _expCtx.get(), collection, &ws, cq.get(), std::move(callbacks));
+
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    AutoYieldPolicy yieldPolicy(_expCtx->getOperationContext(), _clock);
+    ASSERT_TRUE(yieldPolicy.canAutoYield());
+    subplan->attachNewYieldPolicy(&yieldPolicy);
+    ASSERT_OK(subplan->pickBestPlan(plannerParams, &yieldPolicy));
+
+    ASSERT_FALSE(subplan->usesMultiplanning());
+    ASSERT_EQ(subplan->planSelectionStrategy(), PlanSelectionStrategy::kMultiPlanner);
+    ASSERT_EQ(branchSortYields.size(), 2U);
+    for (const auto& candidateYields : branchSortYields) {
+        assertEachSortCandidateYielded(candidateYields, 2);
+    }
+}
+
+TEST_F(QueryStageSubplanTest, WholeQuerySortCandidatesReceiveYieldPolicy) {
+    dbtests::WriteContextForTests ctx(opCtx(), nss.ns_forTest());
+    addIndex(BSON("a" << "2d"
+                      << "b" << 1));
+    addIndex(BSON("a" << "2d"));
+
+    // Reverse the sort input so every candidate reaches the sorter's 4096-comparison checkpoint.
+    constexpr int kDocuments = 8192;
+    for (int i = 0; i < kDocuments; ++i) {
+        insert(BSON("a" << BSON_ARRAY(0 << 0) << "d" << kDocuments - i));
+    }
+
+    unittest::ServerParameterGuard maxWorks("internalQueryPlanEvaluationWorks", 100000);
+    unittest::ServerParameterGuard maxResults("internalQueryPlanEvaluationMaxResults",
+                                              kDocuments + 1);
+    auto findCommand = std::make_unique<FindCommandRequest>(nss);
+    // The 2d solutions cannot be cached for per-branch planning, forcing whole-query fallback.
+    findCommand->setFilter(
+        fromjson("{$or: [{a: {$geoWithin: {$centerSphere: [[0,0],10]}}},"
+                 "{a: {$geoWithin: {$centerSphere: [[1,1],10]}}}]}"));
+    findCommand->setSort(BSON("d" << 1));
+    auto cq = std::make_unique<CanonicalQuery>(CanonicalQueryParams{
+        .expCtx = ExpressionContextBuilder{}.fromRequest(opCtx(), *findCommand).build(),
+        .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
+
+    auto collection = ctx.getCollection();
+    auto plannerParams = makePlannerParams(collection, *cq);
+    WorkingSet ws;
+
+    std::vector<uint64_t> candidateSortYields;
+    SubplanStage::PlanSelectionCallbacks callbacks{
+        .onPickPlanForBranch = plan_cache_util::NoopPlanCacheWriter{},
+        .onPickPlanWholeQuery =
+            [&](const CanonicalQuery&,
+                MultiPlanStage& multiPlanStage,
+                std::unique_ptr<plan_ranker::PlanRankingDecision>,
+                std::vector<plan_ranker::CandidatePlan>&) {
+                candidateSortYields = getCandidateSortYieldCounts(multiPlanStage);
+            },
+    };
+    auto subplan = std::make_unique<SubplanStage>(
+        _expCtx.get(), collection, &ws, cq.get(), std::move(callbacks));
+
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    AutoYieldPolicy yieldPolicy(_expCtx->getOperationContext(), _clock);
+    ASSERT_TRUE(yieldPolicy.canAutoYield());
+    subplan->attachNewYieldPolicy(&yieldPolicy);
+    ASSERT_OK(subplan->pickBestPlan(plannerParams, &yieldPolicy));
+
+    ASSERT_TRUE(subplan->usesMultiplanning());
+    ASSERT_EQ(subplan->planSelectionStrategy(), PlanSelectionStrategy::kMultiPlanner);
+    assertEachSortCandidateYielded(candidateSortYields, 4);
 }
 
 TEST_F(QueryStageSubplanTest, ShouldReportErrorIfExceedsTimeLimitDuringPlanning) {

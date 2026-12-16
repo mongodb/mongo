@@ -6,8 +6,10 @@
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/document_value/document_metadata_fields.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/storage/snapshot.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 
 #include <utility>
 #include <vector>
@@ -15,6 +17,9 @@
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo {
+
+MONGO_FAIL_POINT_DEFINE(hangBeforeClassicSortFinalization);
+MONGO_FAIL_POINT_DEFINE(hangAfterClassicSortFinalization);
 
 SortStage::SortStage(boost::intrusive_ptr<ExpressionContext> expCtx,
                      WorkingSet* ws,
@@ -28,6 +33,30 @@ SortStage::SortStage(boost::intrusive_ptr<ExpressionContext> expCtx,
       _memoryTracker{OperationMemoryUsageTracker::createSimpleMemoryUsageTrackerForStage(
           *expCtx, MemoryUsageLimit{std::numeric_limits<int64_t>::max()})} {
     _children.emplace_back(std::move(child));
+}
+
+void SortStage::attachNewYieldPolicy(PlanYieldPolicy* yieldPolicy) {
+    _yieldPolicy = yieldPolicy;
+    PlanStage::attachNewYieldPolicy(yieldPolicy);
+}
+
+void SortStage::checkForInterruptAndYield() {
+    auto* opCtx = this->opCtx();
+    tassert(13800200, "Expected sort stage to have an operation context", opCtx);
+
+    // Preserve the direct cancellation check used by comparators and spill loops.
+    opCtx->checkForInterrupt();
+    if (_forceSpillInProgress || !_yieldPolicy || !_yieldPolicy->canAutoYield() ||
+        shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork()) {
+        return;
+    }
+
+    if (_yieldPolicy->shouldYieldOrInterrupt(opCtx)) {
+        makeActiveInputOwned();
+        uassertStatusOK(
+            _yieldPolicy->yieldOrInterrupt(opCtx, nullptr, RestoreContext::RestoreType::kYield));
+        ++_numYieldPolicyYields;
+    }
 }
 
 PlanStage::StageState SortStage::doWork(WorkingSetID* out) {
@@ -45,10 +74,12 @@ PlanStage::StageState SortStage::doWork(WorkingSetID* out) {
             spool(id);
             return PlanStage::NEED_TIME;
         } else if (code == PlanStage::IS_EOF) {
+            hangBeforeClassicSortFinalization.pauseWhileSet(opCtx());
             // The child has returned all of its results. Record this fact so that subsequent calls
             // to 'doWork()' will perform sorting and unspool the sorted results.
             _populated = true;
             loadingDone();
+            hangAfterClassicSortFinalization.pauseWhileSet(opCtx());
             return PlanStage::NEED_TIME;
         } else {
             *out = id;
@@ -98,6 +129,8 @@ void SortStageDefault::spool(WorkingSetID wsid) {
     SortableWorkingSetMember extractedMember{_ws->extract(wsid)};
     auto sortKey = _sortKeyGen.computeSortKey(*extractedMember);
     uint64_t prevMemBytes = _sortExecutor.stats().memoryUsageBytes;
+    _activeInput = &extractedMember;
+    ScopeGuard activeInputGuard([this] { _activeInput = nullptr; });
     _sortExecutor.add(sortKey, extractedMember);
     _memoryTracker.add(_sortExecutor.stats().memoryUsageBytes - prevMemBytes);
 }
@@ -154,7 +187,10 @@ void SortStageSimple::spool(WorkingSetID wsid) {
     auto sortKey = _sortKeyGen.computeSortKeyFromDocument(member->doc.value());
 
     uint64_t prevMemBytes = _sortExecutor.stats().memoryUsageBytes;
-    _sortExecutor.add(sortKey, member->doc.value().toBson());
+    auto input = member->doc.value().toBson();
+    _activeInput = &input;
+    ScopeGuard activeInputGuard([this] { _activeInput = nullptr; });
+    _sortExecutor.add(sortKey, input);
     _memoryTracker.add(_sortExecutor.stats().memoryUsageBytes - prevMemBytes);
     _ws->free(wsid);
 }

@@ -6,6 +6,7 @@
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_yield_policy_impl.h"
 #include "mongo/db/query/stage_builder/stage_builder_util.h"
+#include "mongo/util/scopeguard.h"
 
 namespace mongo::classic_runtime_planner {
 
@@ -68,6 +69,8 @@ SavedExecState ClassicPlannerInterface::extractExecState() && {
 
 Status ClassicPlannerInterface::plan() {
     auto classicTrialPolicy = makeClassicYieldPolicy(opCtx(), _nss, _root.get(), yieldPolicy());
+    _root->attachNewYieldPolicy(classicTrialPolicy.get());
+    ON_BLOCK_EXIT([this] { _root->attachNewYieldPolicy(nullptr); });
     if (auto status = doPlan(classicTrialPolicy.get()); !status.isOK()) {
         return status;
     }

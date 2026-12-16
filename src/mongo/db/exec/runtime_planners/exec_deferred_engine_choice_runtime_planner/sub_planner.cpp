@@ -6,6 +6,7 @@
 #include "mongo/db/query/get_executor_helpers.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_yield_policy_impl.h"
+#include "mongo/util/scopeguard.h"
 
 namespace mongo::exec_deferred_engine_choice {
 
@@ -38,6 +39,8 @@ SubPlanner::SubPlanner(PlannerData plannerData)
                                        std::move(callbacks));
     auto trialPeriodYieldPolicy = makeClassicYieldPolicy(
         opCtx(), cq()->nss(), static_cast<PlanStage*>(_subPlanStage.get()), yieldPolicy());
+    _subPlanStage->attachNewYieldPolicy(trialPeriodYieldPolicy.get());
+    ON_BLOCK_EXIT([this] { _subPlanStage->attachNewYieldPolicy(nullptr); });
     uassertStatusOK(_subPlanStage->pickBestPlan(*plannerParams(), trialPeriodYieldPolicy.get()));
     // Only now is it known which of the branches were ranked, and by what.
     setPlanSelectionStrategy(_subPlanStage->planSelectionStrategy());

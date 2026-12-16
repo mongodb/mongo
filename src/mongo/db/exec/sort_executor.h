@@ -256,6 +256,12 @@ public:
         _isEOF = false;
     }
 
+    // Reads the underlying sorter's count before loadingDone() publishes aggregate sort stats.
+    uint64_t spilledKeyValuePairsForTest() const {
+        return _sorter ? _sorter->stats().spilledKeyValuePairs()
+                       : _stats.spillingStats.getSpilledRecords();
+    }
+
     void forceSpill() {
         if (_sorter) {
             if (_sorter->spillable()) {

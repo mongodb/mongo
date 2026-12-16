@@ -6,6 +6,7 @@
 #include "mongo/db/exec/runtime_planners/exec_deferred_engine_choice_runtime_planner/planner_interface.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_yield_policy_impl.h"
+#include "mongo/util/scopeguard.h"
 
 namespace mongo::exec_deferred_engine_choice {
 
@@ -35,6 +36,8 @@ MultiPlanner::MultiPlanner(PlannerData plannerData,
 
     auto trialPeriodYieldPolicy = makeClassicYieldPolicy(
         opCtx(), cq()->nss(), static_cast<PlanStage*>(_multiplanStage.get()), yieldPolicy());
+    _multiplanStage->attachNewYieldPolicy(trialPeriodYieldPolicy.get());
+    ON_BLOCK_EXIT([this] { _multiplanStage->attachNewYieldPolicy(nullptr); });
     uassertStatusOK(_multiplanStage->runTrials(trialPeriodYieldPolicy.get()));
     uassertStatusOK(_multiplanStage->pickBestPlan());
 }

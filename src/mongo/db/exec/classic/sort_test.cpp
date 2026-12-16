@@ -21,14 +21,21 @@
 #include "mongo/db/query/collation/collator_factory_mock.h"
 #include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
+#include "mongo/db/query/plan_yield_policy_impl.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_d_test_fixture.h"
+#include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/storage/snapshot.h"
+#include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/temp_dir.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
 
 
 using namespace mongo;
@@ -36,6 +43,60 @@ using namespace mongo;
 namespace {
 
 static const NamespaceString kNss = NamespaceString::createNamespaceString_forTest("db.dummy");
+
+// Returns unowned BSON documents and changes the current document's string value when saved.
+// This makes any attempt to retain the input across a yield without owning it observable.
+class PoisonOnSaveStage final : public PlanStage {
+public:
+    PoisonOnSaveStage(ExpressionContext* expCtx, WorkingSet* ws, std::vector<std::string> docs)
+        : PlanStage("poison_on_save", expCtx), _ws(ws), _docs(std::move(docs)) {}
+
+    StageState doWork(WorkingSetID* out) final {
+        if (isEOF()) {
+            return PlanStage::IS_EOF;
+        }
+
+        auto id = _ws->allocate();
+        auto* member = _ws->get(id);
+        member->doc = {SnapshotId(), Document{BSONObj(_docs[_next].data())}};
+        member->transitionToRecordIdAndObj();
+        ++_next;
+        *out = id;
+        return PlanStage::ADVANCED;
+    }
+
+    bool isEOF() const final {
+        return _next == _docs.size();
+    }
+
+    StageType stageType() const final {
+        return STAGE_QUEUED_DATA;
+    }
+
+    std::unique_ptr<PlanStageStats> getStats() final {
+        return nullptr;
+    }
+
+    const SpecificStats* getSpecificStats() const final {
+        return nullptr;
+    }
+
+protected:
+    void doSaveState() final {
+        if (_next == 0) {
+            return;
+        }
+
+        BSONObj current(_docs[_next - 1].data());
+        auto element = current.getField("a");
+        std::fill_n(const_cast<char*>(element.value()), element.valuestrsize() - 1, 'z');
+    }
+
+private:
+    WorkingSet* _ws;
+    std::vector<std::string> _docs;
+    size_t _next = 0;
+};
 
 class SortStageDefaultTest : public ServiceContextMongoDTest {
 public:
@@ -103,6 +164,128 @@ public:
             // A boundary check alone would still leave the bulk sort check-free.
             ASSERT_GT(opCtx()->numInterruptChecks() - checksBefore, 1);
         }
+    }
+
+    void assertSortYieldsDuringFinalization(uint64_t maxMemoryUsageBytes,
+                                            bool allowDiskUse,
+                                            bool insideWriteUnitOfWork = false) {
+        WorkingSet ws;
+        auto expCtx =
+            ExpressionContextBuilder{}.opCtx(opCtx()).ns(kNss).allowDiskUse(allowDiskUse).build();
+        unittest::TempDir tempDir("SortStageDefaultTest");
+        expCtx->setTempDir(tempDir.path());
+        auto input = std::make_unique<QueuedDataStage>(expCtx.get(), &ws);
+        constexpr int kDocuments = 16384;
+        for (int i = kDocuments; i > 0; --i) {
+            auto id = ws.allocate();
+            auto* member = ws.get(id);
+            member->doc = {SnapshotId(), Document{{"a", i}}};
+            member->transitionToOwnedObj();
+            input->pushBack(id);
+        }
+        SortStageDefault sort(expCtx,
+                              &ws,
+                              SortPattern{BSON("a" << 1), expCtx},
+                              0,
+                              maxMemoryUsageBytes,
+                              false,
+                              std::move(input));
+
+        Lock::GlobalLock globalLock(opCtx(), MODE_IS);
+        unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+        PlanYieldPolicyClassicTrialPeriod yieldPolicy(
+            opCtx(), &sort, PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr);
+        sort.attachNewYieldPolicy(&yieldPolicy);
+
+        WorkingSetID id = WorkingSet::INVALID_ID;
+        for (int i = 0; i < kDocuments; ++i) {
+            ASSERT_EQ(sort.work(&id), PlanStage::NEED_TIME);
+        }
+        if (!allowDiskUse) {
+            // No-limit insertion performs no comparisons, so there is no yield opportunity yet.
+            ASSERT_EQ(sort.getCommonStats()->yields, 0);
+        }
+
+        const auto yieldsBeforeFinalization = sort.getCommonStats()->yields;
+        if (insideWriteUnitOfWork) {
+            WriteUnitOfWork wuow{opCtx()};
+            ASSERT_EQ(sort.work(&id), PlanStage::NEED_TIME);
+            ASSERT_EQ(sort.getCommonStats()->yields, yieldsBeforeFinalization);
+            wuow.commit();
+        } else {
+            // The EOF call performs final sorting and constructs the spilled-result iterator.
+            ASSERT_EQ(sort.work(&id), PlanStage::NEED_TIME);
+            const auto yieldsAfterFinalization = sort.getCommonStats()->yields;
+            ASSERT_GT(yieldsAfterFinalization, yieldsBeforeFinalization);
+            if (allowDiskUse) {
+                ASSERT_GT(sort.spilledKeyValuePairsForTest(), 0);
+            }
+        }
+
+        // PlanExecutorImpl checks the yield policy before every work() call, so result draining
+        // does not require a separate merge-internal yield.
+        int expected = 1;
+        PlanStage::StageState state = PlanStage::NEED_TIME;
+        while ((state = sort.work(&id)) == PlanStage::ADVANCED) {
+            ASSERT_EQ(ws.get(id)->doc.value().toBson()["a"].numberInt(), expected++);
+        }
+        ASSERT_EQ(state, PlanStage::IS_EOF);
+        ASSERT_EQ(expected, kDocuments + 1);
+    }
+
+    void assertLimitOneYieldOwnsActiveInput(bool useSimpleSort) {
+        // The checker fires on the 4096th comparison. The final document is the only yielded input
+        // and remains as the winning result, so corruption during save cannot be masked later.
+        constexpr int kDocuments = 4097;
+        std::vector<std::string> docs;
+        docs.reserve(kDocuments);
+        for (int i = kDocuments; i > 0; --i) {
+            BSONObjBuilder bob;
+            bob.append("a", fmt::format("{:05}-heap-backed-input", i));
+            auto obj = bob.obj();
+            docs.emplace_back(obj.objdata(), obj.objsize());
+        }
+
+        WorkingSet ws;
+        auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx()).ns(kNss).build();
+        auto input = std::make_unique<PoisonOnSaveStage>(expCtx.get(), &ws, std::move(docs));
+        std::unique_ptr<SortStage> sort;
+        if (useSimpleSort) {
+            sort = std::make_unique<SortStageSimple>(expCtx,
+                                                     &ws,
+                                                     SortPattern{BSON("a" << 1), expCtx},
+                                                     1,
+                                                     16 * 1024 * 1024,
+                                                     false,
+                                                     std::move(input));
+        } else {
+            sort = std::make_unique<SortStageDefault>(expCtx,
+                                                      &ws,
+                                                      SortPattern{BSON("a" << 1), expCtx},
+                                                      1,
+                                                      16 * 1024 * 1024,
+                                                      false,
+                                                      std::move(input));
+        }
+
+        Lock::GlobalLock globalLock(opCtx(), MODE_IS);
+        unittest::ServerParameterGuard yieldPeriod("internalQueryExecYieldPeriodMS", 100000);
+        PlanYieldPolicyClassicTrialPeriod yieldPolicy(
+            opCtx(), sort.get(), PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr);
+        sort->attachNewYieldPolicy(&yieldPolicy);
+
+        WorkingSetID id = WorkingSet::INVALID_ID;
+        for (int i = 0; i < kDocuments - 1; ++i) {
+            ASSERT_EQ(sort->work(&id), PlanStage::NEED_TIME);
+        }
+        ASSERT_EQ(sort->getCommonStats()->yields, 0);
+
+        yieldPolicy.forceYield();
+        ASSERT_EQ(sort->work(&id), PlanStage::NEED_TIME);
+        ASSERT_EQ(sort->getCommonStats()->yields, 1);
+        ASSERT_EQ(sort->work(&id), PlanStage::NEED_TIME);
+        ASSERT_EQ(sort->work(&id), PlanStage::ADVANCED);
+        ASSERT_EQ(ws.get(id)->doc.value().toBson()["a"].String(), "00001-heap-backed-input");
     }
 
     /**
@@ -257,6 +440,68 @@ TEST_F(SortStageDefaultTest, FullSortFinalizationChecksInterruptRepeatedly) {
 
 TEST_F(SortStageDefaultTest, TopKSortFinalizationChecksInterruptRepeatedly) {
     assertSortFinalizationIsInterruptible(8192, false);
+}
+
+TEST_F(SortStageDefaultTest, FullSortFinalizationYields) {
+    assertSortYieldsDuringFinalization(16 * 1024 * 1024, false);
+}
+
+TEST_F(SortStageDefaultTest, SpillingSortYields) {
+    assertSortYieldsDuringFinalization(64 * 1024, true);
+}
+
+TEST_F(SortStageDefaultTest, FinalizationDoesNotYieldInsideWriteUnitOfWork) {
+    assertSortYieldsDuringFinalization(16 * 1024 * 1024, false, true);
+}
+
+TEST_F(SortStageDefaultTest, ForcedSpillDoesNotYieldWhileSaved) {
+    WorkingSet ws;
+    auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx()).ns(kNss).allowDiskUse(true).build();
+    unittest::TempDir tempDir("SortStageDefaultTest");
+    expCtx->setTempDir(tempDir.path());
+    auto input = std::make_unique<QueuedDataStage>(expCtx.get(), &ws);
+    constexpr int kDocuments = 16384;
+    for (int i = kDocuments; i > 0; --i) {
+        auto id = ws.allocate();
+        auto* member = ws.get(id);
+        member->doc = {SnapshotId(), Document{{"a", i}}};
+        member->transitionToOwnedObj();
+        input->pushBack(id);
+    }
+    SortStageDefault sort(
+        expCtx, &ws, SortPattern{BSON("a" << 1), expCtx}, 0, 64 * 1024, false, std::move(input));
+
+    Lock::GlobalLock globalLock(opCtx(), MODE_IS);
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+    PlanYieldPolicyClassicTrialPeriod yieldPolicy(
+        opCtx(), &sort, PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr);
+    sort.attachNewYieldPolicy(&yieldPolicy);
+
+    WorkingSetID id = WorkingSet::INVALID_ID;
+    for (int i = 0; i < kDocuments; ++i) {
+        ASSERT_EQ(sort.work(&id), PlanStage::NEED_TIME);
+    }
+
+    const auto spilledRecordsBefore = sort.spilledKeyValuePairsForTest();
+    sort.saveState();
+    const auto yieldsAfterSave = sort.getCommonStats()->yields;
+    sort.forceSpill(nullptr);
+    ASSERT_EQ(sort.getCommonStats()->yields, yieldsAfterSave);
+    ASSERT_GT(sort.spilledKeyValuePairsForTest(), spilledRecordsBefore);
+    sort.restoreState({nullptr});
+
+    // Finalization need not yield for this test; verify only that execution continues correctly.
+    ASSERT_EQ(sort.work(&id), PlanStage::NEED_TIME);
+    ASSERT_EQ(sort.work(&id), PlanStage::ADVANCED);
+    ASSERT_EQ(ws.get(id)->doc.value().toBson()["a"].numberInt(), 1);
+}
+
+TEST_F(SortStageDefaultTest, LimitOneYieldOwnsActiveInputDefault) {
+    assertLimitOneYieldOwnsActiveInput(false);
+}
+
+TEST_F(SortStageDefaultTest, LimitOneYieldOwnsActiveInputSimple) {
+    assertLimitOneYieldOwnsActiveInput(true);
 }
 
 //

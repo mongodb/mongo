@@ -213,6 +213,16 @@ public:
     void forceSpill(PlanYieldPolicy* yieldPolicy);
 
     /**
+     * Attaches the executor's yield policy to stages that support internal yield points. The
+     * default implementation propagates the policy to children without retaining it.
+     */
+    virtual void attachNewYieldPolicy(PlanYieldPolicy* yieldPolicy) {
+        for (auto&& child : _children) {
+            child->attachNewYieldPolicy(yieldPolicy);
+        }
+    }
+
+    /**
      * Returns true if no more work can be done on the query / out of results.
      */
     virtual bool isEOF() const = 0;

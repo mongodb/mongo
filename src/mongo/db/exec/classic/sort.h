@@ -14,6 +14,7 @@
 #include "mongo/db/query/compiler/logical_model/sort_pattern/sort_pattern.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/scopeguard.h"
 
 #include <cstdint>
 #include <memory>
@@ -68,6 +69,12 @@ public:
 
     std::unique_ptr<PlanStageStats> getStats() final;
 
+    void attachNewYieldPolicy(PlanYieldPolicy* yieldPolicy) final;
+
+    [[MONGO_MOD_PRIVATE]] uint64_t numYieldPolicyYieldsForTest() const {
+        return _numYieldPolicyYields;
+    }
+
     [[MONGO_MOD_PRIVATE]] const SimpleMemoryUsageTracker& getMemoryUsageTracker_forTest() const {
         return _memoryTracker;
     }
@@ -79,9 +86,7 @@ protected:
 
     private:
         void checkForInterrupt() final {
-            auto* opCtx = _stage->opCtx();
-            invariant(opCtx);
-            opCtx->checkForInterrupt();
+            _stage->checkForInterruptAndYield();
         }
 
         SortStage* _stage;
@@ -96,7 +101,22 @@ protected:
 
     SimpleMemoryUsageTracker _memoryTracker;
 
+    // Set while forced spilling is executing on a potentially saved executor.
+    bool _forceSpillInProgress = false;
+
 private:
+    void checkForInterruptAndYield();
+
+    // Owns any active input before a yield. Classic saves children before the current stage, so
+    // this must happen before PlanYieldPolicy starts saving the plan.
+    virtual void makeActiveInputOwned() = 0;
+
+    PlanYieldPolicy* _yieldPolicy = nullptr;
+
+    // Counts only yields initiated by this stage, unlike CommonStats::yields which also counts
+    // saves initiated by ancestor stages.
+    uint64_t _numYieldPolicyYields = 0;
+
     // Whether or not we have finished loading data into '_sortExecutor'.
     bool _populated = false;
 };
@@ -133,12 +153,25 @@ public:
         return &_sortExecutor.stats();
     }
 
+    uint64_t spilledKeyValuePairsForTest() const {
+        return _sortExecutor.spilledKeyValuePairsForTest();
+    }
+
     void doForceSpill() final {
+        _forceSpillInProgress = true;
+        ScopeGuard forceSpillGuard([this] { _forceSpillInProgress = false; });
         _sortExecutor.forceSpill();
     }
 
 private:
+    void makeActiveInputOwned() final {
+        if (_activeInput) {
+            _activeInput->makeOwned();
+        }
+    }
+
     SortExecutor<SortableWorkingSetMember> _sortExecutor;
+    SortableWorkingSetMember* _activeInput = nullptr;
 };
 
 /**
@@ -179,11 +212,20 @@ public:
     }
 
     void doForceSpill() final {
+        _forceSpillInProgress = true;
+        ScopeGuard forceSpillGuard([this] { _forceSpillInProgress = false; });
         _sortExecutor.forceSpill();
     }
 
 private:
+    void makeActiveInputOwned() final {
+        if (_activeInput) {
+            _activeInput->makeOwned();
+        }
+    }
+
     SortExecutor<BSONObj> _sortExecutor;
+    BSONObj* _activeInput = nullptr;
 };
 
 }  // namespace mongo

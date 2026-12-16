@@ -102,6 +102,10 @@ Status SubplanStage::choosePlanWholeQuery(const QueryPlannerParams& plannerParam
             multiPlanStage->addPlan(std::move(solutions[ix]), std::move(nextPlanRoot), _ws);
         }
 
+        // The candidate trees were constructed after the SubplanStage was attached to the policy.
+        // Attach the policy to the newly created tree before running trials.
+        multiPlanStage->attachNewYieldPolicy(yieldPolicy);
+
         // Delegate the the MultiPlanStage's plan selection facility.
         auto trialsRunStatus = multiPlanStage->runTrials(yieldPolicy);
         if (!trialsRunStatus.isOK()) {
@@ -289,6 +293,8 @@ Status SubplanStage::pickBestPlan(const QueryPlannerParams& plannerParams,
             multiPlanStage->addPlan(std::move(solutions[ix]), std::move(nextPlanRoot), _ws);
         }
 
+        // Attach to the newly constructed branch candidates before running their trials.
+        multiPlanStage->attachNewYieldPolicy(yieldPolicy);
         auto trialsRunStatus = multiPlanStage->runTrials(yieldPolicy);
         if (!trialsRunStatus.isOK()) {
             return trialsRunStatus;

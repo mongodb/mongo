@@ -7,6 +7,7 @@
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_yield_policy_impl.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/scopeguard.h"
 
 namespace mongo::classic_runtime_planner {
 
@@ -59,6 +60,8 @@ Status MultiPlanner::runTrials(trial_period::TrialPhaseConfig trialConfig) {
         11451402, "MultiPlanner::runTrials() called in invalid state", _state == kNotInitialized);
     auto trialPeriodYieldPolicy = makeClassicYieldPolicy(
         opCtx(), cq()->nss(), static_cast<PlanStage*>(_multiplanStage), yieldPolicy());
+    _multiplanStage->attachNewYieldPolicy(trialPeriodYieldPolicy.get());
+    ON_BLOCK_EXIT([this] { _multiplanStage->attachNewYieldPolicy(nullptr); });
     return _multiplanStage->runTrials(trialPeriodYieldPolicy.get(), trialConfig);
 }
 

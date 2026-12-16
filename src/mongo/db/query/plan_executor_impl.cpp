@@ -172,6 +172,7 @@ PlanExecutorImpl::PlanExecutorImpl(OperationContext* opCtx,
         _nss,
         this,
         collectionExists ? yieldPolicy : PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY);
+    _root->attachNewYieldPolicy(_yieldPolicy.get());
 
     if (_qs) {
         _planExplainer->setQuerySolution(_qs.get());
