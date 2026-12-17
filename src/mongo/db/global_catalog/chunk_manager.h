@@ -27,8 +27,10 @@
 #include "mongo/util/read_through_cache.h"
 #include "mongo/util/uuid.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <string>
@@ -164,8 +166,8 @@ public:
      *
      * Chunks are yielded in ascending order of shardkey (e.g. minKey to maxKey);
      *
-     * When shardKey is provided the function will start yileding from the chunk that contains the
-     * given shard key.
+     * When shardKey is provided, start at the chunk containing it or, if it falls in a gap, at the
+     * first chunk after the gap.
      */
     template <typename Callable>
     void forEach(Callable&& handler, const BSONObj& shardKey = BSONObj()) const {
@@ -180,15 +182,12 @@ public:
             return;
         }
 
-        auto shardKeyString = ShardKeyPattern::toKeyString(shardKey);
+        const auto shardKeyString = ShardKeyPattern::toKeyString(shardKey);
 
         const auto mapItBegin = _chunkVectorMap.upper_bound(shardKeyString);
         for (auto mapIt = mapItBegin; mapIt != _chunkVectorMap.end(); mapIt++) {
             const auto& chunkVector = *(mapIt->second);
-            auto it = mapIt == mapItBegin ? _findIntersectingChunkIterator(shardKeyString,
-                                                                           chunkVector.begin(),
-                                                                           chunkVector.end(),
-                                                                           /*isMaxInclusive=*/true)
+            auto it = mapIt == mapItBegin ? _firstChunkEndingAfter(chunkVector, shardKeyString)
                                           : chunkVector.begin();
             for (; it != chunkVector.end(); ++it) {
                 if (!handler(*it))
@@ -198,13 +197,12 @@ public:
     }
 
 
-    /*
-     * Invoke the given @handler for each std::shared_ptr<ChunkInfo> that overlaps with range [@min,
-     * @max] until either all matching chunks have been processed or @handler returns false.
+    /**
+     * Visits chunks overlapping [min, max) in ascending shard key order.
+     * If 'isMaxInclusive' is true, visits chunks overlapping [min, max] instead.
      *
-     * Chunks are yielded in ascending order of shardkey (e.g. minKey to maxKey);
-     *
-     * When @isMaxInclusive is true also the chunk whose minKey is equal to @max will be yielded.
+     * Either bound may fall in a gap. Only overlapping chunks are passed to the
+     * handler, and iteration stops if the handler returns false.
      */
     template <typename Callable>
     void forEachOverlappingChunk(const BSONObj& min,
@@ -216,30 +214,14 @@ public:
         const auto bounds =
             _overlappingVectorSlotBounds(minShardKeyStr, maxShardKeyStr, isMaxInclusive);
         for (auto mapIt = bounds.first; mapIt != bounds.second; ++mapIt) {
-
             const auto& chunkVector = *(mapIt->second);
-
-            const auto chunkItBegin = [&] {
-                if (mapIt == bounds.first) {
-                    // On first vector we need to start from chunk that contain the given minKey
-                    return _findIntersectingChunkIterator(minShardKeyStr,
-                                                          chunkVector.begin(),
-                                                          chunkVector.end(),
-                                                          /*isMaxInclusive=*/true);
-                }
-                return chunkVector.begin();
-            }();
-
-            const auto chunkItEnd = [&] {
-                if (mapIt == std::prev(bounds.second)) {
-                    // On last vector we need to skip all chunks that are greater than the give
-                    // maxKey
-                    auto it = _findIntersectingChunkIterator(
-                        maxShardKeyStr, chunkItBegin, chunkVector.end(), isMaxInclusive);
-                    return it == chunkVector.end() ? it : ++it;
-                }
-                return chunkVector.end();
-            }();
+            const auto chunkItBegin = mapIt == bounds.first
+                ? _firstChunkEndingAfter(chunkVector, minShardKeyStr)
+                : chunkVector.begin();
+            const auto chunkItEnd = mapIt == std::prev(bounds.second)
+                ? _findChunkStartingAfter(
+                      chunkItBegin, chunkVector.end(), maxShardKeyStr, isMaxInclusive)
+                : chunkVector.end();
 
             for (auto chunkIt = chunkItBegin; chunkIt != chunkItEnd; ++chunkIt) {
                 if (!handler(*chunkIt))
@@ -285,6 +267,40 @@ public:
     }
 
 private:
+    /**
+     * Where should iteration start for a range beginning at 'key'?
+     *
+     * Chunks exclude their maximum, so a chunk ending exactly at 'key' cannot overlap the range.
+     * Return the first chunk with chunk.max > key: the chunk containing 'key', or the next chunk
+     * if 'key' falls in a gap. Return chunks.end() if no such chunk exists.
+     */
+    static ChunkVector::const_iterator _firstChunkEndingAfter(const ChunkVector& chunks,
+                                                              const std::string& key) {
+        return std::ranges::upper_bound(chunks, key, {}, &ChunkInfo::getMaxKeyString);
+    }
+
+    /**
+     * Where should iteration stop for a range ending at 'key'?
+     *
+     * Return the first chunk in [first, last) that starts beyond the requested range, or 'last'
+     * if there is none. Iteration stops before the returned chunk.
+     *
+     * - If 'isMaxInclusive' is false, [min, key) excludes 'key'. Stop at the first chunk
+     *   with chunk.min >= key.
+     * - If 'isMaxInclusive' is true, [min, key] overlaps a chunk starting exactly at 'key'.
+     *   Visit that chunk and stop at the first chunk with chunk.min > key.
+     */
+    static ChunkVector::const_iterator _findChunkStartingAfter(ChunkVector::const_iterator first,
+                                                               ChunkVector::const_iterator last,
+                                                               const std::string& key,
+                                                               bool isMaxInclusive) {
+        // Non-overlapping chunks are ordered by min as well as max.
+        return std::partition_point(first, last, [&](const auto& chunk) {
+            const auto& minKey = chunk->getMinKeyString();
+            return isMaxInclusive ? minKey <= key : minKey < key;
+        });
+    }
+
     ChunkVector::const_iterator _findIntersectingChunkIterator(const std::string& shardKeyString,
                                                                ChunkVector::const_iterator first,
                                                                ChunkVector::const_iterator last,

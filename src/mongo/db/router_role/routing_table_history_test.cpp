@@ -1070,8 +1070,8 @@ TEST_F(RoutingTableHistoryGapTest, ForEachChunkVisitsOwnedChunksInOrder) {
     ASSERT(visited[2] == ChunkRange(key(40), key(50)));
 }
 
-// Iteration from a start key inside an owned chunk begins at that chunk and continues in order. (A
-// start key that lands in a gap depends on the chunk-bucket layout and is not tested here.)
+// Iteration from a start key inside an owned chunk begins at that chunk and continues in order.
+// Start keys that fall in gaps are covered by ChunkMapWithGapsTest.
 TEST_F(RoutingTableHistoryGapTest, ForEachChunkFromStartKeyInsideOwnedChunk) {
     auto rt = makeNewRtAllowingGaps({makeChunk(key(0), key(10), chunkVersion(1, 0)),
                                      makeChunk(key(20), key(30), chunkVersion(1, 1)),

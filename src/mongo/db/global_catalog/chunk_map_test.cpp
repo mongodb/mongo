@@ -1384,6 +1384,143 @@ TEST_F(ChunkMapWithGapsTest, RandomGapUpdatesNeverThrow) {
         }
     }
 }
+
+TEST_F(ChunkMapWithGapsTest, ForEachFromStartKeyInGap) {
+    const auto chunkMap =
+        ChunkMap{collEpoch(), collTimestamp(), 4 /* chunkVectorSize */, true /* allowGaps */}
+            .createMerged({makeChunkInfo(key(0), key(10), version(1, 0)),
+                           makeChunkInfo(key(20), key(30), version(1, 1)),
+                           makeChunkInfo(key(40), key(50), version(1, 2))});
+    ASSERT_EQ(chunkMap.getChunkVectorMap().size(), 1);
+
+    const auto minsFrom = [&](int startKey) {
+        std::vector<int> mins;
+        chunkMap.forEach(
+            [&](const auto& chunkInfo) {
+                mins.push_back(chunkInfo->getMin()["a"].numberInt());
+                return true;
+            },
+            key(startKey));
+        return mins;
+    };
+
+    ASSERT_EQ(minsFrom(-5), (std::vector<int>{0, 20, 40}));
+    ASSERT_EQ(minsFrom(15), (std::vector<int>{20, 40}));
+    ASSERT_EQ(minsFrom(25), (std::vector<int>{20, 40}));
+    ASSERT_EQ(minsFrom(35), (std::vector<int>{40}));
+    ASSERT_EQ(minsFrom(55), (std::vector<int>{}));
+}
+
+TEST_F(ChunkMapWithGapsTest, ForEachOverlappingChunkWithBoundsInGaps) {
+    const ChunkMap::ChunkVector chunks{makeChunkInfo(key(0), key(10), version(1, 0)),
+                                       makeChunkInfo(key(20), key(30), version(1, 1)),
+                                       makeChunkInfo(key(40), key(50), version(1, 2))};
+    // Exercise the same gaps both between buckets and within a single bucket.
+    for (size_t bucketSize : {1, 4}) {
+        const auto chunkMap =
+            ChunkMap{collEpoch(), collTimestamp(), bucketSize, /*allowGaps=*/true}.createMerged(
+                chunks);
+
+        const auto overlappingMins = [&](int min, int max, bool isMaxInclusive) {
+            std::vector<int> mins;
+            chunkMap.forEachOverlappingChunk(
+                key(min), key(max), isMaxInclusive, [&](const auto& chunkInfo) {
+                    mins.push_back(chunkInfo->getMin()["a"].numberInt());
+                    return true;
+                });
+            return mins;
+        };
+
+        for (bool isMaxInclusive : {true, false}) {
+            // Min bound in a gap.
+            ASSERT_EQ(overlappingMins(-5, 5, isMaxInclusive), (std::vector<int>{0}));
+            ASSERT_EQ(overlappingMins(15, 25, isMaxInclusive), (std::vector<int>{20}));
+            ASSERT_EQ(overlappingMins(15, 45, isMaxInclusive), (std::vector<int>{20, 40}));
+            // Max bound in a gap.
+            ASSERT_EQ(overlappingMins(5, 15, isMaxInclusive), (std::vector<int>{0}));
+            ASSERT_EQ(overlappingMins(5, 35, isMaxInclusive), (std::vector<int>{0, 20}));
+            // Both bounds in gaps.
+            ASSERT_EQ(overlappingMins(12, 18, isMaxInclusive), (std::vector<int>{}));
+            ASSERT_EQ(overlappingMins(15, 35, isMaxInclusive), (std::vector<int>{20}));
+            ASSERT_EQ(overlappingMins(-5, 55, isMaxInclusive), (std::vector<int>{0, 20, 40}));
+        }
+
+        // Both ends coincide with gap edges: 10 is exclusive in [0, 10), 20 starts [20, 30).
+        ASSERT_EQ(overlappingMins(10, 20, false), (std::vector<int>{}));
+        ASSERT_EQ(overlappingMins(10, 20, true), (std::vector<int>{20}));
+        ASSERT_EQ(overlappingMins(5, 20, true), (std::vector<int>{0, 20}));
+        ASSERT_EQ(overlappingMins(5, 20, false), (std::vector<int>{0}));
+    }
+}
+
+// Range scans over a map made of several multi-chunk vectors, with gaps both inside the vectors and
+// between them.
+TEST_F(ChunkMapWithGapsTest, RangeScansWithGapsInsideAndBetweenChunkVectors) {
+    // Vectors: { [0, 10) [20, 30) } { [40, 50) [60, 70) } { [80, 90) [100, 110) }
+    const auto chunkMap =
+        ChunkMap{collEpoch(), collTimestamp(), 2 /* chunkVectorSize */, true /* allowGaps */}
+            .createMerged({makeChunkInfo(key(0), key(10), version(1, 0)),
+                           makeChunkInfo(key(20), key(30), version(1, 1)),
+                           makeChunkInfo(key(40), key(50), version(1, 2)),
+                           makeChunkInfo(key(60), key(70), version(1, 3)),
+                           makeChunkInfo(key(80), key(90), version(1, 4)),
+                           makeChunkInfo(key(100), key(110), version(1, 5))});
+    ASSERT_EQ(chunkMap.getChunkVectorMap().size(), 3);
+
+    const auto minsFrom = [&](int startKey) {
+        std::vector<int> mins;
+        chunkMap.forEach(
+            [&](const auto& chunkInfo) {
+                mins.push_back(chunkInfo->getMin()["a"].numberInt());
+                return true;
+            },
+            key(startKey));
+        return mins;
+    };
+
+    // Start key in a gap inside the first, a middle and the last vector.
+    ASSERT_EQ(minsFrom(15), (std::vector<int>{20, 40, 60, 80, 100}));
+    ASSERT_EQ(minsFrom(55), (std::vector<int>{60, 80, 100}));
+    ASSERT_EQ(minsFrom(95), (std::vector<int>{100}));
+    // Start key in a gap between two vectors.
+    ASSERT_EQ(minsFrom(35), (std::vector<int>{40, 60, 80, 100}));
+    ASSERT_EQ(minsFrom(75), (std::vector<int>{80, 100}));
+    // Start key past the last chunk.
+    ASSERT_EQ(minsFrom(115), (std::vector<int>{}));
+
+    const auto overlappingMins = [&](int min, int max, bool isMaxInclusive) {
+        std::vector<int> mins;
+        chunkMap.forEachOverlappingChunk(
+            key(min), key(max), isMaxInclusive, [&](const auto& chunkInfo) {
+                mins.push_back(chunkInfo->getMin()["a"].numberInt());
+                return true;
+            });
+        return mins;
+    };
+
+    for (bool isMaxInclusive : {true, false}) {
+        // Bounds in gaps inside vectors.
+        ASSERT_EQ(overlappingMins(15, 85, isMaxInclusive), (std::vector<int>{20, 40, 60, 80}));
+        ASSERT_EQ(overlappingMins(25, 55, isMaxInclusive), (std::vector<int>{20, 40}));
+        ASSERT_EQ(overlappingMins(55, 95, isMaxInclusive), (std::vector<int>{60, 80}));
+        // Bounds in gaps between vectors.
+        ASSERT_EQ(overlappingMins(35, 65, isMaxInclusive), (std::vector<int>{40, 60}));
+        ASSERT_EQ(overlappingMins(5, 35, isMaxInclusive), (std::vector<int>{0, 20}));
+        ASSERT_EQ(overlappingMins(45, 75, isMaxInclusive), (std::vector<int>{40, 60}));
+        // Range entirely inside a gap between vectors.
+        ASSERT_EQ(overlappingMins(32, 38, isMaxInclusive), (std::vector<int>{}));
+        ASSERT_EQ(overlappingMins(72, 78, isMaxInclusive), (std::vector<int>{}));
+        // Bounds before the first chunk and past the last one.
+        ASSERT_EQ(overlappingMins(-5, 115, isMaxInclusive),
+                  (std::vector<int>{0, 20, 40, 60, 80, 100}));
+    }
+
+    // The max bound is the min of the first chunk of a vector, which follows a gap.
+    ASSERT_EQ(overlappingMins(5, 40, true), (std::vector<int>{0, 20, 40}));
+    ASSERT_EQ(overlappingMins(5, 40, false), (std::vector<int>{0, 20}));
+    ASSERT_EQ(overlappingMins(30, 40, true), (std::vector<int>{40}));
+    ASSERT_EQ(overlappingMins(30, 40, false), (std::vector<int>{}));
+}
 }  // namespace
 
 }  // namespace mongo

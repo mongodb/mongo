@@ -496,6 +496,25 @@ protected:
     }
 };
 
+// The range deleter relies on rangeOverlapsChunk to wait for the queries still using a metadata
+// snapshot that owns part of the range to delete. A range whose bounds fall in gaps of that
+// snapshot must still be reported as overlapping exactly the owned chunks it covers.
+TEST_F(GappedChunksFixture, RangeOverlapsChunkWithBoundsInGaps) {
+    auto metadata = makeGappedMetadata(
+        {{BSON("a" << 20), BSON("a" << 30)}, {BSON("a" << 50), BSON("a" << 60)}});
+
+    // The range starts in a gap and overlaps an owned chunk.
+    ASSERT(metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 10), BSON("a" << 30)}));
+    ASSERT(metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << MINKEY), BSON("a" << 25)}));
+    ASSERT(metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 40), BSON("a" << MAXKEY)}));
+
+    // The range ends in a gap and overlaps no owned chunk.
+    ASSERT(!metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 0), BSON("a" << 10)}));
+    ASSERT(!metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 30), BSON("a" << 40)}));
+    ASSERT(!metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 35), BSON("a" << 45)}));
+    ASSERT(!metadata.rangeOverlapsChunk(ChunkRange{BSON("a" << 60), BSON("a" << MAXKEY)}));
+}
+
 TEST_F(GappedChunksFixture, MakeUpdatedPreservesGapsWithNonAdjacentChunk) {
     // This shard owns [0, 10) and [30, 40); the ranges [10, 30) and the outer ranges are real gaps
     // in the routing table, as they are on a shard that owns only part of the key space.
