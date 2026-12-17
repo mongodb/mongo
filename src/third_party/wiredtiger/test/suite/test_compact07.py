@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import time
+import re, time
 from compact_util import compact_util
 from wiredtiger import stat
 
@@ -150,4 +150,4 @@ class test_compact07(compact_util):
         # Background compaction may have been inspecting a table when disabled, which is considered
         # as an interruption, ignore that message.
         self.ignoreStdoutPatternIfExists('background compact interrupted by application')
-        self.ignoreStderrPatternIfExists('Compaction already happening')
+        self.ignoreStderrPatternIfExists('compaction already happening', re.IGNORECASE)

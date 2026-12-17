@@ -288,14 +288,9 @@ class test_layered_async_stepdown16(LayeredStepdownMixin, wttest.WiredTigerTestC
                         '/conflict with a prepared update/')
                 if prefix:
                     reverse = cursor.prev if self.forward else cursor.next
-                    if self.mirroring and not self.prepare_before_step_down:
-                        for _ in range(2):
-                            self.assertRaisesException(wiredtiger.WiredTigerError, reverse,
-                                '/conflict with a prepared update/')
-                    else:
-                        self.assertEqual(reverse(), 0)
-                        self.assertEqual((cursor.get_key(), cursor.get_value()),
-                            (prefix[-1], 'v-initial'))
+                    self.assertEqual(reverse(), 0)
+                    self.assertEqual((cursor.get_key(), cursor.get_value()),
+                        (prefix[-1], 'v-initial'))
                     for _ in range(2):
                         self.assertRaisesException(wiredtiger.WiredTigerError, step,
                             '/conflict with a prepared update/')

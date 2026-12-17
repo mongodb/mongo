@@ -6,8 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -26,7 +24,7 @@ static std::string
 palite_conn_cfg(const char *palite_opts)
 {
     std::string cfg = "create,statistics=(all),";
-    cfg += "extensions=[./ext/page_log/palite/libwiredtiger_palite.so";
+    cfg += "extensions=[\"" PALITE_EXTENSION "\"";
     if (palite_opts != nullptr && palite_opts[0] != '\0') {
         cfg += "=(config=\"(";
         cfg += palite_opts;
@@ -836,5 +834,3 @@ TEST_CASE("Layered empty skip-write image with no delta chain is refused by the 
 
     REQUIRE(cursor->close(cursor) == 0);
 }
-
-#endif

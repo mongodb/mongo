@@ -141,6 +141,7 @@ func_ok()
         -e '/int __wti_block_disagg_verify_start$/d' \
         -e '/int __wti_block_disagg_write_size$/d' \
         -e '/int __wti_cursor_noop$/d' \
+        -e '/int __wti_layered_table_manager_init$/d' \
         -e '/int __wti_posix_directory_list_free$/d' \
         -e '/int __wti_win_directory_list_free$/d' \
         -e '/int bdb_compare_reverse$/d' \

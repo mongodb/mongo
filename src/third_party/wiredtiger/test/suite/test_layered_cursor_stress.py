@@ -91,11 +91,11 @@ def write_allowed(txn):
 # The default Weights() below are a balanced starting point; the tuned per-theme mixes live in
 # WORKLOAD_PROFILES and are what the suite actually runs.
 # FIXME-WT-18563: there is no modify op; add one, including modify on a just-removed slot.
-# FIXME-WT-17825 FIXME-WT-19087: prepare misbehaves on the follower layered cursor: a layered cursor
-# can report a prepare conflict while repositioning the alternate where the reference does not (a
-# premature conflict). The test counts these and abandons the prepared state rather than failing, so
-# only a wrong key or value, or a conflict the layered cursor misses, fails the comparison. Remove
-# the tolerance once fixed.
+# FIXME-WT-17825 FIXME-WT-19425: prepare misbehaves on the follower layered cursor: a layered
+# search_near can report a prepare conflict where the reference does not (a premature conflict).
+# The test counts these and abandons the prepared state rather than failing, so only a wrong key or
+# value, or a conflict the layered cursor misses, fails the comparison. Remove the tolerance once
+# fixed.
 
 @dataclass(frozen=True)
 class TxnModeWeights:
@@ -234,7 +234,7 @@ class State:
         self.n_prepare = 0       # prepared transactions started (prepare guard)
         self.n_role_trip = 0     # leader step-down/step-up round trips
         self.n_stall = 0         # reads where layered and reference both hit a prepare conflict
-        self.n_premature = 0     # reads where only the layered cursor conflicted (FIXME-WT-19087)
+        self.n_premature = 0     # reads where only the layered cursor conflicted (FIXME-WT-19425)
         self.n_commit_advance = 0  # checkpoints adopted under a still-positioned cursor
         self.n_concurrent_write = 0  # writes from another session after a not-found read
         self.last_notfound = False   # the previous op was a read that found nothing everywhere
@@ -521,7 +521,7 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             ret_asc = op_result(n.asc_c)
             if ret_dsc != ret_asc:
                 if ret_dsc[0] == wiredtiger.WT_PREPARE_CONFLICT and self.state.prepared:
-                    # FIXME-WT-19087: only the layered cursor conflicted. The cursors now differ in
+                    # FIXME-WT-19425: only the layered cursor conflicted. The cursors now differ in
                     # state, so drop the prepared transactions and start the walk over.
                     self.state.n_premature += 1
                     trace.log('premature_conflict')
@@ -537,8 +537,8 @@ class test_layered_cursor_stress(wttest.WiredTigerTestCase):
             positions.append(key if ret == 0 else None)
             all_notfound = all_notfound and ret == wiredtiger.WT_NOTFOUND
         if point and wiredtiger.WT_PREPARE_CONFLICT in [p for p in conflicts]:
-            # FIXME-WT-19087: iterating on from a point lookup that stalled behaves differently
-            # on the layered and plain cursors, so start the walk over.
+            # FIXME-WT-19425: when a point lookup stalls, layered search_near can leave its cursor
+            # in a different position than the plain cursor, so start the walk over.
             for n in nodes:
                 n.reset_all()
             self.state.cur_pos = None

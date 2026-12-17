@@ -186,8 +186,7 @@ __wt_schema_close_layered(WT_SESSION_IMPL *session, WT_LAYERED_TABLE *layered)
     if (!F_ISSET(layered, WT_LAYERED_TABLE_OPEN))
         return;
 
-    /* Remove the ingest handle from layered table manager list */
-    __wt_layered_table_manager_remove_table(session, layered->ingest_btree_id);
+    WT_STAT_CONN_DECR(session, layered_table_manager_tables);
 
     /* Free copies of copied configuration items. */
     __wt_free(session, layered->key_format);

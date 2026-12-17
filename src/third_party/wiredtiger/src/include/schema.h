@@ -111,8 +111,6 @@ struct __wt_truncate_list {
 struct __wt_layered_table {
     WT_DATA_HANDLE iface;
 
-    uint32_t ingest_btree_id;
-
     WT_COLLATOR *collator; /* Custom collator */
     int collator_owned;
 

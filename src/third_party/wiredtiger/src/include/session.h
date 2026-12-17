@@ -50,19 +50,6 @@ struct __wt_hazard_array {
 };
 
 /*
- * WT_PREFETCH --
- *	Pre-fetch structure containing useful information for pre-fetch.
- */
-struct __wt_prefetch {
-    WT_PAGE *prefetch_prev_ref_home;
-    uint64_t prefetch_disk_read_count; /* Sequential cache requests that caused a leaf read */
-    uint64_t prefetch_skipped_with_parent;
-
-    /* Set by a caller that knows pre-fetch should be triggered. */
-    bool scan_hint;
-};
-
-/*
  * WT_PREFETCH_SCAN --
  *	The session pre-fetch state a declared scan replaced, so it can be put back.
  */
@@ -187,6 +174,7 @@ struct __wt_session_impl {
 #define WT_META_TRACKING(session) ((session)->meta_track_next != NULL)
 
     uint8_t current_rwticket; /* Current rwlock ticket */
+    bool prefetch_scan_hint;  /* Set by a caller that knows pre-fetch should be triggered */
     bool syncing;             /* Sync support */
 #ifdef HAVE_DIAGNOSTIC
     bool cursor_open_timer_running; /* Flag used to track timer across nested calls. */
@@ -241,7 +229,7 @@ struct __wt_session_impl {
         wt_timestamp_t durable_ts;
     } replay_trunc_ctx; /* Context for truncate drain during step up. */
 
-    WT_PREFETCH pf; /* Pre-fetch structure */
+    WT_PREFETCH pf; /* Pre-fetch state for walks with no cursor */
 
     void *block_manager; /* Block-manager support */
     int (*block_manager_cleanup)(WT_SESSION_IMPL *);

@@ -31,11 +31,8 @@ from helper_disagg import disagg_test_class, gen_disagg_storages
 from wtscenario import make_scenarios
 
 # A search (or search_near) followed by a walk repositions the constituent the search did not
-# match, from the key the search landed on, regardless of which direction the walk then takes. That
-# repositioning can land on a prepared cell even when the walk's own direction never reaches it --
-# searching a key just short of a prepared one and walking away from it still probes toward the
-# prepared key first. A walk resuming after that conflict must not silently treat itself as fully
-# positioned again.
+# match, from the key the search landed on. A walk toward a prepared key conflicts once; a walk away
+# from it never reports it.
 @disagg_test_class
 class test_layered_async_stepdown18(wttest.WiredTigerTestCase):
     conn_base_config = 'statistics=(all),precise_checkpoint=true,'
@@ -142,14 +139,13 @@ class test_layered_async_stepdown18(wttest.WiredTigerTestCase):
 
         self.session.rollback_transaction()
         cursor.close()
+        if not resolved:
+            prepare_session.rollback_transaction()
         prepare_cursor.close()
         prepare_session.close()
 
-        # Walking toward the prepared key, the conflict is on the walk's own path; walking away
-        # from it, the search's own repositioning of the untouched constituent still probes toward
-        # the prepared key and conflicts on it, even though the walk itself never reaches that key.
-        self.assertEqual(conflicts, 1,
-            'the walk must conflict once, before the prepared transaction rolls back')
+        self.assertEqual(conflicts, 1 if self.forward else 0,
+            'only a walk toward the prepared key conflicts, once')
         if self.forward:
             expected = keys[self.blocked_index:]
         else:

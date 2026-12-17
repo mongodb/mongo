@@ -32,6 +32,7 @@ __wt_block_verify_start(
     WT_CONFIG_ITEM cval;
     wt_off_t size;
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_BM_START);
     /* Configuration: strict behavior on any error. */
     WT_RET(__wt_config_gets(session, cfg, "strict", &cval));
     if (cval.val != 0)
@@ -191,6 +192,7 @@ int
 __wt_block_verify_end(WT_SESSION_IMPL *session, WT_BLOCK *block, bool verify_success)
 {
     WT_DECL_RET;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_BM_END);
 
     /* Only run file fragments check if verify didn't exit early due to any error. */
     if (verify_success)

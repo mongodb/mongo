@@ -12,14 +12,14 @@
  * __wt_session_prefetch_check --
  *     Check if pre-fetching should be triggered for a given ref. Pre-fetching is skipped for
  *     internal sessions, internal pages, special btree handles, an overwhelmed prefetch queue, and
- *     sessions that have not yet read enough pages from disk to justify it. Internal pages are
+ *     cursors that have not yet read enough pages from disk to justify it. Internal pages are
  *     excluded because identifying which leaf pages to preload from an internal page traversal is
  *     non-trivial. A session that has declared a scan skips the two checks that only exist to guess
  *     at what it has already stated. A cursor's pre-fetch setting, passed in the read flags,
  *     overrides the session's setting.
  */
 bool
-__wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flags)
+__wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref, uint32_t flags)
 {
     bool scan;
 
@@ -28,7 +28,8 @@ __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flag
     if (!LF_ISSET(WT_READ_PREFETCH_ENABLED) && !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED))
         return (false);
 
-    scan = session->pf.scan_hint;
+    /* The scan hint stays per session: callers declare it, and no cursor ever updates it. */
+    scan = session->prefetch_scan_hint;
 
     WT_STAT_CONN_INCR(session, prefetch_attempts);
 
@@ -54,10 +55,10 @@ __wt_session_prefetch_check(WT_SESSION_IMPL *session, WT_REF *ref, uint32_t flag
         return (false);
     }
 
-    if (session->pf.prefetch_disk_read_count == 1)
+    if (pf->prefetch_disk_read_count == 1)
         WT_STAT_CONN_INCR(session, prefetch_disk_one);
 
-    if (session->pf.prefetch_disk_read_count < 2 && !scan) {
+    if (pf->prefetch_disk_read_count < 2 && !scan) {
         WT_STAT_CONN_INCR(session, prefetch_skipped_disk_read_count);
         return (false);
     }

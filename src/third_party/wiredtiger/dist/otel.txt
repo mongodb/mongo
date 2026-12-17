@@ -38,3 +38,4 @@ verify: history store time (usecs)
 verify: disaggregated storage block manager time (usecs)
 verify: row key order time (usecs)
 verify: disk image time (usecs)
+verify: progress state

@@ -184,7 +184,8 @@ public:
 private:
     static constexpr auto conn_config =
       "create,"
-      "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],"
+      "extensions=[\"" PALITE_EXTENSION
+      "\"],"
       "disaggregated=(role=follower,page_log=palite)";
 
     home_directory _home{"WT_TEST.truncate_write_conflict"};

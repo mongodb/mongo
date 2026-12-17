@@ -6,8 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
 #include <string>
 #include <vector>
 
@@ -62,10 +60,7 @@ put(WT_SESSION *session, const std::vector<std::pair<const char *, const char *>
 TEST_CASE(
   "Layered follower: snapshot isolation across a checkpoint pickup", "[layered_snapshot_pickup]")
 {
-    /* Fresh homes with the page log store shared between leader and follower. */
-    testutil_system("rm -rf %s %s && mkdir -p %s/kv_home %s && ln -s ../%s/kv_home %s/kv_home",
-      LEADER_HOME.c_str(), FOLLOWER_HOME.c_str(), LEADER_HOME.c_str(), FOLLOWER_HOME.c_str(),
-      LEADER_HOME.c_str(), FOLLOWER_HOME.c_str());
+    create_shared_page_log(LEADER_HOME, FOLLOWER_HOME);
 
     connection_wrapper conn_leader_wrap(LEADER_HOME, layered_disagg_build_cfg("leader").c_str());
     WT_CONNECTION *conn_leader = conn_leader_wrap.get_wt_connection();
@@ -150,5 +145,3 @@ TEST_CASE(
     REQUIRE(cursor_check->close(cursor_check) == 0);
     REQUIRE(session_replay->rollback_transaction(session_replay, nullptr) == 0);
 }
-
-#endif /* !_WIN32 */

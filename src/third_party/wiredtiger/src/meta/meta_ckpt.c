@@ -878,6 +878,7 @@ __wt_meta_ckptlist_get(
         *allocated = 0;
 
     config = NULL;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_GET);
 
     /*
      * Get the list of checkpoints for this file. We try to cache the ckptlist between each rebuild
@@ -1411,6 +1412,7 @@ __wt_meta_ckptlist_set(
     btree = S2BT(session);
     fname = dhandle->name;
     prev_ckpt_size = 0;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_SET);
 
     WT_ERR(__wt_scr_alloc(session, 1024, &buf));
 

@@ -185,7 +185,7 @@ TEST_CASE("next_raw_key_value_batch_file_multiple_results", "[cursor]")
     REQUIRE(session->close(session, nullptr) == 0);
 }
 
-#ifndef _WIN32
+#ifdef PALITE_EXTENSION
 #include "misc_tests/layered_disagg_utils.h"
 
 TEST_CASE("next_raw_key_value_batch_layered", "[cursor]")

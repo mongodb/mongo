@@ -253,7 +253,7 @@ functions:
       params:
         aws_key: ${aws_key}
         aws_secret: ${aws_secret}
-        remote_file: wiredtiger/${endian_format}/${revision}/artifacts/${remote_file}.tgz
+        remote_file: wiredtiger/${endian_format}/${version_id}/artifacts/${remote_file}.tgz
         bucket: build_external
         extract_to: wiredtiger/cmake_build/test/format
   "fetch mongo-tests repo" :
@@ -1304,7 +1304,7 @@ functions:
         permissions: public-read
         content_type: application/tar
         display_name: WT_TEST
-        remote_file: wiredtiger/${endian_format}/${revision}/artifacts/${remote_file}
+        remote_file: wiredtiger/${endian_format}/${version_id}/artifacts/${remote_file}
   "cleanup test artifacts":
     command: shell.exec
     params:
@@ -7734,6 +7734,7 @@ buildvariants:
     - name: ".unit_test"
     - name: fops
     - name: catch2-test
+    - name: catch2-assertions
 
 - <<: *mac_test_template
   name: macos-15-arm64

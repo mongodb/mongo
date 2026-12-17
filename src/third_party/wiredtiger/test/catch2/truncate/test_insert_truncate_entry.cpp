@@ -81,7 +81,8 @@ private:
 
     static constexpr auto connection_config =
       "create,"
-      "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],"
+      "extensions=[\"" PALITE_EXTENSION
+      "\"],"
       "disaggregated=(role=follower,page_log=palite)";
 
     connection_wrapper _wrapper{prepare_home_directory(home), connection_config};

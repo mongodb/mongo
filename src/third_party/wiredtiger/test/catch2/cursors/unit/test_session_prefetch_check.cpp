@@ -14,9 +14,9 @@
 
 /*
  * [test_session_prefetch_check]: session_prefetch.c
- * Test the parts of the cursor's pre-fetch setting the Python suite cannot reach: forcing the
- * session's sequential-read counter and declaring a scan, to pin which checks the cursor setting
- * does and does not bypass.
+ * Set the pre-fetch counters and scan hint directly, which the Python suite cannot, to test which
+ * checks a cursor's setting bypasses, and that the check reads the calling cursor's counters, or
+ * the session's when there is no cursor.
  */
 
 TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
@@ -24,6 +24,7 @@ TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
     connection_wrapper conn(DB_HOME, "create,prefetch=(available=true,default=false)");
     WT_SESSION_IMPL *session = conn.create_session();
     WT_SESSION *wt_session = &session->iface;
+    WT_PREFETCH pf;
 
     REQUIRE(
       wt_session->create(wt_session, "file:prefetch_check", "key_format=S,value_format=S") == 0);
@@ -37,31 +38,45 @@ TEST_CASE("Session check: __wt_session_prefetch_check", "[prefetch]")
     REQUIRE(cursor->next(cursor) == 0);
 
     /*
-     * Use the positioned cursor's leaf page, and give the session enough sequential disk reads that
-     * only the on/off gates decide the outcome. The API resets the session's data handle when next
+     * Use the positioned cursor's leaf page. The API resets the session's data handle when next
      * returns, so set and later restore it by hand.
      */
     WT_CURSOR_BTREE *cbt = (WT_CURSOR_BTREE *)cursor;
     WT_REF *ref = cbt->ref;
     WT_DATA_HANDLE *saved_dhandle = session->dhandle;
     session->dhandle = cbt->dhandle;
-    session->pf.prefetch_disk_read_count = 2;
+    WT_CLEAR(pf);
 
     /*
-     * The cursor setting only passes the on/off gate: the sequential-read heuristic still applies
-     * to a cursor that enables pre-fetching.
+     * A cursor with pre-fetching enabled still needs two disk reads in a row of its own; disk reads
+     * through other cursors on the session do not count.
      */
     F_CLR(session, WT_SESSION_PREFETCH_ENABLED);
-    session->pf.prefetch_disk_read_count = 0;
-    REQUIRE(__wt_session_prefetch_check(session, ref, WT_READ_PREFETCH_ENABLED) == false);
     session->pf.prefetch_disk_read_count = 2;
+    REQUIRE(__wt_session_prefetch_check(session, &pf, ref, WT_READ_PREFETCH_ENABLED) == false);
 
-    /* A disabled cursor wins even inside a declared scan. */
-    session->pf.scan_hint = true;
+    /* Cache hits through other cursors on the session do not reset the cursor's count either. */
+    session->pf.prefetch_disk_read_count = 0;
+    pf.prefetch_disk_read_count = 2;
+    REQUIRE(__wt_session_prefetch_check(session, &pf, ref, WT_READ_PREFETCH_ENABLED) == true);
+
+    /* With no cursor (e.g., verify), the session's disk reads decide. */
+    REQUIRE(
+      __wt_session_prefetch_check(session, &session->pf, ref, WT_READ_PREFETCH_ENABLED) == false);
+    session->pf.prefetch_disk_read_count = 2;
+    REQUIRE(
+      __wt_session_prefetch_check(session, &session->pf, ref, WT_READ_PREFETCH_ENABLED) == true);
+
+    /*
+     * A declared scan pre-fetches without waiting for two disk reads in a row, but not on a cursor
+     * that has pre-fetching disabled.
+     */
+    pf.prefetch_disk_read_count = 0;
+    session->prefetch_scan_hint = true;
     F_SET(session, WT_SESSION_PREFETCH_ENABLED);
-    REQUIRE(__wt_session_prefetch_check(session, ref, 0) == true);
-    REQUIRE(__wt_session_prefetch_check(session, ref, WT_READ_PREFETCH_DISABLED) == false);
-    session->pf.scan_hint = false;
+    REQUIRE(__wt_session_prefetch_check(session, &pf, ref, 0) == true);
+    REQUIRE(__wt_session_prefetch_check(session, &pf, ref, WT_READ_PREFETCH_DISABLED) == false);
+    session->prefetch_scan_hint = false;
 
     session->dhandle = saved_dhandle;
 

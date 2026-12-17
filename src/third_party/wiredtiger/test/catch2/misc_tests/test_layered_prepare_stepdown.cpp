@@ -6,8 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#ifndef _WIN32
-
 #include <cstring>
 #include <string>
 
@@ -40,7 +38,7 @@ static const char *TABLE_CFG = "key_format=S,value_format=S,block_manager=disagg
 static void
 setup_leader(connection_wrapper **conn_wrap, WT_SESSION **sessionp, bool preserve_prepared = false)
 {
-    testutil_system("rm -rf %s && mkdir -p %s/kv_home", HOME.c_str(), HOME.c_str());
+    testutil_recreate_dir(HOME.c_str());
 
     std::string cfg = layered_disagg_build_cfg("leader");
     if (preserve_prepared) {
@@ -517,5 +515,3 @@ TEST_CASE("Layered step-down: prepared resolution can replace an existing ingest
 
     delete conn_wrap;
 }
-
-#endif /* !_WIN32 */

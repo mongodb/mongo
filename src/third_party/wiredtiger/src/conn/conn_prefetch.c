@@ -60,9 +60,9 @@ __wti_prefetch_scan_begin(WT_SESSION_IMPL *session, WT_PREFETCH_SCAN *scan)
         return;
 
     scan->prefetch_set = !F_ISSET(session, WT_SESSION_PREFETCH_ENABLED);
-    scan->scan_hint_set = !session->pf.scan_hint;
+    scan->scan_hint_set = !session->prefetch_scan_hint;
     F_SET(session, WT_SESSION_PREFETCH_ENABLED);
-    session->pf.scan_hint = true;
+    session->prefetch_scan_hint = true;
 }
 
 /*
@@ -73,7 +73,7 @@ void
 __wti_prefetch_scan_end(WT_SESSION_IMPL *session, WT_PREFETCH_SCAN *scan)
 {
     if (scan->scan_hint_set)
-        session->pf.scan_hint = false;
+        session->prefetch_scan_hint = false;
     if (scan->prefetch_set)
         F_CLR(session, WT_SESSION_PREFETCH_ENABLED);
 }

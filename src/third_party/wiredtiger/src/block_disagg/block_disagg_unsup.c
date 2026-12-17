@@ -27,6 +27,7 @@ __wti_block_disagg_checkpoint_start(WT_BM *bm, WT_SESSION_IMPL *session)
 int
 __wti_block_disagg_checkpoint_unload(WT_BM *bm, WT_SESSION_IMPL *session)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_UNLOAD);
     WT_UNUSED(bm);
     WT_UNUSED(session);
     return (0);
@@ -202,6 +203,7 @@ __wti_block_disagg_verify_addr(
 int
 __wti_block_disagg_verify_end(WT_BM *bm, WT_SESSION_IMPL *session, bool verify_success)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_BM_END);
     WT_UNUSED(session);
     WT_UNUSED(verify_success);
 
@@ -217,6 +219,7 @@ int
 __wti_block_disagg_verify_start(
   WT_BM *bm, WT_SESSION_IMPL *session, WT_CKPT *ckptbase, const char *cfg[])
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_BM_START);
     WT_UNUSED(session);
     WT_UNUSED(ckptbase);
     WT_UNUSED(cfg);

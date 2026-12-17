@@ -158,6 +158,7 @@ static int
 __bm_checkpoint_load(WT_BM *bm, WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_size,
   uint8_t *root_addr, size_t *root_addr_sizep, bool checkpoint)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LOAD);
     /* If not opening a checkpoint, we're opening the live system. */
     bm->is_live = !checkpoint;
     WT_RET(__wt_block_checkpoint_load(
@@ -231,6 +232,7 @@ static int
 __bm_checkpoint_unload(WT_BM *bm, WT_SESSION_IMPL *session)
 {
     WT_DECL_RET;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_UNLOAD);
 
     /* Unmap any mapped segment. */
     if (bm->map != NULL)

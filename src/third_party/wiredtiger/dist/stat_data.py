@@ -1078,6 +1078,7 @@ conn_stats = [
     VerifyStat('verify_dsk_image_time', 'disk image time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_hs_time', 'history store time (usecs)', otel_type='otel_counter'),
     VerifyStat('verify_row_key_order_time', 'row key order time (usecs)', otel_type='otel_counter'),
+    VerifyStat('verify_state', 'progress state', 'no_clear,no_scale', otel_type='otel_gauge'),
 
     ##########################################
     # Yield statistics

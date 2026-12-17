@@ -339,6 +339,8 @@ __wt_hs_verify_one(
     WT_DECL_RET;
     wt_timestamp_t checkpoint_oldest_ts;
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_HS_VRFY);
+
     WT_RET(__hs_verify_cursor_open(session, btree_id, &hs_cursor));
     if (hs_cursor == NULL) {
         /* Report the skip once per tree. */

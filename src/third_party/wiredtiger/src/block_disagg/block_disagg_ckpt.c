@@ -247,6 +247,8 @@ __wti_block_disagg_checkpoint_load(WT_BM *bm, WT_SESSION_IMPL *session, const ui
     WT_UNUSED(addr_size);
     WT_UNUSED(checkpoint);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LOAD);
+
     block_disagg = (WT_BLOCK_DISAGG *)bm->block;
 
     *root_addr_sizep = 0;

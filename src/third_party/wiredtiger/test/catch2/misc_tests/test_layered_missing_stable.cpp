@@ -7,13 +7,13 @@
  */
 
 #ifndef _WIN32
-
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
-#include <string>
+#endif
 
+#include <string>
 #include <catch2/catch.hpp>
 
 #include "wiredtiger.h"
@@ -43,7 +43,7 @@ build_cfg(const std::string &role, bool create)
     if (create)
         cfg += "create,";
     cfg += "statistics=(all),";
-    cfg += "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],";
+    cfg += "extensions=[\"" PALITE_EXTENSION "\"],";
     cfg += std::string("disaggregated=(role=") + role + ",page_log=palite)";
     return cfg;
 }
@@ -56,7 +56,7 @@ static void
 prepare_db(const std::string &home, bool remove_stable)
 {
     /* Start from a clean slate. */
-    testutil_system("rm -rf %s && mkdir -p %s", home.c_str(), home.c_str());
+    testutil_recreate_dir(home.c_str());
 
     /* Phase 1: Open as leader, create a complete layered table, and close. */
     {
@@ -102,6 +102,16 @@ try_reopen(const std::string &home)
     return ret;
 }
 
+TEST_CASE("Layered table leader reopens with stable metadata", "[layered_missing_stable]")
+{
+    const std::string home = "WT_TEST.layered_missing_stable_present";
+    prepare_db(home, /*remove_stable=*/false);
+    REQUIRE(try_reopen(home) == 0);
+    utils::wiredtiger_cleanup(home);
+}
+
+/* The abort check needs fork() and waitpid() to isolate the child process. */
+#ifndef _WIN32
 /*
  * reopen_aborts --
  *     Fork a child process that tries to reopen the database as a leader. Returns true if the child
@@ -136,23 +146,12 @@ reopen_aborts(const std::string &home)
     return !WIFEXITED(status) || WEXITSTATUS(status) != 0;
 }
 
-TEST_CASE("Layered table leader recovery requires stable metadata", "[layered_missing_stable]")
+TEST_CASE("Layered table leader aborts without stable metadata", "[layered_missing_stable]")
 {
-    SECTION("stable metadata present: should succeed")
-    {
-        const std::string home = "WT_TEST.layered_missing_stable_present";
-        prepare_db(home, /*remove_stable=*/false);
-        REQUIRE(try_reopen(home) == 0);
-        utils::wiredtiger_cleanup(home);
-    }
-
-    SECTION("stable metadata missing: should abort")
-    {
-        const std::string home = "WT_TEST.layered_missing_stable_missing";
-        prepare_db(home, /*remove_stable=*/true);
-        CHECK(reopen_aborts(home));
-        utils::wiredtiger_cleanup(home);
-    }
+    const std::string home = "WT_TEST.layered_missing_stable_missing";
+    prepare_db(home, /*remove_stable=*/true);
+    CHECK(reopen_aborts(home));
+    utils::wiredtiger_cleanup(home);
 }
 
 #endif /* !_WIN32 */

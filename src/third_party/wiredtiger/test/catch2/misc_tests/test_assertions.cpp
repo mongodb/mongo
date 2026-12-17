@@ -6,7 +6,6 @@
  * See the file LICENSE for redistribution information.
  */
 
-#include <iostream>
 #include <catch2/catch.hpp>
 
 #include "wiredtiger.h"
@@ -146,7 +145,7 @@ configured_asserts_abort(WT_SESSION_IMPL *session, uint16_t category)
 
 /* Assert that the expected asserts don't fire (those not passed in via the "category" arg). */
 static int
-configured_asserts_off(WT_SESSION_IMPL *session, u_int16_t category)
+configured_asserts_off(WT_SESSION_IMPL *session, uint16_t category)
 {
     int ret = 0;
 
@@ -160,21 +159,6 @@ configured_asserts_off(WT_SESSION_IMPL *session, u_int16_t category)
 
     return ret;
 }
-
-#ifdef HAVE_DIAGNOSTIC
-TEST_CASE("Must run in non-diagnostic mode!", "[assertions]")
-{
-    /*
-     * Unit testing assertions requires that we have compiled with HAVE_DIAGNOSTIC=0 as
-     * HAVE_DIAGNOSTIC=1 forces all assertion on at all times and we won't be able to test
-     * functionality. This test catches exists to prevent us from testing in diagnostic mode.
-     */
-    std::cout << "Attempting to run assertion unit tests with HAVE_DIAGNOSTIC=1! These tests must "
-                 "be run with HAVE_DIAGNOSTIC=0."
-              << std::endl;
-    exit(1);
-}
-#endif
 
 /* Assert that regardless of connection configuration, asserts are always disabled/enabled. */
 TEST_CASE("Connection config: off/on", "[assertions]")

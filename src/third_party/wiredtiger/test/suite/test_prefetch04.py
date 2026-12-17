@@ -144,3 +144,53 @@ class test_prefetch04(wttest.WiredTigerTestCase):
         c = self.session.open_cursor(uri)
         self.assertEqual(c.next(), wiredtiger.WT_NOTFOUND)
         c.close()
+
+    # Point lookups that hit cache on another cursor in the same session must not stop a scan of an
+    # uncached table from pre-fetching, in either direction.
+    def test_interference(self):
+        cold, hot = 'file:cold', 'file:hot'
+        self.populate(cold)
+        self.populate(hot)
+
+        for backward in (False, True):
+            # Reopen to empty the cache, then warm only the lookup table, so every lookup is a cache
+            # hit while the scan reads from disk.
+            self.reopen_conn('.', self.conn_config)
+            session = self.conn.open_session()
+            self.scan(session, hot, None)
+            queued_before = self.stat(wiredtiger.stat.conn.prefetch_pages_queued)
+
+            scan_c = session.open_cursor(cold, None, self.ENABLED)
+            hot_c = session.open_cursor(hot)
+            step = scan_c.prev if backward else scan_c.next
+            while step() == 0:
+                hot_c.set_key(1)
+                self.assertEqual(hot_c.search(), 0)
+                hot_c.reset()
+            scan_c.close()
+            hot_c.close()
+            session.close()
+
+            self.assertStatGreaterSoon(wiredtiger.stat.conn.prefetch_pages_queued, queued_before,
+                msg=f'lookups starved the scan of pre-fetching, backward={backward}')
+
+    # Two pre-fetching scans alternating on one session must each remember the parent page they
+    # last queued from, so they skip queueing its children again.
+    def test_interference_throttle(self):
+        left, right = 'file:left', 'file:right'
+        self.populate(left)
+        self.populate(right)
+        self.reopen_conn('.', self.conn_config)
+
+        session = self.conn.open_session()
+        left_c = session.open_cursor(left, None, self.ENABLED)
+        right_c = session.open_cursor(right, None, self.ENABLED)
+        skipped_before = self.stat(wiredtiger.stat.conn.prefetch_skipped_same_ref)
+        while left_c.next() == 0 and right_c.next() == 0:
+            pass
+        left_c.close()
+        right_c.close()
+        session.close()
+
+        self.assertStatGreaterSoon(wiredtiger.stat.conn.prefetch_skipped_same_ref, skipped_before,
+            msg='alternating scans never hit the same-parent skip')

@@ -9604,8 +9604,10 @@ extern int wiredtiger_extension_terminate(WT_CONNECTION *connection);
 #define	WT_STAT_CONN_VERIFY_DSK_IMAGE_TIME		2139
 /*! verify: history store time (usecs), OTel type: otel_counter */
 #define	WT_STAT_CONN_VERIFY_HS_TIME			2140
+/*! verify: progress state, OTel type: otel_gauge */
+#define	WT_STAT_CONN_VERIFY_STATE			2141
 /*! verify: row key order time (usecs), OTel type: otel_counter */
-#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2141
+#define	WT_STAT_CONN_VERIFY_ROW_KEY_ORDER_TIME		2142
 
 /*!
  * @}

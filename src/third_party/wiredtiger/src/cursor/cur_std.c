@@ -1169,12 +1169,15 @@ __wt_cursor_cache_get(WT_SESSION_IMPL *session, const char *uri, uint64_t hash_v
               WT_CURSTD_APPEND | WT_CURSTD_BLIND_REMOVE | WT_CURSTD_OVERWRITE | WT_CURSTD_RAW);
             F_SET(cursor, overwrite_flag);
             /*
-             * If this is a btree cursor, clear its read_once and pre-fetch flags. A layered cursor
-             * clears and re-parses its pre-fetch setting here.
+             * The cached cursor is being reused by a new open, so its read_once and pre-fetch
+             * settings must come from the new configuration, and the previous user's reads must not
+             * decide when the new user pre-fetches. A layered cursor clears and re-parses its
+             * pre-fetch setting here.
              */
             if (WT_BTREE_PREFIX(cursor->internal_uri)) {
                 cbt = (WT_CURSOR_BTREE *)cursor;
                 F_CLR(cbt, WT_CBT_CONFIG_FLAGS);
+                WT_CLEAR(cbt->pf);
             } else {
                 cbt = NULL;
                 if (WT_PREFIX_MATCH(cursor->internal_uri, "layered:"))

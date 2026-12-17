@@ -242,6 +242,8 @@ __verify_disagg_accumulate_size(
     WT_BTREE *btree;
     const uint8_t *buf;
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_SIZE_CHECK);
+
     btree = S2BT(session);
 
     if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED))
@@ -351,6 +353,7 @@ err:
 int
 __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
 {
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_META_CONSISTENCY);
     WT_RET(__verify_unique_btree_ids(session));
 
     /*
@@ -423,6 +426,7 @@ int
 __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
     uint64_t database_size, total_size;
 
     /*
@@ -632,6 +636,8 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
     const char *name;
     bool bm_start, quit, skip_hs;
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CONFIG);
+
     WT_ASSERT(session,
       __verify_lock_held(session, &S2C(session)->checkpoint_lock, WT_SESSION_LOCKED_CHECKPOINT));
     WT_ASSERT(
@@ -735,6 +741,7 @@ err:
     if (bm_start)
         WT_TRET(bm->verify_end(bm, session, ret == 0));
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CLEANUP);
     /* Discard the list of checkpoints. */
     if (ckptbase != NULL)
         __wt_ckptlist_free(session, &ckptbase);
@@ -747,6 +754,7 @@ err:
     __wt_scr_free(session, &vs->tmp3);
     __wt_scr_free(session, &vs->tmp4);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
     return (ret);
 }
 
@@ -984,14 +992,15 @@ __verify_tree(
     home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
     page = ref->page;
     from_delta = page->disagg_info != NULL && page->disagg_info->block_meta.delta_count > 0;
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_TREE_WALK);
 
     /*
      * The verify operation does not go through the same tree walk flow as other operations
      * utilizing the regular tree walk function. Check for potential pages to pre-fetch here as
      * well.
      */
-    if (__wt_session_prefetch_check(session, ref, 0))
-        WT_RET(__wti_btree_prefetch(session, ref));
+    if (__wt_session_prefetch_check(session, &session->pf, ref, 0))
+        WT_RET(__wti_btree_prefetch(session, &session->pf, ref));
 
     __wt_verbose(session, WT_VERB_VERIFY, "%s, %s, write_gen: %" PRIu64 ", entries: %" PRIu32,
       __wt_page_type_string(page->type), __verify_block_meta_string(session, ref, vs->tmp1),
@@ -1827,6 +1836,8 @@ __verify_page_discard(WT_SESSION_IMPL *session, WT_BM *bm)
 
     ref = NULL;
     WT_CLEAR(list);
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_PAGE_DISCARD);
 
     /*
      * Walk the btree to retrieve the page IDs for all pages in the btree at the loaded checkpoint

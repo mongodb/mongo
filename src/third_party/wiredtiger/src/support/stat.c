@@ -4043,6 +4043,7 @@ static const char *const __stats_connection_desc[] = {
   "verify: disaggregated storage block manager time (usecs)",
   "verify: disk image time (usecs)",
   "verify: history store time (usecs)",
+  "verify: progress state",
   "verify: row key order time (usecs)",
 };
 
@@ -4088,6 +4089,7 @@ static const int __stats_connection_otel_gauges[] = {
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_PUBLISH_OLDEST,
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_CHECKPOINT,
   WT_STAT_CONN_DISAGG_SCHEMA_AWAITING_PUBLISH,
+  WT_STAT_CONN_VERIFY_STATE,
 };
 
 static const int __stats_connection_otel_histograms[] = {
@@ -5301,6 +5303,7 @@ __stat_connection_clear_gauges(WT_CONNECTION_STATS *stats)
     /* not clearing disagg_schema_awaiting_publish_oldest */
     /* not clearing disagg_schema_awaiting_checkpoint */
     /* not clearing disagg_schema_awaiting_publish */
+    /* not clearing verify_state */
 }
 
 static void
@@ -7976,6 +7979,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->verify_disagg_bm_time += WT_STAT_CONN_READ(from, verify_disagg_bm_time);
     to->verify_dsk_image_time += WT_STAT_CONN_READ(from, verify_dsk_image_time);
     to->verify_hs_time += WT_STAT_CONN_READ(from, verify_hs_time);
+    to->verify_state += WT_STAT_CONN_READ(from, verify_state);
     to->verify_row_key_order_time += WT_STAT_CONN_READ(from, verify_row_key_order_time);
 }
 

@@ -15,7 +15,7 @@
  *     a split happens).
  */
 int
-__wti_btree_prefetch(WT_SESSION_IMPL *session, WT_REF *ref)
+__wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
@@ -48,14 +48,14 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_REF *ref)
      * evaluate to false and the counter will be reset, effectively marking the ref as available to
      * pre-fetch from.
      */
-    if (session->pf.prefetch_prev_ref_home == (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home) &&
-      session->pf.prefetch_skipped_with_parent < WT_PREFETCH_QUEUE_PER_TRIGGER) {
-        ++session->pf.prefetch_skipped_with_parent;
+    if (pf->prefetch_prev_ref_home == (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home) &&
+      pf->prefetch_skipped_with_parent < WT_PREFETCH_QUEUE_PER_TRIGGER) {
+        ++pf->prefetch_skipped_with_parent;
         WT_STAT_CONN_INCR(session, prefetch_skipped_same_ref);
         return (0);
     }
 
-    session->pf.prefetch_skipped_with_parent = 0;
+    pf->prefetch_skipped_with_parent = 0;
 
     /* Load and decompress a set of pages into the cache. */
     WT_INTL_FOREACH_BEGIN (session, (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home), next_ref) {
@@ -89,7 +89,7 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_REF *ref)
         }
     }
     WT_INTL_FOREACH_END;
-    session->pf.prefetch_prev_ref_home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
+    pf->prefetch_prev_ref_home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
 
     WT_STAT_CONN_INCRV(session, prefetch_pages_queued, block_preload);
     return (ret);

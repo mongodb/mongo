@@ -58,12 +58,9 @@ such retry per merge pass.
 When a prepare conflict leaves a constituent positioned, subsequent `next()` or `prev()` calls use
 that constituent's retained position to retry the blocked key or change direction. A conflict during
 initial bounded positioning that retains no key instead resets the walk for a fresh retry.
-Repositioning an alternate with `search_near()` can encounter a prepared key outside the requested
-scan direction. After that prepared transaction commits or rolls back, retrying the cursor operation
-completes the repositioning before the scan continues.
-Reversing after an alternate-positioning conflict re-reads both constituents inclusively from the
-last returned key, so updates and removals by the same transaction are visible. If this re-read
-conflicts, its saved key remains the anchor for the next attempt.
+Repositioning a constituent only reads keys in the walk direction. If the first key it reaches is
+blocked, the constituent keeps that position and joins the merge like any blocked constituent, so
+earlier readable keys in the other constituent are still returned first.
 
 Setting bounds is rejected while either constituent retains a position, including after a prepare
 conflict; clearing bounds remains allowed. A failed bound change preserves the previous bounds on

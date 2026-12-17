@@ -14,6 +14,8 @@
 #include "test_util.h"
 #include <catch2/catch.hpp>
 
+void create_shared_page_log(const std::string &leader_home, const std::string &follower_home);
+
 /*
  * layered_disagg_build_cfg --
  *     Construct a wiredtiger_open config string for the given disaggregated role.
@@ -23,7 +25,7 @@ layered_disagg_build_cfg(const std::string &role)
 {
     std::string cfg;
     cfg += "create,statistics=(all),";
-    cfg += "extensions=[./ext/page_log/palite/libwiredtiger_palite.so],";
+    cfg += "extensions=[\"" PALITE_EXTENSION "\"],";
     cfg += std::string("disaggregated=(role=") + role + ",page_log=palite)";
     return cfg;
 }

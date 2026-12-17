@@ -64,25 +64,6 @@ class BlockedWalkMixin(LayeredStepdownMixin):
         self.assertEqual(ret, wiredtiger.WT_NOTFOUND)
         return actual
 
-    # Repositioning may read a prepared key the walk has already passed. On each conflict, resolve
-    # the next transaction from the list and retry; a conflict with none left fails the test.
-    def walk_back_resolving(self, cursor, prepares, expected_conflicts):
-        actual = []
-        conflicts = 0
-        while True:
-            try:
-                if self.step_back(cursor) != 0:
-                    self.assertEqual(conflicts, expected_conflicts)
-                    return actual
-            except wiredtiger.WiredTigerError as e:
-                self.assertIn(
-                    wiredtiger.wiredtiger_strerror(wiredtiger.WT_PREPARE_CONFLICT), str(e))
-                self.assertTrue(prepares, 'the walk conflicted with nothing left to resolve')
-                conflicts += 1
-                self.resolve(prepares.pop(0))
-                continue
-            actual.append((cursor.get_key(), cursor.get_value()))
-
     def prepare(self, rank, prepare_ts):
         session = self.conn.open_session()
         cursor = session.open_cursor(self.uri, None, None)
@@ -128,16 +109,10 @@ class BlockedWalkMixin(LayeredStepdownMixin):
         for rank in (1, 2, 3):
             self.assert_returns(cursor, rank, 'v-ingest' if rank == 3 else 'v')
         self.assert_conflict(cursor)
-        if self.write_mirroring:
-            # Repositioning the alternate also reads the mirrored prepared key.
-            for _ in range(2):
-                self.assert_conflict(cursor, back=True)
-            self.resolve(ingest_prepare)
         actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         cursor.close()
-        if not self.write_mirroring:
-            self.resolve(ingest_prepare)
+        self.resolve(ingest_prepare)
         self.assertEqual(actual,
             [(self.key(3), 'v-ingest'), (self.key(2), 'v'), (self.key(1), 'v')])
         if self.write_mirroring:
@@ -186,17 +161,19 @@ class BlockedWalkMixin(LayeredStepdownMixin):
         self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(3), 'v'))
         self.assert_conflict(cursor)
         for _ in range(2):
-            self.assert_conflict(cursor, back=True)
-            self.assert_conflict(cursor, back=True)
+            self.assertEqual(self.step_back(cursor), 0)
+            self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(3), 'v'))
             self.assert_conflict(cursor)
-            self.assert_conflict(cursor)
-        self.assert_conflict(cursor, back=True)
+        self.assertEqual(self.step_back(cursor), 0)
+        self.assertEqual((cursor.get_key(), cursor.get_value()), (self.key(3), 'v'))
+        for _ in range(2):
+            self.assert_conflict(cursor, back=True)
         self.resolve(ingest_prepare)
         actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         cursor.close()
         self.resolve(stable_prepare)
-        self.assertEqual(actual, [(self.key(3), 'v'), (self.key(1), 'v')])
+        self.assertEqual(actual, [(self.key(1), 'v')])
         if self.write_mirroring:
             self.complete_step_down(15)
 
@@ -242,12 +219,11 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         cursor = self.session.open_cursor(self.uri)
         self.session.begin_transaction('read_timestamp=' + self.timestamp_str(30))
         self.assert_conflict(cursor)
-        self.assert_conflict(cursor, back=True)
-        self.resolve(stable_prepared)
-        self.resolve(ingest_prepared)
-        self.assertEqual(self.walk_back(cursor), [])
+        self.assertEqual(self.step_back(cursor), wiredtiger.WT_NOTFOUND)
         self.session.rollback_transaction()
         cursor.close()
+        self.resolve(stable_prepared)
+        self.resolve(ingest_prepared)
 
     # Rolling back a prepared ingest insert exposes the stable value at the same key.
     def test_rollback_ingest_insert_onto_stable_key(self):
@@ -478,14 +454,12 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         self.assert_conflict(cursor, back=True)
 
         late_session.rollback_transaction()
-        prepares = [stable_prepare]
-        actual = self.walk_back_resolving(cursor, prepares, expected_conflicts=1)
+        actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         cursor.close()
         late_cursor.close()
         late_session.close()
-        for session in prepares:
-            self.resolve(session)
+        self.resolve(stable_prepare)
         self.resolve(ingest_prepare)
         self.assertEqual(actual, [])
 
@@ -566,15 +540,13 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
         writer.close()
         self.assert_conflict(cursor, back=True)
         late_session.rollback_transaction()
-        prepares = [ingest_prepare, stable_prepare]
-        actual = self.walk_back_resolving(cursor, prepares,
-                                         expected_conflicts=2 if self.forward else 0)
+        actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         cursor.close()
         late_cursor.close()
         late_session.close()
-        for session in prepares:
-            self.resolve(session)
+        self.resolve(ingest_prepare)
+        self.resolve(stable_prepare)
         self.assertEqual(actual, [(self.key(2), 'v'), (self.key(1), 'new')])
 
     # The walk returns a key both constituents hold, then blocks on a prepared update stepping the
@@ -778,8 +750,7 @@ class test_layered_async_stepdown24(BlockedWalkMixin, wttest.WiredTigerTestCase)
             writer = self.session.open_cursor(self.uri, None, None)
             writer[self.key(1)] = 'new'
             writer.close()
-        actual = self.walk_back_resolving(cursor, prepares,
-                                         expected_conflicts=1 if ingest_blocked else 0)
+        actual = self.walk_back(cursor)
         self.session.rollback_transaction()
         for session in prepares:
             self.resolve(session)

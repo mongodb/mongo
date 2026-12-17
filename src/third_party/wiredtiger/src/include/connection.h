@@ -113,39 +113,10 @@ struct __wt_background_compact {
 };
 
 /*
- * WT_LAYERED_TABLE_MANAGER_ENTRY --
- *      Structure containing information about a tracked layered table
- */
-struct __wt_layered_table_manager_entry {
-    uint32_t ingest_id;
-    uint32_t stable_id;
-
-    /* FIXME-WT-15865: Check whether all the strings contain duplicated content. */
-    const char *layered_uri;
-    const char *ingest_uri;
-    const char *stable_uri;
-};
-
-/*
  * WT_LAYERED_TABLE_MANAGER --
  *      Structure containing information related to running the layered table manager.
  */
 struct __wt_layered_table_manager {
-    bool init; /* Indicating the manager was initialized */
-
-    WT_SPINLOCK
-    layered_table_lock; /* Lock used for managing changes to global layered table state */
-
-    uint32_t open_layered_table_count;
-    /*
-     * This is a sparsely populated array of layered tables - each fileid in the system gets an
-     * entry in this table. A lookups checks for a valid manager entry at the unnamespaced file ID
-     * offset for the ingest constituent in a layered table. It's done that way so that we can
-     * cheaply check whether a log record belongs to a layered table and should be applied.
-     */
-    WT_LAYERED_TABLE_MANAGER_ENTRY **entries;
-    size_t entries_allocated_bytes;
-
     wt_shared bool leader; /* The node's disaggregated role, written on role reconfigure */
 };
 
@@ -1340,19 +1311,18 @@ struct __wt_connection_impl {
  * Server subsystem flags.
  */
 /* AUTOMATIC FLAG VALUE GENERATION START 0 */
-#define WT_CONN_SERVER_CAPACITY 0x0001u
-#define WT_CONN_SERVER_CHECKPOINT 0x0002u
-#define WT_CONN_SERVER_CHECKPOINT_CLEANUP 0x0004u
-#define WT_CONN_SERVER_CHECKPOINT_RECONCILE_THREADS 0x0008u
-#define WT_CONN_SERVER_COMPACT 0x0010u
-#define WT_CONN_SERVER_DISAGG_PICKUP 0x0020u
-#define WT_CONN_SERVER_EVICTION 0x0040u
-#define WT_CONN_SERVER_LAYERED 0x0080u
-#define WT_CONN_SERVER_LOG 0x0100u
-#define WT_CONN_SERVER_PREFETCH 0x0200u
-#define WT_CONN_SERVER_RTS 0x0400u
-#define WT_CONN_SERVER_STATISTICS 0x0800u
-#define WT_CONN_SERVER_SWEEP 0x1000u
+#define WT_CONN_SERVER_CAPACITY 0x001u
+#define WT_CONN_SERVER_CHECKPOINT 0x002u
+#define WT_CONN_SERVER_CHECKPOINT_CLEANUP 0x004u
+#define WT_CONN_SERVER_CHECKPOINT_RECONCILE_THREADS 0x008u
+#define WT_CONN_SERVER_COMPACT 0x010u
+#define WT_CONN_SERVER_DISAGG_PICKUP 0x020u
+#define WT_CONN_SERVER_EVICTION 0x040u
+#define WT_CONN_SERVER_LOG 0x080u
+#define WT_CONN_SERVER_PREFETCH 0x100u
+#define WT_CONN_SERVER_RTS 0x200u
+#define WT_CONN_SERVER_STATISTICS 0x400u
+#define WT_CONN_SERVER_SWEEP 0x800u
     /* AUTOMATIC FLAG VALUE GENERATION STOP 32 */
     uint32_t server_flags;
 

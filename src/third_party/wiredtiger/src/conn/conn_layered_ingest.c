@@ -1379,13 +1379,8 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
         goto err;
     }
 
-    /*
-     * If we are setting a prune timestamp the first time, the previous checkpoint could still be in
-     * use, so start from it.
-     */
-    ckpt_inuse = layered_table->last_ckpt_inuse;
-    if (ckpt_inuse == 0)
-        ckpt_inuse = (last_ckpt > 1) ? last_ckpt - 1 : last_ckpt;
+    /* Start at the oldest checkpoint if no earlier pickup recorded a resume point. */
+    ckpt_inuse = WT_MAX(layered_table->last_ckpt_inuse, 1);
 
     /*
      * The pickup sets outdated on superseded checkpoint dhandles, then reads session_inuse below to

@@ -1203,6 +1203,148 @@ err:
 }
 
 /*
+ * __btcur_seek_retain --
+ *     Keep the cursor on the blocked record a seek landed on, so a retry re-reads it. Only
+ *     iteration normally records how to re-read a record.
+ */
+static int
+__btcur_seek_retain(WT_CURSOR_BTREE *cbt, bool next)
+{
+    __wti_btcur_iterate_setup(cbt);
+    cbt->iter_retry = cbt->ins != NULL ? WT_CBT_RETRY_INSERT : WT_CBT_RETRY_PAGE;
+    F_SET(cbt, next ? WT_CBT_ITERATE_RETRY_NEXT : WT_CBT_ITERATE_RETRY_PREV);
+
+    /* Expose the blocked key, as iteration does on a conflict. */
+    WT_RET(__wt_key_return(cbt));
+    F_CLR(&cbt->iface, WT_CURSTD_KEY_SET);
+    return (0);
+}
+
+/*
+ * __btcur_seek_requested_side --
+ *     Return whether a record that compares to the seek key as given is on the requested side.
+ */
+static WT_INLINE bool
+__btcur_seek_requested_side(int cmp, bool next, bool inclusive)
+{
+    return ((cmp == 0 && inclusive) || (next && cmp > 0) || (!next && cmp < 0));
+}
+
+/*
+ * __btcur_seek --
+ *     Search for the seek key, then read the landed record or step from it.
+ */
+static int
+__btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    bool key_out_of_bounds, upper, valid;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+    key_out_of_bounds = upper = valid = false;
+
+    WT_ASSERT(session, CUR2BT(cbt)->type == BTREE_ROW);
+
+    WT_RET(__wt_txn_search_check(session));
+
+    /* The reset releases the pinned page, so copy a key that points into it. */
+    WT_ERR(__wt_cursor_localkey(cursor));
+    __cursor_novalue(cursor);
+    WT_ERR(__wt_cursor_func_init(cbt, true));
+
+    /* Stepping only checks the bound ahead of it, so a key outside the bounds would escape them. */
+    WT_ERR(__btcur_bounds_contains_key(
+      session, cursor, &cursor->key, WT_RECNO_OOB, &key_out_of_bounds, &upper));
+    WT_ERR_ASSERT(session, WT_DIAGNOSTIC_CURSOR_CHECK, !key_out_of_bounds, EINVAL,
+      "Seek key is outside the cursor's bounds");
+
+    WT_ERR(__cursor_row_search(cbt, false, NULL, NULL));
+    F_CLR(cursor, WT_CURSTD_KEY_SET);
+
+    /* Read the landed record only if it is on the requested side of the key. */
+    if (__btcur_seek_requested_side(cbt->compare, next, inclusive)) {
+        ret = __wti_cursor_valid(cbt, &valid, true);
+        if (ret == WT_PREPARE_CONFLICT) {
+            WT_ERR(__btcur_seek_retain(cbt, next));
+            return (WT_PREPARE_CONFLICT);
+        }
+        WT_ERR(ret);
+    }
+
+    if (valid) {
+        WT_ERR(__wt_key_return(cbt));
+        __wt_value_return(cbt, cbt->upd_value);
+#ifdef HAVE_DIAGNOSTIC
+        WT_ERR(__wt_cursor_key_order_init(cbt));
+#endif
+        return (0);
+    }
+
+    /*
+     * The landed record is excluded or not visible, so step from it. A prepare conflict while
+     * stepping leaves the cursor on the blocked record, so no retry setup is needed here.
+     */
+    return (next ? __wt_btcur_next(cbt, false) : __wt_btcur_prev(cbt, false));
+
+err:
+    WT_TRET(__cursor_reset(cbt));
+    return (ret);
+}
+
+/*
+ * __wt_btcur_seek --
+ *     Position a row-store cursor on the first visible record within the cursor's bounds at or past
+ *     the cursor's key in a direction, never reading records on the other side. The key must be
+ *     within the bounds. On a prepare conflict the cursor stays on the blocked record.
+ */
+int
+__wt_btcur_seek(WT_CURSOR_BTREE *cbt, bool next, bool inclusive)
+{
+    WT_CURSOR *cursor;
+    WT_DECL_ITEM(seek_key);
+    WT_DECL_RET;
+    WT_SESSION_IMPL *session;
+    int cmp, pass_ret;
+
+    cursor = &cbt->iface;
+    session = CUR2S(cbt);
+
+    if (session->txn->isolation != WT_ISO_READ_UNCOMMITTED)
+        return (__btcur_seek(cbt, next, inclusive));
+
+    /*
+     * With read-uncommitted isolation, a concurrent insert between the search and the step can be
+     * visible on the other side of the key. Search again: the search lands on the insert or beyond
+     * it, and the step moves past it without reading it.
+     */
+    WT_RET(__wt_scr_alloc(session, cursor->key.size, &seek_key));
+    WT_ERR(__wt_buf_set(session, seek_key, cursor->key.data, cursor->key.size));
+    for (;;) {
+        /* Keep the pass result apart from ret, which the calls below overwrite. */
+        pass_ret = __btcur_seek(cbt, next, inclusive);
+        if (pass_ret != 0 && pass_ret != WT_PREPARE_CONFLICT)
+            break;
+        WT_ERR(__wt_compare(session, CUR2BT(cbt)->collator, &cursor->key, seek_key, &cmp));
+        if (__btcur_seek_requested_side(cmp, next, inclusive))
+            break;
+        F_CLR(cursor, WT_CURSTD_KEY_SET);
+        WT_ERR(__wt_buf_set(session, &cursor->key, seek_key->data, seek_key->size));
+        F_SET(cursor, WT_CURSTD_KEY_EXT);
+    }
+    ret = pass_ret;
+
+    if (0) {
+err:
+        WT_TRET(__cursor_reset(cbt));
+    }
+    __wt_scr_free(session, &seek_key);
+    return (ret);
+}
+
+/*
  * __wt_btcur_insert --
  *     Insert a record into the tree.
  */
