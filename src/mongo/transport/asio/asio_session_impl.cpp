@@ -133,6 +133,14 @@ auto& totalMessageSizeErrorsPreAuth =
     *MetricBuilder<Counter64>("network.totalMessageSizeErrorPreAuth");
 auto& totalMessageSizeErrorsPostAuth =
     *MetricBuilder<Counter64>("network.totalMessageSizeErrorPostAuth");
+
+/**
+ * Returns true if authentication restrictions are applied to the origin client address rather than
+ * the peer address.
+ */
+bool authRestrictionUsesOriginClientSource() {
+    return clientSourceAuthenticationRestrictionMode == "origin";
+}
 }  // namespace
 
 
@@ -558,6 +566,13 @@ auto CommonAsioSession::getSocket() -> GenericSocket& {
 }
 
 void CommonAsioSession::applyProxyParseResults(const ParserResults& results) {
+    // The socket addresses TLV only applies to connections on the proxy unix domain socket, so
+    // it is not parsed for other connections. The parsing throws if the header is not valid for
+    // the configured mode.
+    const auto socketAddrs = isConnectedToProxyUnixSocket()
+        ? parseSocketAddrsTlv(getProxyUnixSocketSocketAddrsTlvMode(), results)
+        : boost::optional<SocketAddrs>{};
+
     // There may not be any endpoints if this connection is directly from the proxy itself or the
     // information isn't available.
     if (results.endpoints) {
@@ -568,10 +583,20 @@ void CommonAsioSession::applyProxyParseResults(const ParserResults& results) {
         const auto& dstEndpointAddr = results.endpoints->destinationAddress;
         _proxiedDstEndpoint = HostAndPort(dstEndpointAddr.getAddr(), dstEndpointAddr.getPort());
 
-        // If the server has been configured to apply authentication restrictions against origin
-        // client IP addresses, then the session's auth restriction environment should be reset to
-        // apply against the source address advertised in the proxy protocol header.
-        if (clientSourceAuthenticationRestrictionMode == "origin"sv) {
+        // The restriction environment was built from the connection's remote and local addresses in
+        // the constructor.
+        // - If the socket addresses TLV is available, this is a connection on the proxy unix
+        //   socket. The restriction environment is replaced with an environment built from the
+        //   TLV. In origin mode, the client source is the source address advertised in the proxy
+        //   protocol header. In peer mode, it is the peer address in the TLV.
+        // - Otherwise, the restriction environment is replaced only in origin mode with an
+        //   environment built from the source address advertised in the proxy protocol header.
+        if (socketAddrs) {
+            const auto clientSource = authRestrictionUsesOriginClientSource()
+                ? _proxiedSrcRemoteAddr.value()
+                : socketAddrs->peer;
+            _restrictionEnvironment = RestrictionEnvironment(clientSource, socketAddrs->listener);
+        } else if (authRestrictionUsesOriginClientSource()) {
             _restrictionEnvironment =
                 RestrictionEnvironment(_proxiedSrcRemoteAddr.value(), _localAddr);
         }
