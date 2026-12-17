@@ -788,10 +788,12 @@ export function assertCatalogListOperationsConsistencyForDb(db, tenantId) {
             throw ex;
         }
 
-        // Replica set with profiling enabled on an empty database do not show the
-        // system.profile collection in listCollections, but they do in $listCatalog.
-        // TODO(SERVER-97721): Remove this workaround.
-        if (
+        // $listCatalog can see shard-local system.profile entries outside the database primary.
+        if (isMongos) {
+            collInfo = collInfo.filter((c) => c.name !== "system.profile");
+            catalogInfo = catalogInfo.filter((c) => c.name !== "system.profile");
+        } else if (
+            // TODO(SERVER-97721): A replica set can hide system.profile in a profiler-only database.
             collInfo.length === 0 &&
             catalogInfo.length === 1 &&
             catalogInfo[0].name === "system.profile"
