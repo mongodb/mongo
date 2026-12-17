@@ -7,7 +7,6 @@
 
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getWinningPlanFromExplain, isCollscan} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {describe, it} from "jstests/libs/mochalite.js";
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
 
@@ -17,9 +16,6 @@ assert.commandWorked(coll.insert({a: [1, 2, 3]}));
 assert.commandWorked(coll.createIndex({a: 1}));
 assert.commandWorked(coll.createIndex({b: 1}));
 assert.commandWorked(coll.createIndex({"a.b": 1}));
-
-const isSbeEnabled = checkSbeFullyEnabled(db);
-const collscansInSbe = FeatureFlagUtil.isPresentAndEnabled(db, "CollscansInSbe");
 
 describe("Index-ineligible predicates under $not do not get tagged with an index", function () {
     const assertUsesCollScan = (pred, collation = {}) => {
@@ -76,24 +72,25 @@ describe("Index-ineligible predicates under $not do not get tagged with an index
         });
     });
 
-    // These hit uassert 40353 with SBE fully enabled.
-    if (!isSbeEnabled && !collscansInSbe) {
-        it("should not use an index with $elemMatch + $not + $_internalExprEq-null", function () {
-            assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprEq: null}}}});
-        });
+    it("should not use an index with $elemMatch + $not + $_internalExprEq-null", function () {
+        assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprEq: null}}}});
+    });
 
-        it("should not use an index with $elemMatch + $not + $_internalExprLt-null", function () {
-            assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprLt: null}}}});
-        });
+    it("should not use an index with $elemMatch + $not + $_internalExprEq-null", function () {
+        assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprEq: null}}}});
+    });
 
-        it("should not use an index with $elemMatch + $not + $_internalExprGte-null", function () {
-            assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprGte: null}}}});
-        });
+    it("should not use an index with $elemMatch + $not + $_internalExprLt-null", function () {
+        assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprLt: null}}}});
+    });
 
-        it("should not use index with $not + $elemMatch + $_internalExprLt-null", function () {
-            assertUsesCollScan({b: {$not: {$elemMatch: {$_internalExprLt: null}}}});
-        });
-    }
+    it("should not use an index with $elemMatch + $not + $_internalExprGte-null", function () {
+        assertUsesCollScan({b: {$elemMatch: {$not: {$_internalExprGte: null}}}});
+    });
+
+    it("should not use index with $not + $elemMatch + $_internalExprLt-null", function () {
+        assertUsesCollScan({b: {$not: {$elemMatch: {$_internalExprLt: null}}}});
+    });
 
     it("should not use index with $nor + $internalExprLt-null and another predicate", function () {
         assertUsesCollScan({$nor: [{a: {$_internalExprEq: 1}}, {b: {$_internalExprLt: null}}]});
@@ -164,14 +161,15 @@ describe("Index-eligible predicates under $not do get tagged with an index", fun
         assertDoesNotUseCollScan({$nor: [{b: {$_internalExprGt: null}}]});
     });
 
-    // These hit uassert 40353 with SBE fully enabled.
-    if (!isSbeEnabled && !collscansInSbe) {
-        it("should use an index with $elemMatch + $not + $_internalExprGt-null", function () {
-            assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprGt: null}}}});
-        });
+    it("should use an index with $elemMatch + $not + $_internalExprGt-null", function () {
+        assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprGt: null}}}});
+    });
 
-        it("should use an index with $elemMatch + $not + $_internalExprLte-null", function () {
-            assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprLte: null}}}});
-        });
-    }
+    it("should use an index with $elemMatch + $not + $_internalExprGt-null", function () {
+        assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprGt: null}}}});
+    });
+
+    it("should use an index with $elemMatch + $not + $_internalExprLte-null", function () {
+        assertDoesNotUseCollScan({b: {$elemMatch: {$not: {$_internalExprLte: null}}}});
+    });
 });

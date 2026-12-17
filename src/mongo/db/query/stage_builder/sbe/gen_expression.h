@@ -33,6 +33,15 @@ SbExpr generateExpressionFieldPath(StageBuilderState& state,
                                    const PlanStageSlots& slots,
                                    std::map<Variables::Id, sbe::FrameId>* environment = nullptr);
 
+/**
+ * Reads 'fieldPath' from the document in 'inputExpr', traversing arrays along the path like an
+ * aggregation field path does. 'inputExpr' itself is not traversed: if it holds an array, the
+ * result is Nothing.
+ */
+SbExpr generateDocumentFieldPath(StageBuilderState& state,
+                                 SbExpr inputExpr,
+                                 const FieldPath& fieldPath);
+
 SbExpr generateExpressionCompare(StageBuilderState& state,
                                  ExpressionCompare::CmpOp op,
                                  SbExpr lhs,

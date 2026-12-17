@@ -1,0 +1,29 @@
+# Golden test output of GoldenSbeFilterBuilderTestFixture/InternalExprUnderElemMatch
+NoElemMatch
+
+    let [
+        l3.0 = getField(s1, "b") 
+    ] 
+    in ((isArray(l3.0) ?: false) || (((l3.0 <=> 5) == 0) ?: (mqlComparisonRank(l3.0) == 2))) 
+
+# Golden test output of GoldenSbeFilterBuilderTestFixture/InternalExprUnderElemMatch
+ElemMatchObject
+
+    let [
+        l8.0 = getField(s1, "a") 
+    ] 
+    in ((isArray(l8.0) && traverseF(l8.0, lambda(l9.0) { (typeMatch(l9.0, 24) && 
+        let [
+            l10.0 = getField(l9.0, "b") 
+        ] 
+        in ((isArray(l10.0) ?: false) || (((l10.0 <=> 1) == 0) ?: (mqlComparisonRank(l10.0) == 2))) 
+   ) }, false)) ?: false) 
+
+# Golden test output of GoldenSbeFilterBuilderTestFixture/InternalExprUnderElemMatch
+ElemMatchValue
+
+    let [
+        l15.0 = getField(s1, "a") 
+    ] 
+    in ((isArray(l15.0) && traverseF(l15.0, lambda(l16.0) { ((isArray(l16.0) ?: false) || (((l16.0 <=> 2) == 0) ?: (mqlComparisonRank(l16.0) == 2))) }, false)) ?: false) 
+

@@ -4522,6 +4522,13 @@ SbExpr generateExpressionFieldPath(StageBuilderState& state,
         std::move(inputExpr), expectsDocumentInputOnly, *fp, state, topLevelFieldSlot);
 }
 
+SbExpr generateDocumentFieldPath(StageBuilderState& state,
+                                 SbExpr inputExpr,
+                                 const FieldPath& fieldPath) {
+    return generateTraverse(
+        std::move(inputExpr), /*expectsDocumentInputOnly=*/true, fieldPath, state);
+}
+
 SbExpr generateExpressionCompare(StageBuilderState& state,
                                  ExpressionCompare::CmpOp op,
                                  SbExpr lhs,

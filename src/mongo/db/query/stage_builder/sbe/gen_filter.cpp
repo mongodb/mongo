@@ -1058,16 +1058,31 @@ public:
             b.makeFillEmptyFalse(b.makeFunction(sbe::EFn::kIsArray, lhsVar.clone())),
             std::move(translatedCmpExpr));
 
-        // Now generate the actual field path expression for the LHS.
-        FieldPath fp("CURRENT." + std::string{expr->fieldRef()->dottedField()});
+        // Now generate the LHS, which depends on whether the predicate is under an $elemMatch.
+        auto& frame = _context->topFrame();
+        SbExpr lhsExpr;
+        if (frame.childOfElemMatchValue) {
+            // Value $elemMatch, e.g. {a: {$elemMatch: {$_internalExprEq: 1}}}: the predicate has
+            // no field path, so compare the current array element itself.
+            lhsExpr = frame.inputExpr.clone();
+        } else if (_context->framesCount() > 1) {
+            // Object $elemMatch, e.g. {a: {$elemMatch: {b: {$_internalExprEq: 1}}}}: read "b"
+            // from the current array element, not from the root document.
+            lhsExpr =
+                generateDocumentFieldPath(state,
+                                          frame.inputExpr.clone(),
+                                          FieldPath(std::string{expr->fieldRef()->dottedField()}));
+        } else {
+            // No $elemMatch, e.g. {b: {$_internalExprEq: 1}}: read "b" from the root document.
+            FieldPath fp("CURRENT." + std::string{expr->fieldRef()->dottedField()});
+            lhsExpr = generateExpressionFieldPath(
+                state, fp, boost::none, _context->rootSlot, *_context->slots);
+        }
 
-        auto translatedFieldPathExpr = generateExpressionFieldPath(
-            _context->state, fp, boost::none, _context->rootSlot, *_context->slots);
+        auto cmpWArrayCheckExpr =
+            b.makeLet(frameId, SbExpr::makeSeq(std::move(lhsExpr)), std::move(isArrayExpr));
 
-        auto cmpWArrayCheckExpr = b.makeLet(
-            frameId, SbExpr::makeSeq(std::move(translatedFieldPathExpr)), std::move(isArrayExpr));
-
-        _context->topFrame().pushExpr(std::move(cmpWArrayCheckExpr));
+        frame.pushExpr(std::move(cmpWArrayCheckExpr));
     }
 
     void visit(const InternalExprEqMatchExpression* expr) final {

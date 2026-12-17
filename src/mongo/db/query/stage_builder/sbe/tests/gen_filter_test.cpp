@@ -402,6 +402,25 @@ TEST_F(GoldenSbeFilterBuilderTestFixture, InternalExprEqOnDottedPathOverIxscan) 
             std::move(slots));
 }
 
+TEST_F(GoldenSbeFilterBuilderTestFixture, InternalExprUnderElemMatch) {
+    auto root = fromjson("{b: 5, a: [{b: 1}, 2]}");
+    auto rootSlotId = _env->registerSlot("root"sv,
+                                         sbe::value::TypeTags::bsonObject,
+                                         sbe::value::bitcastFrom<const char*>(root.objdata()),
+                                         false,
+                                         &_slotIdGenerator);
+    auto rootSlot = SbSlot{rootSlotId, TypeSignature::kObjectType};
+
+    auto runParsedFilter = [&](std::string_view filter, std::string_view test) {
+        auto filterObj = fromjson(filter);
+        auto expr = unittest::assertGet(MatchExpressionParser::parse(filterObj, _expCtx));
+        runTest(expr.get(), rootSlot, /*isFilterOverIxscan=*/false, /*expected=*/true, test);
+    };
+    runParsedFilter("{b: {$_internalExprEq: 5}}", "NoElemMatch"sv);
+    runParsedFilter("{a: {$elemMatch: {b: {$_internalExprEq: 1}}}}", "ElemMatchObject"sv);
+    runParsedFilter("{a: {$elemMatch: {$_internalExprEq: 2}}}", "ElemMatchValue"sv);
+}
+
 class GoldenSbeFilterBuilderArraynessTestFixture : public GoldenSbeFilterBuilderTestFixture {
 public:
     void setUp() override {
