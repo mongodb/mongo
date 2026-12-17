@@ -55,7 +55,13 @@ boost::optional<UserHandle> getAuthenticatedUser(Client* client) {
  * This is a safe hash that will not collide with a username because all full usernames include an
  * '@' character.
  */
-const auto kNoAuthDigest = SHA256Block::computeHash(reinterpret_cast<const uint8_t*>(""), 0);
+const SHA256Block& noAuthDigest() {
+    // Computed on first use, not at static initialization: on Windows, hashing opens a BCrypt
+    // provider, which can deadlock against the loader lock during process startup.
+    static const auto kNoAuthDigest =
+        SHA256Block::computeHash(reinterpret_cast<const uint8_t*>(""), 0);
+    return kNoAuthDigest;
+}
 
 SHA256Block getLogicalSessionUserDigestForLoggedInUser(const OperationContext* opCtx) {
     if (auto user = getAuthenticatedUser(opCtx->getClient())) {
@@ -65,13 +71,13 @@ SHA256Block getLogicalSessionUserDigestForLoggedInUser(const OperationContext* o
                     kMaximumUserNameLengthForLogicalSessions);
         return user.value()->getDigest();
     } else {
-        return kNoAuthDigest;
+        return noAuthDigest();
     }
 }
 
 SHA256Block getLogicalSessionUserDigestFor(std::string_view user, std::string_view db) {
     if (user.empty() && db.empty()) {
-        return kNoAuthDigest;
+        return noAuthDigest();
     }
     const UserName un(user, db);
     auto fn = un.getDisplayName();
@@ -190,7 +196,7 @@ LogicalSessionRecord makeLogicalSessionRecord(OperationContext* opCtx, Date_t la
         id.setUid(user.value()->getDigest());
         lsr.setUser(user.value()->getName().getDisplayName());
     } else {
-        id.setUid(kNoAuthDigest);
+        id.setUid(noAuthDigest());
     }
 
     id.setId(UUID::gen());
