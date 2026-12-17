@@ -9,6 +9,7 @@
 #include "mongo/stdx/thread.h"
 #include "mongo/transport/handoff/handoff_s2n_init.h"
 #include "mongo/transport/handoff/session_handoff_message_gen.h"
+#include "mongo/transport/proxy_protocol_header_parser.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/errno_util.h"
 #include "mongo/util/shared_buffer.h"
@@ -47,14 +48,14 @@ void appendTLV(std::vector<uint8_t>& buf, uint8_t type, const uint8_t* val, uint
     buf.insert(buf.end(), val, val + len);
 }
 
-struct sockaddr_storage makeTestIpv4Addr() {
-    struct sockaddr_storage addr{};
-    auto* sin = reinterpret_cast<struct sockaddr_in*>(&addr);
+struct sockaddr_storage makeTestIpv4Addr(const char* addr, uint16_t port) {
+    struct sockaddr_storage addrStorage{};
+    auto* sin = reinterpret_cast<struct sockaddr_in*>(&addrStorage);
     sin->sin_family = AF_INET;
-    const int rc = inet_pton(AF_INET, kTestClientAddr, &sin->sin_addr);
+    const int rc = inet_pton(AF_INET, addr, &sin->sin_addr);
     invariant(rc == 1);
-    sin->sin_port = htons(kTestClientPort);
-    return addr;
+    sin->sin_port = htons(port);
+    return addrStorage;
 }
 
 constexpr char kServerCertKeyFile[] = "jstests/libs/server.pem";
@@ -146,19 +147,21 @@ Message buildSessionHandoffMessage(const std::vector<uint8_t>& serializedState,
 std::vector<uint8_t> buildProxyHeader(const char* sniName,
                                       const char* subjectDN,
                                       const uint8_t* rolesBytes,
-                                      size_t rolesLen) {
-    static constexpr uint8_t kSignature[12] = {
-        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A};
+                                      size_t rolesLen,
+                                      bool includeSocketAddrs) {
+    auto src = makeTestIpv4Addr(kAddrBlockSrcV4, kAddrBlockSrcPort);
+    const auto* srcSin = reinterpret_cast<const struct sockaddr_in*>(&src);
+    const uint8_t* srcIp = reinterpret_cast<const uint8_t*>(&srcSin->sin_addr.s_addr);
 
-    auto src = makeTestIpv4Addr();
-    const auto* s = reinterpret_cast<const struct sockaddr_in*>(&src);
-    const uint8_t* ip = reinterpret_cast<const uint8_t*>(&s->sin_addr.s_addr);
+    auto dst = makeTestIpv4Addr(kAddrBlockDstV4, kAddrBlockDstPort);
+    const auto* dstSin = reinterpret_cast<const struct sockaddr_in*>(&dst);
+    const uint8_t* dstIp = reinterpret_cast<const uint8_t*>(&dstSin->sin_addr.s_addr);
 
     std::vector<uint8_t> addrBlock;
-    addrBlock.insert(addrBlock.end(), ip, ip + 4);
-    addrBlock.insert(addrBlock.end(), 4, 0);  // dst addr (zeros)
-    appendU16BE(addrBlock, ntohs(s->sin_port));
-    appendU16BE(addrBlock, 0);  // dst port (zero)
+    addrBlock.insert(addrBlock.end(), srcIp, srcIp + 4);
+    addrBlock.insert(addrBlock.end(), dstIp, dstIp + 4);
+    appendU16BE(addrBlock, ntohs(srcSin->sin_port));
+    appendU16BE(addrBlock, ntohs(dstSin->sin_port));
 
     std::vector<uint8_t> tlvs;
     if (sniName && *sniName) {
@@ -190,14 +193,45 @@ std::vector<uint8_t> buildProxyHeader(const char* sniName,
         tlvs.insert(tlvs.end(), kNoop, kNoop + sizeof(kNoop));
     }
 
+    if (includeSocketAddrs) {
+        // family(1) | peer_ip | listener_ip | peer_port | listener_port, in the layout of the
+        // PROXY v2 address block.
+        const auto peer = makeTestIpv4Addr(kSocketAddrsPeerV4, kSocketAddrsPeerPort);
+        const auto listener = makeTestIpv4Addr(kSocketAddrsListenerV4, kSocketAddrsListenerPort);
+        const auto* peerSin = reinterpret_cast<const struct sockaddr_in*>(&peer);
+        const auto* listenerSin = reinterpret_cast<const struct sockaddr_in*>(&listener);
+        const auto* peerIp = reinterpret_cast<const uint8_t*>(&peerSin->sin_addr.s_addr);
+        const auto* listenerIp = reinterpret_cast<const uint8_t*>(&listenerSin->sin_addr.s_addr);
+
+        std::vector<uint8_t> value = {0x11};  // TCP over IPv4
+        value.insert(value.end(), peerIp, peerIp + 4);
+        value.insert(value.end(), listenerIp, listenerIp + 4);
+        appendU16BE(value, ntohs(peerSin->sin_port));
+        appendU16BE(value, ntohs(listenerSin->sin_port));
+        appendTLV(
+            tlvs, kProxyProtocolTypeSocketAddrs, value.data(), static_cast<uint16_t>(value.size()));
+    }
+
     uint16_t addrLen = static_cast<uint16_t>(addrBlock.size() + tlvs.size());
     std::vector<uint8_t> header;
-    header.insert(header.end(), kSignature, kSignature + 12);
+    header.insert(header.end(), kProxyV2Signature.begin(), kProxyV2Signature.end());
     header.push_back(0x21);  // ver=2, cmd=PROXY
     header.push_back(0x11);  // TCP over IPv4
     appendU16BE(header, addrLen);
     header.insert(header.end(), addrBlock.begin(), addrBlock.end());
     header.insert(header.end(), tlvs.begin(), tlvs.end());
+    return header;
+}
+
+std::vector<uint8_t> buildIpv6ProxyHeader() {
+    const auto addrBlock = proxy_protocol_test_util::makeAddressBlock(
+        kAddrBlockSrcV6, kAddrBlockSrcPort, kAddrBlockDstV6, kAddrBlockDstPort);
+    std::vector<uint8_t> header;
+    header.insert(header.end(), kProxyV2Signature.begin(), kProxyV2Signature.end());
+    header.push_back(0x21);  // ver=2, cmd=PROXY
+    header.push_back(proxy_protocol_details::kTcpOverIpv6);
+    appendU16BE(header, static_cast<uint16_t>(addrBlock.size()));
+    header.insert(header.end(), addrBlock.begin(), addrBlock.end());
     return header;
 }
 

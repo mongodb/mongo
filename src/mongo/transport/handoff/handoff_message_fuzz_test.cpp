@@ -226,7 +226,11 @@ public:
                                        .posix = posix});
 
             // Send a valid PROXY v2 header so prelude() succeeds.
-            const auto header = buildProxyHeader(nullptr, nullptr, nullptr, 0);
+            const auto header = buildProxyHeader(/*sniName=*/nullptr,
+                                                 /*subjectDN=*/nullptr,
+                                                 /*rolesBytes=*/nullptr,
+                                                 /*rolesLen=*/0,
+                                                 /*includeSocketAddrs=*/false);
             writeAll(udsFds[1], reinterpret_cast<const char*>(header.data()), header.size());
             try {
                 session->prelude();

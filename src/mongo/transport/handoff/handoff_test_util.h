@@ -7,6 +7,7 @@
 #include "mongo/rpc/message.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/transport/handoff/handoff_posix_interface.h"
+#include "mongo/transport/proxy_protocol_test_util.h"
 #include "mongo/transport/session_manager.h"
 #include "mongo/unittest/unittest.h"
 
@@ -80,6 +81,8 @@ public:
     std::function<int(int, int)> onFcntl;
     std::function<int(int, int, int)> onFcntlArg;
     std::function<int(int, uid_t*, gid_t*)> onGetpeereid;
+    std::function<int(int, struct sockaddr*, socklen_t*)> onGetpeername;
+    std::function<int(int, struct sockaddr*, socklen_t*)> onGetsockname;
     std::function<int(int, int)> onListen;
     std::function<int(int*)> onPipe;
     std::function<int(struct pollfd*, nfds_t, int)> onPoll;
@@ -107,6 +110,12 @@ public:
     }
     int getpeereid(int s, uid_t* u, gid_t* g) override {
         return onGetpeereid ? onGetpeereid(s, u, g) : POSIXInterface::getpeereid(s, u, g);
+    }
+    int getpeername(int s, struct sockaddr* a, socklen_t* l) override {
+        return onGetpeername ? onGetpeername(s, a, l) : POSIXInterface::getpeername(s, a, l);
+    }
+    int getsockname(int s, struct sockaddr* a, socklen_t* l) override {
+        return onGetsockname ? onGetsockname(s, a, l) : POSIXInterface::getsockname(s, a, l);
     }
     int listen(int s, int b) override {
         return onListen ? onListen(s, b) : POSIXInterface::listen(s, b);
@@ -283,19 +292,59 @@ Message buildSessionHandoffMessage(const std::vector<uint8_t>& serializedState,
                                    SessionHandoffMessageOptions options = {});
 
 // Values used by buildProxyHeader and by tests that assert on the parsed source endpoint.
-inline constexpr uint16_t kTestClientPort = 12345;
-inline constexpr char kTestClientAddr[] = "127.0.0.1";
+// The source and destination in the PROXY header's address block.
+using proxy_protocol_test_util::kAddrBlockDstPort;
+using proxy_protocol_test_util::kAddrBlockDstV4;
+using proxy_protocol_test_util::kAddrBlockDstV6;
+using proxy_protocol_test_util::kAddrBlockSrcPort;
+using proxy_protocol_test_util::kAddrBlockSrcV4;
+using proxy_protocol_test_util::kAddrBlockSrcV6;
+
+// The peer and listener in the PROXY header's socket addresses TLV. They differ from the address
+// block, as they do when a load balancer sits in front of the pre-auth process.
+using proxy_protocol_test_util::kSocketAddrsListenerPort;
+using proxy_protocol_test_util::kSocketAddrsListenerV4;
+using proxy_protocol_test_util::kSocketAddrsPeerPort;
+using proxy_protocol_test_util::kSocketAddrsPeerV4;
+using proxy_protocol_test_util::makeTestIpv4SocketAddrsValue;
+using proxy_protocol_test_util::makeTestIpv6SocketAddrsValue;
+
+// IPv4 addresses that differ from the TLV's peer and listener in the last octet, for a client fd
+// that does not match the TLV.
+inline constexpr char kSocketAddrsOtherPeerV4[] = "172.16.0.8";
+inline constexpr char kSocketAddrsOtherListenerV4[] = "10.1.2.4";
+
+// IPv6 counterparts of the TLV addresses. kSocketAddrsOtherPeerV6 differs from kSocketAddrsPeerV6
+// in the last group. The scope ids apply to the peer addresses.
+using proxy_protocol_test_util::kSocketAddrsListenerV6;
+using proxy_protocol_test_util::kSocketAddrsPeerV6;
+inline constexpr char kSocketAddrsOtherPeerV6[] = "2001:db8::8";
+inline constexpr char kSocketAddrsLinkLocalPeerV6[] = "fe80::1";
+inline constexpr uint32_t kSocketAddrsPeerScopeId = 2;
+inline constexpr uint32_t kSocketAddrsOtherPeerScopeId = 3;
+
 inline constexpr char kTestSniName[] = "test.example.com";
 
 /**
  * Builds a PROXY v2 binary header. sniName, subjectDN, and rolesBytes/rolesLen are optional
  * — pass nullptr/0 to omit each. Always includes at least a NOOP TLV since the parser requires
  * a non-empty TLV block on the proxy unix socket (enforced by the parser).
+ *
+ * Like the pre-auth process, it also includes the socket addresses TLV
+ * (kProxyProtocolTypeSocketAddrs), carrying kSocketAddrsPeerV4:kSocketAddrsPeerPort and
+ * kSocketAddrsListenerV4:kSocketAddrsListenerPort, unless includeSocketAddrs is false.
  */
 std::vector<uint8_t> buildProxyHeader(const char* sniName,
                                       const char* subjectDN,
                                       const uint8_t* rolesBytes,
-                                      size_t rolesLen);
+                                      size_t rolesLen,
+                                      bool includeSocketAddrs = true);
+
+/**
+ * Builds a PROXY v2 header over IPv6, with kAddrBlockSrcV6 and kAddrBlockDstV6 in the address
+ * block and no TLVs. The caller appends the TLVs it needs.
+ */
+std::vector<uint8_t> buildIpv6ProxyHeader();
 
 /**
  * Runs a single TLS handshake and exposes the artifacts needed to drive an OP_HANDOFF.

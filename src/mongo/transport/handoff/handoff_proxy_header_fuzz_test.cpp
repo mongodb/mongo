@@ -90,10 +90,10 @@ std::vector<ProxyHeaderSpec> buildProxyHeaderSeeds() {
         0x31, 0x1a, 0x30, 0x18, 0x0c, 0x09, 0x72, 0x6f, 0x6c, 0x65, 0x5f, 0x6e, 0x61, 0x6d,
         0x65, 0x0c, 0x0b, 0x54, 0x68, 0x69, 0x72, 0x64, 0x20, 0x66, 0x69, 0x65, 0x6c, 0x64};
 
-    // The test source address, 127.0.0.1:12345 (kTestClientAddr:kTestClientPort), as 4 IPv4 bytes
-    // followed by 2 big-endian port bytes.
+    // The test source address, 203.0.113.9:5555 (kAddrBlockSrcV4:kAddrBlockSrcPort), as 4 IPv4
+    // bytes followed by 2 big-endian port bytes.
     const std::vector<int> testSourceAddr = {
-        127, 0, 0, 1, (kTestClientPort >> 8) & 0xFF, kTestClientPort & 0xFF};
+        203, 0, 113, 9, (kAddrBlockSrcPort >> 8) & 0xFF, kAddrBlockSrcPort & 0xFF};
 
     // A valid v2 header with no optional TLVs. The builder still appends a NOOP TLV, since the
     // parser requires a non-empty TLV block.

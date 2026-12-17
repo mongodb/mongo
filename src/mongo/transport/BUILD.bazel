@@ -420,6 +420,17 @@ mongo_cc_library(
     ],
 )
 
+mongo_cc_library(
+    name = "proxy_protocol_test_util",
+    srcs = ["proxy_protocol_test_util.cpp"],
+    hdrs = ["proxy_protocol_test_util.h"],
+    deps = [
+        ":transport_layer",
+        "//src/mongo:base",
+        "//src/third_party/asio",
+    ],
+)
+
 mongo_cc_unit_test(
     name = "transport_test",
     srcs = [
@@ -443,9 +454,6 @@ mongo_cc_unit_test(
         "//src/mongo/transport/asio:asio_utils_test.cpp",
     ],
     data = ["//jstests/libs:test_pem_files"],
-    private_hdrs = [
-        "proxy_protocol_test_util.h",
-    ],
     srcs_select = [{
         "@platforms//os:linux": ["session_manager_common_test.cpp"],
         "//conditions:default": [],
@@ -454,6 +462,7 @@ mongo_cc_unit_test(
     deps = [
         ":message_compressor",
         ":message_compressor_options_server",
+        ":proxy_protocol_test_util",
         ":service_executor",
         ":session_manager",
         ":transport_layer",

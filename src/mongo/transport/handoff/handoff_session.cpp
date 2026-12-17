@@ -17,6 +17,7 @@
 #include "mongo/transport/message_filter_hooks.h"
 #include "mongo/transport/proxy_protocol_header_parser.h"
 #include "mongo/transport/proxy_protocol_tlv_extraction.h"
+#include "mongo/transport/transport_options.h"
 #include "mongo/transport/transport_options_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/errno_util.h"
@@ -27,6 +28,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <string_view>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -564,12 +566,47 @@ Status HandoffSession::_updateEndpointsForClientFd(int clientFd) {
         _endpointsAfterHandoff = std::move(newEndpoints);
     }
 
-    // Don't need to lock the mutex here, because _restrictionEnvironment is never accessed from
-    // another thread.
-    if (_proxiedSource && clientSourceAuthenticationRestrictionMode == "origin"sv) {
-        _restrictionEnvironment = RestrictionEnvironment(_proxiedSource->address, localSa);
+    if (_tlvSocketAddrs) {
+        // Validate the peer and local addresses of the client fd against the socket addresses
+        // TLV in the proxy protocol header.
+        if (auto status = _validateMatchesTlvSocketAddrs(*_tlvSocketAddrs, peerSa, localSa);
+            !status.isOK()) {
+            return status;
+        }
     } else {
-        _restrictionEnvironment = RestrictionEnvironment(peerSa, localSa);
+        // Fallback for when prelude() did not get addresses from the TLV, so the restriction
+        // environment needs to be based on the handed-off client socket. prelude() rejects a client
+        // connection without the TLV when the TLV is required, so this is never reached in that
+        // case. Don't need to lock the mutex here, because _restrictionEnvironment is never
+        // accessed from another thread.
+        if (_proxiedSource && clientSourceAuthenticationRestrictionMode == "origin"sv) {
+            _restrictionEnvironment = RestrictionEnvironment(_proxiedSource->address, localSa);
+        } else {
+            _restrictionEnvironment = RestrictionEnvironment(peerSa, localSa);
+        }
+    }
+
+    return Status::OK();
+}
+
+Status HandoffSession::_validateMatchesTlvSocketAddrs(const SocketAddrs& tlvSocketAddrs,
+                                                      const SockAddr& fdPeerSa,
+                                                      const SockAddr& fdLocalSa) const {
+    // getAddr() includes the IPv6 scope, which SockAddr::operator== ignores.
+    const auto sameAddress = [](const SockAddr& a, const SockAddr& b) {
+        return a == b && a.getAddr() == b.getAddr();
+    };
+    if (!sameAddress(fdPeerSa, tlvSocketAddrs.peer) ||
+        !sameAddress(fdLocalSa, tlvSocketAddrs.listener)) {
+        LOGV2_WARNING(14105301,
+                      "Client socket addresses do not match the pre-auth process",
+                      "sessionId"_attr = id(),
+                      "peer"_attr = fdPeerSa.toString(),
+                      "tlvPeer"_attr = tlvSocketAddrs.peer.toString(),
+                      "local"_attr = fdLocalSa.toString(),
+                      "tlvListener"_attr = tlvSocketAddrs.listener.toString());
+        return Status(ErrorCodes::ProtocolError,
+                      "Client socket addresses do not match the pre-auth process");
     }
 
     return Status::OK();
@@ -617,6 +654,16 @@ const HostAndPort& HandoffSession::getSourceRemoteEndpoint() const {
         return _proxiedSource->endpoint;
     }
     return _remote(lock);
+}
+
+boost::optional<const HostAndPort&> HandoffSession::getProxiedDstEndpoint() const {
+    // This function can be called from any thread. It must hold a lock on _mutex when it accesses
+    // any data members.
+    std::lock_guard lock{_mutex};
+    if (_proxiedDestinationEndpoint) {
+        return _proxiedDestinationEndpoint.get();
+    }
+    return boost::none;
 }
 
 transport::ParserResults HandoffSession::_parseProxyProtocolHeader() {
@@ -733,14 +780,36 @@ transport::ParserResults HandoffSession::_parseProxyProtocolHeader() {
 
 void HandoffSession::prelude() {
     auto proxyHeader = _parseProxyProtocolHeader();
+    // The socket addresses TLV parsing below throws if the header is not valid for the configured
+    // mode.
+    _tlvSocketAddrs = parseSocketAddrsTlv(getProxyUnixSocketSocketAddrsTlvMode(), proxyHeader);
+
     if (proxyHeader.endpoints) {
         const auto& sourceAddress = proxyHeader.endpoints->sourceAddress;
-        std::lock_guard lock{_mutex};
-        _proxiedSource = ProxiedSource{
-            .address = sourceAddress,
-            .endpoint = toHostAndPort(sourceAddress),
-        };
+        const auto& destinationAddress = proxyHeader.endpoints->destinationAddress;
+        {
+            std::lock_guard lock{_mutex};
+            _proxiedSource = ProxiedSource{
+                .address = sourceAddress,
+                .endpoint = toHostAndPort(sourceAddress),
+            };
+            _proxiedDestinationEndpoint = toHostAndPort(destinationAddress);
+        }
+
+        // Authentication happens before the handoff. So the restriction environment needs to be
+        // built from the socket addresses TLV now unless it is not available, in which case the
+        // fallback is to build the restriction environment during handoff based on the addresses
+        // for the handed-off client socket. Don't need to lock the mutex here, because
+        // _restrictionEnvironment is never accessed from another thread.
+        if (_tlvSocketAddrs) {
+            const auto clientSource = clientSourceAuthenticationRestrictionMode == "origin"sv
+                ? sourceAddress
+                : _tlvSocketAddrs->peer;
+            _restrictionEnvironment =
+                RestrictionEnvironment(clientSource, _tlvSocketAddrs->listener);
+        }
     }
+
     applyProxyProtocolSSLPeerInfo(proxyHeader, shared_from_this());
     MessageHooks::onConnectionEstablished(*this);
 }

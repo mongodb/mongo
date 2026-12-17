@@ -7,6 +7,7 @@
 #include "mongo/rpc/message.h"
 #include "mongo/transport/handoff/handoff_posix_interface.h"
 #include "mongo/transport/proxy_protocol_header_parser.h"
+#include "mongo/transport/proxy_protocol_tlv_extraction.h"
 #include "mongo/transport/session.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/net/hostandport.h"
@@ -124,6 +125,14 @@ public:
      */
     const HostAndPort& getSourceRemoteEndpoint() const override;
 
+    /**
+     * Returns the destination from the PROXY v2 header's address block. This can differ from the
+     * address of the pre-auth process's listener that accepted the connection, for example when a
+     * load balancer in front of the proxy writes its own destination into the header. Returns
+     * boost::none if the PROXY header has not been read yet, or if it had no address block.
+     */
+    boost::optional<const HostAndPort&> getProxiedDstEndpoint() const override;
+
     StatusWith<Message> sourceMessage() override;
     Status sinkMessage(Message message) override;
 
@@ -141,7 +150,8 @@ public:
 
     /**
      * Parses the PROXY v2 header from the UDS connection, extracts the proxied source address if
-     * present, and applies any TLVs to the session.
+     * present, applies the SNI TLVs to the session, and applies the socket addresses TLV according
+     * to the proxyUnixSocketSocketAddrsTlvMode server parameter.
      */
     void prelude() override;
 
@@ -225,22 +235,32 @@ private:
     Status _handleSessionHandoff(const Message& msg, int clientFd);
 
     /**
-     * Updates the remote and local addresses from the given client fd, and sets the restriction
-     * environment using the proxied source address if available and the restriction mode is
-     * "origin", otherwise using the client fd's peer address. Returns an error if the client
-     * address cannot be determined.
+     * Updates the remote and local addresses from the given client fd. Returns an error if the
+     * addresses cannot be determined, or if the socket addresses TLV was used and the addresses do
+     * not match it. The caller fails the handoff on any error. See prelude() for when the TLV is
+     * used and how it sets the restriction environment.
      */
     Status _updateEndpointsForClientFd(int clientFd);
+
+    /**
+     * Checks the peer and local addresses of the client fd against the socket addresses TLV in the
+     * proxy protocol header. The client fd is authoritative, and the restriction environment that
+     * authentication relies on was built from the TLV, so they must agree. Returns a ProtocolError
+     * if either address differs.
+     */
+    Status _validateMatchesTlvSocketAddrs(const SocketAddrs& tlvSocketAddrs,
+                                          const SockAddr& fdPeerSa,
+                                          const SockAddr& fdLocalSa) const;
 
     const HostAndPort& _remote(WithLock) const;
     const HostAndPort& _local(WithLock) const;
 
     /**
      * Restricts access to _fd, _state, _isShutDown, _endpointsBeforeHandoff,
-     * _endpointsAfterHandoff, and _proxiedSource. Specifically:
-     * - _fd, _state, _endpointsBeforeHandoff, _endpointsAfterHandoff, and _proxiedSource can be
-     *   modified by the session workflow thread, and so must be locked when accessed from other
-     *   threads.
+     * _endpointsAfterHandoff, _proxiedSource, and _proxiedDestinationEndpoint. Specifically:
+     * - _fd, _state, _endpointsBeforeHandoff, _endpointsAfterHandoff, _proxiedSource, and
+     *   _proxiedDestinationEndpoint can be modified by the session workflow thread, and so must be
+     *   locked when accessed from other threads.
      * - _isShutDown can be modified by any thread that calls end(), and so must be locked when
      *   accessed from anywhere.
      * - any operations performed using _fd on a thread other than the session workflow thread must
@@ -276,6 +296,18 @@ private:
      * beginning of the accepted unix domain socket connection, but might be absent.
      */
     boost::optional<ProxiedSource> _proxiedSource;
+    /**
+     * The destination address from the PROXY header's address block. It might be absent. Returned
+     * by getProxiedDstEndpoint().
+     */
+    boost::optional<HostAndPort> _proxiedDestinationEndpoint;
+    /**
+     * The real peer and listener addresses from the socket addresses TLV, if the mode is not
+     * "ignore" and the client connection has the TLV. Set in prelude(), and only accessed from the
+     * session workflow thread. If set, the client fd that arrives with the handoff must have the
+     * same addresses.
+     */
+    boost::optional<SocketAddrs> _tlvSocketAddrs;
 
     RestrictionEnvironment _restrictionEnvironment;
     s2n_connection* _s2nConnection;

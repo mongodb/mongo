@@ -15,8 +15,11 @@
 #include "mongo/transport/handoff/handoff_s2n_init.h"
 #include "mongo/transport/handoff/handoff_test_util.h"
 #include "mongo/transport/handoff/session_handoff_message_gen.h"
+#include "mongo/transport/proxy_protocol_header_parser.h"
+#include "mongo/transport/proxy_protocol_test_util.h"
 #include "mongo/transport/session_manager_common_mock.h"
 #include "mongo/transport/transport_layer_mock.h"
+#include "mongo/transport/transport_options.h"
 #include "mongo/transport/transport_options_gen.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -31,9 +34,11 @@
 #include "mongo/util/shared_buffer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <concepts>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -1002,6 +1007,11 @@ TEST_F(HandoffSessionHandoffMessageValidationTest, SourceMessageRejectsHandoffWi
     ASSERT_EQ(n, 0) << "received fds were leaked";
 }
 
+bool isIpv6Address(const std::string& addr) {
+    // Every IPv6 text form contains a colon, and no IPv4 text form does.
+    return addr.find(':') != std::string::npos;
+}
+
 /**
  * Base fixture for tests that require a real TLS handshake. HandoffTlsState runs the handshake and
  * owns the TLS socketpair and connections. This fixture adds the UDS socketpair and the
@@ -1030,6 +1040,21 @@ public:
                                    .acceptedOnPrioritySocket = false,
                                    .s2nConfig = deserConfig(),
                                    .posix = _posix});
+
+        // The pre-auth process sends a PROXY header with the socket addresses TLV on every
+        // connection that it hands off, and the session needs it to accept the client fd.
+        setPosixSocketAddrs(kSocketAddrsPeerV4,
+                            kSocketAddrsPeerPort,
+                            kSocketAddrsListenerV4,
+                            kSocketAddrsListenerPort);
+        if (preludeInSetUp()) {
+            auto header = buildProxyHeader(/*sniName=*/nullptr,
+                                           /*subjectDN=*/nullptr,
+                                           /*rolesBytes=*/nullptr,
+                                           /*rolesLen=*/0);
+            writeAll(proxyUdsFd, reinterpret_cast<const char*>(header.data()), header.size());
+            session->prelude();
+        }
     }
 
     void tearDown() override {
@@ -1059,6 +1084,54 @@ protected:
     std::shared_ptr<HandoffSession> session;
     int proxyUdsFd = -1;
     int mongodUdsFd = -1;  // HandoffSession is responsible for closing this file.
+
+    /**
+     * Whether setUp() sends the default PROXY header and runs prelude(). Fixtures whose tests send
+     * their own header override this to return false.
+     */
+    virtual bool preludeInSetUp() const {
+        return true;
+    }
+
+    /**
+     * Stubs the mock POSIX getpeername and getsockname, which the session calls on the client fd
+     * after the handoff, to report the given IPv4 or IPv6 addresses. The scope ids only apply to
+     * IPv6. The fixture's client fd is an AF_UNIX socketpair, which has no such addresses.
+     */
+    void setPosixSocketAddrs(const std::string& peerAddr,
+                             int peerPort,
+                             const std::string& localAddr,
+                             int localPort,
+                             uint32_t peerScopeId = 0,
+                             uint32_t localScopeId = 0) {
+        const auto fill =
+            [](const std::string& addr, int port, uint32_t scopeId, sockaddr* out, socklen_t* len) {
+                sockaddr_storage storage{};
+                if (isIpv6Address(addr)) {
+                    auto* sin6 = reinterpret_cast<sockaddr_in6*>(&storage);
+                    sin6->sin6_family = AF_INET6;
+                    sin6->sin6_port = htons(port);
+                    sin6->sin6_scope_id = scopeId;
+                    ASSERT_EQ(::inet_pton(AF_INET6, addr.c_str(), &sin6->sin6_addr), 1);
+                    *len = sizeof(sockaddr_in6);
+                } else {
+                    auto* sin = reinterpret_cast<sockaddr_in*>(&storage);
+                    sin->sin_family = AF_INET;
+                    sin->sin_port = htons(port);
+                    ASSERT_EQ(::inet_pton(AF_INET, addr.c_str(), &sin->sin_addr), 1);
+                    *len = sizeof(sockaddr_in);
+                }
+                std::memcpy(out, &storage, *len);
+            };
+        posix().onGetpeername = [=](int, sockaddr* out, socklen_t* len) {
+            fill(peerAddr, peerPort, peerScopeId, out, len);
+            return 0;
+        };
+        posix().onGetsockname = [=](int, sockaddr* out, socklen_t* len) {
+            fill(localAddr, localPort, localScopeId, out, len);
+            return 0;
+        };
+    }
 
     MockPOSIXInterface& posix() {
         return _posix;
@@ -1933,14 +2006,111 @@ TEST_F(HandoffSessionPostHandoffEndSessionTest, EndUnblocksBlockedWaitForData) {
 // Proxy header: PROXY v2 header parsing, TLV application, and post-handoff persistence.
 //
 
+/**
+ * Appends a TLV with the given type and value to a PROXY v2 header, and updates the header's
+ * length field. Used to hand-craft socket addresses TLVs that buildProxyHeader does not produce.
+ */
+void appendTlvToHeader(std::vector<uint8_t>& header,
+                       uint8_t type,
+                       const std::vector<uint8_t>& value) {
+    constexpr size_t kFixedHeaderSize = 16;
+    const auto tlv = proxy_protocol_test_util::makeTlv(type, value);
+    header.insert(header.end(), tlv.begin(), tlv.end());
+    const size_t payloadLen = header.size() - kFixedHeaderSize;
+    header[14] = static_cast<uint8_t>(payloadLen >> 8);
+    header[15] = static_cast<uint8_t>(payloadLen & 0xFF);
+}
+
+/**
+ * Like makeTestIpv6SocketAddrsValue, but the peer is kSocketAddrsLinkLocalPeerV6 with the given
+ * scope id.
+ */
+std::vector<uint8_t> makeLinkLocalIpv6SocketAddrsValue(uint8_t peerScopeId) {
+    return proxy_protocol_test_util::makeSocketAddrsTlvValue(kSocketAddrsLinkLocalPeerV6,
+                                                             kSocketAddrsPeerPort,
+                                                             kSocketAddrsListenerV6,
+                                                             kSocketAddrsListenerPort,
+                                                             peerScopeId,
+                                                             /*listenerScopeId=*/0);
+}
+
+using enum SocketAddrsTlvMode;
+
 class HandoffSessionProxyHeaderTest : public HandoffSessionTLSFixture {
 protected:
-    void driveHandoff() {
+    // "prefer" is the default mode, so any test that does not set a mode runs in it, and
+    // buildProxyHeader includes the TLV by default.
+    unittest::ServerParameterGuard _socketAddrsTlvMode{"proxyUnixSocketSocketAddrsTlvMode",
+                                                       std::string(toString(kPrefer))};
+
+    bool preludeInSetUp() const override {
+        return false;
+    }
+
+    /** Sends the given PROXY header to the unix domain socket of the pre-auth process. */
+    void sendRawProxyHeader(const std::vector<uint8_t>& header) {
+        writeAll(proxyUdsFd, reinterpret_cast<const char*>(header.data()), header.size());
+    }
+
+    /**
+     * Sends a non-LOCAL header with no SNI or client certificate TLVs. It includes a socket
+     * addresses TLV with kSocketAddrsPeerV4 and kSocketAddrsListenerV4 unless includeSocketAddrs is
+     * false.
+     */
+    void sendDefaultProxyHeader(bool includeSocketAddrs = true) {
+        sendRawProxyHeader(buildProxyHeader(/*sniName=*/nullptr,
+                                            /*subjectDN=*/nullptr,
+                                            /*rolesBytes=*/nullptr,
+                                            /*rolesLen=*/0,
+                                            includeSocketAddrs));
+    }
+
+    /**
+     * Sends a LOCAL header with no address block. It includes a NOOP TLV, and a socket addresses
+     * TLV with socketAddrsValue unless it is boost::none.
+     */
+    void sendLocalProxyHeader(const boost::optional<std::vector<uint8_t>>& socketAddrsValue) {
+        // Header with the LOCAL command and no address block. appendTlvToHeader sets the length
+        // bytes.
+        std::vector<uint8_t> header(kProxyV2Signature.begin(), kProxyV2Signature.end());
+        header.insert(header.end(),
+                      {proxy_protocol_test_util::kProxyV2LocalCommand,
+                       proxy_protocol_test_util::kProxyV2UnspecFamily,
+                       0x00,
+                       0x00});
+        // The server rejects an empty TLV block, so the header needs a NOOP TLV.
+        appendTlvToHeader(header, proxy_protocol_test_util::kProxyTlvTypeNoop, {0x00});
+        if (socketAddrsValue) {
+            appendTlvToHeader(header, kProxyProtocolTypeSocketAddrs, *socketAddrsValue);
+        }
+        sendRawProxyHeader(header);
+    }
+
+    /**
+     * Sends a non-LOCAL header with no SNI or client certificate TLVs. Its socket addresses TLV has
+     * the given value, and no other socket addresses TLV is included.
+     */
+    void sendSocketAddrsProxyHeader(const std::vector<uint8_t>& value) {
+        auto header = buildProxyHeader(/*sniName=*/nullptr,
+                                       /*subjectDN=*/nullptr,
+                                       /*rolesBytes=*/nullptr,
+                                       /*rolesLen=*/0,
+                                       /*includeSocketAddrs=*/false);
+        appendTlvToHeader(header, kProxyProtocolTypeSocketAddrs, value);
+        sendRawProxyHeader(header);
+    }
+
+    /** Serializes the TLS connection, and sends the OP_HANDOFF message with the client fd. */
+    void sendHandoffMessage() {
         serializeConnection();
-        Message handoffMsg = buildSessionHandoffMessage(serializedState, extraCleartext);
-        sendMessageWithFds(proxyUdsFd, handoffMsg, {proxyTlsFd});
+        sendMessageWithFds(
+            proxyUdsFd, buildSessionHandoffMessage(serializedState, extraCleartext), {proxyTlsFd});
         ::close(proxyTlsFd);
         proxyTlsFd = -1;
+    }
+
+    void driveHandoff() {
+        sendHandoffMessage();
 
         StatusWith<Message> result = Status(ErrorCodes::InternalError, "not set");
         std::thread t([&] { result = session->sourceMessage(); });
@@ -1966,7 +2136,7 @@ TEST_F(HandoffSessionProxyHeaderTest, RejectsNonProxyStream) {
 /** A PROXY v1 header is rejected with a clear error indicating only v2 is supported. */
 TEST_F(HandoffSessionProxyHeaderTest, RejectsProxyV1Header) {
     // PROXY v1 header starts with "PROXY TCP4 " followed by addresses.
-    std::string v1Header = "PROXY TCP4 127.0.0.1 127.0.0.1 12345 27017\r\n";
+    std::string v1Header = "PROXY TCP4 203.0.113.9 198.51.100.1 5555 27017\r\n";
     writeAll(proxyUdsFd, v1Header.data(), v1Header.size());
 
     ASSERT_THROWS_CODE_AND_WHAT(
@@ -2341,13 +2511,13 @@ TEST_F(HandoffSessionProxyHeaderTest, GetSourceRemoteEndpointReturnsProxiedAddre
     writeAll(proxyUdsFd, reinterpret_cast<const char*>(header.data()), header.size());
     ASSERT_NO_THROW(session->prelude());
 
-    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kTestClientAddr);
-    ASSERT_EQ(session->getSourceRemoteEndpoint().port(), kTestClientPort);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kAddrBlockSrcV4);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().port(), kAddrBlockSrcPort);
 
     driveHandoff();
 
-    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kTestClientAddr);
-    ASSERT_EQ(session->getSourceRemoteEndpoint().port(), kTestClientPort);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kAddrBlockSrcV4);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().port(), kAddrBlockSrcPort);
 }
 
 /**
@@ -2376,49 +2546,458 @@ TEST_F(HandoffSessionProxyHeaderTest, GetSourceRemoteEndpointFallsBackToRemoteWh
 }
 
 /**
- * Before prelude(), getAuthEnvironment() has a default-constructed RestrictionEnvironment with no
- * client source address. prelude() does not update it because _restrictionEnvironment requires
- * both the client source and the server's local address, and the local address comes from
- * getsockname on the client TLS fd which is only known after handoff. After handoff with
- * clientSourceAuthenticationRestrictionMode == "origin", getClientSource() reflects the proxied
- * client IP from the PROXY header.
+ * getProxiedDstEndpoint() returns none before prelude(), and the PROXY header's address block
+ * destination after prelude(). This is what the proxy in front of this process reports as the
+ * address the client connected to, so it is not used for the restriction environment, which takes
+ * the listener from the socket addresses TLV.
  */
-TEST_F(HandoffSessionProxyHeaderTest, GetAuthEnvironmentInOriginMode) {
-    ASSERT_EQ(session->getAuthEnvironment().getClientSource().getAddr(), "(NONE)");
+TEST_F(HandoffSessionProxyHeaderTest, GetProxiedDstEndpointReturnsHeaderDestination) {
+    ASSERT_FALSE(session->getProxiedDstEndpoint());
 
-    auto header = buildProxyHeader(
-        /*sniName=*/nullptr, /*subjectDN=*/nullptr, /*rolesBytes=*/nullptr, /*rolesLen=*/0);
-    writeAll(proxyUdsFd, reinterpret_cast<const char*>(header.data()), header.size());
+    sendDefaultProxyHeader();
     ASSERT_NO_THROW(session->prelude());
 
-    ASSERT_EQ(session->getAuthEnvironment().getClientSource().getAddr(), "(NONE)");
+    const auto dst = session->getProxiedDstEndpoint();
+    ASSERT_TRUE(dst);
+    ASSERT_EQ(dst->host(), kAddrBlockDstV4);
+    ASSERT_EQ(dst->port(), kAddrBlockDstPort);
+}
 
-    unittest::ServerParameterGuard originMode{"clientSourceAuthenticationRestrictionMode",
-                                              "origin"};
+/** A LOCAL header has no address block, so getProxiedDstEndpoint() returns none after prelude(). */
+TEST_F(HandoffSessionProxyHeaderTest, GetProxiedDstEndpointIsNoneForLocalHeader) {
+    sendLocalProxyHeader(boost::none);
+    ASSERT_NO_THROW(session->prelude());
+    ASSERT_FALSE(session->getProxiedDstEndpoint());
+}
+
+/** An expected address of the restriction environment. A port of 0 means it is not checked. */
+struct ExpectedEndpoint {
+    std::string addr;
+    uint16_t port;
+};
+
+const ExpectedEndpoint kNoEndpoint{"(NONE)", 0};
+// The peer and listener in the socket addresses TLV.
+const ExpectedEndpoint kSocketAddrsPeer{kSocketAddrsPeerV4, kSocketAddrsPeerPort};
+const ExpectedEndpoint kSocketAddrsListener{kSocketAddrsListenerV4, kSocketAddrsListenerPort};
+// The source in the PROXY header's address block.
+const ExpectedEndpoint kAddrBlockSource{kAddrBlockSrcV4, kAddrBlockSrcPort};
+// The peer and listener used by tests as the fd addresses to verify that the socket addresses TLV
+// is not used.
+const ExpectedEndpoint kOtherPeer{kSocketAddrsOtherPeerV4, kSocketAddrsPeerPort};
+const ExpectedEndpoint kOtherListener{kSocketAddrsOtherListenerV4, kSocketAddrsListenerPort};
+
+/** The client source and the server address that the restriction environment is expected to have.
+ */
+struct ExpectedAuthEnvironment {
+    ExpectedEndpoint source;
+    ExpectedEndpoint server;
+};
+
+/** The restriction environment that is expected after prelude(), and after the handoff. */
+struct ExpectedAuthEnvironmentsByStage {
+    ExpectedAuthEnvironment afterPrelude;
+    ExpectedAuthEnvironment afterHandoff;
+};
+
+/** Whether the header contains the socket addresses TLV. */
+enum class SocketAddrsTlvPresence {
+    kAbsent,
+    kPresent,
+};
+
+using enum SocketAddrsTlvPresence;
+
+// Returns `s` with its first letter capitalized, for a test name.
+std::string capitalized(std::string_view s) {
+    std::string out(s);
+    out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
+    return out;
+}
+
+struct SocketAddrsTlvModeParam {
+    // The proxyUnixSocketSocketAddrsTlvMode server parameter.
+    SocketAddrsTlvMode tlvMode;
+    // The clientSourceAuthenticationRestrictionMode server parameter, "peer" or "origin".
+    std::string clientSourceMode;
+    SocketAddrsTlvPresence socketAddrsTlv;
+    ExpectedAuthEnvironmentsByStage expected;
+};
+
+class HandoffSessionAuthEnvironmentTest : public HandoffSessionProxyHeaderTest {
+protected:
+    void assertAuthEnvironment(const ExpectedEndpoint& source, const ExpectedEndpoint& server) {
+        const auto& env = session->getAuthEnvironment();
+        ASSERT_EQ(env.getClientSource().getAddr(), source.addr);
+        ASSERT_EQ(env.getServerAddress().getAddr(), server.addr);
+        if (source.port) {
+            ASSERT_EQ(env.getClientSource().getPort(), source.port);
+        }
+        if (server.port) {
+            ASSERT_EQ(env.getServerAddress().getPort(), server.port);
+        }
+    }
+};
+
+class HandoffSessionAuthEnvironmentNonLocalAcceptTest
+    : public HandoffSessionAuthEnvironmentTest,
+      public ::testing::WithParamInterface<SocketAddrsTlvModeParam> {};
+
+/**
+ * Each combination of the mode, the restriction mode, and whether the header contains the socket
+ * addresses TLV builds the restriction environment from the TLV in prelude(), or from the client fd
+ * after the handoff. Each row gives the expected endpoints explicitly.
+ */
+TEST_P(HandoffSessionAuthEnvironmentNonLocalAcceptTest, BuildsAuthEnvironment) {
+    const auto& param = GetParam();
+    unittest::ServerParameterGuard mode{"proxyUnixSocketSocketAddrsTlvMode",
+                                        std::string(toString(param.tlvMode))};
+    unittest::ServerParameterGuard restrictionMode{"clientSourceAuthenticationRestrictionMode",
+                                                   param.clientSourceMode};
+    assertAuthEnvironment(kNoEndpoint, kNoEndpoint);
+
+    sendDefaultProxyHeader(param.socketAddrsTlv == kPresent);
+    ASSERT_NO_THROW(session->prelude());
+    assertAuthEnvironment(param.expected.afterPrelude.source, param.expected.afterPrelude.server);
+
+    // If prelude() built the environment from the TLV, the handoff checks the client fd against it,
+    // so the fd must report the TLV's addresses. Otherwise the fd reports other addresses, to show
+    // that the environment comes from the fd.
+    const bool tlvUsed = param.expected.afterPrelude.source.addr != kNoEndpoint.addr;
+    if (tlvUsed) {
+        setPosixSocketAddrs(kSocketAddrsPeerV4,
+                            kSocketAddrsPeerPort,
+                            kSocketAddrsListenerV4,
+                            kSocketAddrsListenerPort);
+    } else {
+        setPosixSocketAddrs(kSocketAddrsOtherPeerV4,
+                            kSocketAddrsPeerPort,
+                            kSocketAddrsOtherListenerV4,
+                            kSocketAddrsListenerPort);
+    }
     driveHandoff();
-    auto& src = session->getAuthEnvironment().getClientSource();
-    ASSERT_EQ(src.getAddr(), kTestClientAddr);
-    ASSERT_EQ(src.getPort(), kTestClientPort);
+    assertAuthEnvironment(param.expected.afterHandoff.source, param.expected.afterHandoff.server);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AuthEnvironmentSources,
+    HandoffSessionAuthEnvironmentNonLocalAcceptTest,
+    ::testing::Values(
+        // "ignore" never uses the TLV, so the environment comes from the client fd.
+        SocketAddrsTlvModeParam{.tlvMode = kIgnore,
+                                .clientSourceMode = "peer",
+                                .socketAddrsTlv = kPresent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kOtherPeer, kOtherListener}}},
+        SocketAddrsTlvModeParam{.tlvMode = kIgnore,
+                                .clientSourceMode = "peer",
+                                .socketAddrsTlv = kAbsent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kOtherPeer, kOtherListener}}},
+        SocketAddrsTlvModeParam{.tlvMode = kIgnore,
+                                .clientSourceMode = "origin",
+                                .socketAddrsTlv = kPresent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kAddrBlockSource, kOtherListener}}},
+        SocketAddrsTlvModeParam{.tlvMode = kIgnore,
+                                .clientSourceMode = "origin",
+                                .socketAddrsTlv = kAbsent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kAddrBlockSource, kOtherListener}}},
+        // "prefer" uses the TLV if the header has it, and falls back to the client fd if not.
+        SocketAddrsTlvModeParam{
+            .tlvMode = kPrefer,
+            .clientSourceMode = "peer",
+            .socketAddrsTlv = kPresent,
+            .expected = {.afterPrelude = {kSocketAddrsPeer, kSocketAddrsListener},
+                         .afterHandoff = {kSocketAddrsPeer, kSocketAddrsListener}}},
+        SocketAddrsTlvModeParam{.tlvMode = kPrefer,
+                                .clientSourceMode = "peer",
+                                .socketAddrsTlv = kAbsent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kOtherPeer, kOtherListener}}},
+        SocketAddrsTlvModeParam{
+            .tlvMode = kPrefer,
+            .clientSourceMode = "origin",
+            .socketAddrsTlv = kPresent,
+            .expected = {.afterPrelude = {kAddrBlockSource, kSocketAddrsListener},
+                         .afterHandoff = {kAddrBlockSource, kSocketAddrsListener}}},
+        SocketAddrsTlvModeParam{.tlvMode = kPrefer,
+                                .clientSourceMode = "origin",
+                                .socketAddrsTlv = kAbsent,
+                                .expected = {.afterPrelude = {kNoEndpoint, kNoEndpoint},
+                                             .afterHandoff = {kAddrBlockSource, kOtherListener}}},
+        // "require" uses the TLV. A header without it is rejected, which is tested separately.
+        SocketAddrsTlvModeParam{
+            .tlvMode = kRequire,
+            .clientSourceMode = "peer",
+            .socketAddrsTlv = kPresent,
+            .expected = {.afterPrelude = {kSocketAddrsPeer, kSocketAddrsListener},
+                         .afterHandoff = {kSocketAddrsPeer, kSocketAddrsListener}}},
+        SocketAddrsTlvModeParam{
+            .tlvMode = kRequire,
+            .clientSourceMode = "origin",
+            .socketAddrsTlv = kPresent,
+            .expected = {.afterPrelude = {kAddrBlockSource, kSocketAddrsListener},
+                         .afterHandoff = {kAddrBlockSource, kSocketAddrsListener}}}),
+    [](const ::testing::TestParamInfo<SocketAddrsTlvModeParam>& info) {
+        return capitalized(toString(info.param.tlvMode)) +
+            capitalized(info.param.clientSourceMode) +
+            (info.param.socketAddrsTlv == kPresent ? "WithTlv" : "WithoutTlv");
+    });
+
+class HandoffSessionAuthEnvironmentNonLocalRejectTest
+    : public HandoffSessionProxyHeaderTest,
+      public ::testing::WithParamInterface<std::string> {};
+
+/**
+ * In "require" mode, a client connection whose PROXY header has no socket addresses TLV fails in
+ * prelude(), in either restriction mode.
+ */
+TEST_P(HandoffSessionAuthEnvironmentNonLocalRejectTest, PreludeFailsWithoutSocketAddrsTlv) {
+    unittest::ServerParameterGuard requireTlv{"proxyUnixSocketSocketAddrsTlvMode",
+                                              std::string(toString(kRequire))};
+    unittest::ServerParameterGuard restrictionMode{"clientSourceAuthenticationRestrictionMode",
+                                                   GetParam()};
+    sendDefaultProxyHeader(/*includeSocketAddrs=*/false);
+    ASSERT_THROWS_CODE(session->prelude(), DBException, ErrorCodes::ProtocolError);
+}
+
+INSTANTIATE_TEST_SUITE_P(AuthRestrictionModes,
+                         HandoffSessionAuthEnvironmentNonLocalRejectTest,
+                         ::testing::Values("peer", "origin"),
+                         [](const ::testing::TestParamInfo<std::string>& info) {
+                             return capitalized(info.param);
+                         });
+
+struct LocalHeaderParam {
+    std::string name;
+    SocketAddrsTlvMode tlvMode;
+    // The socket addresses TLV that the LOCAL header contains, if any.
+    boost::optional<std::vector<uint8_t>> tlvValue;
+};
+
+class HandoffSessionAuthEnvironmentLocalHeaderAcceptTest
+    : public HandoffSessionAuthEnvironmentTest,
+      public ::testing::WithParamInterface<LocalHeaderParam> {};
+
+/**
+ * A LOCAL header has no client. In "ignore" mode, prelude() accepts it with or without the socket
+ * addresses TLV. In "prefer" and "require" mode, it accepts a LOCAL header without the TLV, which
+ * is how the pre-auth process sends its own connections. An accepted header leaves the restriction
+ * environment default until the handoff, which builds it from the client fd.
+ */
+TEST_P(HandoffSessionAuthEnvironmentLocalHeaderAcceptTest,
+       PreludeAcceptsHeaderAndHandoffUsesClientFd) {
+    const auto& param = GetParam();
+    unittest::ServerParameterGuard mode{"proxyUnixSocketSocketAddrsTlvMode",
+                                        std::string(toString(param.tlvMode))};
+    unittest::ServerParameterGuard peerMode{"clientSourceAuthenticationRestrictionMode", "peer"};
+
+    sendLocalProxyHeader(param.tlvValue);
+    ASSERT_NO_THROW(session->prelude());
+    assertAuthEnvironment(kNoEndpoint, kNoEndpoint);
+
+    setPosixSocketAddrs(kSocketAddrsOtherPeerV4,
+                        kSocketAddrsPeerPort,
+                        kSocketAddrsOtherListenerV4,
+                        kSocketAddrsListenerPort);
+    driveHandoff();
+    assertAuthEnvironment(kOtherPeer, kOtherListener);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TlvModeAndPresence,
+    HandoffSessionAuthEnvironmentLocalHeaderAcceptTest,
+    ::testing::Values(
+        LocalHeaderParam{.name = "IgnoreWithoutTlv", .tlvMode = kIgnore, .tlvValue = boost::none},
+        LocalHeaderParam{.name = "IgnoreWithTlv",
+                         .tlvMode = kIgnore,
+                         .tlvValue = makeTestIpv4SocketAddrsValue()},
+        LocalHeaderParam{.name = "PreferWithoutTlv", .tlvMode = kPrefer, .tlvValue = boost::none},
+        LocalHeaderParam{
+            .name = "RequireWithoutTlv", .tlvMode = kRequire, .tlvValue = boost::none}),
+    [](const ::testing::TestParamInfo<LocalHeaderParam>& info) { return info.param.name; });
+
+class HandoffSessionAuthEnvironmentLocalHeaderRejectTest
+    : public HandoffSessionAuthEnvironmentTest,
+      public ::testing::WithParamInterface<SocketAddrsTlvMode> {};
+
+/**
+ * A LOCAL header with the socket addresses TLV is rejected in "prefer" and "require" mode, because
+ * the TLV is not expected on a header with no client.
+ */
+TEST_P(HandoffSessionAuthEnvironmentLocalHeaderRejectTest,
+       PreludeRejectsLocalHeaderWithSocketAddrsTlv) {
+    unittest::ServerParameterGuard mode{"proxyUnixSocketSocketAddrsTlvMode",
+                                        std::string(toString(GetParam()))};
+    sendLocalProxyHeader(makeTestIpv4SocketAddrsValue());
+    ASSERT_THROWS_CODE(session->prelude(), DBException, ErrorCodes::ProtocolError);
+}
+
+INSTANTIATE_TEST_SUITE_P(TlvModes,
+                         HandoffSessionAuthEnvironmentLocalHeaderRejectTest,
+                         ::testing::Values(kPrefer, kRequire),
+                         [](const ::testing::TestParamInfo<SocketAddrsTlvMode>& info) {
+                             return capitalized(toString(info.param));
+                         });
+
+class HandoffSessionAuthEnvironmentNonLocalIpv6AcceptTest
+    : public HandoffSessionAuthEnvironmentTest,
+      public ::testing::WithParamInterface<std::string> {};
+
+/**
+ * A socket addresses TLV with IPv6 addresses builds the restriction environment in prelude(). In
+ * "peer" mode, the client source is the TLV peer. In "origin" mode, it is the source in the address
+ * block. The listener is the TLV listener in both modes. The client fd matches the TLV, so the
+ * handoff succeeds and the environment is unchanged.
+ */
+TEST_P(HandoffSessionAuthEnvironmentNonLocalIpv6AcceptTest, HandoffSucceedsWhenClientFdMatches) {
+    const auto& restrictionMode = GetParam();
+    unittest::ServerParameterGuard mode{"clientSourceAuthenticationRestrictionMode",
+                                        restrictionMode};
+    const ExpectedEndpoint source = restrictionMode == "peer"
+        ? ExpectedEndpoint{kSocketAddrsPeerV6, kSocketAddrsPeerPort}
+        : ExpectedEndpoint{kAddrBlockSrcV6, kAddrBlockSrcPort};
+    const ExpectedEndpoint listenerV6{kSocketAddrsListenerV6, kSocketAddrsListenerPort};
+
+    auto header = buildIpv6ProxyHeader();
+    appendTlvToHeader(header, kProxyProtocolTypeSocketAddrs, makeTestIpv6SocketAddrsValue());
+    sendRawProxyHeader(header);
+    ASSERT_NO_THROW(session->prelude());
+    assertAuthEnvironment(source, listenerV6);
+
+    setPosixSocketAddrs(
+        kSocketAddrsPeerV6, kSocketAddrsPeerPort, kSocketAddrsListenerV6, kSocketAddrsListenerPort);
+    driveHandoff();
+    assertAuthEnvironment(source, listenerV6);
 }
 
 /**
- * With clientSourceAuthenticationRestrictionMode == "peer" (the default), getClientSource()
- * reflects the TLS socket peer address after handoff, not the proxied IP.
+ * Without the socket addresses TLV, prelude() leaves the restriction environment unset, and the
+ * handoff builds it from the client fd. In "peer" mode, the client source is the fd's peer, a
+ * link-local address with a scope id. In "origin" mode, it is the source in the address block, and
+ * the server address is the fd's local address.
  */
-TEST_F(HandoffSessionProxyHeaderTest, GetAuthEnvironmentInPeerMode) {
-    ASSERT_EQ(session->getAuthEnvironment().getClientSource().getAddr(), "(NONE)");
+TEST_P(HandoffSessionAuthEnvironmentNonLocalIpv6AcceptTest, WithoutTlvHandoffUsesClientFd) {
+    const auto& restrictionMode = GetParam();
+    unittest::ServerParameterGuard tlvMode{"proxyUnixSocketSocketAddrsTlvMode",
+                                           std::string(toString(kPrefer))};
+    unittest::ServerParameterGuard mode{"clientSourceAuthenticationRestrictionMode",
+                                        restrictionMode};
 
-    auto header = buildProxyHeader(
-        /*sniName=*/nullptr, /*subjectDN=*/nullptr, /*rolesBytes=*/nullptr, /*rolesLen=*/0);
-    writeAll(proxyUdsFd, reinterpret_cast<const char*>(header.data()), header.size());
+    // The unix socket requires a TLV in the header, so append a no-op TLV to the header.
+    auto header = buildIpv6ProxyHeader();
+    appendTlvToHeader(header, proxy_protocol_test_util::kProxyTlvTypeNoop, {0x00});
+    sendRawProxyHeader(header);
     ASSERT_NO_THROW(session->prelude());
+    assertAuthEnvironment(kNoEndpoint, kNoEndpoint);
 
-    ASSERT_EQ(session->getAuthEnvironment().getClientSource().getAddr(), "(NONE)");
-
-    unittest::ServerParameterGuard peerMode{"clientSourceAuthenticationRestrictionMode", "peer"};
+    setPosixSocketAddrs(kSocketAddrsLinkLocalPeerV6,
+                        kSocketAddrsPeerPort,
+                        kSocketAddrsListenerV6,
+                        kSocketAddrsListenerPort,
+                        kSocketAddrsPeerScopeId);
     driveHandoff();
-    ASSERT_NE(session->getAuthEnvironment().getClientSource().getAddr(), kTestClientAddr);
+
+    const auto& env = session->getAuthEnvironment();
+    if (restrictionMode == "peer") {
+        // The environment keeps the fd's peer, including its scope id. The expected string comes
+        // from the fd's peer rather than a literal, so the test doesn't depend on how the scope id
+        // is printed. The scope id itself is checked below on the socket struct.
+        ASSERT_EQ(env.getClientSource().getAddr(), session->remote().host());
+        ASSERT_EQ(env.getClientSource().getPort(), kSocketAddrsPeerPort);
+        const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(env.getClientSource().raw());
+        ASSERT_EQ(sin6->sin6_family, AF_INET6);
+        ASSERT_EQ(sin6->sin6_scope_id, kSocketAddrsPeerScopeId);
+    } else {
+        assertAuthEnvironment({kAddrBlockSrcV6, kAddrBlockSrcPort},
+                              {kSocketAddrsListenerV6, kSocketAddrsListenerPort});
+    }
+    ASSERT_EQ(env.getServerAddress().getAddr(), kSocketAddrsListenerV6);
 }
+
+INSTANTIATE_TEST_SUITE_P(AuthRestrictionModes,
+                         HandoffSessionAuthEnvironmentNonLocalIpv6AcceptTest,
+                         ::testing::Values("peer", "origin"),
+                         [](const ::testing::TestParamInfo<std::string>& info) {
+                             return capitalized(info.param);
+                         });
+
+/**
+ * The socket addresses TLV that the pre-auth process sends, and the addresses that the client fd
+ * reports. The fd's addresses default to the ones in the IPv4 TLV, so each case sets only what it
+ * changes.
+ */
+struct ClientFdMismatchParam {
+    std::string name;
+    std::vector<uint8_t> tlvValue = makeTestIpv4SocketAddrsValue();
+    std::string peerAddr = kSocketAddrsPeerV4;
+    int peerPort = kSocketAddrsPeerPort;
+    std::string localAddr = kSocketAddrsListenerV4;
+    int localPort = kSocketAddrsListenerPort;
+    uint32_t peerScopeId = 0;
+};
+
+// The mode ("prefer" or "require") and the mismatch.
+class HandoffSessionAuthEnvironmentClientFdMismatchTest
+    : public HandoffSessionProxyHeaderTest,
+      public ::testing::WithParamInterface<std::tuple<SocketAddrsTlvMode, ClientFdMismatchParam>> {
+};
+
+/**
+ * Authentication relies on the addresses in the socket addresses TLV, so the handoff fails if the
+ * client fd's peer or local address differs from them. The session is left disconnected, and its
+ * endpoints are the ones from before the handoff.
+ */
+TEST_P(HandoffSessionAuthEnvironmentClientFdMismatchTest, HandoffFailsWhenClientFdMismatches) {
+    const auto& [mode, param] = GetParam();
+    unittest::ServerParameterGuard tlvMode{"proxyUnixSocketSocketAddrsTlvMode",
+                                           std::string(toString(mode))};
+    sendSocketAddrsProxyHeader(param.tlvValue);
+    ASSERT_NO_THROW(session->prelude());
+    const auto remoteBefore = session->remote();
+    const auto localBefore = session->local();
+
+    setPosixSocketAddrs(
+        param.peerAddr, param.peerPort, param.localAddr, param.localPort, param.peerScopeId);
+    const auto numFailedHandoffsBefore = getHandoffServerStatusMetric(HandoffOutcome::Failed);
+    sendHandoffMessage();
+
+    auto result = session->sourceMessage();
+    ASSERT_EQ(result.getStatus().code(), ErrorCodes::ProtocolError);
+    ASSERT_FALSE(session->isConnected());
+    ASSERT_EQ(session->remote(), remoteBefore);
+    ASSERT_EQ(session->local(), localBefore);
+    ASSERT_EQ(getHandoffServerStatusMetric(HandoffOutcome::Failed), numFailedHandoffsBefore + 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ClientFdMismatches,
+    HandoffSessionAuthEnvironmentClientFdMismatchTest,
+    ::testing::Combine(
+        ::testing::Values(kPrefer, kRequire),
+        ::testing::Values(
+            ClientFdMismatchParam{.name = "PeerAddr", .peerAddr = kSocketAddrsOtherPeerV4},
+            ClientFdMismatchParam{.name = "PeerPort", .peerPort = kSocketAddrsPeerPort + 1},
+            ClientFdMismatchParam{.name = "LocalAddr", .localAddr = kSocketAddrsOtherListenerV4},
+            ClientFdMismatchParam{.name = "LocalPort", .localPort = kSocketAddrsListenerPort + 1},
+            // The fd's peer is kSocketAddrsOtherPeerV6, and the TLV's is kSocketAddrsPeerV6.
+            ClientFdMismatchParam{.name = "Ipv6PeerAddr",
+                                  .tlvValue = makeTestIpv6SocketAddrsValue(),
+                                  .peerAddr = kSocketAddrsOtherPeerV6,
+                                  .localAddr = kSocketAddrsListenerV6},
+            // The scope id only appears in the address of a link-local peer.
+            ClientFdMismatchParam{
+                .name = "Ipv6PeerScopeId",
+                .tlvValue = makeLinkLocalIpv6SocketAddrsValue(kSocketAddrsPeerScopeId),
+                .peerAddr = kSocketAddrsLinkLocalPeerV6,
+                .localAddr = kSocketAddrsListenerV6,
+                .peerScopeId = kSocketAddrsOtherPeerScopeId})),
+    [](const ::testing::TestParamInfo<std::tuple<SocketAddrsTlvMode, ClientFdMismatchParam>>&
+           info) {
+        return capitalized(toString(std::get<0>(info.param))) + std::get<1>(info.param).name;
+    });
 
 /**
  * Exercises the complete session lifecycle in one continuous sequence: prelude() parses the PROXY
@@ -2449,7 +3028,7 @@ TEST_F(HandoffSessionProxyHeaderTest, FullSessionLifecycle) {
 
     ASSERT_NO_THROW(session->prelude());
     ASSERT_EQ(session->getState_forTest(), HandoffSession::State::Cleartext);
-    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kTestClientAddr);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kAddrBlockSrcV4);
     validatePeerInfo();
 
     auto result1 = session->sourceMessage();
@@ -2474,7 +3053,7 @@ TEST_F(HandoffSessionProxyHeaderTest, FullSessionLifecycle) {
     ASSERT_OK(result2.getStatus());
     ASSERT_BSONOBJ_EQ(BSONObj(result2.getValue().singleData().data()), body2);
     ASSERT_EQ(session->getState_forTest(), HandoffSession::State::TLS);
-    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kTestClientAddr);
+    ASSERT_EQ(session->getSourceRemoteEndpoint().host(), kAddrBlockSrcV4);
     validatePeerInfo();
 }
 
