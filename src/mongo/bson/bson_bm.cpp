@@ -482,24 +482,50 @@ BENCHMARK(BM_objBuilderAppendElementsUniqueHalfExisting)->DenseRange(1, 8)->Rang
 BENCHMARK(BM_objBuilderAppendElementsUniqueAllExisting)->DenseRange(1, 8)->Range(9, 1 << 14);
 
 /**
- * Looks up each field of a flat object in turn via BSONObj::getField. Range(0) is the field count;
- * Range(1) is the field name length, or 0 for names cycling over lengths 1 through 24.
+ * getField benchmark over a fixed document. The field names have varied lengths and
+ * cycle through a small number of different values of different types. Each field name
+ * is looked up in turn.
  */
-void BM_getFieldByName(benchmark::State& state) {
-    const int numFields = state.range(0);
-    const int nameLen = state.range(1);
-    invariant(numFields <= 64);  // Prefixes '0' + i must stay distinct, printable and non-NUL.
-    std::vector<std::string> names;
-    BSONObjBuilder builder;
-    for (int i = 0; i < numFields; ++i) {
-        int len = nameLen ? nameLen : 1 + i % 24;
-        // A one-byte unique prefix keeps names distinct, even at length 1; 'x' pads to `len`.
-        std::string name(len, 'x');
-        name[0] = static_cast<char>('0' + i);
-        builder.append(name, i);
-        names.push_back(std::move(name));
+void BM_getFieldBasic(benchmark::State& state) {
+    const auto names = std::to_array<std::string>({
+        "a",
+        "m",
+        "cat",
+        "car",
+        "cart",
+        "care",
+        "status",
+        "state",
+        "sharedPrefixAlpha",
+        "sharedPrefixOmega",
+        "arr",
+        "abcdefghijklmnopqrstuvwxy",
+        "z",
+    });
+    BSONObjBuilder b;
+    for (size_t i = 0; i < names.size(); ++i) {
+        switch (i % 6) {
+            case 0:
+                b.append(names[i], static_cast<int>(i));
+                break;
+            case 1:
+                b.append(names[i], "some string value");
+                break;
+            case 2:
+                b.append(names[i], true);
+                break;
+            case 3:
+                b.append(names[i], 3.5);
+                break;
+            case 4:
+                b.append(names[i], BSON_ARRAY(1 << 2 << 3));
+                break;
+            case 5:
+                b.append(names[i], BSON("x" << 1 << "y" << "two"));
+                break;
+        }
     }
-    BSONObj obj = builder.obj();
+    const BSONObj obj = b.obj();
 
     size_t i = 0;
     for (auto _ : state) {
@@ -510,7 +536,192 @@ void BM_getFieldByName(benchmark::State& state) {
     state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK(BM_getFieldByName)->ArgsProduct({{4, 16, 64}, {0, 3, 8, 24}});
+BENCHMARK(BM_getFieldBasic);
+
+/**
+ * getField benchmark looking up the _id field, which happens to be the first field in the object.
+ * The length and number of the remaining fields vary. Range(0) is the number of fields that follow
+ * _id and Range(1) is their (uniform) length.
+ */
+void BM_getUnderscoreIdField(benchmark::State& state) {
+    const int numFields = state.range(0);
+    const int nameLen = state.range(1);
+    BSONObjBuilder b;
+    b.append("_id", 0);
+    // Field names don't have to be unique, so make them all identical.
+    for (int i = 0; i < numFields; ++i) {
+        b.append(std::string(nameLen, 'x'), i);
+    }
+    const BSONObj obj = b.obj();
+
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(obj.getField("_id"));
+    }
+}
+
+BENCHMARK(BM_getUnderscoreIdField)->Args({1, 8})->Args({8, 8})->Args({64, 64});
+
+/**
+ * Returns a string of 'prefixLen' copies of 'a', then the discriminator byte, then 'suffixLen'
+ * copies of 'b'.
+ */
+std::string makeFieldName(int prefixLen, char discriminator, int suffixLen) {
+    std::string name(prefixLen, 'a');
+    name += discriminator;
+    name += std::string(suffixLen, 'b');
+    return name;
+}
+
+/**
+ * getField benchmark over an object whose field names have distinct lengths, so every
+ * non-target field is rejected on length alone.
+ * - Range(0) is the field count. (N)
+ * - Range(1) is the position of the field to look up. If set to the field count, then we
+ *   look up an absent name whose length no field has. (T)
+ */
+void BM_getFieldByNameDistinctLength(benchmark::State& state) {
+    const int numFields = state.range(0);  // N
+    const int targetPos = state.range(1);  // T
+
+    std::vector<std::string> names;
+    BSONObjBuilder b;
+    for (int i = 0; i < numFields; ++i) {
+        // Field i is 'x' followed by i - 1 copies of 'b'. If i = 0, the name is an empty string.
+        names.push_back(i ? makeFieldName(0, 'x', i - 1) : std::string{});
+        b.append(names.back(), std::string{});
+    }
+    const BSONObj obj = b.obj();
+
+    // For an absent lookup, use a name of length N, which no field has.
+    const std::string absent = makeFieldName(0, '~', numFields - 1);
+    const std::string_view target = targetPos < numFields ? names[targetPos] : absent;
+
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(obj.getField(target));
+    }
+}
+
+BENCHMARK(BM_getFieldByNameDistinctLength)
+    ->ArgNames({"N", "T"})
+    ->Args({16, 0})
+    ->Args({16, 8})
+    ->Args({16, 15})
+    ->Args({16, 16})
+    ->Args({64, 0})
+    ->Args({64, 32})
+    ->Args({64, 63})
+    ->Args({64, 64});
+
+/**
+ * getField benchmark over an object whose field names have a uniform length but distinct
+ * amounts of shared prefix. Field names are "xbb...", "axbb...", "aaxbb...", etc.
+ * - Range(0) is the field count. (N)
+ * - Range(1) is the position of the field to look up. If set to the field count, then we
+ *   look up a field that doesn't exist but shares a long prefix with the extant names. (T)
+ */
+void BM_getFieldByNameDistinctPrefix(benchmark::State& state) {
+    const int numFields = state.range(0);  // N
+    const int targetPos = state.range(1);  // T
+    const int nameLen = 65;
+
+    std::vector<std::string> names;
+    BSONObjBuilder b;
+    for (int i = 0; i < numFields; ++i) {
+        names.push_back(makeFieldName(i, 'x', nameLen - i - 1));
+        b.append(names.back(), std::string{});
+    }
+    const BSONObj obj = b.obj();
+
+    // For an absent lookup, use the name the hypothetical next field would have.
+    const std::string absent = makeFieldName(numFields, 'x', nameLen - numFields - 1);
+    const std::string_view target = targetPos < numFields ? names[targetPos] : absent;
+
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(obj.getField(target));
+    }
+}
+
+BENCHMARK(BM_getFieldByNameDistinctPrefix)
+    ->ArgNames({"N", "T"})
+    ->Args({16, 0})
+    ->Args({16, 8})
+    ->Args({16, 15})
+    ->Args({16, 16})
+    ->Args({64, 0})
+    ->Args({64, 32})
+    ->Args({64, 63})
+    ->Args({64, 64});
+
+/**
+ * getField benchmark with a number of different parameters affecting the object we call
+ * getField on and the field we search for. All field names share a common prefix, as does
+ * the field name we're searching for.
+ * - Range(0) is the field count. (N)
+ * - Range(1) is the (uniform) field name length. (L)
+ * - Range(2) is the shared prefix length: all names agree on their first Range(2) bytes and
+ *   differ in the next one. (P)
+ * - Range(3) is the (uniform) size of the values (which are strings). (V)
+ * - Range(4) is the position of the field to look up. If set to the field count, then we look
+ *   up an absent name that shares the common prefix with all field names in the object. (T)
+ */
+void BM_getFieldByNameUniformPrefixAndLength(benchmark::State& state) {
+    const int numFields = state.range(0);  // N
+    const int nameLen = state.range(1);    // L
+    const int prefixLen = state.range(2);  // P
+    const int valueSize = state.range(3);  // V
+    const int targetPos = state.range(4);  // T
+    invariant(prefixLen < nameLen);
+    // Field names are `prefixLen` copies of 'a' followed by a single byte discriminator, and
+    // then 'b' in the remaining positions. We want the byte to be something reasonable, so
+    // '0' through '~' is the range we permit, with '~' itself reserved for the absent name.
+    invariant('0' + numFields < '~');
+
+    std::vector<std::string> names;
+    BSONObjBuilder b;
+    for (int i = 0; i < numFields; ++i) {
+        names.push_back(
+            makeFieldName(prefixLen, static_cast<char>('0' + i), nameLen - prefixLen - 1));
+        b.append(names.back(), std::string(valueSize, 'v'));
+    }
+    const BSONObj obj = b.obj();
+
+    // For an absent lookup, reuse the same shape with the reserved '~' discriminator.
+    const std::string absent = makeFieldName(prefixLen, '~', nameLen - prefixLen - 1);
+    const std::string_view target = targetPos < numFields ? names[targetPos] : absent;
+
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(obj.getField(target));
+    }
+}
+
+// clang-format off
+BENCHMARK(BM_getFieldByNameUniformPrefixAndLength)
+    ->ArgNames({"N", "L", "P", "V", "T"})
+    // No shared prefix with more and more fields (target = N/2).
+    ->Args({ 4,  8,  0, 0,  2})
+    ->Args({16,  8,  0, 0,  8})
+    ->Args({64,  8,  0, 0, 32})
+    // Fixed object size and shape with increasing amount of shared prefix.
+    ->Args({16, 32,  0, 0, 16})
+    ->Args({16, 32,  8, 0, 16})
+    ->Args({16, 32, 16, 0, 16})
+    ->Args({16, 32, 31, 0, 16})
+    // Fixed object with differing target fields (no shared prefix).
+    ->Args({64, 16,  0, 0,  0})
+    ->Args({64, 16,  0, 0, 32})
+    ->Args({64, 16,  0, 0, 63})
+    ->Args({64, 16,  0, 0, 64})
+    // Fixed object with differing target fields (shared prefix = L/2).
+    ->Args({64, 16,  8, 0,  0})
+    ->Args({64, 16,  8, 0, 32})
+    ->Args({64, 16,  8, 0, 63})
+    ->Args({64, 16,  8, 0, 64})
+    // Fixed object with differing target fields (shared prefix = L - 1).
+    ->Args({64, 16, 15, 0,  0})
+    ->Args({64, 16, 15, 0, 32})
+    ->Args({64, 16, 15, 0, 63})
+    ->Args({64, 16, 15, 0, 64});
+// clang-format on
 
 }  // namespace
 }  // namespace mongo
