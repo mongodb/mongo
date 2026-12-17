@@ -59,6 +59,20 @@ export var {withTxnAndAutoRetry, isKilledSessionCode, shouldRetryEntireTxnOnErro
             return true;
         }
 
+        // Not labeled transient, but safe to retry since nothing has been committed yet.
+        if (
+            (TestData.runningWithShardStepdowns ||
+                TestData.runningWithConfigStepdowns ||
+                TestData.killShards) &&
+            includesErrorCode(e, ErrorCodes.FailedToSatisfyReadPreference)
+        ) {
+            print(
+                "-=-=-=- Retrying transaction after FailedToSatisfyReadPreference error: " +
+                    tojsononeline(e),
+            );
+            return true;
+        }
+
         if (retryOnKilledSession && KilledSessionUtil.hasKilledSessionError(e)) {
             print("-=-=-=- Retrying transaction after killed session error: " + tojsononeline(e));
             return true;
