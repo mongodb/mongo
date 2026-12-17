@@ -477,8 +477,8 @@ feature_flags:
         description: "Feature flag to enable query type inference"
         cpp_varname: gFeatureFlagQueryTypeInference
         fcv_gated: false
-        default: false
-        incremental_rollout_phase: in_development
+        default: true
+        incremental_rollout_phase: release
 
     featureFlagSbeTransformStages:
         description: "Feature flag to enable transform stages in SBE, including $addFields, $replaceRoot, $replaceWith, $project."

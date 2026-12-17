@@ -50,6 +50,7 @@ release:
   featureFlagExtensionsInsideHybridSearch: {}
   featureFlagImprovedDepsAnalysis: {}
   featureFlagMultiPlanLimiter: {}
+  featureFlagQueryTypeInference: {}
   featureFlagSamplingCEKeystringEstimation: {}
   featureFlagSamplingCEPartialIndexes: {}
   featureFlagSbeNonLeadingMatch: {}

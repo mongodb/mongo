@@ -12,7 +12,7 @@
  * @tags: [
  *   featureFlagQueryTypeInference,
  *   # 'constraint' validationLevel is gated by featureFlagConstraintValidationLevel (FCV 9.0).
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   uses_change_streams,
  *   requires_majority_read_concern,
  *   # Interleaves writes with change-stream result assertions, which no longer hold once operations
