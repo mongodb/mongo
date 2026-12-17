@@ -28,9 +28,10 @@ typedef enum {
 
 /*
  * __clayered_assert_mirrored_write --
- *     Transaction rollback marks writes aborted sequentially. The stable leg can succeed upon
- *     observing another transaction's write as aborted while the ingest leg still sees the
- *     corresponding write as a conflict and rolls back.
+ *     Another transaction's writes to the two tables are resolved sequentially, by rollback or by a
+ *     prepared commit straddling the step-down timestamp. The stable leg can succeed upon observing
+ *     the stable write as resolved while the ingest leg still sees the corresponding write as a
+ *     conflict and rolls back.
  */
 static WT_INLINE void
 __clayered_assert_mirrored_write(WT_SESSION_IMPL *session, int ret)
@@ -4573,6 +4574,13 @@ __clayered_modify_both(WTI_CLAYERED_OP *op, WT_MODIFY *entries, int nentries)
     /* Write to stable first to detect conflict and exit early. */
     WT_RET(__clayered_modify_stable(op, entries, nentries));
     ret = __clayered_modify_ingest(op, entries, nentries);
+    /*
+     * Unlike the other mirrored writes, a modify reads its base value from ingest. A prepared
+     * transaction straddling the step-down timestamp resolves its stable update before its ingest
+     * copy, so the read can find the copy still prepared once the stable write has succeeded.
+     */
+    if (ret == WT_PREPARE_CONFLICT)
+        ret = WT_ROLLBACK;
     __clayered_assert_mirrored_write(CUR2S(clayered), ret);
     return (ret);
 }

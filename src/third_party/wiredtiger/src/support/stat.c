@@ -2917,6 +2917,7 @@ static const char *const __stats_connection_desc[] = {
   "allocation",
   "cache: application eviction assists stopped when the bounded wait was exhausted",
   "cache: application requested eviction interrupt",
+  "cache: application requested page acquisition interruption",
   "cache: application thread time evicting (usecs)",
   "cache: application threads eviction requested with cache fill ratio < 25%",
   "cache: application threads eviction requested with cache fill ratio >= 25% and < 50%",
@@ -4183,7 +4184,8 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_BLOCK_REMAP_FILE_WRITE,
   WT_STAT_CONN_BLOCK_FIRST_SRCH_WALK_TIME,
   WT_STAT_CONN_EVICTION_APP_BOUNDED_WAIT_EXCEEDED,
-  WT_STAT_CONN_EVICTION_INTERUPTED_BY_APP,
+  WT_STAT_CONN_EVICTION_INTERRUPTED_BY_APP,
+  WT_STAT_CONN_EVICTION_PAGE_LOCKED_INTERRUPTED,
   WT_STAT_CONN_EVICTION_APP_TIME,
   WT_STAT_CONN_CACHE_EVICTION_APP_THREADS_FILL_RATIO_LT_25,
   WT_STAT_CONN_CACHE_EVICTION_APP_THREADS_FILL_RATIO_25_50,
@@ -5401,7 +5403,8 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->block_remap_file_write = 0;
     /* not clearing block_first_srch_walk_time */
     stats->eviction_app_bounded_wait_exceeded = 0;
-    stats->eviction_interupted_by_app = 0;
+    stats->eviction_interrupted_by_app = 0;
+    stats->eviction_page_locked_interrupted = 0;
     stats->eviction_app_time = 0;
     stats->cache_eviction_app_threads_fill_ratio_lt_25 = 0;
     stats->cache_eviction_app_threads_fill_ratio_25_50 = 0;
@@ -6570,7 +6573,9 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->block_first_srch_walk_time += WT_STAT_CONN_READ(from, block_first_srch_walk_time);
     to->eviction_app_bounded_wait_exceeded +=
       WT_STAT_CONN_READ(from, eviction_app_bounded_wait_exceeded);
-    to->eviction_interupted_by_app += WT_STAT_CONN_READ(from, eviction_interupted_by_app);
+    to->eviction_interrupted_by_app += WT_STAT_CONN_READ(from, eviction_interrupted_by_app);
+    to->eviction_page_locked_interrupted +=
+      WT_STAT_CONN_READ(from, eviction_page_locked_interrupted);
     to->eviction_app_time += WT_STAT_CONN_READ(from, eviction_app_time);
     to->cache_eviction_app_threads_fill_ratio_lt_25 +=
       WT_STAT_CONN_READ(from, cache_eviction_app_threads_fill_ratio_lt_25);

@@ -189,6 +189,7 @@ func_ok()
         -e '/int nop_sizing$/d' \
         -e '/int nop_terminate$/d' \
         -e '/int os_errno$/d' \
+        -e '/int pause_compress$/d' \
         -e '/int revint_terminate$/d' \
         -e '/int rotn_error$/d' \
         -e '/int rotn_sizing$/d' \
