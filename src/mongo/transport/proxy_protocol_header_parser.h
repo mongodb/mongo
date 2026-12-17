@@ -61,6 +61,8 @@ struct ProxyProtocolV2FixedHeader {
     int addressFamily = 0;
     uint8_t protocol = 0;
     uint16_t length = 0;
+    // True when the command is LOCAL (0x0 in the low four bits of the version/command byte).
+    bool isLocal = false;
 };
 
 /**
@@ -169,6 +171,8 @@ struct ParserResults {
     // The endpoint metadata should be populated iff parsing is complete, the connection
     // is marked as remote, and the connection is not marked as UNKNOWN.
     boost::optional<ProxiedEndpoints> endpoints = {};
+    // True when the command is LOCAL (0x0 in the low four bits of the version/command byte).
+    bool isLocal = false;
     // Optional tlv vectors supplied by the client. This is only supported on V2
     // of the proxy protocol.
     std::vector<ProxiedSupplementaryDataEntry> tlvs;

@@ -4,6 +4,7 @@
 #include "mongo/transport/proxy_protocol_header_parser.h"
 #include "mongo/transport/proxy_protocol_test_util.h"
 #include "mongo/transport/proxy_protocol_tlv_extraction.h"
+#include "mongo/transport/transport_options.h"
 #include "mongo/unittest/assert.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -15,6 +16,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <boost/optional/optional.hpp>
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -102,28 +105,71 @@ std::string ipv6Value(std::vector<uint8_t> scopeIds = {0, 0, 0, 0, 0, 0, 0, 0},
     return value;
 }
 
-ParserResults resultsWithSocketAddrs(std::string value) {
+/** The kinds of header that the parser can return, as the mode matrix sees them. */
+enum class HeaderKind {
+    // A LOCAL header, which has no address block.
+    kLocal,
+    // A non-LOCAL header with an IPv4 address block.
+    kProxyIpv4,
+    // A non-LOCAL header with an unspecified address family.
+    kProxyUnspec,
+};
+
+/**
+ * Returns parser results for a header of the given kind. If socketAddrsValue is set, the results
+ * also have a socket addresses TLV with that value.
+ */
+ParserResults makeParserResults(boost::optional<std::string> socketAddrsValue,
+                                HeaderKind headerKind = HeaderKind::kProxyIpv4) {
     ParserResults results;
-    results.tlvs.push_back({kProxyProtocolTypeSocketAddrs, std::move(value)});
+    results.isLocal = headerKind == HeaderKind::kLocal;
+    if (headerKind == HeaderKind::kProxyIpv4) {
+        results.endpoints = ProxiedEndpoints{};
+    }
+    if (socketAddrsValue) {
+        results.tlvs.push_back({kProxyProtocolTypeSocketAddrs, std::move(*socketAddrsValue)});
+    }
     return results;
 }
 
-/**
- * Without the socket addresses TLV there is nothing to parse, whatever other TLVs the header has,
- * and that is not an error: callers decide what a missing one means.
- */
-TEST(ParseSocketAddrsTlvTest, ReturnsNoneWithoutTheTlv) {
-    ASSERT_FALSE(parseSocketAddrsTlv(ParserResults{}));
+/** The modes that the parser helper accepts. */
+constexpr std::array kAllModes = {
+    SocketAddrsTlvMode::kIgnore,
+    SocketAddrsTlvMode::kPrefer,
+    SocketAddrsTlvMode::kRequire,
+};
 
+
+/**
+ * Each test in this fixture runs in every mode of the parser helper. In "ignore" mode, the server
+ * never parses the TLV. In "prefer" mode, it parses the TLV when it is present. In "require" mode,
+ * it rejects a client connection without the TLV.
+ */
+class ParseSocketAddrsTlvWithModeTest : public ::testing::TestWithParam<SocketAddrsTlvMode> {};
+
+/**
+ * Without the socket addresses TLV, there is nothing to parse, even when other TLVs are present.
+ */
+TEST_P(ParseSocketAddrsTlvWithModeTest, ReturnsNoneWithoutTheTlv) {
     ParserResults results;
+    results.endpoints = ProxiedEndpoints{};
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "my.mongodb.com"});
     results.tlvs.push_back({0x04, std::string(1, '\0')});  // PP2_TYPE_NOOP
-    ASSERT_FALSE(parseSocketAddrsTlv(results));
+    if (GetParam() == SocketAddrsTlvMode::kRequire) {
+        ASSERT_THROWS_CODE(
+            parseSocketAddrsTlv(GetParam(), results), DBException, ErrorCodes::ProtocolError);
+        return;
+    }
+    ASSERT_FALSE(parseSocketAddrsTlv(GetParam(), results));
 }
 
 /** An IPv4 TLV yields the peer and the listener, with their addresses and ports. */
-TEST(ParseSocketAddrsTlvTest, ParsesIpv4) {
-    const auto addrs = parseSocketAddrsTlv(resultsWithSocketAddrs(ipv4Value()));
+TEST_P(ParseSocketAddrsTlvWithModeTest, ParsesIpv4) {
+    const auto addrs = parseSocketAddrsTlv(GetParam(), makeParserResults(ipv4Value()));
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
 
     ASSERT_EQ(addrs->peer.getType(), AF_INET);
@@ -136,8 +182,12 @@ TEST(ParseSocketAddrsTlvTest, ParsesIpv4) {
 }
 
 /** An IPv6 TLV yields the peer and the listener, with their addresses and ports. */
-TEST(ParseSocketAddrsTlvTest, ParsesIpv6) {
-    const auto addrs = parseSocketAddrsTlv(resultsWithSocketAddrs(ipv6Value()));
+TEST_P(ParseSocketAddrsTlvWithModeTest, ParsesIpv6) {
+    const auto addrs = parseSocketAddrsTlv(GetParam(), makeParserResults(ipv6Value()));
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
 
     ASSERT_EQ(addrs->peer.getType(), AF_INET6);
@@ -152,9 +202,13 @@ TEST(ParseSocketAddrsTlvTest, ParsesIpv6) {
 /**
  * The scope ids of an IPv6 TLV, peer first and big-endian, are applied to the addresses.
  */
-TEST(ParseSocketAddrsTlvTest, ParsesIpv6ScopeIds) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, ParsesIpv6ScopeIds) {
     const auto addrs =
-        parseSocketAddrsTlv(resultsWithSocketAddrs(ipv6Value({0, 0, 0, 2, 0, 0, 0, 3})));
+        parseSocketAddrsTlv(GetParam(), makeParserResults(ipv6Value({0, 0, 0, 2, 0, 0, 0, 3})));
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
 
     const auto scopeId = [](const SockAddr& addr) {
@@ -168,14 +222,19 @@ TEST(ParseSocketAddrsTlvTest, ParsesIpv6ScopeIds) {
  * The TLV is found among other top-level TLVs, wherever it is, and the SSL TLVs, which are kept
  * separately, do not matter.
  */
-TEST(ParseSocketAddrsTlvTest, FindsTheTlvAmongOthers) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, FindsTheTlvAmongOthers) {
     ParserResults results;
+    results.endpoints = ProxiedEndpoints{};
     results.tlvs.push_back({kProxyProtocolTypeAuthority, "my.mongodb.com"});
     results.tlvs.push_back({kProxyProtocolTypeSocketAddrs, ipv4Value()});
     results.tlvs.push_back({0x04, std::string(1, '\0')});  // PP2_TYPE_NOOP
     results.sslTlvs = ProxiedSSLData{};
 
-    const auto addrs = parseSocketAddrsTlv(results);
+    const auto addrs = parseSocketAddrsTlv(GetParam(), results);
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
     ASSERT_EQ(addrs->peer.getAddr(), ipv4Text(kPeerIpv4));
     ASSERT_EQ(addrs->listener.getAddr(), ipv4Text(kListenerIpv4));
@@ -185,11 +244,15 @@ TEST(ParseSocketAddrsTlvTest, FindsTheTlvAmongOthers) {
  * Each well-formed IPv4 address from ProxyProtocolHeaderParser.WellFormedIpv4Addresses is parsed
  * back to the same address from a TLV.
  */
-TEST(ParseSocketAddrsTlvTest, WellFormedIpv4Addresses) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, WellFormedIpv4Addresses) {
     for (const auto& text : proxy_protocol_test_util::kWellFormedIpv4Addresses) {
         std::array<uint8_t, 4> peer{};
         addrFromText(AF_INET, text, peer.data());
-        const auto addrs = parseSocketAddrsTlv(resultsWithSocketAddrs(ipv4Value(peer)));
+        const auto addrs = parseSocketAddrsTlv(GetParam(), makeParserResults(ipv4Value(peer)));
+        if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+            ASSERT_FALSE(addrs) << text;
+            continue;
+        }
         ASSERT_TRUE(addrs) << text;
         ASSERT_EQ(addrs->peer.getAddr(), ipv4Text(peer)) << text;
     }
@@ -199,12 +262,16 @@ TEST(ParseSocketAddrsTlvTest, WellFormedIpv4Addresses) {
  * Each well-formed IPv6 address from ProxyProtocolHeaderParser.WellFormedIpv6Addresses is parsed
  * back to the same address from a TLV.
  */
-TEST(ParseSocketAddrsTlvTest, WellFormedIpv6Addresses) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, WellFormedIpv6Addresses) {
     for (const auto& text : proxy_protocol_test_util::kWellFormedIpv6Addresses) {
         std::array<uint8_t, 16> peer{};
         addrFromText(AF_INET6, text, peer.data());
-        const auto addrs =
-            parseSocketAddrsTlv(resultsWithSocketAddrs(ipv6Value({0, 0, 0, 0, 0, 0, 0, 0}, peer)));
+        const auto addrs = parseSocketAddrsTlv(
+            GetParam(), makeParserResults(ipv6Value({0, 0, 0, 0, 0, 0, 0, 0}, peer)));
+        if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+            ASSERT_FALSE(addrs) << text;
+            continue;
+        }
         ASSERT_TRUE(addrs) << text;
         ASSERT_EQ(addrs->peer.getAddr(), ipv6Text(peer)) << text;
     }
@@ -216,7 +283,7 @@ TEST(ParseSocketAddrsTlvTest, WellFormedIpv6Addresses) {
  * family (too short or with trailing bytes), and a family that is neither TCP over IPv4 nor TCP
  * over IPv6.
  */
-TEST(ParseSocketAddrsTlvTest, RejectsMalformedValues) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, RejectsMalformedValues) {
     const auto withFamily = [](std::string value, uint8_t family) {
         value[0] = static_cast<char>(family);
         return value;
@@ -249,9 +316,13 @@ TEST(ParseSocketAddrsTlvTest, RejectsMalformedValues) {
         {"unknown family", withFamily(ipv4Value(), 0xFF)},
     };
     for (const auto& [name, value] : cases) {
-        ASSERT_THROWS_CODE(parseSocketAddrsTlv(resultsWithSocketAddrs(value)),
-                           DBException,
-                           ErrorCodes::FailedToParse)
+        const auto results = makeParserResults(value);
+        if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+            ASSERT_FALSE(parseSocketAddrsTlv(GetParam(), results)) << name;
+            continue;
+        }
+        ASSERT_THROWS_CODE(
+            parseSocketAddrsTlv(GetParam(), results), DBException, ErrorCodes::FailedToParse)
             << name;
     }
 }
@@ -259,17 +330,22 @@ TEST(ParseSocketAddrsTlvTest, RejectsMalformedValues) {
 /**
  * A header with more than one socket addresses TLV is rejected, even when the TLVs are identical.
  */
-TEST(ParseSocketAddrsTlvTest, RejectsDuplicateTlvs) {
-    ParserResults results = resultsWithSocketAddrs(ipv4Value());
+TEST_P(ParseSocketAddrsTlvWithModeTest, RejectsDuplicateTlvs) {
+    ParserResults results = makeParserResults(ipv4Value());
     results.tlvs.push_back({kProxyProtocolTypeSocketAddrs, ipv4Value()});
-    ASSERT_THROWS_CODE(parseSocketAddrsTlv(results), DBException, ErrorCodes::FailedToParse);
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(parseSocketAddrsTlv(GetParam(), results));
+        return;
+    }
+    ASSERT_THROWS_CODE(
+        parseSocketAddrsTlv(GetParam(), results), DBException, ErrorCodes::FailedToParse);
 }
 
 /**
  * Parses fixed bytes for the socket addresses TLV. The bytes are written out literally, so the test
  * does not depend on the helpers or constants above.
  */
-TEST(ParseSocketAddrsTlvTest, ParsesFixedIpv4Bytes) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, ParsesFixedIpv4Bytes) {
     std::string value = bytes({0x11});  // TCP over IPv4
     // peer 172.16.0.7
     value += bytes({172, 16, 0, 7});
@@ -277,7 +353,11 @@ TEST(ParseSocketAddrsTlvTest, ParsesFixedIpv4Bytes) {
     value += bytes({10, 1, 2, 3});
     value += bytes({0x9C, 0x40});  // peer port 40000
     value += bytes({0x69, 0x8A});  // listener port 27018
-    const auto addrs = parseSocketAddrsTlv(resultsWithSocketAddrs(value));
+    const auto addrs = parseSocketAddrsTlv(GetParam(), makeParserResults(value));
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
     ASSERT_EQ(addrs->peer.getAddr(), "172.16.0.7");
     ASSERT_EQ(addrs->peer.getPort(), 40000u);
@@ -289,7 +369,7 @@ TEST(ParseSocketAddrsTlvTest, ParsesFixedIpv4Bytes) {
  * The IPv6 counterpart of ParsesFixedIpv4Bytes, with the big-endian scope ids that
  * follow the ports.
  */
-TEST(ParseSocketAddrsTlvTest, ParsesFixedIpv6Bytes) {
+TEST_P(ParseSocketAddrsTlvWithModeTest, ParsesFixedIpv6Bytes) {
     std::string value = bytes({0x21});  // TCP over IPv6
     // peer 2001:db8::7
     value += bytes({0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07});
@@ -299,13 +379,127 @@ TEST(ParseSocketAddrsTlvTest, ParsesFixedIpv6Bytes) {
     value += bytes({0x69, 0x8A});  // listener port 27018
     value += bytes({0, 0, 0, 0});  // peer scope id
     value += bytes({0, 0, 0, 0});  // listener scope id
-    const auto addrs = parseSocketAddrsTlv(resultsWithSocketAddrs(value));
+    const auto addrs = parseSocketAddrsTlv(GetParam(), makeParserResults(value));
+    if (GetParam() == SocketAddrsTlvMode::kIgnore) {
+        ASSERT_FALSE(addrs);
+        return;
+    }
     ASSERT_TRUE(addrs);
     ASSERT_EQ(addrs->peer.getAddr(), "2001:db8::7");
     ASSERT_EQ(addrs->peer.getPort(), 40000u);
     ASSERT_EQ(addrs->listener.getAddr(), "fd00::3");
     ASSERT_EQ(addrs->listener.getPort(), 27018u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Modes,
+                         ParseSocketAddrsTlvWithModeTest,
+                         ::testing::ValuesIn(kAllModes),
+                         [](const ::testing::TestParamInfo<SocketAddrsTlvMode>& info) {
+                             return std::string(toString(info.param));
+                         });
+
+/** The outcome that parsing is expected to have for one case of the mode matrix. */
+enum class Expectation {
+    // Returns the addresses.
+    kAddrs,
+    // Returns none.
+    kNone,
+    // Throws ProtocolError.
+    kProtocolError,
+    // Throws FailedToParse.
+    kFailedToParse,
+};
+
+/** Whether the header contains the socket addresses TLV. */
+enum class SocketAddrsTlvPresence {
+    kAbsent,
+    kPresent,
+};
+
+/**
+ * One case of the mode matrix: the proxyUnixSocketSocketAddrsTlvMode, the header kind, whether
+ * it contains the socket addresses TLV, and the expected outcome.
+ */
+struct SocketAddrsTlvModeParam {
+    SocketAddrsTlvMode mode;
+    HeaderKind headerKind;
+    SocketAddrsTlvPresence socketAddrsTlv;
+    Expectation expectation;
+};
+
+using enum SocketAddrsTlvMode;
+using enum HeaderKind;
+using enum SocketAddrsTlvPresence;
+using enum Expectation;
+
+class ParseSocketAddrsTlvModeTest : public ::testing::TestWithParam<SocketAddrsTlvModeParam> {};
+
+/**
+ * In "ignore" mode, the TLV is never parsed. In "prefer" mode, the addresses are returned when the
+ * TLV is present. In "require" mode, a client connection without the TLV is rejected. A LOCAL
+ * header returns none, and in "prefer" and "require" mode it is rejected with ProtocolError when it
+ * contains the TLV.
+ */
+TEST_P(ParseSocketAddrsTlvModeTest, ParsesOrRejects) {
+    const auto& param = GetParam();
+    const auto results = makeParserResults(
+        param.socketAddrsTlv == kPresent ? boost::optional<std::string>{ipv4Value()} : boost::none,
+        param.headerKind);
+
+    if (param.expectation == kProtocolError) {
+        ASSERT_THROWS_CODE(
+            parseSocketAddrsTlv(param.mode, results), DBException, ErrorCodes::ProtocolError);
+        return;
+    }
+    if (param.expectation == kFailedToParse) {
+        ASSERT_THROWS_CODE(
+            parseSocketAddrsTlv(param.mode, results), DBException, ErrorCodes::FailedToParse);
+        return;
+    }
+
+    const auto addrs = parseSocketAddrsTlv(param.mode, results);
+    ASSERT_EQ(addrs.has_value(), param.expectation == kAddrs);
+    if (addrs) {
+        ASSERT_EQ(addrs->peer.getAddr(), ipv4Text(kPeerIpv4));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values,
+    ParseSocketAddrsTlvModeTest,
+    ::testing::Values(
+        //                       mode      headerKind     socketAddrsTlv           expectation
+        // "ignore" never reads the TLV, so every header returns none.
+        SocketAddrsTlvModeParam{kIgnore, kProxyIpv4, kPresent, kNone},
+        SocketAddrsTlvModeParam{kIgnore, kProxyIpv4, kAbsent, kNone},
+        SocketAddrsTlvModeParam{kIgnore, kLocal, kPresent, kNone},
+        SocketAddrsTlvModeParam{kIgnore, kLocal, kAbsent, kNone},
+        SocketAddrsTlvModeParam{kIgnore, kProxyUnspec, kPresent, kNone},
+        SocketAddrsTlvModeParam{kIgnore, kProxyUnspec, kAbsent, kNone},
+
+        // "prefer" returns the addresses when the TLV is present, and none when it is absent.
+        SocketAddrsTlvModeParam{kPrefer, kProxyIpv4, kPresent, kAddrs},
+        SocketAddrsTlvModeParam{kPrefer, kProxyIpv4, kAbsent, kNone},
+        SocketAddrsTlvModeParam{kPrefer, kLocal, kPresent, kProtocolError},
+        SocketAddrsTlvModeParam{kPrefer, kLocal, kAbsent, kNone},
+        SocketAddrsTlvModeParam{kPrefer, kProxyUnspec, kPresent, kProtocolError},
+        SocketAddrsTlvModeParam{kPrefer, kProxyUnspec, kAbsent, kNone},
+
+        // "require" also rejects a non-LOCAL header without the TLV.
+        SocketAddrsTlvModeParam{kRequire, kProxyIpv4, kPresent, kAddrs},
+        SocketAddrsTlvModeParam{kRequire, kProxyIpv4, kAbsent, kProtocolError},
+        SocketAddrsTlvModeParam{kRequire, kLocal, kPresent, kProtocolError},
+        SocketAddrsTlvModeParam{kRequire, kLocal, kAbsent, kNone},
+        SocketAddrsTlvModeParam{kRequire, kProxyUnspec, kPresent, kProtocolError},
+        SocketAddrsTlvModeParam{kRequire, kProxyUnspec, kAbsent, kProtocolError}),
+    [](const ::testing::TestParamInfo<SocketAddrsTlvModeParam>& info) {
+        const auto& param = info.param;
+        const char* headerKindName = param.headerKind == HeaderKind::kLocal ? "Local"
+            : param.headerKind == HeaderKind::kProxyIpv4                    ? "ProxyIpv4"
+                                                                            : "ProxyUnspec";
+        return std::string(toString(param.mode)) + headerKindName +
+            (param.socketAddrsTlv == kPresent ? "WithSocketAddrsTlv" : "WithoutSocketAddrsTlv");
+    });
 
 }  // namespace
 }  // namespace mongo::transport

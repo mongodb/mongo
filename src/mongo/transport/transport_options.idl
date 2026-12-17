@@ -75,8 +75,8 @@ server_parameters:
 
     ingressConnectionEstablishmentBurstCapacitySecs:
         description: >-
-            Describes how many seconds worth of unutilized rate limit can be stored away for use 
-            to admit additional connection establishment requests during periods where the rate 
+            Describes how many seconds worth of unutilized rate limit can be stored away for use
+            to admit additional connection establishment requests during periods where the rate
             limit is temporarily exceeded.
         set_at: [startup, runtime]
         cpp_varname: gIngressConnectionEstablishmentBurstCapacitySecs
@@ -89,8 +89,8 @@ server_parameters:
 
     ingressConnectionEstablishmentMaxQueueDepth:
         description: >-
-            The maximum size of the connection establishment queue, after which the server will begin 
-            rejecting new ingress connections. A queue size of 0 indicates that connections will be 
+            The maximum size of the connection establishment queue, after which the server will begin
+            rejecting new ingress connections. A queue size of 0 indicates that connections will be
             rejected if they cannot immediately be admitted.
         set_at: [startup, runtime]
         cpp_varname: gIngressConnectionEstablishmentMaxQueueDepth
@@ -114,8 +114,8 @@ server_parameters:
 
     pessimisticConnectivityCheckForAcceptedConnections:
         description: >-
-            Instructs the server to check connectivity of accepted connections before further 
-            processing and discard those that are terminated by the client. This parameter has no 
+            Instructs the server to check connectivity of accepted connections before further
+            processing and discard those that are terminated by the client. This parameter has no
             effect on non-Linux platforms.
         set_at: [startup, runtime]
         cpp_varname: gPessimisticConnectivityCheckForAcceptedConnections
@@ -147,10 +147,26 @@ server_parameters:
         validator: {gte: 0}
         redact: false
 
+    proxyUnixSocketSocketAddrsTlvMode:
+        description: >-
+            Controls how the server uses the socket addresses TLV in the PROXY v2 header of a
+            connection from a proxy unix domain socket. The "ignore" mode makes the server ignore
+            the TLV. The "prefer" mode makes the server build the restriction environment from the
+            TLV when it is present. The "require" mode makes the server build the restriction
+            environment from the TLV when it is present, and reject a client connection when the
+            TLV is absent.
+        set_at: [startup, runtime]
+        cpp_varname: gProxyUnixSocketSocketAddrsTlvModeSetting
+        cpp_vartype: synchronized_value<std::string>
+        default: "prefer"
+        validator:
+            callback: validateProxyUnixSocketSocketAddrsTlvMode
+        redact: false
+
     proxyProtocolMaximumPendingConnections:
         description: >-
-            Decides the maximum number of connections accepted from the proxy port that are yet to 
-            provide the proxy protocol header. Once the server reaches this threshold, it will 
+            Decides the maximum number of connections accepted from the proxy port that are yet to
+            provide the proxy protocol header. Once the server reaches this threshold, it will
             reject new connections accepted from the proxy port.
         set_at: [startup, runtime]
         cpp_varname: gProxyProtocolMaximumPendingConnections
@@ -203,9 +219,9 @@ server_parameters:
 
     capMemoryConsumptionForPreAuthBuffers:
         description: >-
-            Adjusts the maximum number of connections accepted by the server, if needed, to ensure 
-            the total memory allocated to pre-auth buffers does not exceed X% of total memory 
-            available to the server, where X is set to 20 by default. Accepts values in percentages 
+            Adjusts the maximum number of connections accepted by the server, if needed, to ensure
+            the total memory allocated to pre-auth buffers does not exceed X% of total memory
+            available to the server, where X is set to 20 by default. Accepts values in percentages
             and setting it to 100 disables this limitation.
         set_at: [startup]
         cpp_varname: gMemoryCapPercentageForPreAuthBuffers

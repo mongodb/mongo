@@ -438,6 +438,7 @@ mongo_cc_unit_test(
         "session_manager_test.cpp",
         "session_workflow_test.cpp",
         "transport_layer_manager_test.cpp",
+        "transport_options_test.cpp",
         "//src/mongo/transport/asio:asio_transport_layer_test.cpp",
         "//src/mongo/transport/asio:asio_utils_test.cpp",
     ],

@@ -14,6 +14,9 @@
 
 #include <string_view>
 
+#include <boost/optional.hpp>
+#include <fmt/format.h>
+
 namespace mongo::transport {
 
 // TODO: SERVER-106468 Define CIDRRangeListParameter and remove this glue code
@@ -67,4 +70,49 @@ Status onUpdateEstablishmentMaxQueueDepth(int32_t newValue) {
         sm->getSessionEstablishmentRateLimiter().setMaxQueueDepth(newValue);
     });
 }
+
+namespace {
+boost::optional<SocketAddrsTlvMode> parseSocketAddrsTlvMode(std::string_view mode) {
+    if (mode == kSocketAddrsTlvModeIgnoreName) {
+        return SocketAddrsTlvMode::kIgnore;
+    }
+    if (mode == kSocketAddrsTlvModePreferName) {
+        return SocketAddrsTlvMode::kPrefer;
+    }
+    if (mode == kSocketAddrsTlvModeRequireName) {
+        return SocketAddrsTlvMode::kRequire;
+    }
+    return boost::none;
+}
+}  // namespace
+
+std::string_view toString(SocketAddrsTlvMode mode) {
+    switch (mode) {
+        case SocketAddrsTlvMode::kIgnore:
+            return kSocketAddrsTlvModeIgnoreName;
+        case SocketAddrsTlvMode::kPrefer:
+            return kSocketAddrsTlvModePreferName;
+        case SocketAddrsTlvMode::kRequire:
+            return kSocketAddrsTlvModeRequireName;
+    }
+    MONGO_UNREACHABLE;
+}
+
+Status validateProxyUnixSocketSocketAddrsTlvMode(std::string_view mode) {
+    if (!parseSocketAddrsTlvMode(mode)) {
+        return Status(ErrorCodes::BadValue,
+                      fmt::format("Unable to set proxyUnixSocketSocketAddrsTlvMode to \"{}\". "
+                                  "Valid options are \"ignore\", \"prefer\" or \"require\".",
+                                  mode));
+    }
+    return Status::OK();
+}
+
+SocketAddrsTlvMode getProxyUnixSocketSocketAddrsTlvMode() {
+    // The setting is validated when it is set, so it always parses.
+    const auto parsed = parseSocketAddrsTlvMode(gProxyUnixSocketSocketAddrsTlvModeSetting.get());
+    invariant(parsed);
+    return *parsed;
+}
+
 }  // namespace mongo::transport

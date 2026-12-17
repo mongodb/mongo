@@ -1105,7 +1105,7 @@ TEST(ProxyProtocolHeaderParser, SocketAddrsTlvInFullIpv4Header) {
 
     const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
     ASSERT_TRUE(results);
-    const auto addrs = parseSocketAddrsTlv(*results);
+    const auto addrs = parseSocketAddrsTlv(SocketAddrsTlvMode::kPrefer, *results);
     ASSERT_TRUE(addrs);
     ASSERT_EQ(addrs->peer.getAddr(), "172.16.0.7");
     ASSERT_EQ(addrs->peer.getPort(), 40000u);
@@ -1131,12 +1131,82 @@ TEST(ProxyProtocolHeaderParser, SocketAddrsTlvInFullIpv6Header) {
 
     const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
     ASSERT_TRUE(results);
-    const auto addrs = parseSocketAddrsTlv(*results);
+    const auto addrs = parseSocketAddrsTlv(SocketAddrsTlvMode::kPrefer, *results);
     ASSERT_TRUE(addrs);
     ASSERT_EQ(addrs->peer.getAddr(), "2001:db8::7");
     ASSERT_EQ(addrs->peer.getPort(), 40000u);
     ASSERT_EQ(addrs->listener.getAddr(), "fd00::3");
     ASSERT_EQ(addrs->listener.getPort(), 27018u);
+}
+
+/**
+ * Builds a PROXY v2 header from raw fields, so tests can use command and family values that the
+ * helpers above do not produce.
+ */
+std::string rawV2Header(uint8_t versionAndCommand, uint8_t familyByte, std::string_view payload) {
+    std::string out(kProxyV2Signature);
+    out.push_back(static_cast<char>(versionAndCommand));
+    out.push_back(static_cast<char>(familyByte));
+    out.push_back(static_cast<char>(payload.size() >> 8));
+    out.push_back(static_cast<char>(payload.size() & 0xFF));
+    out.append(payload);
+    return out;
+}
+
+/** The version and command byte of a PROXY v2 header with the LOCAL command. */
+constexpr uint8_t kVersionAndLocalCommand = 0x20;
+/** The version and command byte of a PROXY v2 header with the PROXY command. */
+constexpr uint8_t kVersionAndProxyCommand = 0x21;
+/** The address family byte for an unspecified address family. */
+constexpr uint8_t kAddressFamilyUnspec = 0x00;
+/** The type of the NOOP TLV. */
+constexpr uint8_t kProxyTlvTypeNoop = 0x04;
+
+/** A NOOP TLV, which a LOCAL header without an SNI contains. */
+const std::string kNoopTlv = buildTLV(kProxyTlvTypeNoop, std::string(1, '\0'));
+
+/**
+ * A socket addresses TLV with IPv4 addresses. The addresses and ports are zero because these tests
+ * check the header shape, not the addresses.
+ */
+const std::string kIpv4SocketAddrsTlv =
+    buildTLV(kProxyProtocolTypeSocketAddrs,
+             std::string(1, static_cast<char>(proxy_protocol_details::kTcpOverIpv4)) +
+                 std::string(proxy_protocol_details::kIPv4AddressBlockSize + 4, '\0'));
+
+/**
+ * For a LOCAL header with a NOOP TLV, isLocal is true and endpoints is empty.
+ */
+TEST(ProxyProtocolHeaderParser, LocalHeaderWithNoopTlvIsLocal) {
+    const auto bytes = rawV2Header(kVersionAndLocalCommand, kAddressFamilyUnspec, kNoopTlv);
+    const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
+    ASSERT_TRUE(results);
+    ASSERT_TRUE(results->isLocal);
+    ASSERT_FALSE(results->endpoints);
+    ASSERT_EQ(results->tlvs.size(), 1u);
+}
+
+/**
+ * For a non-LOCAL header with an unspecified address family and a socket addresses TLV, isLocal is
+ * false and endpoints is empty.
+ */
+TEST(ProxyProtocolHeaderParser, UnspecProxyHeaderWithTlvIsNotLocal) {
+    const auto bytes =
+        rawV2Header(kVersionAndProxyCommand, kAddressFamilyUnspec, kIpv4SocketAddrsTlv);
+    const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
+    ASSERT_TRUE(results);
+    ASSERT_FALSE(results->isLocal);
+    ASSERT_FALSE(results->endpoints);
+    ASSERT_EQ(results->tlvs.size(), 1u);
+}
+
+/** For a non-LOCAL header with IPv4 addresses, isLocal is false and endpoints is set. */
+TEST(ProxyProtocolHeaderParser, ClientProxyHeaderWithIpv4IsNotLocal) {
+    const auto bytes = buildValidPP2Header(AddressFamily::TCP4, kIpv4SocketAddrsTlv).toString();
+    const auto results = parseProxyProtocolHeader(bytes, /* isProxyUnixSock */ true, bytes.size());
+    ASSERT_TRUE(results);
+    ASSERT_FALSE(results->isLocal);
+    ASSERT_TRUE(results->endpoints);
 }
 
 }  // namespace

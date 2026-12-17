@@ -4,6 +4,7 @@
 
 #include "mongo/transport/proxy_protocol_header_parser.h"
 #include "mongo/transport/session.h"
+#include "mongo/transport/transport_options.h"
 #include "mongo/util/net/sockaddr.h"
 
 #include <memory>
@@ -38,15 +39,26 @@ struct SocketAddrs {
 };
 
 /**
- * Extracts the addresses carried by the kProxyProtocolTypeSocketAddrs TLV of `results`.
+ * Returns the addresses in the kProxyProtocolTypeSocketAddrs TLV of `results`, according to the
+ * given proxyUnixSocketSocketAddrsTlvMode. It is only used for connections over the unix domain
+ * socket. A LOCAL header returns boost::none, since the proxy itself made the connection and it
+ * has no client addresses.
  *
- * - Returns boost::none if the header has no such TLV.
- * - Throws FailedToParse if the TLV is duplicated or malformed (see
- *   kProxyProtocolTypeSocketAddrs for the value layout).
+ * - If the mode is "ignore", returns boost::none without checking for the TLV.
+ * - If the mode is "prefer", returns the addresses when the TLV is present, and boost::none when it
+ *   is absent.
+ * - If the mode is "require", returns the addresses when the TLV is present, and throws
+ *   ProtocolError when the TLV is absent from a client connection.
  *
- * This is separate from parseProxyProtocolHeader on purpose: the TLV is only sent by the
- * pre-auth process over the unix domain socket.
+ * In "prefer" and "require" mode:
+ * - For LOCAL headers, throws ProtocolError if the TLV is present.
+ * - For non-LOCAL headers, throws ProtocolError if the TLV is present but there are no endpoints.
+ *   The parser also leaves endpoints unset when the header has an unspecified address family.
+ *   However, such headers are not expected on the unix domain socket.
+ * - Throws FailedToParse if the TLV is duplicated or malformed (see kProxyProtocolTypeSocketAddrs
+ *   for the value layout).
  */
-boost::optional<SocketAddrs> parseSocketAddrsTlv(const ParserResults& results);
+boost::optional<SocketAddrs> parseSocketAddrsTlv(SocketAddrsTlvMode mode,
+                                                 const ParserResults& results);
 
 }  // namespace mongo::transport

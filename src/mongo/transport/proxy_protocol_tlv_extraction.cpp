@@ -5,6 +5,7 @@
 #include "mongo/config.h"
 #include "mongo/logv2/log.h"
 #include "mongo/platform/endian.h"
+#include "mongo/transport/transport_options.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/net/ssl_peer_info.h"
 
@@ -12,6 +13,7 @@
 #include "mongo/util/net/ssl_manager.h"
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 
@@ -78,7 +80,12 @@ void applyProxyProtocolSSLPeerInfo(const ParserResults& results,
 #endif
 }
 
-boost::optional<SocketAddrs> parseSocketAddrsTlv(const ParserResults& results) {
+boost::optional<SocketAddrs> parseSocketAddrsTlv(SocketAddrsTlvMode mode,
+                                                 const ParserResults& results) {
+    if (mode == SocketAddrsTlvMode::kIgnore) {
+        return boost::none;
+    }
+
     const ProxiedSupplementaryDataEntry* entry = nullptr;
     for (const auto& tlv : results.tlvs) {
         if (tlv.type != kProxyProtocolTypeSocketAddrs) {
@@ -89,9 +96,30 @@ boost::optional<SocketAddrs> parseSocketAddrsTlv(const ParserResults& results) {
                 !entry);
         entry = &tlv;
     }
-    if (!entry) {
+
+    // A LOCAL header has no client connection, so it never has a socket addresses TLV.
+    if (results.isLocal) {
+        uassert(ErrorCodes::ProtocolError,
+                "A LOCAL proxy protocol header must not contain the socket addresses TLV",
+                !entry);
         return boost::none;
     }
+
+    if (!entry) {
+        uassert(ErrorCodes::ProtocolError,
+                "The PROXY header of a client connection must contain the socket addresses TLV in "
+                "require mode",
+                mode != SocketAddrsTlvMode::kRequire);
+        return boost::none;
+    }
+
+    // The socket addresses TLV is present, so the header must have endpoints, since the TLV
+    // describes a client connection. The header parser also leaves the endpoints empty when the
+    // header has an unspecified address family. However, such headers are not expected on the unix
+    // domain socket.
+    uassert(ErrorCodes::ProtocolError,
+            "The PROXY header of a client connection must contain addresses",
+            results.endpoints);
 
     std::string_view value = entry->data;
     uassert(ErrorCodes::FailedToParse,

@@ -236,7 +236,7 @@ boost::optional<ProxyProtocolV2FixedHeader> parseProxyProtocolV2FixedHeader(
                             maxHeaderSize),
                 totalHeaderSize <= maxHeaderSize);
 
-        return ProxyProtocolV2FixedHeader{aFamily, protocol, length};
+        return ProxyProtocolV2FixedHeader{aFamily, protocol, length, isLocal};
     } catch (const std::out_of_range&) {
         // extract throws when the fixed header is not fully present yet.
         return {};
@@ -428,6 +428,7 @@ bool parseV2Buffer(std::string_view& buffer,
         const size_t length = hdr->length;
         if (buffer.size() < length)
             return false;
+        results.isLocal = hdr->isLocal;
 
         // Prepare an output buffer that skips past the end of the header.
         // We'll assign this to the buffer if we fully succeed in parsing the header.
