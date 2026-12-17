@@ -740,6 +740,7 @@ mongo_cc_unit_test(
     tags = ["mongo_unittest_sixth_group"],
     deps = [
         ":lite_parsed_document_source",
+        ":lite_parsed_document_source_test_util",
         ":pipeline",
         ":stage_params",
         "//src/mongo:base",
@@ -1753,6 +1754,7 @@ mongo_cc_unit_test(
         ":document_sources_idl",
         ":expression_context_for_test",
         ":granularity_rounder",
+        ":lite_parsed_document_source_test_util",
         ":pipeline",
         ":pipeline_visitor",
         ":sharded_agg_helpers",
@@ -1764,6 +1766,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/collection_crud",
         "//src/mongo/db/exec/document_value",
         "//src/mongo/db/exec/document_value:document_value_test_util",
+        "//src/mongo/db/extension/host:document_source_extension_optimizable_test_util",
         "//src/mongo/db/extension/host:extension_loader",
         "//src/mongo/db/extension/sdk:sdk_cpp",
         "//src/mongo/db/op_observer",
@@ -2075,5 +2078,13 @@ mongo_cc_library(
     deps = [
         ":pipeline",
         "//src/mongo/db:query_exec",
+    ],
+)
+
+mongo_cc_library(
+    name = "lite_parsed_document_source_test_util",
+    hdrs = ["lite_parsed_document_source_test_util.h"],
+    deps = [
+        ":lite_parsed_document_source",
     ],
 )

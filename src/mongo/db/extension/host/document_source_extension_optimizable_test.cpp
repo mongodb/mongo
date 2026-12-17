@@ -11,6 +11,7 @@
 #include "mongo/db/exec/agg/mock_stage.h"
 #include "mongo/db/exec/document_value/document_value_test_util.h"
 #include "mongo/db/extension/host/aggregation_stage/parse_node.h"
+#include "mongo/db/extension/host/document_source_extension_optimizable_test_util.h"
 #include "mongo/db/extension/host/extension_search_server_status.h"
 #include "mongo/db/extension/host/extension_vector_search_server_status.h"
 #include "mongo/db/extension/host/host_portal.h"
@@ -32,6 +33,7 @@
 #include "mongo/db/pipeline/document_source_limit.h"
 #include "mongo/db/pipeline/lite_parsed_desugarer.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
+#include "mongo/db/pipeline/lite_parsed_document_source_test_util.h"
 #include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/pipeline/search/document_source_internal_search_id_lookup.h"
@@ -1273,11 +1275,10 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
 class LiteParsedOverridesPolicyRegistryTest : public DocumentSourceExtensionOptimizableTest {
 protected:
     // Registers 'name's server-defined counterpart (a stub legacy fallback parser) carrying the
-    // same policy a real search-like built-in declares, and schedules it for unregistration at
+    // same policy a real search-like built-in declares. The returned handle unregisters it at
     // teardown.
     void registerServerDefinedCounterpartWithOverrides(const std::string& name) {
-        _registeredNames.push_back(name);
-        LiteParsedDocumentSource::registerFallbackParser(
+        _registrations.push_back(ScopedParserRegistration::registerFallback(
             name,
             nullptr,
             {.parser =
@@ -1285,18 +1286,11 @@ protected:
                      return std::unique_ptr<LiteParsedDocumentSource>{};
                  },
              .liteParsedOverridesPolicy = {.bypassQuerySettingsRejection = true,
-                                           .isSearchStage = true}});
-    }
-
-    void tearDown() override {
-        for (const auto& name : _registeredNames) {
-            LiteParsedDocumentSource::unregisterParser_forTest(name);
-        }
-        DocumentSourceExtensionOptimizableTest::tearDown();
+                                           .isSearchStage = true}}));
     }
 
 private:
-    std::vector<std::string> _registeredNames;
+    std::vector<ScopedParserRegistration> _registrations;
 };
 
 TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCanRunOnTimeseriesWhenDeclared) {
@@ -3506,15 +3500,10 @@ public:
     inline static const PipelineRewriteRule kInPlaceRule{"inPlaceRule",
                                                          kPipelineRewriteRuleTagInPlace};
     inline static const std::vector<PipelineRewriteRule> kBothRules{kReorderRule, kInPlaceRule};
-
-    void tearDown() override {
-        host::DocumentSourceExtensionOptimizable::unregisterStageRules_forTest(kStageName);
-        DocumentSourceExtensionOptimizableTest::tearDown();
-    }
 };
 
 TEST_F(StageRulesTest, RegisterStageRulesStoresMultipleRules) {
-    host::DocumentSourceExtensionOptimizable::registerStageRules(kStageName, kBothRules);
+    auto registration = host::ScopedStageRulesRegistration::registerRules(kStageName, kBothRules);
 
     const auto* stored =
         host::DocumentSourceExtensionOptimizable::getStageRules_forTest(kStageName);
@@ -3546,6 +3535,8 @@ TEST_F(StageRulesTest, HostPortalRegisterStageRulesConvertsRules) {
     MongoExtensionByteView stageNameView{reinterpret_cast<const uint8_t*>(kStageName.data()),
                                          kStageName.size()};
 
+    // Armed before registering so the rules are unregistered when the handle goes out of scope.
+    auto registration = host::ScopedStageRulesRegistration(kStageName);
     portal.getImpl().registerStageRules(stageNameView, cRules, 2);
 
     const auto* stored =

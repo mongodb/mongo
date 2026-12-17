@@ -9,6 +9,7 @@
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/pipeline/lite_parsed_document_source_test_util.h"
 #include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/owned_lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/stage_params.h"
@@ -221,6 +222,7 @@ TEST_F(LiteParserRegistrationTest, GetParserWithBinaryCompatibleFlagIgnoresIfrCo
 class LiteParsedDocumentSourceParseTest : public unittest::Test {
 protected:
     void registerPrimaryParser() {
+        ensureRegistration();
         LiteParsedDocumentSource::registerParser(
             _stageName,
             {.parser = createMockParser,
@@ -229,6 +231,7 @@ protected:
     }
 
     void registerFallbackParser(FeatureFlag* ff) {
+        ensureRegistration();
         LiteParsedDocumentSource::registerFallbackParser(
             _stageName,
             ff,
@@ -237,17 +240,22 @@ protected:
              .allowedWithClientType = AllowedWithClientType::kInternal});
     }
 
-    void tearDown() override {
-        LiteParsedDocumentSource::unregisterParser_forTest(_stageName);
-    }
-
     const LiteParsedDocumentSource::LiteParserInfo& getParserInfo() {
         return LiteParsedDocumentSource::getParserInfo_forTest(_stageName);
+    }
+
+    // Lazily take ownership of '_stageName' so it is unregistered at teardown regardless of which
+    // parsers the test registers.
+    void ensureRegistration() {
+        if (!_registration) {
+            _registration.emplace(_stageName);
+        }
     }
 
     // Note that _stageName should be unique between every test and set at the beginning. This is
     // because we have no way of clearing out the global variable aggStageCounters.
     std::string _stageName;
+    boost::optional<ScopedParserRegistration> _registration;
 };
 
 TEST_F(LiteParsedDocumentSourceParseTest, CanRegisterBothPrimaryAndFallback) {
@@ -354,6 +362,31 @@ DEATH_TEST_F(LiteParsedDocumentSourceParseDeathTest, UnclassifiedFlagIsNotSuppor
 
     UnclassifiedMockFeatureFlag mockFlag;
     registerFallbackParser(&mockFlag);
+}
+
+TEST_F(LiteParsedDocumentSourceParseTest, VerifyParserRegistrationHandleCannotLeak) {
+    _stageName = "$verifyParserRegistrationHandleCannotLeak";
+    const auto spec = BSON(_stageName << BSONObj());
+
+    // Register parser and then let it go out of scope.
+    {
+        auto registration = ScopedParserRegistration::registerPrimary(
+            _stageName,
+            {.parser = createMockParser,
+             .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
+             .allowedWithClientType = AllowedWithClientType::kAny});
+        ASSERT_DOES_NOT_THROW(LiteParsedDocumentSource::parse(kTestNss, spec));
+    }
+    // Confirm spec can no longer be parsed (parser was unregistered).
+    ASSERT_THROWS_CODE(LiteParsedDocumentSource::parse(kTestNss, spec), AssertionException, 40324);
+
+    // Re-registering the same name succeeds once the previous entry is gone.
+    auto registration = ScopedParserRegistration::registerPrimary(
+        _stageName,
+        {.parser = createMockParser,
+         .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
+         .allowedWithClientType = AllowedWithClientType::kAny});
+    ASSERT_DOES_NOT_THROW(LiteParsedDocumentSource::parse(kTestNss, spec));
 }
 
 // Allocate StageParams ID for TestLiteParsed.
@@ -907,14 +940,8 @@ protected:
         long long failureDelta;
     };
 
-    void tearDown() override {
-        // Clean up registered parsers after each test.
-        LiteParsedDocumentSource::unregisterParser_forTest(_extensionStageName);
-        LiteParsedDocumentSource::unregisterParser_forTest(_nonExtensionStageName);
-    }
-
     void registerExtensionParser() {
-        LiteParsedDocumentSource::registerParser(
+        _extensionRegistration = ScopedParserRegistration::registerPrimary(
             _extensionStageName,
             {.parser = MockExtensionForMetricsLiteParsed::parse,
              .fromExtension = true,
@@ -923,7 +950,7 @@ protected:
     }
 
     void registerNonExtensionParser() {
-        LiteParsedDocumentSource::registerParser(
+        _nonExtensionRegistration = ScopedParserRegistration::registerPrimary(
             _nonExtensionStageName,
             {.parser = MockExtensionForMetricsLiteParsed::parse,
              .fromExtension = false,
@@ -980,6 +1007,8 @@ protected:
 
     const std::string _extensionStageName = "$testExtensionMetrics";
     const std::string _nonExtensionStageName = "$testNonExtensionMetrics";
+    boost::optional<ScopedParserRegistration> _extensionRegistration;
+    boost::optional<ScopedParserRegistration> _nonExtensionRegistration;
 
 private:
     static int _testCounter;
@@ -1071,13 +1100,8 @@ ALLOCATE_STAGE_PARAMS_ID(mockForIsExtensionStage, MockForIsExtensionStageStagePa
 
 class IsRegisteredExtensionStageTest : public unittest::Test {
 protected:
-    void tearDown() override {
-        LiteParsedDocumentSource::unregisterParser_forTest(_extensionStageName);
-        LiteParsedDocumentSource::unregisterParser_forTest(_nonExtensionStageName);
-    }
-
     void registerExtensionParser() {
-        LiteParsedDocumentSource::registerParser(
+        _extensionRegistration = ScopedParserRegistration::registerPrimary(
             _extensionStageName,
             {.parser = MockForIsExtensionStageLiteParsed::parse,
              .fromExtension = true,
@@ -1086,7 +1110,7 @@ protected:
     }
 
     void registerNonExtensionParser() {
-        LiteParsedDocumentSource::registerParser(
+        _nonExtensionRegistration = ScopedParserRegistration::registerPrimary(
             _nonExtensionStageName,
             {.parser = MockForIsExtensionStageLiteParsed::parse,
              .fromExtension = false,
@@ -1096,6 +1120,8 @@ protected:
 
     const std::string _extensionStageName = "$testExtensionStage";
     const std::string _nonExtensionStageName = "$testNonExtensionStage";
+    boost::optional<ScopedParserRegistration> _extensionRegistration;
+    boost::optional<ScopedParserRegistration> _nonExtensionRegistration;
 };
 
 TEST_F(IsRegisteredExtensionStageTest, ReturnsFalseForUnregisteredStage) {

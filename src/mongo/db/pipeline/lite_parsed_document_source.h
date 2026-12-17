@@ -81,15 +81,6 @@ namespace exec::agg {
 class ListMqlEntitiesStage;
 }
 
-namespace extension {
-class LiteParsedOverridesPolicyRegistryTest;
-}  // namespace extension
-
-namespace extension::host {
-class LoadExtensionsTest;
-class LoadNativeVectorSearchTest;
-}  // namespace extension::host
-
 class LiteParsedDocumentSource;
 
 /**
@@ -767,18 +758,15 @@ private:
     virtual std::unique_ptr<LiteParsedDocumentSource> _doClone() const = 0;
 
     /**
-     * Give access to 'parserMap' so we can remove a registered parser with
+     * Give access to 'parserMap' so the RAII handle can remove a registered parser with
      * 'unregisterParser_forTest'.
      */
-    friend class LiteParserRegistrationTest;
+    friend class ScopedParserRegistration;
+
+    /**
+     * Give access to 'getParserInfo_forTest' so tests can assert on the registered parser info.
+     */
     friend class LiteParsedDocumentSourceParseTest;
-    friend class LiteParsedPipelineViewPolicyTest;
-    friend class extension::LiteParsedOverridesPolicyRegistryTest;
-    friend class extension::host::LoadExtensionsTest;
-    friend class extension::host::LoadNativeVectorSearchTest;
-    friend class LiteParsedDesugarerTest;
-    friend class ExtensionMetricsTest;
-    friend class IsRegisteredExtensionStageTest;
 
     /**
      * Give access to 'getParserMap()' for the implementation of $listMqlEntities but hiding
@@ -791,8 +779,9 @@ private:
      * because the 'parserMap' is not thread safe, so modifying it at runtime is unsafe.
      */
     static void unregisterParser_forTest(const std::string& name);
+
     /**
-     * 'getParserInfo_forTest' is only meant to be used in the context of unit tests as well,
+     * 'getParserInfo_forTest' is only meant to be used in the context of unit tests,
      * since the 'FirstFallbackParserTakesPrecedence*' tests do assertions with the 'apiStrict'
      * and 'clientType' members directly from the 'LiteParserRegistration' in the 'parserMap'.
      * The normal getters rely on a constructed instance of a 'LiteParsedDocumentSource' which

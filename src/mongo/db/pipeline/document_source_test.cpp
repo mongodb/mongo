@@ -11,6 +11,7 @@
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/document_source_mock.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
+#include "mongo/db/pipeline/lite_parsed_document_source_test_util.h"
 #include "mongo/db/pipeline/search/document_source_vector_search.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
@@ -101,7 +102,7 @@ TEST_F(DocumentSourceExtensionParserTest, ConsumesAllInputInAnyOrderDefaultsToFa
 }
 
 TEST_F(DocumentSourceExtensionParserTest, ShouldSuccessfullyregisterParser) {
-    LiteParsedDocumentSource::registerParser(
+    auto registration = ScopedParserRegistration::registerPrimary(
         "$customExtension",
         {.parser = MockExtensionLiteParsed::parse,
          .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
@@ -116,7 +117,7 @@ TEST_F(DocumentSourceExtensionParserTest, ShouldSuccessfullyregisterParser) {
 using DocumentSourceExtensionParserTestDeathTest = DocumentSourceExtensionParserTest;
 
 TEST_F(DocumentSourceExtensionParserTest, ShouldCreateDocumentSourceFromExtensionParser) {
-    LiteParsedDocumentSource::registerParser(
+    auto registration = ScopedParserRegistration::registerPrimary(
         "$workingExtension",
         {.parser = MockExtensionLiteParsed::parse,
          .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
@@ -132,7 +133,7 @@ TEST_F(DocumentSourceExtensionParserTest, ShouldCreateDocumentSourceFromExtensio
 }
 
 TEST_F(DocumentSourceExtensionParserTest, ShouldIntegrateWithBuiltinStages) {
-    LiteParsedDocumentSource::registerParser(
+    auto registration = ScopedParserRegistration::registerPrimary(
         "$integrationTest",
         {.parser = MockExtensionLiteParsed::parse,
          .allowedWithApiStrict = AllowedWithApiStrict::kAlways,

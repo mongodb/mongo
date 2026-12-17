@@ -9,6 +9,7 @@
 #include "mongo/db/extension/host/load_stub_parsers.h"
 #include "mongo/db/extension/host/signature_validator.h"
 #include "mongo/db/extension/host/stub_commands.h"
+#include "mongo/db/extension/host/stub_commands_test_util.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_limit.h"
 #include "mongo/db/pipeline/document_source_match.h"
@@ -16,6 +17,7 @@
 #include "mongo/db/pipeline/document_source_sort.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
+#include "mongo/db/pipeline/lite_parsed_document_source_test_util.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
@@ -26,6 +28,7 @@
 #include "mongo/util/scopeguard.h"
 
 #include <filesystem>
+#include <vector>
 
 // Disable LSan's at-exit leak check for this binary. The statically-linked, uninstrumented
 // extension .so files cause the leak check to exceed the CI timeout (BF-41799). ASAN and UBSan
@@ -50,7 +53,15 @@ protected:
     static inline const std::string kMatchTopNStageName = "$matchTopN";
     static inline const std::string kMatchTopNLibExtensionPath = "libmatch_topN_mongo_extension.so";
 
+    static inline const std::string kFooStageName = "$foo";
+    static inline const std::string kBarStageName = "$bar";
+    static inline const std::string kExtensionV1StageName = "$extensionV1";
+    static inline const std::string kStubStageName = "$stub";
+
     static inline const std::string kStubCommandName = "stubCommand";
+    static inline const std::string kOptionAStageName = "$optionA";
+    static inline const std::string kCheckNumStageName = "$checkNum";
+    static inline const std::string kMyStageStageName = "$myStage";
 
     void setUp() override {
 #ifndef MONGO_CONFIG_EXT_SIG_SECURE
@@ -59,6 +70,18 @@ protected:
         serverGlobalParams.extensionsSignaturePublicKeyPath =
             mongo::extension::host::test_util::getPublicKeyPath();
 #endif
+        // Adopt the stage names the loaded extensions register, so they are unregistered when the
+        // fixture is torn down.
+        _registrations.emplace_back(kTestFooStageName);
+        _registrations.emplace_back(kDesugarFooStageName);
+        _registrations.emplace_back(kMatchTopNStageName);
+        _registrations.emplace_back(kOptionAStageName);
+        _registrations.emplace_back(kCheckNumStageName);
+        _registrations.emplace_back(kFooStageName);
+        _registrations.emplace_back(kBarStageName);
+        _registrations.emplace_back(kExtensionV1StageName);
+        _registrations.emplace_back(kStubStageName);
+        _registrations.emplace_back(kMyStageStageName);
     }
     void tearDown() override {
 #ifndef MONGO_CONFIG_EXT_SIG_SECURE
@@ -67,16 +90,12 @@ protected:
                 _previousExtensionsSignaturePublicKeyPath;
         }
 #endif
-        LiteParsedDocumentSource::unregisterParser_forTest(kTestFooStageName);
-        LiteParsedDocumentSource::unregisterParser_forTest(kDesugarFooStageName);
+        // Unregister the extensions' parsers before unloading them.
+        _registrations.clear();
         ExtensionLoader::unload_forTest("foo");
-        LiteParsedDocumentSource::unregisterParser_forTest(kMatchTopNStageName);
         ExtensionLoader::unload_forTest("matchTopN");
-        LiteParsedDocumentSource::unregisterParser_forTest("$optionA");
         ExtensionLoader::unload_forTest("test_options");
-        LiteParsedDocumentSource::unregisterParser_forTest("$checkNum");
         ExtensionLoader::unload_forTest("parse_options");
-        unregisterStubCommand_forTest(kStubCommandName);
     }
 
     ExtensionConfig makeTestFooConfig() {
@@ -123,6 +142,7 @@ protected:
 
     unittest::TempDir _tempDir{"load_extension_test"};
     size_t _tempCopyCounter{0};
+    std::vector<ScopedParserRegistration> _registrations;
 
 private:
     unittest::ServerParameterGuard _featureFlagExtensionsAPI{"featureFlagExtensionsAPI", true};
@@ -436,7 +456,8 @@ TEST_F(LoadExtensionsTest, LoadExtensionTwoStagesSucceeds) {
         "loadTwoStages",
         test_util::makeEmptyExtensionConfig("libload_two_stages_mongo_extension.so")));
 
-    std::vector<BSONObj> pipeline = {BSON("$foo" << BSONObj()), BSON("$bar" << BSONObj())};
+    std::vector<BSONObj> pipeline = {BSON(kFooStageName << BSONObj()),
+                                     BSON(kBarStageName << BSONObj())};
     auto parsedPipeline =
         pipeline_factory::makePipeline(pipeline, expCtx, pipeline_factory::kOptionsMinimal);
     ASSERT_TRUE(parsedPipeline != nullptr);
@@ -448,8 +469,8 @@ TEST_F(LoadExtensionsTest, LoadExtensionTwoStagesSucceeds) {
         parsedPipeline->getSources().back().get());
 
     ASSERT_TRUE(fooStage != nullptr && barStage != nullptr);
-    ASSERT_EQUALS(std::string(fooStage->getSourceName()), "$foo");
-    ASSERT_EQUALS(std::string(barStage->getSourceName()), "$bar");
+    ASSERT_EQUALS(std::string(fooStage->getSourceName()), kFooStageName);
+    ASSERT_EQUALS(std::string(barStage->getSourceName()), kBarStageName);
 }
 
 TEST_F(LoadExtensionsTest, LoadHighestCompatibleVersionSucceeds) {
@@ -458,7 +479,7 @@ TEST_F(LoadExtensionsTest, LoadHighestCompatibleVersionSucceeds) {
                               test_util::makeEmptyExtensionConfig(
                                   "libload_highest_compatible_version_mongo_extension.so")));
 
-    std::vector<BSONObj> pipeline = {BSON("$extensionV1" << BSONObj())};
+    std::vector<BSONObj> pipeline = {BSON(kExtensionV1StageName << BSONObj())};
     auto parsedPipeline =
         pipeline_factory::makePipeline(pipeline, expCtx, pipeline_factory::kOptionsMinimal);
     ASSERT_TRUE(parsedPipeline != nullptr);
@@ -468,7 +489,7 @@ TEST_F(LoadExtensionsTest, LoadHighestCompatibleVersionSucceeds) {
         parsedPipeline->getSources().front().get());
 
     ASSERT_TRUE(extensionStage != nullptr);
-    ASSERT_EQUALS(std::string(extensionStage->getSourceName()), "$extensionV1");
+    ASSERT_EQUALS(std::string(extensionStage->getSourceName()), kExtensionV1StageName);
 
     // Assert that the other extension versions registered aren't available.
     pipeline = {BSON("$extensionV2" << BSONObj())};
@@ -557,11 +578,11 @@ TEST_F(LoadExtensionsTest, LoadStubParser) {
     const auto errorMsg =
         "The extension stage '$stub' is not available because the corresponding extension is not "
         "loaded.";
-    registerStubParser("$stub", errorMsg);
+    registerStubParser(kStubStageName, errorMsg);
 
     // Verify that attempting to parse a pipeline with the $stub stage fails with the proper error
     // message.
-    std::vector<BSONObj> pipeline = {BSON("$stub" << BSONObj()), BSON("$limit" << 1)};
+    std::vector<BSONObj> pipeline = {BSON(kStubStageName << BSONObj()), BSON("$limit" << 1)};
     ASSERT_THROWS_CODE(
         pipeline_factory::makePipeline(pipeline, expCtx, pipeline_factory::kOptionsMinimal),
         AssertionException,
@@ -614,7 +635,7 @@ TEST_F(LoadExtensionsTest, FindStubParserFeatureFlagFindsBinaryCompatibleFlag) {
 
 TEST_F(LoadExtensionsTest, LoadStubCommand) {
     const auto errorMsg = "Error message for stubCommand";
-    registerStubCommand(kStubCommandName, errorMsg);
+    auto registration = ScopedStubCommandRegistration::registerStub(kStubCommandName, errorMsg);
 
     auto error = getStubCommandError(kStubCommandName);
     ASSERT_TRUE(error);
@@ -623,6 +644,7 @@ TEST_F(LoadExtensionsTest, LoadStubCommand) {
 }
 
 TEST_F(LoadExtensionsTest, FirstStubCommandRegistrationTakesPrecedence) {
+    ScopedStubCommandRegistration registration(kStubCommandName);
     registerStubCommand(kStubCommandName, "first");
     registerStubCommand(kStubCommandName, "second");
 

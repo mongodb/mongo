@@ -7,6 +7,7 @@
 #include "mongo/bson/json.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
+#include "mongo/db/pipeline/lite_parsed_document_source_test_util.h"
 #include "mongo/db/pipeline/lite_parsed_internal_hybrid_search.h"
 #include "mongo/db/pipeline/owned_lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/test_lite_parsed.h"
@@ -401,27 +402,17 @@ protected:
         _defaultStageName = "$viewPolicyDefault";
         _doNothingStageName = "$viewPolicyDoNothing";
 
-        LiteParsedDocumentSource::registerParser(
+        _defaultRegistration = ScopedParserRegistration::registerPrimary(
             _defaultStageName,
             {.parser = createViewPolicyDefaultParser,
              .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
              .allowedWithClientType = AllowedWithClientType::kAny});
 
-        LiteParsedDocumentSource::registerParser(
+        _doNothingRegistration = ScopedParserRegistration::registerPrimary(
             _doNothingStageName,
             {.parser = createViewPolicyDoNothingParser,
              .allowedWithApiStrict = AllowedWithApiStrict::kAlways,
              .allowedWithClientType = AllowedWithClientType::kAny});
-    }
-
-    void tearDown() override {
-        LiteParsedDocumentSource::unregisterParser_forTest(_defaultStageName);
-        LiteParsedDocumentSource::unregisterParser_forTest(_doNothingStageName);
-    }
-
-    /** Unregisters a parser by name. Used by tests that register additional parsers. */
-    static void unregisterParserByName(const std::string& name) {
-        LiteParsedDocumentSource::unregisterParser_forTest(name);
     }
 
     BSONObj defaultStageSpec() const {
@@ -438,6 +429,8 @@ protected:
 
     std::string _defaultStageName;
     std::string _doNothingStageName;
+    boost::optional<ScopedParserRegistration> _defaultRegistration;
+    boost::optional<ScopedParserRegistration> _doNothingRegistration;
 };
 
 /**

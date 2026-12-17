@@ -89,6 +89,14 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "document_source_extension_optimizable_test_util",
+    hdrs = ["document_source_extension_optimizable_test_util.h"],
+    deps = [
+        ":extension_host_document_source_types",
+    ],
+)
+
+mongo_cc_library(
     name = "extension_host",
     srcs = [
         "document_source_extension_for_query_shape.cpp",
@@ -262,6 +270,7 @@ mongo_cc_unit_test(
     deps = [
         ":extension_loader",
         "//src/mongo/db/pipeline:aggregation_context_fixture",
+        "//src/mongo/db/pipeline:lite_parsed_document_source_test_util",
         "//src/mongo/unittest",
     ],
 )

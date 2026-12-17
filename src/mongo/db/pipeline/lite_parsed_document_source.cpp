@@ -177,7 +177,11 @@ void LiteParsedDocumentSource::unregisterParser_forTest(const std::string& name)
 
 const LiteParsedDocumentSource::LiteParserInfo& LiteParsedDocumentSource::getParserInfo_forTest(
     const std::string& name) {
-    return parserMap.find(name)->second.getParserInfo();
+    const auto it = parserMap.find(name);
+    tassert(13993302,
+            str::stream() << "Stage '" << name << "' is not registered",
+            it != parserMap.end());
+    return it->second.getParserInfo();
 }
 
 std::unique_ptr<LiteParsedDocumentSource> LiteParsedDocumentSource::parse(
