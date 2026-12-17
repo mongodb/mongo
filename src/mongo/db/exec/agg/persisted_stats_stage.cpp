@@ -49,7 +49,8 @@ void PersistedStatsStage::loadDocs() {
     auto docs = [&] {
         switch (_statType) {
             case PersistedStatTypeEnum::kSamples:
-                return ce::loadRawPersistentSamplePages(opCtx, pExpCtx->getNamespaceString());
+                return ce::PersistentSampleLoader::loadRawPersistentSamplePages(
+                    opCtx, pExpCtx->getNamespaceString());
             case PersistedStatTypeEnum::kFieldStats:
                 return ce::loadRawFieldStatsDocs(opCtx, pExpCtx->getNamespaceString());
         }

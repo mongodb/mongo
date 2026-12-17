@@ -180,8 +180,8 @@ void keepNeededSubset(std::vector<BSONObj>& docs,
 
 }  // namespace
 
-StatusWith<std::vector<BSONObj>> loadRawPersistentSamplePages(OperationContext* opCtx,
-                                                              const NamespaceString& sourceNss) {
+StatusWith<std::vector<BSONObj>> PersistentSampleLoader::loadRawPersistentSamplePages(
+    OperationContext* opCtx, const NamespaceString& sourceNss) {
     boost::optional<UUID> collectionUuid;
     try {
         const auto sourceColl = acquireCollectionMaybeLockFree(

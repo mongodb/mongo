@@ -742,7 +742,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshesAllSamplesForColl) {
 
     ASSERT_EQ(samplesCollIds(operationContext(), samplesNss),
               std::set<std::string>{makePersistentSampleId(uuid, /*pageNo=*/0, /*genId=*/3)});
-    const auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    const auto pages =
+        PersistentSampleLoader::loadRawPersistentSamplePages(operationContext(), _kTestNss);
     ASSERT_OK(pages);
     size_t sampleDocCount = 0;
     for (const auto& page : pages.getValue()) {

@@ -1298,7 +1298,8 @@ TEST_F(SamplingEstimatorTest, RawLoadReturnsEveryPageOfEveryGeneration) {
     persistPages(operationContext(),
                  _kTestNss,
                  {buildPage(uuid, {.genId = 1}), buildPage(uuid, {.genId = 2})});
-    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    auto pages =
+        PersistentSampleLoader::loadRawPersistentSamplePages(operationContext(), _kTestNss);
     ASSERT_OK(pages.getStatus());
     ASSERT_EQUALS(pages.getValue().size(), 2u);
 }
@@ -1307,19 +1308,21 @@ TEST_F(SamplingEstimatorTest, RawLoadReturnsIncompleteGeneration) {
     insertDocuments(_kTestNss, {BSON("_id" << 1)});
     const UUID uuid = sourceUuid(operationContext(), _kTestNss);
     persistPages(operationContext(), _kTestNss, {buildPage(uuid, {.pageNo = 0, .numPages = 2})});
-    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    auto pages =
+        PersistentSampleLoader::loadRawPersistentSamplePages(operationContext(), _kTestNss);
     ASSERT_OK(pages.getStatus());
     ASSERT_EQUALS(pages.getValue().size(), 1u);
 }
 
 TEST_F(SamplingEstimatorTest, RawLoadWithMissingSamplesCollectionIsEmpty) {
-    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    auto pages =
+        PersistentSampleLoader::loadRawPersistentSamplePages(operationContext(), _kTestNss);
     ASSERT_OK(pages.getStatus());
     ASSERT_TRUE(pages.getValue().empty());
 }
 
 TEST_F(SamplingEstimatorTest, RawLoadOfMissingSourceCollectionIsNamespaceNotFound) {
-    auto pages = loadRawPersistentSamplePages(
+    auto pages = PersistentSampleLoader::loadRawPersistentSamplePages(
         operationContext(),
         NamespaceString::createNamespaceString_forTest("TestDB", "MissingColl"));
     ASSERT_EQUALS(pages.getStatus().code(), ErrorCodes::NamespaceNotFound);
