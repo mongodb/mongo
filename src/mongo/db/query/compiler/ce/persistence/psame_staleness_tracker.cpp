@@ -147,8 +147,8 @@ PSAMEStalenessTracker::TrackedCollection::updateStaleness(OperationContext* opCt
 }
 
 void PSAMEStalenessTracker::scheduleRefresh(const NamespaceString& nss, const Refresh& refresh) {
-    if (!_psameQueue.tryPush(
-            std::make_unique<RefreshCollectionStatsTask>(refresh.collectionUuid))) {
+    if (!_psameQueue.tryPush(std::make_unique<RefreshCollectionStatsTask>(
+            NamespaceStringOrUUID(nss.dbName(), refresh.collectionUuid)))) {
         // TODO SERVER-135432: Count the dropped requests.
         LOGV2_DEBUG(14037601,
                     5,

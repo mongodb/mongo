@@ -33,9 +33,10 @@ Status PSAMETaskExecutor::run(OperationContext* opCtx, std::unique_ptr<PSAMETask
         return _sampleManager->refresh(opCtx, fetchAndPersistSample->spec()).getStatus();
     }
 
-    if (dynamic_cast<const RefreshCollectionStatsTask*>(task.get())) {
-        // TODO SERVER-135426: Refresh every statistic persisted for the collection.
-        return Status::OK();
+    if (const auto* refreshCollectionStatsTask =
+            dynamic_cast<const RefreshCollectionStatsTask*>(task.get())) {
+        return _sampleManager->refreshAllStatsForColl(opCtx,
+                                                      refreshCollectionStatsTask->nssOrUUID());
     }
 
     tasserted(13542105, "PSAMETaskExecutor cannot run a task of an unknown type");

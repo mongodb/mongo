@@ -113,10 +113,15 @@ long long psameQueueDepth() {
         .numberLong();
 }
 
-testing::Matcher<std::unique_ptr<PSAMETask>> IsRefreshOf(const UUID& collectionUuid) {
-    return testing::Pointee(
-        testing::WhenDynamicCastTo<const RefreshCollectionStatsTask&>(testing::Property(
-            "collectionUuid", &RefreshCollectionStatsTask::collectionUuid, collectionUuid)));
+testing::Matcher<std::unique_ptr<PSAMETask>> IsRefreshOf(const NamespaceString& nss,
+                                                         const UUID& collectionUuid) {
+    return testing::Pointee(testing::WhenDynamicCastTo<const RefreshCollectionStatsTask&>(
+        testing::Property("nssOrUUID",
+                          &RefreshCollectionStatsTask::nssOrUUID,
+                          testing::Truly([=](const NamespaceStringOrUUID& nssOrUUID) {
+                              return nssOrUUID.isUUID() && nssOrUUID.dbName() == nss.dbName() &&
+                                  nssOrUUID.uuid() == collectionUuid;
+                          }))));
 }
 
 TEST_F(PSAMEStalenessTrackerTest, SchedulesARefreshOnceMoreThanATenthOfTheCollectionIsWritten) {
@@ -128,7 +133,7 @@ TEST_F(PSAMEStalenessTrackerTest, SchedulesARefreshOnceMoreThanATenthOfTheCollec
 
     recordInserts(tracker, operationContext(), nss, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 1);
 }
 
@@ -141,7 +146,7 @@ TEST_F(PSAMEStalenessTrackerTest, CountsUpsertedDocs) {
 
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::nUpserted, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::nUpserted, 1);
 }
 
@@ -154,7 +159,7 @@ TEST_F(PSAMEStalenessTrackerTest, CountsModifiedDocs) {
 
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::nModified, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::nModified, 1);
 }
 
@@ -177,7 +182,7 @@ TEST_F(PSAMEStalenessTrackerTest, CountsDeletedDocs) {
 
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::ndeleted, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordWrites(tracker, operationContext(), nss, &OpDebug::AdditiveMetrics::ndeleted, 1);
 }
 
@@ -193,7 +198,7 @@ TEST_F(PSAMEStalenessTrackerTest, TracksEachCollectionSeparately) {
     recordInserts(tracker, operationContext(), first, 10);
     recordInserts(tracker, operationContext(), second, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(secondUuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(second, secondUuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), second, 1);
 }
 
@@ -207,7 +212,7 @@ TEST_F(PSAMEStalenessTrackerTest, MeasuresStalenessAgainstTheDocsTheCollectionHa
     recordInserts(tracker, operationContext(), nss, 1);
     insertDocs(operationContext(), storageInterface(), nss, 100);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 10);
 }
 
@@ -218,11 +223,11 @@ TEST_F(PSAMEStalenessTrackerTest, ResetsTheDocsWrittenOnceItSchedulesARefresh) {
     StrictMock<MockPSAMEQueue> psameQueue;
     PSAMEStalenessTracker tracker(psameQueue);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 11);
     recordInserts(tracker, operationContext(), nss, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 1);
 }
 
@@ -233,7 +238,7 @@ TEST_F(PSAMEStalenessTrackerTest, ResetsTheDocsWrittenEvenWhenThePSAMEQueueDrops
     StrictMock<MockPSAMEQueue> psameQueue;
     PSAMEStalenessTracker tracker(psameQueue);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(false));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(false));
     recordInserts(tracker, operationContext(), nss, 11);
     recordInserts(tracker, operationContext(), nss, 10);
 }
@@ -247,11 +252,11 @@ TEST_F(PSAMEStalenessTrackerTest, MeasuresStalenessAgainstTheDocsTheCollectionHa
 
     recordInserts(tracker, operationContext(), nss, 1);
     insertDocs(operationContext(), storageInterface(), nss, 100);
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 10);
     recordInserts(tracker, operationContext(), nss, 20);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 1);
 }
 
@@ -269,7 +274,7 @@ TEST_F(PSAMEStalenessTrackerTest, DoesNotCountTheDocsWrittenWhilePSAMEIsDisabled
     ScopedEnablePSAME psameEnabled;
     recordInserts(tracker, operationContext(), nss, 10);
 
-    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(uuid))).WillOnce(Return(true));
+    EXPECT_CALL(psameQueue, tryPush(IsRefreshOf(nss, uuid))).WillOnce(Return(true));
     recordInserts(tracker, operationContext(), nss, 1);
 }
 

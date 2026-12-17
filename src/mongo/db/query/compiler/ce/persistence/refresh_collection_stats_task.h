@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/ce/persistence/psame_task.h"
 #include "mongo/util/modules.h"
-#include "mongo/util/uuid.h"
+
+#include <utility>
 
 namespace mongo {
 
@@ -14,15 +16,15 @@ namespace mongo {
  */
 class [[MONGO_MOD_PUBLIC]] RefreshCollectionStatsTask final : public PSAMETask {
 public:
-    explicit RefreshCollectionStatsTask(const UUID& collectionUuid)
-        : _collectionUuid(collectionUuid) {}
+    explicit RefreshCollectionStatsTask(NamespaceStringOrUUID nssOrUUID)
+        : _nssOrUUID(std::move(nssOrUUID)) {}
 
-    const UUID& collectionUuid() const {
-        return _collectionUuid;
+    const NamespaceStringOrUUID& nssOrUUID() const {
+        return _nssOrUUID;
     }
 
 private:
-    const UUID _collectionUuid;
+    const NamespaceStringOrUUID _nssOrUUID;
 };
 
 }  // namespace mongo

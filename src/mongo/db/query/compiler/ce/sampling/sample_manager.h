@@ -93,6 +93,9 @@ public:
     StatusWith<PersistedSampleSummary> refresh(OperationContext* opCtx,
                                                const SampleSpec& spec) override;
 
+    Status refreshAllStatsForColl(OperationContext* opCtx,
+                                  const NamespaceStringOrUUID& nssOrUUID) override;
+
 private:
     Sample loadOnTheFly(OperationContext* opCtx,
                         const MultipleCollectionAccessor& collections,

@@ -6,6 +6,7 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
 #include "mongo/base/status_with.h"
+#include "mongo/db/database_name.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/ce/persistence/refresh_collection_stats_task.h"
 #include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
@@ -30,6 +31,7 @@ namespace {
 using ::testing::_;
 using ::testing::Field;
 using ::testing::InSequence;
+using ::testing::Property;
 using ::testing::Return;
 using ::testing::StrictMock;
 
@@ -42,6 +44,10 @@ public:
     MOCK_METHOD(StatusWith<ce::PersistedSampleSummary>,
                 refresh,
                 (OperationContext*, const ce::SampleSpec&),
+                (override));
+    MOCK_METHOD(Status,
+                refreshAllStatsForColl,
+                (OperationContext*, const NamespaceStringOrUUID&),
                 (override));
 };
 
@@ -74,12 +80,17 @@ protected:
             /*requestedSampleSize=*/10);
     }
 
+    std::unique_ptr<RefreshCollectionStatsTask> makeRefreshCollectionStatsTask() {
+        return std::make_unique<RefreshCollectionStatsTask>(NamespaceStringOrUUID(
+            DatabaseName::createDatabaseName_forTest(boost::none, "TestDB"), UUID::gen()));
+    }
+
     ServiceContext::UniqueOperationContext _opCtx;
     StrictMock<MockSampleManager>* _sampleManager = nullptr;
     std::unique_ptr<PSAMETaskExecutor> _executor;
 };
 
-TEST_F(PSAMETaskExecutorTest, ForwardsEveryTaskToTheSameSampleManager) {
+TEST_F(PSAMETaskExecutorTest, ForwardsEveryFetchAndPersistSampleTaskToTheSameSampleManager) {
     auto first = makeFetchAndPersistSampleTask("First");
     auto second = makeFetchAndPersistSampleTask("Second");
     {
@@ -87,11 +98,11 @@ TEST_F(PSAMETaskExecutorTest, ForwardsEveryTaskToTheSameSampleManager) {
         EXPECT_CALL(*_sampleManager, refresh(_, Field(&ce::SampleSpec::nss, first->spec().nss)))
             .WillOnce(Return(makeSummary()));
         EXPECT_CALL(*_sampleManager, refresh(_, Field(&ce::SampleSpec::nss, second->spec().nss)))
-            .WillOnce(Return(makeSummary()));
+            .WillOnce(Return(Status(ErrorCodes::Interrupted, "interrupted")));
     }
 
     ASSERT_OK(_executor->run(_opCtx.get(), std::move(first)));
-    ASSERT_OK(_executor->run(_opCtx.get(), std::move(second)));
+    ASSERT_EQ(_executor->run(_opCtx.get(), std::move(second)), ErrorCodes::Interrupted);
 }
 
 TEST_F(PSAMETaskExecutorTest, PropagatesWhatTheSampleManagerThrows) {
@@ -106,9 +117,23 @@ TEST_F(PSAMETaskExecutorTest, PropagatesWhatTheSampleManagerThrows) {
                        ErrorCodes::Interrupted);
 }
 
-TEST_F(PSAMETaskExecutorTest, RunsARefreshCollectionStatsTask) {
-    ASSERT_OK(
-        _executor->run(_opCtx.get(), std::make_unique<RefreshCollectionStatsTask>(UUID::gen())));
+TEST_F(PSAMETaskExecutorTest, ForwardsEveryRefreshCollectionStatsTaskToTheSameSampleManager) {
+    auto first = makeRefreshCollectionStatsTask();
+    auto second = makeRefreshCollectionStatsTask();
+    {
+        InSequence inOrder;
+        EXPECT_CALL(*_sampleManager,
+                    refreshAllStatsForColl(
+                        _, Property(&NamespaceStringOrUUID::uuid, first->nssOrUUID().uuid())))
+            .WillOnce(Return(Status::OK()));
+        EXPECT_CALL(*_sampleManager,
+                    refreshAllStatsForColl(
+                        _, Property(&NamespaceStringOrUUID::uuid, second->nssOrUUID().uuid())))
+            .WillOnce(Return(Status(ErrorCodes::Interrupted, "interrupted")));
+    }
+
+    ASSERT_OK(_executor->run(_opCtx.get(), std::move(first)));
+    ASSERT_EQ(_executor->run(_opCtx.get(), std::move(second)), ErrorCodes::Interrupted);
 }
 
 TEST_F(PSAMETaskExecutorTest, RejectsATaskOfAnUnknownType) {

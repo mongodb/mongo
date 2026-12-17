@@ -35,6 +35,8 @@
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/shard_role/transaction_resources.h"
+#include "mongo/db/storage/record_store.h"
 #include "mongo/db/storage/snapshot.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/version_context.h"
@@ -140,6 +142,42 @@ struct FindPersistentSampleGenIdsResult {
     std::vector<RecordId> found = {};
     uint64_t nextGenId = 0;
 };
+
+/**
+ * Checks if there are any persistent sample pages for the given collection.
+ *
+ * Does it by seeking the record store for the minimum ID of the given collection's sample pages.
+ */
+StatusWith<bool> hasPersistentSamplePages(OperationContext* opCtx,
+                                          const DatabaseName& dbName,
+                                          const UUID& collectionUuid) {
+    const auto samplesNss = NamespaceStringUtil::deserialize(dbName, kSamplesCollectionName);
+    const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(collectionUuid);
+
+    const auto collection = acquireCollectionMaybeLockFree(
+        opCtx,
+        CollectionAcquisitionRequest(samplesNss,
+                                     PlacementConcern::kPretendUnsharded,
+                                     repl::ReadConcernArgs::get(opCtx),
+                                     AcquisitionPrerequisites::kRead));
+    if (!collection.exists()) {
+        return false;
+    }
+
+    if (!collection.getCollectionPtr()->isClustered()) {
+        return Status(ErrorCodes::UnsupportedFormat, "samples collection is not clustered on _id");
+    }
+
+    const auto recordIdForId = [](std::string_view id) {
+        return record_id_helpers::keyForObj(BSON(PersistentSampleDoc::k_idFieldName << id));
+    };
+
+    auto cursor = collection.getCollectionPtr()->getRecordStore()->getCursor(
+        opCtx, *shard_role_details::getRecoveryUnit(opCtx), /*forward=*/true);
+    const auto record =
+        cursor->seek(recordIdForId(minId), SeekableRecordCursor::BoundInclusion::kInclude);
+    return record && record->id < recordIdForId(maxId);
+}
 
 /**
  * Find all currently available persistent sample IDs with generation information
@@ -445,6 +483,53 @@ StatusWith<PersistedSampleSummary> SampleManager::refresh(OperationContext* opCt
     collections.clear();
 
     return persistAndReplaceExisting(opCtx, spec, sample, collectionUuid, Date_t::now());
+}
+
+Status SampleManager::refreshAllStatsForColl(OperationContext* opCtx,
+                                             const NamespaceStringOrUUID& nssOrUUID) {
+    tassert(13542600,
+            "Refreshing every statistic of a collection requires its UUID",
+            nssOrUUID.isUUID());
+
+    boost::optional<CollectionAcquisition> sourceCollection;
+    try {
+        sourceCollection =
+            acquireCollectionMaybeLockFree(opCtx,
+                                           CollectionAcquisitionRequest::fromOpCtx(
+                                               opCtx, nssOrUUID, AcquisitionPrerequisites::kRead));
+    } catch (const ExceptionFor<ErrorCodes::NamespaceNotFound>&) {
+        // The collection was dropped or renamed to another database.
+    }
+    if (!sourceCollection) {
+        // The collection has been either
+        // 1. dropped so there is nothing to refresh. A drop task should follow.
+        // 2. renamed to another database so it has a new UUID. We should transfer it.
+        // TODO SERVER-141744 transfer stats and staleness on collections renamed across
+        // databases.
+        return Status::OK();
+    }
+
+    auto hasSamplePages =
+        hasPersistentSamplePages(opCtx, sourceCollection->nss().dbName(), nssOrUUID.uuid());
+    if (!hasSamplePages.isOK()) {
+        return hasSamplePages.getStatus();
+    }
+    if (!hasSamplePages.getValue()) {
+        // There are no persistent sample pages for this collection, so there is nothing to refresh.
+        return Status::OK();
+    }
+
+    const size_t requestedSampleSize = calculatePersistentSampleSize(
+        sourceCollection->getCollectionPtr()->getPersistentStatsConfig(),
+        QueryKnobConfiguration(query_settings::QuerySettings{}));
+    const auto spec = makePersistentSampleRequestSpec(
+        sourceCollection->nss(), nssOrUUID.uuid(), requestedSampleSize);
+
+    // Release the source collection before refreshing: persistence needs global IX, which cannot be
+    // upgraded from the lock-free read's global IS lock.
+    sourceCollection.reset();
+
+    return refresh(opCtx, spec).getStatus();
 }
 
 StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(

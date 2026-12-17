@@ -717,6 +717,113 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesSampleOfDifferentSize)
     ASSERT_EQ(loaded.size(), 10u);
 }
 
+TEST_F(SamplingEstimatorTest, SampleManagerRefreshesAllSamplesForColl) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss,
+                    {BSON("_id" << 1 << "tag" << "after"), BSON("_id" << 2 << "tag" << "after")});
+    const UUID uuid = collectionUuid(operationContext(), _kTestNss);
+    const NamespaceString samplesNss =
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
+    // A sample taken before the documents changed, and a spurious one like the incomplete
+    // generation an interrupted refresh leaves behind.
+    createCollAndInsertDocuments(operationContext(),
+                                 samplesNss,
+                                 {buildPage(uuid,
+                                            {.docs = {BSON("_id" << 1 << "tag" << "before"),
+                                                      BSON("_id" << 2 << "tag" << "before")}}),
+                                  buildPage(uuid, {.genId = 2, .numPages = 2})},
+                                 /*clustered=*/true);
+
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+    ASSERT_OK(manager.refreshAllStatsForColl(operationContext(),
+                                             NamespaceStringOrUUID(_kTestNss.dbName(), uuid)));
+
+    ASSERT_EQ(samplesCollIds(operationContext(), samplesNss),
+              std::set<std::string>{makePersistentSampleId(uuid, /*pageNo=*/0, /*genId=*/3)});
+    const auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    ASSERT_OK(pages);
+    size_t sampleDocCount = 0;
+    for (const auto& page : pages.getValue()) {
+        const auto parsed = parsePersistentSample(page);
+        ASSERT_OK(parsed);
+        for (const auto& doc : parsed.getValue().getDocs()) {
+            ++sampleDocCount;
+            ASSERT_EQ(doc.getStringField("tag"), "after");
+        }
+    }
+    ASSERT_EQ(sampleDocCount, 2u);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotCreateSampleIfNoneIsPersisted) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2)});
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+
+    ASSERT_OK(manager.refreshAllStatsForColl(
+        operationContext(),
+        NamespaceStringOrUUID(_kTestNss.dbName(), collectionUuid(operationContext(), _kTestNss))));
+    const NamespaceString samplesNss =
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
+    ASSERT_EQ(countSamplesCollDocs(operationContext(), samplesNss), 0u);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotCreateSampleIfOnlyOtherCollectionsHaveOne) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    const auto createCollection = [&](const NamespaceString& nss, const UUID& uuid) {
+        CollectionOptions options;
+        options.uuid = uuid;
+        ASSERT_OK(storageInterface()->createCollection(operationContext(), nss, options));
+        insertDocuments(nss, {BSON("_id" << 1), BSON("_id" << 2)});
+    };
+    // Sample page _ids start with the collection UUID, so the pages of the before and after
+    // collections sort on both sides of the target's _id range.
+    const auto beforeNss = NamespaceString::createNamespaceString_forTest("TestDB", "BeforeColl");
+    const auto targetNss = NamespaceString::createNamespaceString_forTest("TestDB", "TargetColl");
+    const auto afterNss = NamespaceString::createNamespaceString_forTest("TestDB", "AfterColl");
+    const UUID targetUuid = uassertStatusOK(UUID::parse("00000000-0000-0000-0000-000000000002"));
+    createCollection(beforeNss,
+                     uassertStatusOK(UUID::parse("00000000-0000-0000-0000-000000000001")));
+    createCollection(targetNss, targetUuid);
+    createCollection(afterNss,
+                     uassertStatusOK(UUID::parse("00000000-0000-0000-0000-000000000003")));
+    ASSERT_OK(refreshRandomSample(operationContext(), beforeNss, 10));
+    ASSERT_OK(refreshRandomSample(operationContext(), afterNss, 10));
+    const NamespaceString samplesNss =
+        NamespaceStringUtil::deserialize(targetNss.dbName(), kSamplesCollectionName);
+    const auto sampledIds = samplesCollIds(operationContext(), samplesNss);
+    ASSERT_EQ(sampledIds.size(), 2u);
+
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+    ASSERT_OK(manager.refreshAllStatsForColl(
+        operationContext(), NamespaceStringOrUUID(targetNss.dbName(), targetUuid)));
+    ASSERT_EQ(samplesCollIds(operationContext(), samplesNss), sampledIds);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerIgnoresUnknownCollectionUuid) {
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+
+    ASSERT_OK(manager.refreshAllStatsForColl(
+        operationContext(), NamespaceStringOrUUID(_kTestNss.dbName(), UUID::gen())));
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRefreshAllStatsForCollRequiresAUuid) {
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+
+    ASSERT_TASSERT_CODE(
+        manager.refreshAllStatsForColl(operationContext(), NamespaceStringOrUUID(_kTestNss)),
+        13542600);
+}
+
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshAlwaysRequestsRandomSample) {
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     std::vector<BSONObj> sourceDocs;

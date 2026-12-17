@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/base/status_with.h"
+#include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/psame_parameters_gen.h"
@@ -58,8 +59,11 @@ public:
      */
     virtual StatusWith<RefreshSummary> refresh(OperationContext* opCtx, const StatSpec& spec) = 0;
 
-    // TODO SERVER-135426: Add refreshAllStatsForColl(UUID) -> Status to refresh every statistic
-    // persisted for a collection.
+    /**
+     * Refreshes every statistic of this kind persisted for the collection.
+     */
+    virtual Status refreshAllStatsForColl(OperationContext* opCtx,
+                                          const NamespaceStringOrUUID& nssOrUUID) = 0;
 
     // TODO SERVER-134539: Add deleteAllStatsForColl(UUID) -> Status to delete every statistic
     // persisted for a dropped collection.
