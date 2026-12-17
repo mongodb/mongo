@@ -26,10 +26,17 @@ const collStatsOptions = ["count", "queryExecStats"];
 function checkResults(results, option, baseDocs, foreignColl) {
     assert.eq(results.length, nBaseDocs + 1, () => tojson(results));
 
-    // $unionWith exhausts the source (base) pipeline before iterating the sub-pipeline.
-    for (let i = 0; i < nBaseDocs; i++) {
-        assert.docEq(baseDocs[i], results[i], () => tojson(results));
-    }
+    // $unionWith exhausts the source (base) pipeline before iterating the sub-pipeline. The base
+    // documents come from an unsorted collection scan, so their relative order is unspecified.
+    assert.sameMembers(
+        results.slice(0, nBaseDocs),
+        baseDocs,
+        "unexpected base documents",
+        undefined,
+        {
+            results,
+        },
+    );
 
     const collStatsDoc = results[nBaseDocs];
     assert.eq(collStatsDoc.ns, foreignColl.getFullName(), () => tojson(collStatsDoc));

@@ -6,6 +6,7 @@
  *   # Builds a $function expression (lang: "js"), which requires server-side scripting.
  *   requires_scripting,
  *   do_not_wrap_aggregations_in_facets,
+ *   does_not_support_parallel_query,
  * ]
  */
 
