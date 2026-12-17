@@ -433,6 +433,7 @@ boost::optional<int> tryFastCommitTxn(const ScanFields& f,
     if (f.m.type() != BSONType::array) {
         return boost::none;
     }
+    ReplicatedMetadataDeltas localDeltas;
     int processed = 0;
     for (const auto& mElem : f.m.Obj()) {
         if (!mElem.isABSONObj()) {
@@ -442,19 +443,31 @@ boost::optional<int> tryFastCommitTxn(const ScanFields& f,
         const auto uuidElem = mObj.getField(MultiOpSizeMetadata::kUuidFieldName);
         const auto szElem = mObj.getField(MultiOpSizeMetadata::kSzFieldName);
         const auto ctElem = mObj.getField(MultiOpSizeMetadata::kCtFieldName);
+        const auto hElem = mObj.getField(MultiOpSizeMetadata::kHFieldName);
         if (uuidElem.eoo() || szElem.eoo() || ctElem.eoo()) {
             return boost::none;
         }
+        if (!hElem.eoo() && hElem.type() != BSONType::numberLong) {
+            // `h` must be a BSON long per MultiOpSizeMetadata. Anything else is malformed; fall
+            // through to Layer 3.
+            return boost::none;
+        }
         const auto uuid = uassertStatusOK(UUID::parse(uuidElem));
-        // TODO SERVER-133292: Support tracking the collection hash with prepared transactions.
+        boost::optional<CollectionHash> hash;
+        if (!hElem.eoo()) {
+            hash = CollectionHash::deserialize(hElem);
+        }
         recordCollectionReplicatedMetadataDelta(
             uuid,
             CollectionReplicatedMetadata{.sizeCount =
                                              CollectionSizeCount{.size = szElem.safeNumberLong(),
                                                                  .count = ctElem.safeNumberLong()},
-                                         .hash = boost::none},
-            replicatedMetadataDeltasOut);
+                                         .hash = hash},
+            localDeltas);
         ++processed;
+    }
+    for (const auto& [uuid, delta] : localDeltas) {
+        recordCollectionReplicatedMetadataDelta(uuid, delta.metadata, replicatedMetadataDeltasOut);
     }
     return processed;
 }

@@ -997,12 +997,71 @@ TEST_F(SizeCountCheckpointCoordinatorHashTest, PreimagesTruncateRangeLeavesUserM
     EXPECT_EQ(oplogEntry->timestamp, validAsOf);
 }
 
-// A prepared transaction's per-operation hashes are dropped at the prepare, and its
-// `commitTransaction` entry summarizes only size and count, so the persisted hash is invalidated
-// while the size and count still advance.
-// TODO SERVER-133315: Carry the transaction's accumulated hash on the commitTransaction entry.
-TEST_F(SizeCountCheckpointCoordinatorHashTest, PreparedTxnCommitInvalidatesPersistedHash) {
-    writeCrudEntry(nextTs(), _collA, repl::OpTypeEnum::kInsert, 10 /*sizeDelta=*/, kHashA);
+TEST_F(SizeCountCheckpointCoordinatorHashTest, PreparedTxnCommitFoldsIntoPersistedHash) {
+    writeCrudEntry(nextTs(), _collA, repl::OpTypeEnum::kInsert, /*sizeDelta=*/10, kHashA);
+
+    const Timestamp baselineValidAsOf = flush();
+
+    const Timestamp prepareTs = nextTs();
+    BSONArrayBuilder innerOpsBuilder;
+    innerOpsBuilder.append(BSON("op" << "i"
+                                     << "ns" << _collA.nss.ns_forTest() << "ui" << _collA.uuid
+                                     << "o" << BSON("_id" << 2) << "m"
+                                     << BSON("sz" << 50 << "h" << kHashB)));
+    innerOpsBuilder.append(BSON("op" << "u"
+                                     << "ns" << _collA.nss.ns_forTest() << "ui" << _collA.uuid
+                                     << "o" << BSON("_id" << 1 << "a" << 10) << "o2"
+                                     << BSON("_id" << 1) << "m"
+                                     << BSON("sz" << 20 << "h" << kHashC)));
+    const repl::OplogEntry prepareEntry = repl::DurableOplogEntry{repl::DurableOplogEntryParams{
+        .opTime = repl::OpTime(prepareTs, 1),
+        .opType = repl::OpTypeEnum::kCommand,
+        .nss = NamespaceString::kAdminCommandNamespace,
+        .oField = BSON("applyOps" << innerOpsBuilder.arr() << "prepare" << true),
+        .wallClockTime = Date_t::now(),
+        .prevWriteOpTimeInTransaction = repl::OpTime(),
+    }};
+    writeOplogEntry(prepareEntry);
+
+    // Flushing while the transaction is prepared must leave the persisted collection hash
+    // unchanged.
+    flush();
+    const auto preparedEntry = readSizeCount(_collA.uuid);
+    ASSERT_TRUE(preparedEntry.has_value());
+    EXPECT_EQ(*preparedEntry,
+              (SizeCountStore::Entry{
+                  .timestamp = baselineValidAsOf, .size = 10, .count = 1, .hash = kHashA}));
+
+    constexpr CollectionHash kCommitHash = kHashB ^ kHashC;
+    MultiOpSizeMetadata commitMetadata;
+    commitMetadata.setUuid(_collA.uuid);
+    commitMetadata.setSz(70);
+    commitMetadata.setCt(1);
+    commitMetadata.setH(kCommitHash);
+    const repl::OplogEntry commitEntry = repl::DurableOplogEntry{repl::DurableOplogEntryParams{
+        .opTime = repl::OpTime(nextTs(), 1),
+        .opType = repl::OpTypeEnum::kCommand,
+        .nss = NamespaceString::kAdminCommandNamespace,
+        .oField = BSON("commitTransaction" << 1),
+        .sizeMetadata =
+            repl::OplogEntrySizeMetadata{std::vector<MultiOpSizeMetadata>{commitMetadata}},
+        .wallClockTime = Date_t::now(),
+        .prevWriteOpTimeInTransaction = repl::OpTime(prepareTs, 1),
+    }};
+    writeOplogEntry(commitEntry);
+
+    const Timestamp expectedValidAsOf = flush();
+
+    const SizeCountStore::Entry expectedEntry{
+        .timestamp = expectedValidAsOf, .size = 80, .count = 2, .hash = kHashA ^ kCommitHash};
+    const auto entry = readSizeCount(_collA.uuid);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(expectedEntry, *entry);
+}
+
+TEST_F(SizeCountCheckpointCoordinatorHashTest,
+       PreparedTxnCommitWithoutHashInvalidatesPersistedHash) {
+    writeCrudEntry(nextTs(), _collA, repl::OpTypeEnum::kInsert, /*sizeDelta=*/10, kHashA);
 
     flush();
 

@@ -2673,11 +2673,158 @@ TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, ChainedTxnHashDiscardedWith
     EXPECT_FALSE(result.deltas.contains(collA.uuid));
 }
 
-TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, PreparedTxnCommitInvalidatesHash) {
-    // A prepared transaction's per-operation hashes are dropped at the prepare, and the
-    // commitTransaction entry summarizes only size and count. The collection hash therefore goes
-    // absent rather than keeping a value that is missing the transaction's contributions.
-    // TODO SERVER-133315: Carry the transaction's accumulated hash on the commitTransaction entry.
+TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, PreparedTxnCommitFoldsHash) {
+    const Timestamp ts1{1, 1};
+    const Timestamp ts2{1, 2};
+    const Timestamp ts3{1, 3};
+    constexpr CollectionHash kCommitHash{0x0123456789abcdefULL};
+
+    // None of the prepared ops should fold before commitTransaction.
+    {
+        std::list<repl::OplogEntry> preCommitEntries{
+            test_helpers::makeCreateOplogEntry(ts1, collA),
+            makeApplyOpsOplogEntry(
+                ts2,
+                {{.coll = collA,
+                  .opType = repl::OpTypeEnum::kInsert,
+                  .sizeDelta = 50,
+                  .hash = kCommitHash}},
+                ApplyOpsTxnFields{.prepared = true, .prevOpTime = repl::OpTime{}}),
+        };
+        OplogCursorMock preCommitCursor(std::move(preCommitEntries));
+
+        const auto preCommitResult =
+            aggregateCollectionReplicatedMetadataDeltas(preCommitCursor, Timestamp::min());
+
+        ASSERT_TRUE(preCommitResult.deltas.contains(collA.uuid));
+        EXPECT_EQ(preCommitResult.deltas.at(collA.uuid).metadata.sizeCount,
+                  (CollectionSizeCount{.size = 0, .count = 0}));
+        EXPECT_EQ(preCommitResult.deltas.at(collA.uuid).metadata.hash,
+                  kEmptyCollectionValidationHash);
+    }
+
+    MultiOpSizeMetadata metaA;
+    metaA.setUuid(collA.uuid);
+    metaA.setSz(50);
+    metaA.setCt(1);
+    metaA.setH(kCommitHash);
+
+    std::list<repl::OplogEntry> entries{
+        test_helpers::makeCreateOplogEntry(ts1, collA),
+        makeApplyOpsOplogEntry(ts2,
+                               {{.coll = collA,
+                                 .opType = repl::OpTypeEnum::kInsert,
+                                 .sizeDelta = 50,
+                                 .hash = kCommitHash}},
+                               ApplyOpsTxnFields{.prepared = true, .prevOpTime = repl::OpTime{}}),
+        makeCommitTxnOplogEntry(ts3, {metaA}, opTimeAt(ts2)),
+    };
+    OplogCursorMock oplogCursor(std::move(entries));
+
+    const auto result = aggregateCollectionReplicatedMetadataDeltas(oplogCursor, Timestamp::min());
+
+    ASSERT_TRUE(result.deltas.contains(collA.uuid));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 50, .count = 1}));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.hash, kCommitHash);
+}
+
+TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest,
+       PreparedTxnMultiOpPartialAndPrepareFoldsOnlyCommitHash) {
+    const Timestamp ts1{1, 1};
+    const Timestamp ts2{1, 2};
+    const Timestamp ts3{1, 3};
+    const Timestamp ts4{1, 4};
+    constexpr CollectionHash kOpHash1{0x0101010101010101ULL};
+    constexpr CollectionHash kOpHash2{0x0202020202020202ULL};
+    constexpr CollectionHash kOpHash3{0x0404040404040404ULL};
+    constexpr CollectionHash kOpHash4{0x0808080808080808ULL};
+    constexpr CollectionHash kCommitHash{0x1122334455667788ULL};
+
+    // None of the partial or prepared ops should fold before commitTransaction.
+    {
+        std::list<repl::OplogEntry> preCommitEntries{
+            test_helpers::makeCreateOplogEntry(ts1, collA),
+            makeApplyOpsOplogEntry(
+                ts2,
+                {{.coll = collA,
+                  .opType = repl::OpTypeEnum::kInsert,
+                  .sizeDelta = 100,
+                  .hash = kOpHash1},
+                 {.coll = collA,
+                  .opType = repl::OpTypeEnum::kUpdate,
+                  .sizeDelta = 20,
+                  .hash = kOpHash2}},
+                ApplyOpsTxnFields{.isPartialTxn = true, .prevOpTime = repl::OpTime{}}),
+            makeApplyOpsOplogEntry(
+                ts3,
+                {{.coll = collA,
+                  .opType = repl::OpTypeEnum::kDelete,
+                  .sizeDelta = -30,
+                  .hash = kOpHash3},
+                 {.coll = collA,
+                  .opType = repl::OpTypeEnum::kInsert,
+                  .sizeDelta = 40,
+                  .hash = kOpHash4}},
+                ApplyOpsTxnFields{.prepared = true, .prevOpTime = opTimeAt(ts2)}),
+        };
+        OplogCursorMock preCommitCursor(std::move(preCommitEntries));
+
+        const auto preCommitResult =
+            aggregateCollectionReplicatedMetadataDeltas(preCommitCursor, Timestamp::min());
+
+        ASSERT_TRUE(preCommitResult.deltas.contains(collA.uuid));
+        EXPECT_EQ(preCommitResult.deltas.at(collA.uuid).metadata.sizeCount,
+                  (CollectionSizeCount{.size = 0, .count = 0}));
+        EXPECT_EQ(preCommitResult.deltas.at(collA.uuid).metadata.hash,
+                  kEmptyCollectionValidationHash);
+    }
+
+    MultiOpSizeMetadata metaA;
+    metaA.setUuid(collA.uuid);
+    metaA.setSz(130);
+    metaA.setCt(1);
+    metaA.setH(kCommitHash);
+
+    std::list<repl::OplogEntry> entries{
+        test_helpers::makeCreateOplogEntry(ts1, collA),
+        makeApplyOpsOplogEntry(
+            ts2,
+            {{.coll = collA,
+              .opType = repl::OpTypeEnum::kInsert,
+              .sizeDelta = 100,
+              .hash = kOpHash1},
+             {.coll = collA,
+              .opType = repl::OpTypeEnum::kUpdate,
+              .sizeDelta = 20,
+              .hash = kOpHash2}},
+            ApplyOpsTxnFields{.isPartialTxn = true, .prevOpTime = repl::OpTime{}}),
+        makeApplyOpsOplogEntry(ts3,
+                               {{.coll = collA,
+                                 .opType = repl::OpTypeEnum::kDelete,
+                                 .sizeDelta = -30,
+                                 .hash = kOpHash3},
+                                {.coll = collA,
+                                 .opType = repl::OpTypeEnum::kInsert,
+                                 .sizeDelta = 40,
+                                 .hash = kOpHash4}},
+                               ApplyOpsTxnFields{.prepared = true, .prevOpTime = opTimeAt(ts2)}),
+        makeCommitTxnOplogEntry(ts4, {metaA}, opTimeAt(ts3)),
+    };
+    OplogCursorMock oplogCursor(std::move(entries));
+
+    const auto result = aggregateCollectionReplicatedMetadataDeltas(oplogCursor, Timestamp::min());
+
+    ASSERT_TRUE(result.deltas.contains(collA.uuid));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 130, .count = 1}));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.hash, kCommitHash);
+}
+
+TEST_F(AggregateSizeCountFromOplogTxnVisibilityTest, PreparedTxnCommitWithoutHashInvalidatesHash) {
+    // When a prepared transaction's commitTransaction entry omits `h` (e.g. a mixed-version or
+    // hash-disabled transaction), the collection hash goes absent rather than keeping a stale
+    // value.
     const Timestamp ts1{1, 1};
     const Timestamp ts2{1, 2};
     const Timestamp ts3{1, 3};

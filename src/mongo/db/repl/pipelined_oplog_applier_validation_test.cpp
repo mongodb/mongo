@@ -13,7 +13,11 @@
 #include "mongo/db/repl/pipelined_applier_otel_metrics.h"
 #include "mongo/db/repl/pipelined_oplog_applier.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
+#include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/split_prepare_session_manager.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
+#include "mongo/db/session/logical_session_id_helpers.h"
+#include "mongo/db/session/session_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog_entry.h"
 #include "mongo/db/shard_role/shard_role.h"
@@ -746,6 +750,232 @@ TEST_F(PipelinedCheckpointValidationTest, CompletedBatchSizeMismatchLogsError) {
     validateAndPublish(batch);
     logs.stop();
     ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626005)), 1);
+}
+
+class PreparedTransactionPipelinedCheckpointValidationTest
+    : public PipelinedCheckpointValidationTest {
+protected:
+    void setUp() override {
+        PipelinedCheckpointValidationTest::setUp();
+        {
+            UnreplicatedWritesBlock noRep(_opCtx.get());
+            createCollectionWithUuid(_opCtx.get(),
+                                     NamespaceString::kSessionTransactionsTableNamespace);
+            createCollection(_opCtx.get(), _nss2, {});
+        }
+        _uuid2 = getCollectionUUID(_opCtx.get(), _nss2);
+        _lsid = makeLogicalSessionId(_opCtx.get());
+    }
+
+    void tearDown() override {
+        if (_pool) {
+            _pool->waitForIdle();
+        }
+        if (_hasOpenPreparedTxn) {
+            if (auto* splitMgr =
+                    ReplicationCoordinator::get(_opCtx.get())->getSplitPrepareSessionManager()) {
+                splitMgr->releaseSplitSessions(_lsid, _txnNum);
+            }
+            SessionCatalog::get(serviceContext)->reset_forTest();
+            _hasOpenPreparedTxn = false;
+        }
+        PipelinedCheckpointValidationTest::tearDown();
+    }
+
+    ReplOperation makeTxnOp(const NamespaceString& nss,
+                            UUID uuid,
+                            OpTypeEnum opType,
+                            const BSONObj& object,
+                            boost::optional<BSONObj> object2,
+                            const RecordId& rid,
+                            CollectionReplicatedMetadata delta) {
+        ReplOperation op;
+        op.setOpType(opType);
+        op.setNss(nss);
+        op.setUuid(uuid);
+        op.setObject(object);
+        if (object2) {
+            op.setObject2(*object2);
+        }
+        op.setRecordId(rid);
+        SingleOpSizeMetadata sizeMetadata;
+        sizeMetadata.setSz(delta.sizeCount.size);
+        if (delta.hash) {
+            sizeMetadata.setH(delta.hash);
+        }
+        op.setSizeMetadata(OplogEntrySizeMetadata{sizeMetadata});
+        return op;
+    }
+
+    static MultiOpSizeMetadata makeCommitMetadata(
+        UUID uuid,
+        CollectionSizeCount sizeCount,
+        boost::optional<CollectionHash> hash = boost::none) {
+        MultiOpSizeMetadata meta;
+        meta.setUuid(uuid);
+        meta.setSz(sizeCount.size);
+        meta.setCt(sizeCount.count);
+        meta.setH(hash);
+        return meta;
+    }
+
+    OplogEntry makePreparedCommitEntry(const OpTime& prepareOpTime,
+                                       const std::vector<MultiOpSizeMetadata>& metadata) {
+        const OplogEntry commit = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            nextOpTime(),
+            kNss,
+            BSON("commitTransaction" << 1 << "commitTimestamp" << prepareOpTime.getTimestamp()),
+            _lsid,
+            _txnNum,
+            {StmtId(1)},
+            prepareOpTime);
+        BSONArrayBuilder m;
+        for (const auto& meta : metadata) {
+            m.append(meta.toBSON());
+        }
+        BSONObjBuilder builder(commit.getEntry().toBSON());
+        builder.append("m", m.arr());
+        return OplogEntry(builder.obj());
+    }
+
+    OperationSessionInfo sessionInfo() const {
+        OperationSessionInfo info;
+        info.setSessionId(_lsid);
+        info.setTxnNumber(_txnNum);
+        return info;
+    }
+
+    void releasePreparedTxnSplitSessions() {
+        if (auto* splitMgr =
+                ReplicationCoordinator::get(_opCtx.get())->getSplitPrepareSessionManager()) {
+            splitMgr->releaseSplitSessions(_lsid, _txnNum);
+        }
+        _hasOpenPreparedTxn = false;
+    }
+
+    const BSONObj kDoc1 = BSON("_id" << 1 << "x" << 1);
+    const BSONObj kDoc2 = BSON("_id" << 2 << "x" << 2);
+    const CollectionHash kDoc1Hash = computeDocValidationHash(kDoc1);
+    const CollectionHash kDoc2Hash = computeDocValidationHash(kDoc2);
+
+    const NamespaceString _nss2 =
+        NamespaceString::createNamespaceString_forTest("test.poa_validation2");
+    UUID _uuid2 = UUID::gen();
+    LogicalSessionId _lsid;
+    const TxnNumber _txnNum = 1;
+    bool _hasOpenPreparedTxn = false;
+};
+
+TEST_F(PreparedTransactionPipelinedCheckpointValidationTest,
+       PreparedCommitWithHashFoldsIntoBaselineHash) {
+    const auto baselineInsert = makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), kNss, _uuid, kDoc1, RecordId(1), kDoc1Hash);
+    const auto baselineWatermark = makeWatermarkEntry(nextOpTime().getTimestamp());
+    applyAndValidate(
+        {baselineInsert,
+         baselineWatermark,
+         checkpointEntry(baselineWatermark.getTimestamp(), {kDoc1.objsize(), 1}, kDoc1Hash)});
+
+    otel::metrics::OtelMetricsCapturer capturer;
+
+    const OplogEntry prepare = makeApplyOpsOplogEntry(
+        nextOpTime(),
+        {makeTxnOp(kNss,
+                   _uuid,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash})},
+        sessionInfo(),
+        Date_t::now(),
+        {StmtId(0)},
+        OpTime(),
+        /*multiOpType=*/boost::none,
+        ApplyOpsType::kPrepare);
+    _hasOpenPreparedTxn = true;
+    applyAndValidate({prepare});
+
+    const OplogEntry commit = makePreparedCommitEntry(
+        prepare.getOpTime(),
+        {makeCommitMetadata(
+            _uuid, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1}, kDoc2Hash)});
+    const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
+    applyAndValidate({commit,
+                      watermark,
+                      checkpointEntry(watermark.getTimestamp(),
+                                      {kDoc1.objsize() + kDoc2.objsize(), 2},
+                                      kDoc1Hash ^ kDoc2Hash)});
+    releasePreparedTxnSplitSessions();
+
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+}
+
+TEST_F(PreparedTransactionPipelinedCheckpointValidationTest,
+       MultiNamespacePreparedCommitWithMixedHashPresence) {
+    const auto baselineInsert1 = makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), kNss, _uuid, kDoc1, RecordId(1), kDoc1Hash);
+    const auto baselineInsert2 = makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss2, _uuid2, kDoc1, RecordId(1), kDoc1Hash);
+    const auto baselineWatermark = makeWatermarkEntry(nextOpTime().getTimestamp());
+    applyAndValidate(
+        {baselineInsert1,
+         baselineInsert2,
+         baselineWatermark,
+         makeCheckpointEntry(
+             {.validAsOf = baselineWatermark.getTimestamp(), .ts = nextOpTime().getTimestamp()},
+             {{_uuid, CollectionReplicatedMetadata{{kDoc1.objsize(), 1}, kDoc1Hash}},
+              {_uuid2, CollectionReplicatedMetadata{{kDoc1.objsize(), 1}, kDoc1Hash}}})});
+
+    otel::metrics::OtelMetricsCapturer capturer;
+
+    const OplogEntry prepare = makeApplyOpsOplogEntry(
+        nextOpTime(),
+        {makeTxnOp(kNss,
+                   _uuid,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash}),
+         makeTxnOp(_nss2,
+                   _uuid2,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash})},
+        sessionInfo(),
+        Date_t::now(),
+        {StmtId(0)},
+        OpTime(),
+        /*multiOpType=*/boost::none,
+        ApplyOpsType::kPrepare);
+    _hasOpenPreparedTxn = true;
+    applyAndValidate({prepare});
+
+    const OplogEntry commit = makePreparedCommitEntry(
+        prepare.getOpTime(),
+        {makeCommitMetadata(
+             _uuid, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1}, kDoc2Hash),
+         makeCommitMetadata(_uuid2, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1})});
+    const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
+    applyAndValidate(
+        {commit,
+         watermark,
+         makeCheckpointEntry(
+             {.validAsOf = watermark.getTimestamp(), .ts = nextOpTime().getTimestamp()},
+             {{_uuid,
+               CollectionReplicatedMetadata{{kDoc1.objsize() + kDoc2.objsize(), 2},
+                                            kDoc1Hash ^ kDoc2Hash}},
+              {_uuid2,
+               CollectionReplicatedMetadata{{kDoc1.objsize() + kDoc2.objsize(), 2},
+                                            boost::none}}})});
+    releasePreparedTxnSplitSessions();
+
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 using PipelinedCheckpointValidationDeathTest = PipelinedCheckpointValidationTest;

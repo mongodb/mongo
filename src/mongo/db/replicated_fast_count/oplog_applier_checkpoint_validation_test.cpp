@@ -715,6 +715,8 @@ protected:
         createCollectionWithUuid(_opCtx.get(), NamespaceString::kSessionTransactionsTableNamespace);
         createCollection(_opCtx.get(), _nss, {});
         _uuid = getCollectionUUID(_opCtx.get(), _nss);
+        createCollection(_opCtx.get(), _nss2, {});
+        _uuid2 = getCollectionUUID(_opCtx.get(), _nss2);
         _lsid = makeLogicalSessionId(_opCtx.get());
     }
 
@@ -744,11 +746,15 @@ protected:
         return op;
     }
 
-    static MultiOpSizeMetadata makeCommitMetadata(UUID uuid, CollectionSizeCount sizeCount) {
+    static MultiOpSizeMetadata makeCommitMetadata(
+        UUID uuid,
+        CollectionSizeCount sizeCount,
+        boost::optional<CollectionHash> hash = boost::none) {
         MultiOpSizeMetadata meta;
         meta.setUuid(uuid);
         meta.setSz(sizeCount.size);
         meta.setCt(sizeCount.count);
+        meta.setH(hash);
         return meta;
     }
 
@@ -788,7 +794,10 @@ protected:
 
     const NamespaceString _nss =
         NamespaceString::createNamespaceString_forTest("test.preparedTxnHash");
+    const NamespaceString _nss2 =
+        NamespaceString::createNamespaceString_forTest("test.preparedTxnHash2");
     UUID _uuid = UUID::gen();
+    UUID _uuid2 = UUID::gen();
     LogicalSessionId _lsid;
     const TxnNumber _txnNum = 1;
 
@@ -1046,9 +1055,6 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpsAndCommitInSameBatch
 
 TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) {
     otel::metrics::OtelMetricsCapturer capturer;
-    const NamespaceString nss2 =
-        NamespaceString::createNamespaceString_forTest("test.preparedTxnAbort2");
-    const UUID uuid2 = createCollectionWithUuid(_opCtx.get(), nss2);
     const OplogEntry prepare =
         makeApplyOpsOplogEntry(nextOpTime(),
                                {makeTxnOp(_nss,
@@ -1089,7 +1095,7 @@ TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) 
                                                        {StmtId(1)},
                                                        prepare.getOpTime());
     const OplogEntry doc2Insert = makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
-        nextOpTime(), nss2, uuid2, kDoc2, RecordId(1), computeDocValidationHash(kDoc2));
+        nextOpTime(), _nss2, _uuid2, kDoc2, RecordId(1), computeDocValidationHash(kDoc2));
     const Timestamp watermarkTs = nextOpTime().getTimestamp();
     ASSERT_OK(runThroughApplyOplogBatch(
         {abort,
@@ -1098,7 +1104,7 @@ TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) 
          // _uuid is not present in the checkpoint.
          makeCheckpointEntry(
              watermarkTs,
-             {{.uuid = uuid2,
+             {{.uuid = _uuid2,
                .metadata = CollectionReplicatedMetadata{
                    .sizeCount = CollectionSizeCount{.size = kDoc2.objsize(), .count = 1},
                    .hash = computeDocValidationHash(kDoc2)}}})}));
@@ -1108,10 +1114,6 @@ TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) 
 }
 
 TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedTxnChangesEachCollection) {
-    const NamespaceString nss2 =
-        NamespaceString::createNamespaceString_forTest("test.preparedTxnHash2");
-    const UUID uuid2 = createCollectionWithUuid(_opCtx.get(), nss2);
-
     std::vector<OplogEntry> baseline;
     baseline.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
         nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
@@ -1145,16 +1147,16 @@ TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedTxnChangesEa
                    boost::none,
                    RecordId(2),
                    {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash}),
-         makeTxnOp(nss2,
-                   uuid2,
+         makeTxnOp(_nss2,
+                   _uuid2,
                    OpTypeEnum::kInsert,
                    docY,
                    boost::none,
                    RecordId(1),
                    {.sizeCount = {.size = docY.objsize(), .count = 1},
                     .hash = computeDocValidationHash(docY)}),
-         makeTxnOp(nss2,
-                   uuid2,
+         makeTxnOp(_nss2,
+                   _uuid2,
                    OpTypeEnum::kUpdate,
                    docYUpdated,
                    BSON("_id" << 1),
@@ -1173,7 +1175,7 @@ TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedTxnChangesEa
         prepare.getOpTime(),
         {makeCommitMetadata(
              _uuid, CollectionSizeCount{.size = kDoc2.objsize() - kDoc1.objsize(), .count = 0}),
-         makeCommitMetadata(uuid2,
+         makeCommitMetadata(_uuid2,
                             CollectionSizeCount{.size = docYUpdated.objsize(), .count = 1})});
     const Timestamp watermarkTs = nextOpTime().getTimestamp();
     ASSERT_OK(runThroughApplyOplogBatch(
@@ -1187,7 +1189,7 @@ TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedTxnChangesEa
                        .sizeCount = CollectionSizeCount{.size = kDoc2.objsize(), .count = 1},
                        // TODO(SERVER-138784): Expect a real hash here.
                        .hash = boost::none}},
-              {.uuid = uuid2,
+              {.uuid = _uuid2,
                .metadata = CollectionReplicatedMetadata{
                    .sizeCount = CollectionSizeCount{.size = docYUpdated.objsize(), .count = 1},
                    // TODO(SERVER-138784): Expect a real hash here.
@@ -1238,6 +1240,131 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnCommitWithoutApplierPre
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    .hash = boost::none}}})}));
     //...and successfuly validates it.
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+}
+
+TEST_F(PreparedTransactionHashValidationTest, PreparedCommitWithHashFoldsIntoBaselineHash) {
+    std::vector<OplogEntry> baseline;
+    baseline.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
+    const Timestamp baselineWatermarkTs = nextOpTime().getTimestamp();
+    baseline.push_back(makeWatermarkEntry(baselineWatermarkTs));
+    baseline.push_back(makeCheckpointEntry(
+        baselineWatermarkTs,
+        {{.uuid = _uuid,
+          .metadata = CollectionReplicatedMetadata{
+              .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
+              .hash = kDoc1Hash}}}));
+    ASSERT_OK(runThroughApplyOplogBatch(std::move(baseline)));
+
+    otel::metrics::OtelMetricsCapturer capturer;
+
+    const OplogEntry prepare = makeApplyOpsOplogEntry(
+        nextOpTime(),
+        {makeTxnOp(_nss,
+                   _uuid,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash})},
+        sessionInfo(),
+        Date_t::now(),
+        {StmtId(0)},
+        OpTime(),
+        /*multiOpType=*/boost::none,
+        ApplyOpsType::kPrepare);
+    ASSERT_OK(runThroughApplyOplogBatch({prepare}));
+
+    const OplogEntry commit = makePreparedCommitEntry(
+        prepare.getOpTime(),
+        {makeCommitMetadata(
+            _uuid, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1}, kDoc2Hash)});
+    const Timestamp watermarkTs = nextOpTime().getTimestamp();
+    ASSERT_OK(runThroughApplyOplogBatch(
+        {commit,
+         makeWatermarkEntry(watermarkTs),
+         makeCheckpointEntry(
+             watermarkTs,
+             {{.uuid = _uuid,
+               .metadata = CollectionReplicatedMetadata{
+                   .sizeCount =
+                       CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
+                   .hash = kDoc1Hash ^ kDoc2Hash}}})}));
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+}
+
+TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedCommitWithMixedHashPresence) {
+    std::vector<OplogEntry> baseline;
+    baseline.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
+    baseline.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss2, _uuid2, kDoc1, RecordId(1), kDoc1Hash));
+    const Timestamp baselineWatermarkTs = nextOpTime().getTimestamp();
+    baseline.push_back(makeWatermarkEntry(baselineWatermarkTs));
+    baseline.push_back(makeCheckpointEntry(
+        baselineWatermarkTs,
+        {{.uuid = _uuid,
+          .metadata =
+              CollectionReplicatedMetadata{
+                  .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
+                  .hash = kDoc1Hash}},
+         {.uuid = _uuid2,
+          .metadata = CollectionReplicatedMetadata{
+              .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
+              .hash = kDoc1Hash}}}));
+    ASSERT_OK(runThroughApplyOplogBatch(std::move(baseline)));
+
+    otel::metrics::OtelMetricsCapturer capturer;
+
+    const OplogEntry prepare = makeApplyOpsOplogEntry(
+        nextOpTime(),
+        {makeTxnOp(_nss,
+                   _uuid,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash}),
+         makeTxnOp(_nss2,
+                   _uuid2,
+                   OpTypeEnum::kInsert,
+                   kDoc2,
+                   boost::none,
+                   RecordId(2),
+                   {.sizeCount = {.size = kDoc2.objsize(), .count = 1}, .hash = kDoc2Hash})},
+        sessionInfo(),
+        Date_t::now(),
+        {StmtId(0)},
+        OpTime(),
+        /*multiOpType=*/boost::none,
+        ApplyOpsType::kPrepare);
+    ASSERT_OK(runThroughApplyOplogBatch({prepare}));
+
+    const OplogEntry commit = makePreparedCommitEntry(
+        prepare.getOpTime(),
+        {makeCommitMetadata(
+             _uuid, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1}, kDoc2Hash),
+         makeCommitMetadata(_uuid2, CollectionSizeCount{.size = kDoc2.objsize(), .count = 1})});
+    const Timestamp watermarkTs = nextOpTime().getTimestamp();
+    ASSERT_OK(runThroughApplyOplogBatch(
+        {commit,
+         makeWatermarkEntry(watermarkTs),
+         makeCheckpointEntry(
+             watermarkTs,
+             {{.uuid = _uuid,
+               .metadata =
+                   CollectionReplicatedMetadata{
+                       .sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(),
+                                                        .count = 2},
+                       .hash = kDoc1Hash ^ kDoc2Hash}},
+              {.uuid = _uuid2,
+               .metadata = CollectionReplicatedMetadata{
+                   .sizeCount =
+                       CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
+                   .hash = boost::none}}})}));
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }

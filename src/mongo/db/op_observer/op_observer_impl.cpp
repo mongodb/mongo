@@ -103,6 +103,7 @@ namespace {
 
 MONGO_FAIL_POINT_DEFINE(failCollectionUpdates);
 MONGO_FAIL_POINT_DEFINE(hangAndFailUnpreparedCommitAfterReservingOplogSlot);
+MONGO_FAIL_POINT_DEFINE(skipRecordingValidationHash);
 
 auto& batchedWriteApplyOpsChainsTotalCounter =
     otel::metrics::MetricsService::instance().createInt64Counter(
@@ -146,6 +147,9 @@ repl::OplogEntrySizeMetadata makeOperationSizeMetadata(boost::optional<int32_t> 
 // fast count store is keyed by UUID, so suppressing their hashes would leave every resharded
 // collection permanently without one.
 bool shouldRecordValidationHash(OperationContext* opCtx, const CollectionPtr& coll) {
+    if (MONGO_unlikely(skipRecordingValidationHash.shouldFail())) {
+        return false;
+    }
     if (!repl::isContinuousInternodeValidationPerDocumentEnabled(opCtx)) {
         return false;
     }

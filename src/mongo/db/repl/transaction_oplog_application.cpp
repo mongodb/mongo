@@ -404,11 +404,9 @@ void _recordPreparedTxnDeltasForCheckpointValidation(const OplogEntry& commitOp)
                 // application so we do not blindly adopt the metadata from the primary.
                 .metadata =
                     {.sizeCount = CollectionSizeCount{.size = meta.getSz(), .count = meta.getCt()},
-                     // We set the collection's hash to boost::none because we do not track
-                     // prepared transactions' hashes independently during oplog application
-                     // and the primary does not write a hash in the commitTransaction oplog entry.
-                     // TODO(SERVER-138784): Do not invalidate the hash here.
-                     .hash = boost::none},
+                     // TODO(SERVER-138784): Track prepared-transaction hashes independently during
+                     // oplog application rather than adopting the hash from the primary.
+                     .hash = meta.getH()},
                 .state = DDLState::kNone});
     }
 }

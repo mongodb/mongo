@@ -823,6 +823,111 @@ TEST_F(StreamingOplogDeltaAccumulatorTest,
     EXPECT_EQ(result.lastTimestamp, ts);
 }
 
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CommitTxnWithHash_FoldsIntoRunningHash) {
+    const Timestamp ts1{1, 1};
+    const Timestamp ts2{1, 2};
+    constexpr CollectionHash kHashA{0x1111222233334444ULL};
+    constexpr CollectionHash kHashB{0x0102030405060708ULL};
+
+    BSONArrayBuilder mArr;
+    mArr.append(
+        BSON("uuid" << collA.uuid << "sz" << int64_t{300} << "ct" << int64_t{3} << "h" << kHashB));
+
+    const auto result = runAccumulatorRaw(
+        {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 100 << "h" << kHashA)),
+         makeCommitTxnBson(ts2, mArr.arr())});
+
+    ASSERT_TRUE(result.deltas.contains(collA.uuid));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 400, .count = 4}));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.hash, kHashA ^ kHashB);
+    EXPECT_EQ(result.lastTimestamp, ts2);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CommitTxnWithoutHash_InvalidatesRunningHash) {
+    const Timestamp ts1{1, 1};
+    const Timestamp ts2{1, 2};
+    constexpr CollectionHash kHashA{0x1111222233334444ULL};
+
+    BSONArrayBuilder mArr;
+    mArr.append(BSON("uuid" << collA.uuid << "sz" << int64_t{300} << "ct" << int64_t{3}));
+
+    const auto result = runAccumulatorRaw(
+        {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 100 << "h" << kHashA)),
+         makeCommitTxnBson(ts2, mArr.arr())});
+
+    ASSERT_TRUE(result.deltas.contains(collA.uuid));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 400, .count = 4}));
+    EXPECT_FALSE(result.deltas.at(collA.uuid).metadata.hash.has_value());
+    EXPECT_EQ(result.lastTimestamp, ts2);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CommitTxnInvalidHashType_FallsThroughToLayer3) {
+    // A non-numeric `h` is malformed, so Layer 2.5 falls back to Layer 3 and the IDL parser
+    // surfaces the error.
+    const Timestamp ts{1, 1};
+    BSONArrayBuilder mArr;
+    mArr.append(BSON("uuid" << collA.uuid << "sz" << int64_t{300} << "ct" << int64_t{3} << "h"
+                            << "notanumber"));
+    ASSERT_THROWS(runAccumulatorRaw({makeCommitTxnBson(ts, mArr.arr())}), DBException);
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest,
+       FastLane_CommitTxnMalformedSecondElement_DoesNotPartiallyMutateDeltas) {
+    // m[0] is valid with `h`, while m[1] has a malformed `h`. tryFastCommitTxn must not
+    // partially apply m[0] to the output deltas before falling through to Layer 3.
+    const Timestamp ts{1, 1};
+    constexpr CollectionHash kHashA{0x1111222233334444ULL};
+
+    BSONArrayBuilder mArr;
+    mArr.append(
+        BSON("uuid" << collA.uuid << "sz" << int64_t{300} << "ct" << int64_t{3} << "h" << kHashA));
+    mArr.append(
+        BSON("uuid" << collB.uuid << "sz" << int64_t{500} << "ct" << int64_t{5} << "h" << "bad"));
+
+    const BSONObj raw = makeCommitTxnBson(ts, mArr.arr());
+    StreamingOplogDeltaAccumulator acc({.oplogUuid = oplogUuid});
+    const Record rec{RecordId(1), RecordData(raw.objdata(), raw.objsize())};
+    ASSERT_THROWS(acc.consumeRecord(rec), DBException);
+
+    auto result = acc.finish();
+    result.deltas.erase(oplogUuid);
+    EXPECT_TRUE(result.deltas.empty());
+    EXPECT_FALSE(result.lastTimestamp.has_value());
+}
+
+TEST_F(StreamingOplogDeltaAccumulatorTest,
+       FastLane_CommitTxnMixedHashPresence_FoldsAndInvalidatesPerUuid) {
+    const Timestamp ts1{1, 1};
+    const Timestamp ts2{1, 2};
+    const Timestamp ts3{1, 3};
+    constexpr CollectionHash kHashA1{0x1111222233334444ULL};
+    constexpr CollectionHash kHashA2{0x0102030405060708ULL};
+    constexpr CollectionHash kHashB1{0x2222333344445555ULL};
+
+    BSONArrayBuilder mArr;
+    mArr.append(
+        BSON("uuid" << collA.uuid << "sz" << int64_t{300} << "ct" << int64_t{3} << "h" << kHashA2));
+    mArr.append(BSON("uuid" << collB.uuid << "sz" << int64_t{500} << "ct" << int64_t{5}));
+
+    const auto result = runAccumulatorRaw(
+        {makeRawCrudBson(ts1, "i"sv, collA.nss, collA.uuid, BSON("sz" << 100 << "h" << kHashA1)),
+         makeRawCrudBson(ts2, "i"sv, collB.nss, collB.uuid, BSON("sz" << 200 << "h" << kHashB1)),
+         makeCommitTxnBson(ts3, mArr.arr())});
+
+    ASSERT_TRUE(result.deltas.contains(collA.uuid));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 400, .count = 4}));
+    EXPECT_EQ(result.deltas.at(collA.uuid).metadata.hash, kHashA1 ^ kHashA2);
+
+    ASSERT_TRUE(result.deltas.contains(collB.uuid));
+    EXPECT_EQ(result.deltas.at(collB.uuid).metadata.sizeCount,
+              (CollectionSizeCount{.size = 700, .count = 6}));
+    EXPECT_FALSE(result.deltas.at(collB.uuid).metadata.hash.has_value());
+    EXPECT_EQ(result.lastTimestamp, ts3);
+}
+
 TEST_F(StreamingOplogDeltaAccumulatorTest, FastLane_CrudHashWithoutSz_FallsThroughToLayer3) {
     // The fast lane requires `sz`, so it must not handle a hash-only entry itself; it falls through
     // so Layer 3 reports it and folds the hash in against a zero size and count delta.

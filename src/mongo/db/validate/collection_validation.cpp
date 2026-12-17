@@ -512,12 +512,13 @@ void _compareCollectionHash(OperationContext* opCtx,
                        "hashComparison"_attr = toString(finalComparison));
     if (!expected) {
         results.setHashComparison(comparison);
-        // Collections written to by a prepared transaction, or written to while the per-document
-        // validation hash was disabled, are eligible but legitimately have no hash. Neither is
-        // recorded in the catalog, so they cannot be told apart from a hash that was lost. An
-        // incomplete delta is the same loss before the next flush persists it.
-        // TODO SERVER-133292: Remove prepared transactions from this comment and the warning once
-        // their commits carry the collection hash.
+        // Collections written to while per-document validation hashing was disabled (e.g., when
+        // featureFlagContinuousInternodeValidationPerDocument is off and the persistence provider
+        // does not require it) are eligible but legitimately have no hash. This is not recorded in
+        // the catalog, so it cannot be told apart from a hash that was lost. kIncompleteDelta is
+        // the pre-flush state of the same condition: a write omitted its per-document validation
+        // hash in the replayed oplog tail, before the next checkpoint flush persists the
+        // collection's hash as absent (kNoPersistedHash).
         const bool hashIsMissing =
             comparison == ValidateResults::HashComparison::kNoPersistedHash ||
             comparison == ValidateResults::HashComparison::kIncompleteDelta;
@@ -530,9 +531,8 @@ void _compareCollectionHash(OperationContext* opCtx,
                           "hashComparison"_attr = toString(comparison));
             results.addWarning(
                 "The collection is eligible for a collection hash but it is missing or incomplete. "
-                "This is expected if the collection contains writes committed by a prepared "
-                "transaction, or was written to while continuous internode validation was "
-                "disabled.");
+                "This is expected if the collection was written to while "
+                "featureFlagContinuousInternodeValidationPerDocument was disabled.");
         }
         return;
     }
