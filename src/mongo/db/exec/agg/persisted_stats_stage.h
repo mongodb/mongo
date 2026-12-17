@@ -26,7 +26,7 @@ public:
 private:
     GetNextResult doGetNext() override;
 
-    void loadPages();
+    void loadDocs();
 
     PersistedStatTypeEnum _statType;
     // if running on a sharded cluster, which shard to target
@@ -34,9 +34,9 @@ private:
     // $persistedStats can push a match down to avoid copying all of the stats data
     boost::intrusive_ptr<DocumentSourceMatch> _absorbedMatch;
     // result set
-    std::vector<BSONObj> _pages;
+    std::vector<BSONObj> _docs;
     // iterator over result set
-    std::vector<BSONObj>::iterator _pagesIter;
+    std::vector<BSONObj>::iterator _docsIter;
     bool _loaded = false;
 };
 

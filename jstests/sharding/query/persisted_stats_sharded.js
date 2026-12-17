@@ -16,7 +16,10 @@ describe("$persistedStats on a sharded cluster", function () {
             shards: 2,
             rs: {
                 nodes: 1,
-                setParameter: {featureFlagPersistentStats: true},
+                setParameter: {
+                    featureFlagPersistentStats: true,
+                    internalQueryEnablePersistentNDVStats: true,
+                },
             },
             other: {
                 mongosOptions: {setParameter: {featureFlagPersistentStats: true}},
@@ -52,11 +55,11 @@ describe("$persistedStats on a sharded cluster", function () {
             );
         };
 
-        this.analyzeOnShard = (i, collName) =>
+        this.analyzeSamplesOnShard = (i, collName) =>
             assert.commandWorked(
                 PersistentSamplesUtils.analyzeWithSampleSize(this.shardDbs[i], collName, 10),
             );
-        this.pagesOnShard = (i, collName) => {
+        this.samplePagesOnShard = (i, collName) => {
             const uuid = PersistentSamplesUtils.getCollUUID(this.shardDbs[i], collName);
             return PersistentSamplesUtils.getSamplesColl(this.shardDbs[i])
                 .find(PersistentSamplesUtils.getSampleLookupFilter(uuid))
@@ -64,20 +67,31 @@ describe("$persistedStats on a sharded cluster", function () {
                 .toArray();
         };
 
-        this.runStage = (collName, spec, ...stages) =>
+        this.fieldStatsOnShard = (i, collName) => {
+            const uuid = PersistentSamplesUtils.getCollUUID(this.shardDbs[i], collName);
+            return this.shardDbs[i]
+                .getCollection("system.stats.fieldStats")
+                .find()
+                .sort({_id: 1})
+                .toArray()
+                .filter((doc) => doc._id.split("|")[1] === uuid) // _id is "<version>|<uuid>|..."
+                .map((doc) => ({...doc, shardName: this.shardNames[i]}));
+        };
+
+        this.runStage = (collName, statType, spec = {}, ...stages) =>
             this.db[collName]
                 .aggregate([
-                    {$persistedStats: {statType: "samples", ...spec}},
+                    {$persistedStats: {statType, ...spec}},
                     ...stages,
-                    {$sort: {_id: 1}},
+                    {$sort: {_id: 1, shardName: 1}},
                 ])
                 .toArray();
 
         this.collName = "all";
         assert.commandWorked(this.db.createCollection(this.collName));
         this.shardAndSplit(this.collName);
-        this.analyzeOnShard(0, this.collName);
-        this.analyzeOnShard(1, this.collName);
+        this.analyzeSamplesOnShard(0, this.collName);
+        this.analyzeSamplesOnShard(1, this.collName);
     });
 
     after(function () {
@@ -98,8 +112,8 @@ describe("$persistedStats on a sharded cluster", function () {
     it("returns only the targeted shard's pages", function () {
         for (const i of [0, 1]) {
             assert.eq(
-                this.runStage(this.collName, {targetedShard: this.shardNames[i]}),
-                this.pagesOnShard(i, this.collName),
+                this.runStage(this.collName, "samples", {targetedShard: this.shardNames[i]}),
+                this.samplePagesOnShard(i, this.collName),
             );
         }
     });
@@ -111,12 +125,12 @@ describe("$persistedStats on a sharded cluster", function () {
         assert.commandWorked(
             this.db.one.insertMany(Array.from({length: 10}, (_, i) => ({_id: i - 10}))),
         );
-        this.analyzeOnShard(0, "one");
+        this.analyzeSamplesOnShard(0, "one");
         assert.eq(
-            this.runStage("one", {targetedShard: this.shardNames[0]}),
-            this.pagesOnShard(0, "one"),
+            this.runStage("one", "samples", {targetedShard: this.shardNames[0]}),
+            this.samplePagesOnShard(0, "one"),
         );
-        assert.eq(this.runStage("one", {targetedShard: this.shardNames[1]}), []);
+        assert.eq(this.runStage("one", "samples", {targetedShard: this.shardNames[1]}), []);
     });
 
     it("applies a downstream $match", function () {
@@ -124,6 +138,7 @@ describe("$persistedStats on a sharded cluster", function () {
             assert.eq(
                 this.runStage(
                     this.collName,
+                    "samples",
                     {targetedShard: this.shardNames[i]},
                     {$match: {pageNo: 0}},
                 ).length,
@@ -132,6 +147,7 @@ describe("$persistedStats on a sharded cluster", function () {
             assert.eq(
                 this.runStage(
                     this.collName,
+                    "samples",
                     {targetedShard: this.shardNames[i]},
                     {$match: {pageNo: 1}},
                 ).length,
@@ -145,8 +161,8 @@ describe("$persistedStats on a sharded cluster", function () {
         assert.commandWorked(
             this.db.unsharded.insertMany(Array.from({length: 10}, (_, i) => ({_id: i}))),
         );
-        this.analyzeOnShard(0, "unsharded");
-        const expected = this.pagesOnShard(0, "unsharded");
+        this.analyzeSamplesOnShard(0, "unsharded");
+        const expected = this.samplePagesOnShard(0, "unsharded");
         assert.gt(expected.length, 0);
 
         // targetedShard is required whenever it is run through mongos
@@ -158,9 +174,51 @@ describe("$persistedStats on a sharded cluster", function () {
             }),
             ErrorCodes.InvalidOptions,
         );
+        assert.eq(
+            this.runStage("unsharded", "samples", {targetedShard: this.shardNames[0]}),
+            expected,
+        );
+        assert.eq(this.runStage("unsharded", "samples", {targetedShard: this.shardNames[1]}), []);
+    });
 
-        assert.eq(this.runStage("unsharded", {targetedShard: this.shardNames[0]}), expected);
-        assert.eq(this.runStage("unsharded", {targetedShard: this.shardNames[1]}), []);
+    it("reads the field stats of an unsharded collection through mongos", function () {
+        assert.commandWorked(
+            this.db.fsUnsharded.insertMany(Array.from({length: 10}, (_, i) => ({_id: i, a: i}))),
+        );
+        assert.commandWorked(
+            this.db.runCommand({analyze: "fsUnsharded", statType: "fieldStats", key: "a"}),
+        );
+        const expected = this.fieldStatsOnShard(0, "fsUnsharded");
+        assert.eq(expected.length, 1);
+
+        assert.eq(this.runStage("fsUnsharded", "fieldStats"), expected);
+        assert.eq(
+            this.runStage("fsUnsharded", "fieldStats", {targetedShard: this.shardNames[0]}),
+            expected,
+        );
+        assert.eq(
+            this.runStage("fsUnsharded", "fieldStats", {targetedShard: this.shardNames[1]}),
+            [],
+        );
+
+        assert.eq(
+            this.runStage(
+                "fsUnsharded",
+                "fieldStats",
+                {},
+                {$match: {shardName: this.shardNames[0]}},
+            ),
+            expected,
+        );
+        assert.eq(
+            this.runStage(
+                "fsUnsharded",
+                "fieldStats",
+                {},
+                {$match: {shardName: this.shardNames[1]}},
+            ),
+            [],
+        );
     });
 
     it("rejects an empty view over a sharded collection", function () {
@@ -186,7 +244,12 @@ describe("$persistedStats on a sharded cluster", function () {
         );
     });
 
+    it("returns no field stats for a sharded collection", function () {
+        // TODO SERVER-133119: once fieldStats supports sharded collections, expect shard-specific stats
+        assert.eq(this.runStage(this.collName, "fieldStats"), []);
+    });
+
     it("returns nothing for a nonexistent collection through mongos", function () {
-        assert.eq(this.runStage("noSuchColl", {targetedShard: this.shardNames[0]}), []);
+        assert.eq(this.runStage("noSuchColl", "samples", {targetedShard: this.shardNames[0]}), []);
     });
 });

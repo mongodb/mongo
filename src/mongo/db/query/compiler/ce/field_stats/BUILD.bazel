@@ -90,6 +90,19 @@ mongo_cc_unit_test(
     ],
 )
 
+mongo_cc_unit_test(
+    name = "field_stats_loader_test",
+    srcs = [
+        "field_stats_loader_test.cpp",
+    ],
+    tags = ["mongo_unittest_sixth_group"],
+    deps = [
+        ":field_stats",
+        "//src/mongo/db:query_exec",
+        "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
+    ],
+)
+
 mongo_cc_library(
     name = "field_stats_estimator",
     srcs = [

@@ -1,8 +1,7 @@
 /**
- * Tests the $persistedStats agg stage in 'samples' mode.
+ * Tests the $persistedStats agg stage.
  *
  * @tags: [
- *   # Requires featureFlagPersistentStats for persisted samples.
  *   featureFlagPersistentStats,
  * ]
  */
@@ -16,6 +15,7 @@ describe("$persistedStats", function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
                 featureFlagPersistentStats: true,
+                internalQueryEnablePersistentNDVStats: true,
             },
         });
         this.db = this.conn.getDB("test");
@@ -117,5 +117,47 @@ describe("$persistedStats", function () {
                 .toArray();
         assert.eq(run([{$sort: {_id: 1}}]), expected);
         assert.eq(run([{$match: {pageNo: 1}}]), [expected[1]]);
+    });
+
+    describe("fieldStats", function () {
+        it("returns nothing when no stats exist", function () {
+            assert.eq(this.run([{$persistedStats: {statType: "fieldStats"}}]), []);
+        });
+
+        it("returns only the stats for the given collection", function () {
+            const other = this.db[jsTestName() + "_other"];
+            assert.commandWorked(other.insert({a: 1}));
+            assert.commandWorked(
+                this.db.runCommand({
+                    analyze: this.coll.getName(),
+                    statType: "fieldStats",
+                    key: "a",
+                }),
+            );
+            assert.commandWorked(
+                this.db.runCommand({
+                    analyze: this.coll.getName(),
+                    statType: "compoundNdv",
+                    key: ["a", "_id"],
+                }),
+            );
+            assert.commandWorked(
+                this.db.runCommand({analyze: other.getName(), statType: "fieldStats", key: "a"}),
+            );
+
+            const uuid = PersistentSamplesUtils.getCollUUID(this.db, this.coll.getName());
+            const expected = this.db
+                .getCollection("system.stats.fieldStats")
+                .find()
+                .sort({_id: 1})
+                .toArray()
+                .filter((doc) => doc._id.split("|")[1] === uuid); // _id is "<version>|<uuid>|..."
+
+            assert.eq(expected.length, 2);
+            assert.eq(
+                this.run([{$persistedStats: {statType: "fieldStats"}}, {$sort: {_id: 1}}]),
+                expected,
+            );
+        });
     });
 });

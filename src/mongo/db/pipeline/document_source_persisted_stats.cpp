@@ -44,15 +44,11 @@ boost::intrusive_ptr<DocumentSource> DocumentSourcePersistedStats::createFromBso
     auto spec = DocumentSourcePersistedStatsSpec::parse(specElem.embeddedObject(),
                                                         IDLParserContext(kStageName));
 
-    // TODO SERVER-140493: support field stats mode
-    uassert(ErrorCodes::NotImplemented,
-            str::stream() << kStageName
-                          << " does not yet support statType 'fieldStats', use 'samples'",
-            spec.getStatType() == PersistedStatTypeEnum::kSamples);
-
     if (spec.getStatType() == PersistedStatTypeEnum::kSamples && expCtx->getInRouter()) {
         uassert(ErrorCodes::InvalidOptions,
-                str::stream() << kStageName << " requires 'targetedShard' when run through mongos",
+                str::stream()
+                    << kStageName
+                    << " requires 'targetedShard' when run through mongos with statType: 'samples'",
                 spec.getTargetedShard().has_value());
     }
 

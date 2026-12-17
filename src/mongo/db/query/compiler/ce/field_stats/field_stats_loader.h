@@ -41,4 +41,9 @@ StatusWith<CompoundFieldStatsDoc> loadCompoundFieldStats(OperationContext* opCtx
                                                          std::vector<std::string> fieldPaths,
                                                          const CollatorInterface* collator);
 
+/**
+ * Returns the raw field stats docs for the collection `sourceNss`.
+ */
+StatusWith<std::vector<BSONObj>> loadRawFieldStatsDocs(OperationContext* opCtx,
+                                                       const NamespaceString& sourceNss);
 }  // namespace mongo::ce

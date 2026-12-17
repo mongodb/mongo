@@ -26,6 +26,10 @@ TEST_F(DocumentSourcePersistedStatsTest, CanParseSamples) {
     ASSERT_DOES_NOT_THROW(parse("{$persistedStats: {statType: 'samples'}}"));
 }
 
+TEST_F(DocumentSourcePersistedStatsTest, CanParseFieldStats) {
+    ASSERT_DOES_NOT_THROW(parse("{$persistedStats: {statType: 'fieldStats'}}"));
+}
+
 TEST_F(DocumentSourcePersistedStatsTest, ParserRejectsInvalid) {
     ASSERT_THROWS_CODE(
         parse("{$persistedStats: ''}"), AssertionException, ErrorCodes::FailedToParse);

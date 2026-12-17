@@ -6,6 +6,7 @@
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/exec/matcher/matcher.h"
 #include "mongo/db/pipeline/document_source_persisted_stats.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 
 namespace mongo {
@@ -38,36 +39,57 @@ PersistedStatsStage::PersistedStatsStage(
                                    : boost::none),
       _absorbedMatch(absorbedMatch) {}
 
-void PersistedStatsStage::loadPages() {
+void PersistedStatsStage::loadDocs() {
     auto* opCtx = pExpCtx->getOperationContext();
     if (_targetedShard &&
         *_targetedShard != pExpCtx->getMongoProcessInterface()->getShardName(opCtx)) {
         return;
     }
 
-    auto pages = ce::loadRawPersistentSamplePages(opCtx, pExpCtx->getNamespaceString());
+    auto docs = [&] {
+        switch (_statType) {
+            case PersistedStatTypeEnum::kSamples:
+                return ce::loadRawPersistentSamplePages(opCtx, pExpCtx->getNamespaceString());
+            case PersistedStatTypeEnum::kFieldStats:
+                return ce::loadRawFieldStatsDocs(opCtx, pExpCtx->getNamespaceString());
+        }
+        MONGO_UNREACHABLE_TASSERT(14049300);
+    }();
 
     // If a shard doesn't have the collection, don't error, just ignore.
-    if (pages.getStatus().code() == ErrorCodes::NamespaceNotFound && pExpCtx->getFromRouter()) {
+    if (docs.getStatus().code() == ErrorCodes::NamespaceNotFound && pExpCtx->getFromRouter()) {
         return;
     }
 
-    _pages = uassertStatusOK(std::move(pages));
+    _docs = uassertStatusOK(std::move(docs));
+
+    // tag fieldStats docs with which shard they came from
+    if (_statType == PersistedStatTypeEnum::kFieldStats) {
+        const auto shardName = pExpCtx->getMongoProcessInterface()->getShardName(opCtx);
+        if (!shardName.empty()) {
+            for (auto& doc : _docs) {
+                BSONObjBuilder builder;
+                builder.appendElements(doc);
+                builder.append("shardName", shardName);
+                doc = builder.obj();
+            }
+        }
+    }
 }
 
 GetNextResult PersistedStatsStage::doGetNext() {
     if (!_loaded) {
-        loadPages();
-        _pagesIter = _pages.begin();
+        loadDocs();
+        _docsIter = _docs.begin();
         _loaded = true;
     }
 
-    while (_pagesIter != _pages.end()) {
-        const BSONObj& page = *_pagesIter++;
-        if (_absorbedMatch && !matcher::matchesBSON(_absorbedMatch->getMatchExpression(), page)) {
+    while (_docsIter != _docs.end()) {
+        const BSONObj& doc = *_docsIter++;
+        if (_absorbedMatch && !matcher::matchesBSON(_absorbedMatch->getMatchExpression(), doc)) {
             continue;
         }
-        return Document(page);
+        return Document(doc);
     }
     return GetNextResult::makeEOF();
 }
