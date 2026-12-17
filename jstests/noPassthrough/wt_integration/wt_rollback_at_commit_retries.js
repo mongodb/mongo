@@ -7,37 +7,36 @@
 const conn = MongoRunner.runMongod();
 const db = conn.getDB("test");
 const coll = db.getCollection("wt_rollback_commit");
-coll.drop();
+assert.commandWorked(db.createCollection(coll.getName()));
 
-function getWriteConflicts() {
-    return db.serverStatus().metrics.operation.writeConflicts;
+function assertWriteRetried(command, comment) {
+    const configureFailPoint = "WTStepDownRollbackAtCommit";
+    const enabled = assert.commandWorked(
+        conn.adminCommand({configureFailPoint, mode: {times: 1}, data: {comment}}),
+    );
+    assert.commandWorked(db.runCommand({...command, comment}));
+    const disabled = assert.commandWorked(conn.adminCommand({configureFailPoint, mode: "off"}));
+
+    // The command succeeded even though its commit hit the fail point once.
+    assert.eq(disabled.count, enabled.count + 1, comment);
 }
 
 // Insert: fail once on commit, then succeed on retry.
-let wcBefore = getWriteConflicts();
-assert.commandWorked(
-    conn.adminCommand({configureFailPoint: "WTStepDownRollbackAtCommit", mode: {times: 1}}),
+assertWriteRetried(
+    {insert: coll.getName(), documents: [{_id: 1, x: "inserted"}]},
+    "insert rollback",
 );
-assert.commandWorked(coll.insert({_id: 1, x: "inserted"}));
-assert.gt(getWriteConflicts(), wcBefore, "expected writeConflicts counter to increase on insert");
 assert.eq(coll.findOne({_id: 1}).x, "inserted");
 
 // Update: fail once on commit, then succeed on retry.
-wcBefore = getWriteConflicts();
-assert.commandWorked(
-    conn.adminCommand({configureFailPoint: "WTStepDownRollbackAtCommit", mode: {times: 1}}),
+assertWriteRetried(
+    {update: coll.getName(), updates: [{q: {_id: 1}, u: {$set: {x: "updated"}}}]},
+    "update rollback",
 );
-assert.commandWorked(coll.update({_id: 1}, {$set: {x: "updated"}}));
-assert.gt(getWriteConflicts(), wcBefore, "expected writeConflicts counter to increase on update");
 assert.eq(coll.findOne({_id: 1}).x, "updated");
 
 // Delete: fail once on commit, then succeed on retry.
-wcBefore = getWriteConflicts();
-assert.commandWorked(
-    conn.adminCommand({configureFailPoint: "WTStepDownRollbackAtCommit", mode: {times: 1}}),
-);
-assert.commandWorked(coll.remove({_id: 1}));
-assert.gt(getWriteConflicts(), wcBefore, "expected writeConflicts counter to increase on delete");
+assertWriteRetried({delete: coll.getName(), deletes: [{q: {_id: 1}, limit: 1}]}, "delete rollback");
 assert.eq(coll.findOne({_id: 1}), null);
 
 MongoRunner.stopMongod(conn);
