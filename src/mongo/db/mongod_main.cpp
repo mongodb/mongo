@@ -592,8 +592,8 @@ ExitCode _initAndListen(ServiceContext* serviceContext) {
     // Start the RSS pressure sampler here because: (1) its only dependency, the PeriodicRunner, is
     // now set up; (2) it precedes accepting connections, so it is live (and primed) before any
     // sheddable query; and (3) storage is up, so the first sample reflects the real allocated
-    // footprint. A no-op if RSS monitoring is disabled.
-    startQueryMemoryRssMonitor(serviceContext);
+    // footprint. A no-op when load shedding is disabled.
+    startQueryMemoryLoadSheddingIfEnabled(serviceContext);
 
     auto logStartupStats = std::make_unique<ScopeGuard<std::function<void()>>>([&] {
         initAndListenTotalTimer = {};

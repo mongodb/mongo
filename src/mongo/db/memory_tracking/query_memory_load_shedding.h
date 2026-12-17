@@ -25,24 +25,9 @@ namespace mongo {
  */
 
 /**
- * Starts the RSS-sampling monitor iff load shedding is enabled. Idempotent; a no-op when disabled
- * or on a router. Before launching the background sampling thread it publishes one RSS sample
- * synchronously on the calling thread, so the pressure signal is live immediately rather than only
- * after the first periodic tick.
- *
- * If the PeriodicRunner is not yet installed: callers that may run before it exists (the on-update
- * hook during startup-config application) pass 'ignoreWhenNoPeriodicRunner = true' to no-op and
- * rely on the explicit startup call to start the monitor later. The startup caller leaves it false
- * so a missing runner while enabled trips a tassert rather than silently leaving shedding off.
+ * Starts load shedding if it is enabled and we're on a data-bearing process.
  */
-[[MONGO_MOD_PUBLIC]] void startQueryMemoryRssMonitor(ServiceContext* serviceContext,
-                                                     bool ignoreWhenNoPeriodicRunner = false);
-
-/**
- * Stops the RSS-sampling monitor and clears the published RSS sample. Called from the low-mark
- * setter when the feature is disabled at runtime.
- */
-[[MONGO_MOD_PUBLIC]] void stopQueryMemoryRssMonitor(ServiceContext* serviceContext);
+[[MONGO_MOD_PUBLIC]] void startQueryMemoryLoadSheddingIfEnabled(ServiceContext* serviceContext);
 
 /**
  * The load-shed decision, called from query-execution interrupt/yield points (see callers). Returns

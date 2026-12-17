@@ -1,0 +1,20 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    mod_visibility: public
+    cpp_namespace: "mongo"
+
+server_parameters:
+    queryMemoryRssMonitorIntervalMillis:
+        description: >-
+            How often the built-in monitor samples RSS, in milliseconds. Startup-only: read once when
+            the monitor's periodic job is created. This also controls the frequency that queued
+            operations are shed. Setting this above 1000 (kMaxShedEvalDt) is not recommended, as this
+            will limit the efficacy of query memory load shedding on queued operations.
+        set_at: [startup]
+        cpp_varname: gQueryMemoryRssMonitorIntervalMillis
+        cpp_vartype: AtomicWord<int32_t>
+        default: 100
+        validator: {gte: 1, lte: 3600000}
+        redact: false

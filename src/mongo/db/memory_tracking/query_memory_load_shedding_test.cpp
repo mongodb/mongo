@@ -1233,7 +1233,8 @@ public:
     }
 
     void tearDown() override {
-        stopQueryMemoryRssMonitor(getServiceContext());
+        // Stop load shedding from running.
+        ASSERT_OK(setQueryMemoryLoadSheddingLowMark(-1));
         ClockSourceMockServiceContextTest::tearDown();
     }
 
@@ -1266,14 +1267,14 @@ TEST_F(QueryMemoryLoadSheddingMonitorTest, ActiveMillisAccumulatesWhileMonitorRu
     ASSERT_EQ(stats["activeMillis"].numberLong(), 0);
     assertThresholdFields(stats, false);
 
-    startQueryMemoryRssMonitor(svcCtx);
+    startQueryMemoryLoadSheddingIfEnabled(svcCtx);
     advance(Milliseconds(100));
     stats = readStats();
     ASSERT_TRUE(stats["active"].Bool());
     ASSERT_EQ(stats["activeMillis"].numberLong(), 100);
     assertThresholdFields(stats, true);
 
-    stopQueryMemoryRssMonitor(svcCtx);
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(-1));
     advance(Milliseconds(50));
     stats = readStats();
     ASSERT_FALSE(stats["active"].Bool());
@@ -1288,7 +1289,7 @@ TEST_F(QueryMemoryLoadSheddingMonitorTest, OmitsThresholdFieldsWhileDisableIsInF
     auto restore = scopedRestoreMarks();
     gQueryMemoryLoadSheddingLowMarkPercent.store(50);
     auto* svcCtx = getServiceContext();
-    startQueryMemoryRssMonitor(svcCtx);
+    startQueryMemoryLoadSheddingIfEnabled(svcCtx);
     advance(Milliseconds(10));
 
     // Simulates the disable window: the parameter storage is already updated, but the on_update

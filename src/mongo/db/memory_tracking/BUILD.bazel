@@ -14,14 +14,22 @@ idl_generator(
     src = "query_memory_load_shedding.idl",
 )
 
+idl_generator(
+    name = "query_memory_monitor_gen",
+    src = "query_memory_monitor.idl",
+)
+
 mongo_cc_library(
     name = "query_memory_load_shedding",
     srcs = [
         "query_memory_load_shedding.cpp",
+        "query_memory_monitor.cpp",
         ":query_memory_load_shedding_gen",
+        ":query_memory_monitor_gen",
     ],
     hdrs = [
         "query_memory_load_shedding.h",
+        "query_memory_monitor.h",
     ],
     deps = [
         ":memory_tracking",
