@@ -7,12 +7,38 @@
  *   requires_sharding,
  * ]
  */
-import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {configureFailPoint, kDefaultWaitForFailPointTimeout} from "jstests/libs/fail_point_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
+import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
 
+assert.neq(latestFCV, lastLTSFCV, "The downgrade requires distinct FCV endpoints");
 const st = new ShardingTest({shards: 2});
 const shard0Primary = st.rs0.getPrimary();
+const shard1Primary = st.rs1.getPrimary();
+
+function checkSteadyFCV(expectedFCV) {
+    for (const primary of [st.configRS.getPrimary(), shard0Primary, shard1Primary]) {
+        const adminDB = primary.getDB("admin");
+        checkFCV(adminDB, expectedFCV);
+
+        // checkFCV() does not check the phase field, which marks an unfinished transition.
+        const fcvDoc = adminDB.system.version
+            .find({_id: "featureCompatibilityVersion"})
+            .limit(1)
+            .readConcern("local")
+            .next();
+        assert(!fcvDoc.hasOwnProperty("phase"), "Expected a steady FCV document", {
+            host: primary.host,
+            expectedFCV,
+            fcvDoc,
+        });
+    }
+    jsTest.log.info("Verified steady FCV on the config server and both shards", {expectedFCV});
+}
+
+assert.commandWorked(st.s.adminCommand({setFeatureCompatibilityVersion: latestFCV, confirm: true}));
+checkSteadyFCV(latestFCV);
 
 // Set up a sharded collection with two chunks:
 // shard0: [MinKey, 0]
@@ -28,14 +54,14 @@ assert.commandWorked(
 );
 assert.commandWorked(st.s.adminCommand({moveChunk: ns, find: {x: 1}, to: st.shard1.shardName}));
 
-function runTxn(mongosHost, dbName, collName) {
+function runTxn(mongosHost, dbName, collName, sessionId, txnNumberValue) {
     const mongosConn = new Mongo(mongosHost);
     jsTest.log(
         "Starting a cross-shard transaction with shard0 and shard1 as the participants " +
             "and shard0 as the coordinator shard",
     );
-    const lsid = {id: UUID()};
-    const txnNumber = NumberLong(35);
+    const lsid = {id: UUID(sessionId)};
+    const txnNumber = NumberLong(txnNumberValue);
     assert.commandWorked(
         mongosConn.getDB(dbName).runCommand({
             insert: collName,
@@ -71,40 +97,117 @@ function runSetFCV(mongoSHost) {
 }
 
 // Run a cross-shard transaction that has shard0 as the coordinator. Make the TransactionCoordinator
-// thread hang right before the commit decision is written (i.e. after the transaction has entered
-// the "prepared" state).
-const writeDecisionFp = configureFailPoint(shard0Primary, "hangBeforeWritingDecision");
-const txnThread = new Thread(runTxn, st.s.host, dbName, collName);
-txnThread.start();
-writeDecisionFp.wait();
-
-// Run setFCV and wait for the setFCV thread on shard0 to start waiting to acquire the
-// MultiDocumentTransactionsBarrier S lock (i.e. waiting for existing prepared transactions to
-// commit or abort).
+// thread hang right before the decision is written.
+const sessionId = extractUUIDFromObject(UUID());
+const txnNumber = 35;
+const txnThread = new Thread(runTxn, st.s.host, dbName, collName, sessionId, txnNumber);
 const setFCVThread = new Thread(runSetFCV, st.s.host);
-setFCVThread.start();
-assert.soon(() => {
-    return shard0Primary
-        .getDB(dbName)
-        .currentOp()
-        .inprog.find(
-            (op) =>
-                op.command &&
-                op.command.setFeatureCompatibilityVersion &&
-                op.locks &&
-                op.locks.MultiDocumentTransactionsBarrier === "R" &&
-                op.waitingForLock === true,
-        );
-});
+let txnThreadStarted = false;
+let setFCVThreadStarted = false;
+const writeDecisionFp = configureFailPoint(shard0Primary, "hangBeforeWritingDecision");
+try {
+    txnThread.start();
+    txnThreadStarted = true;
+    assert.soon(
+        () => {
+            assert(
+                !txnThread.hasFailed(),
+                "Transaction failed before reaching the coordinator failpoint",
+            );
+            return writeDecisionFp.waitWithTimeout(1000);
+        },
+        "Expected the coordinator to reach hangBeforeWritingDecision",
+        kDefaultWaitForFailPointTimeout,
+    );
 
-// Unpause the TransactionCoordinator. The transaction should be able to commit despite the fact
-// that the MultiDocumentTransactionsBarrier S lock is enqueued.
-writeDecisionFp.off();
+    // The failpoint also pauses an abort decision, so verify that both participants prepared.
+    const preparedTxnFilter = {
+        "lsid.id": UUID(sessionId),
+        "transaction.parameters.txnNumber": NumberLong(txnNumber),
+        "transaction.timePreparedMicros": {$exists: true},
+    };
+    for (const primary of [shard0Primary, shard1Primary]) {
+        const preparedTransactions = primary
+            .getDB("admin")
+            .aggregate([
+                {$currentOp: {allUsers: true, idleSessions: true}},
+                {$match: preparedTxnFilter},
+            ])
+            .toArray();
+        assert.eq(1, preparedTransactions.length, "Expected a prepared transaction on the shard", {
+            host: primary.host,
+            sessionId,
+            txnNumber,
+        });
+    }
+    jsTest.log.info("Verified that both shards prepared the transaction", {sessionId, txnNumber});
 
-jsTest.log("Waiting for the cross-shard transaction to commit");
-txnThread.join();
-jsTest.log("Waiting for setFCV command to complete");
-setFCVThread.join();
+    setFCVThread.start();
+    setFCVThreadStarted = true;
+    const shard0Admin = shard0Primary.getDB("admin");
+    const barrierWait = {host: shard0Primary.host, setFCVOpIds: [], pendingBarrierLocks: null};
+    assert.soon(
+        () => {
+            assert(!setFCVThread.hasFailed(), "setFCV failed before waiting on the barrier");
+            barrierWait.pendingBarrierLocks = null;
+            barrierWait.setFCVOpIds = shard0Admin
+                .aggregate([
+                    {$currentOp: {allUsers: true}},
+                    {
+                        $match: {
+                            "command.setFeatureCompatibilityVersion": lastLTSFCV,
+                            waitingForLock: true,
+                            opid: {$exists: true},
+                        },
+                    },
+                ])
+                .toArray()
+                .map(({opid}) => opid);
+            if (!barrierWait.setFCVOpIds.length) {
+                return false;
+            }
+
+            // A setFCV that already holds the barrier might be waiting on a different lock.
+            const {lockInfo} = assert.commandWorked(shard0Admin.runCommand({lockInfo: 1}));
+            const barrier = lockInfo.find(({resourceId}) =>
+                /:\s*Global\s*,[^,]+,\s*MultiDocumentTransactionsBarrier\s*\}$/.test(resourceId),
+            );
+            // null means the barrier was not found; [] means it had no pending requests.
+            barrierWait.pendingBarrierLocks =
+                barrier?.pending.map(({mode, clientInfo}) => ({
+                    mode,
+                    opid: clientInfo?.opid ?? null,
+                })) ?? null;
+            return barrierWait.pendingBarrierLocks?.some(
+                ({mode, opid}) =>
+                    mode === "S" && opid !== null && barrierWait.setFCVOpIds.includes(opid),
+            );
+        },
+        "Expected the downgrade to have a pending S lock on MultiDocumentTransactionsBarrier on shard0",
+        undefined,
+        undefined,
+        {},
+        barrierWait,
+    );
+    jsTest.log.info("Verified that the downgrade is waiting on MultiDocumentTransactionsBarrier");
+} finally {
+    // The transaction should be able to commit with the barrier lock enqueued. Unpause the
+    // coordinator before joining either thread, even if a check failed.
+    writeDecisionFp.off();
+    try {
+        if (txnThreadStarted) {
+            jsTest.log("Waiting for the cross-shard transaction to commit");
+            txnThread.join();
+        }
+    } finally {
+        if (setFCVThreadStarted) {
+            jsTest.log("Waiting for setFCV command to complete");
+            setFCVThread.join();
+        }
+    }
+}
+
+checkSteadyFCV(lastLTSFCV);
 jsTest.log("Done");
 
 st.stop();
