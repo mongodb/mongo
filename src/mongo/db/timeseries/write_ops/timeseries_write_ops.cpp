@@ -8,6 +8,7 @@
 #include "mongo/db/stats/counters.h"
 #include "mongo/db/stats/server_write_concern_metrics.h"
 #include "mongo/db/stats/top.h"
+#include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/timeseries/write_ops/internal/timeseries_write_ops_internal.h"
 #include "mongo/db/transaction/retryable_writes_stats.h"
 
@@ -70,7 +71,13 @@ mongo::write_ops::InsertCommandReply performTimeseriesWrites(
     mongo::write_ops::InsertCommandReply insertReply;
     auto& baseReply = insertReply.getWriteCommandReplyBase();
 
-    if (request.getOrdered()) {
+    if (feature_flags::gTimeseriesMetaSortedBuckets.isEnabled(
+            VersionContext::getDecoration(opCtx),
+            serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
+        // The meta-sorted path does not distinguish ordered from unordered writes yet.
+        baseReply.setN(internal::performMetaSortedTimeseriesWrites(
+            opCtx, request, preConditions, &errors, &opTime, &electionId, &containsRetry));
+    } else if (request.getOrdered()) {
         baseReply.setN(internal::performOrderedTimeseriesWrites(
             opCtx, request, preConditions, &errors, &opTime, &electionId, &containsRetry));
     } else {

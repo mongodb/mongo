@@ -481,6 +481,90 @@ TEST_F(
         _ns1, userBatch, expectedIndices, docsToRetry, stmtIds, boost::none, executedStmtIds);
 }
 
+TEST_F(TimeseriesWriteOpsInternalTest, MetaSortedWritesInsertOneBucketPerMetaValue) {
+    // Collection validation does not yet understand meta-sorted bucket documents.
+    _collections.erase(_ns1);
+
+    const std::vector<BSONObj> userBatch{
+        BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(1)),
+        BSON(_metaField << _metaValue2 << _timeField << Date_t::fromMillisSinceEpoch(2)),
+        BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(3))};
+    auto request = _createInsertCommandRequest(_ns1, userBatch);
+    auto [preConditions, _] = timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
+        _opCtx, _ns1, request, /*expectedUUID=*/boost::none);
+
+    std::vector<mongo::write_ops::WriteError> errors;
+    boost::optional<repl::OpTime> opTime;
+    boost::optional<OID> electionId;
+    bool containsRetry = false;
+    auto n = performMetaSortedTimeseriesWrites(
+        _opCtx, request, preConditions, &errors, &opTime, &electionId, &containsRetry);
+
+    ASSERT_EQ(n, 3);
+    ASSERT_TRUE(errors.empty());
+    ASSERT_FALSE(containsRetry);
+
+    // One bucket per meta value, holding every measurement for that value.
+    AutoGetCollection bucketsColl(_opCtx, _resolveTimeseriesNss(_ns1), MODE_IS);
+    ASSERT(bucketsColl);
+    EXPECT_EQ(2, bucketsColl->numRecords(_opCtx));
+    auto cursor = bucketsColl->getRecordStore()->getCursor(
+        _opCtx, *shard_role_details::getRecoveryUnit(_opCtx));
+    std::vector<int> counts;
+    while (auto record = cursor->next()) {
+        const auto control =
+            record->data.toBson().getObjectField(timeseries::kBucketControlFieldName);
+        counts.push_back(control[timeseries::kBucketControlCountFieldName].numberInt());
+    }
+    std::sort(counts.begin(), counts.end());
+    EXPECT_EQ(counts, (std::vector<int>{1, 2}));
+}
+
+TEST_F(TimeseriesWriteOpsInternalTest, MetaSortedWritesRejectMalformedMeasurementsWithoutStaging) {
+    const std::vector<BSONObj> userBatch{
+        BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(1)),
+        BSON(_metaField << _metaValue << "notTheTimeField" << 1),
+        BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(3))};
+    auto request = _createInsertCommandRequest(_ns1, userBatch);
+    auto [preConditions, _] = timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
+        _opCtx, _ns1, request, /*expectedUUID=*/boost::none);
+
+    std::vector<mongo::write_ops::WriteError> errors;
+    boost::optional<repl::OpTime> opTime;
+    boost::optional<OID> electionId;
+    bool containsRetry = false;
+    auto n = performMetaSortedTimeseriesWrites(
+        _opCtx, request, preConditions, &errors, &opTime, &electionId, &containsRetry);
+
+    // The request fails as a whole at the bad measurement, before anything is staged or committed.
+    ASSERT_EQ(n, 0);
+    ASSERT_EQ(errors.size(), 1);
+    ASSERT_EQ(errors.front().getIndex(), 1);
+    AutoGetCollection bucketsColl(_opCtx, _resolveTimeseriesNss(_ns1), MODE_IS);
+    EXPECT_EQ(0, bucketsColl->numRecords(_opCtx));
+}
+
+TEST_F(TimeseriesWriteOpsInternalTest, MetaSortedWritesRejectRetryableWrites) {
+    std::unique_ptr<MongoDSessionCatalog::Session> session;
+    _setUpRetryableWrites(TxnNumber(), session);
+
+    const std::vector<BSONObj> userBatch{
+        BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(1))};
+    auto request = _createInsertCommandRequest(_ns1, userBatch);
+    auto [preConditions, _] = timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
+        _opCtx, _ns1, request, /*expectedUUID=*/boost::none);
+
+    std::vector<mongo::write_ops::WriteError> errors;
+    boost::optional<repl::OpTime> opTime;
+    boost::optional<OID> electionId;
+    bool containsRetry = false;
+    ASSERT_THROWS_CODE(
+        performMetaSortedTimeseriesWrites(
+            _opCtx, request, preConditions, &errors, &opTime, &electionId, &containsRetry),
+        DBException,
+        ErrorCodes::NotImplemented);
+}
+
 TEST_F(TimeseriesWriteOpsInternalTest, CommitSurvivesWriteConflictOnBucketInsert) {
     const std::vector<BSONObj> userBatch{
         BSON(_metaField << _metaValue << _timeField << Date_t::fromMillisSinceEpoch(1))};

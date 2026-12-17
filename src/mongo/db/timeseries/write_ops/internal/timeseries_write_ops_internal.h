@@ -61,6 +61,21 @@ void performUnorderedTimeseriesWritesWithRetries(
     bool* containsRetry);
 
 /**
+ * Minimal end-to-end insert path for meta-sorted time-series buckets, used instead of the ordered
+ * and unordered paths when featureFlagTimeseriesMetaSortedBuckets is enabled. Stages the whole
+ * request into meta-sorted buckets and commits them atomically. There is no fallback to one-at-a-
+ * time writes: if staging or commit fails, nothing is inserted and the error is reported at the
+ * first measurement. Returns the number of documents that were inserted.
+ */
+size_t performMetaSortedTimeseriesWrites(OperationContext* opCtx,
+                                         const mongo::write_ops::InsertCommandRequest& request,
+                                         const CollectionPreConditions& preConditions,
+                                         std::vector<mongo::write_ops::WriteError>* errors,
+                                         boost::optional<repl::OpTime>* opTime,
+                                         boost::optional<OID>* electionId,
+                                         bool* containsRetry);
+
+/**
  * Tries to perform stage and commit writes to the system.buckets collection of a time-series
  * collection. If the ordered write operation fails, falls back to a one-at-a-time unordered insert.
  * Returns the number of documents that were inserted.

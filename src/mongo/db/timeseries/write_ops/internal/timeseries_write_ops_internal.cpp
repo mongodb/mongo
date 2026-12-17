@@ -1401,6 +1401,114 @@ size_t performOrderedTimeseriesWrites(OperationContext* opCtx,
     }
 }
 
+size_t performMetaSortedTimeseriesWrites(OperationContext* opCtx,
+                                         const mongo::write_ops::InsertCommandRequest& request,
+                                         const CollectionPreConditions& preConditions,
+                                         std::vector<mongo::write_ops::WriteError>* errors,
+                                         boost::optional<repl::OpTime>* opTime,
+                                         boost::optional<OID>* electionId,
+                                         bool* containsRetry) {
+    invariant(errors->empty());
+    hangInsertIntoBucketCatalogBeforeCheckingTimeseriesCollection.pauseWhileSet();
+
+    auto& bucketCatalog = bucket_catalog::GlobalBucketCatalog::get(opCtx->getServiceContext());
+    const auto& measurementDocs = request.getDocuments();
+
+    // Explicitly hold a reference to the CollectionCatalog, such that the corresponding
+    // Collection instances remain valid, and the bucketsColl is not invalidated.
+    std::shared_ptr<const CollectionCatalog> catalog;
+    const Collection* bucketsColl = nullptr;
+    TimeseriesOptions timeseriesOptions;
+
+    {
+        // TODO SERVER-122139: See the same exclusion in stageOrderedWritesToBucketCatalog().
+        ExcludeTestOnlyCollectionInstantiation exclusion(opCtx);
+
+        // The collection must be acquired before anything else so that a ShardVersion mismatch is
+        // detected first. Stale router errors propagate to the caller for now.
+        const auto bucketsAcq = acquireAndValidateBucketsCollection(
+            opCtx,
+            preConditions,
+            CollectionAcquisitionRequest::fromOpCtx(
+                opCtx, internal::ns(request), AcquisitionPrerequisites::kRead),
+            MODE_IS);
+
+        catalog = CollectionCatalog::get(opCtx);
+        bucketsColl = bucketsAcq.getCollectionPtr().get();
+        timeseriesOptions = bucketsColl->getTimeseriesOptions().get();
+        rebuildOptionsWithGranularityFromConfigServer(opCtx, bucketsAcq.nss(), timeseriesOptions);
+    }
+
+    // TODO: Support retryable writes. Executed statements need to be filtered out of the batch,
+    // otherwise a retry would insert the same measurements twice.
+    uassert(ErrorCodes::NotImplemented,
+            "Retryable writes are not yet supported for meta-sorted time-series buckets",
+            !isTimeseriesWriteRetryable(opCtx));
+
+    std::vector<bucket_catalog::WriteStageErrorAndIndex> errorsAndIndices;
+    auto batchedInsertContexts = bucket_catalog::buildBatchedInsertContexts(bucketCatalog,
+                                                                            bucketsColl->uuid(),
+                                                                            timeseriesOptions,
+                                                                            measurementDocs,
+                                                                            0,
+                                                                            measurementDocs.size(),
+                                                                            {},
+                                                                            errorsAndIndices);
+
+    // Nothing has been staged yet, so a malformed measurement fails the whole request. Report each
+    // error against its measurement and insert nothing.
+    if (!errorsAndIndices.empty()) {
+        for (auto& [status, index] : errorsAndIndices) {
+            populateError(opCtx, index, status, errors);
+        }
+        return 0;
+    }
+
+    // The reopening-only parameters are ignored by the meta-sorted staging path, see
+    // stageMetaSortedWritesToBucketCatalog().
+    auto storageCacheSizeBytes = getStorageCacheSizeBytes(opCtx);
+    bucket_catalog::TimeseriesWriteBatches batches;
+    try {
+        for (auto& batchedInsertContext : batchedInsertContexts) {
+            bucket_catalog::stageMetaSortedWritesToBucketCatalog(
+                opCtx,
+                bucketCatalog,
+                bucketsColl,
+                opCtx->getOpID(),
+                bucketsColl->getDefaultCollator(),
+                storageCacheSizeBytes,
+                compressUncompressedBucketOnReopen,
+                bucket_catalog::AllowQueryBasedReopening::kAllow,
+                batchedInsertContext,
+                batches);
+        }
+
+        hangTimeseriesInsertBeforeCommit.pauseWhileSet();
+
+        // The staging path hands back the batches as generic WriteBatches, but they are all
+        // MetaSortedWriteBatches.
+        std::vector<std::shared_ptr<bucket_catalog::MetaSortedWriteBatch>> metaSortedBatches;
+        metaSortedBatches.reserve(batches.size());
+        for (auto& batch : batches) {
+            metaSortedBatches.push_back(
+                std::static_pointer_cast<bucket_catalog::MetaSortedWriteBatch>(batch));
+        }
+
+        auto commitStatus = commitMetaSortedTimeseriesBucketsAtomically(
+            opCtx, request, preConditions, metaSortedBatches, opTime, electionId);
+        if (!commitStatus.isOK()) {
+            bucket_catalog::abortWriteBatches(bucketCatalog, batches, commitStatus);
+            populateError(opCtx, 0, commitStatus, errors);
+            return 0;
+        }
+    } catch (...) {
+        bucket_catalog::abortWriteBatches(bucketCatalog, batches, exceptionToStatus());
+        throw;
+    }
+
+    return measurementDocs.size();
+}
+
 void rewriteIndicesForSubsetOfBatch(OperationContext* opCtx,
                                     const mongo::write_ops::InsertCommandRequest& request,
                                     const std::vector<size_t>& originalIndices,
