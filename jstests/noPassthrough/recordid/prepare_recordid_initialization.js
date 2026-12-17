@@ -50,7 +50,8 @@ let replTest = new ReplSetTest({
             // Set the history window to zero to explicitly control the oldest timestamp. This is
             // necessary to predictably exercise the minimum visible timestamp initialization of
             // collections and indexes across a restart.
-            minSnapshotHistoryWindowInSeconds: 0,
+            // TODO(SERVER-141954): Use 0 on DSC once durable history pins survive restarts.
+            minSnapshotHistoryWindowInSeconds: TestData.disaggregatedStorageOverride ? 3600 : 0,
         },
     },
 });
