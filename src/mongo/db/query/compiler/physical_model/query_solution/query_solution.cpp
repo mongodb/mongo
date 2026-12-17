@@ -924,7 +924,6 @@ void FetchNode::appendToString(str::stream* ss, int indent) const {
 std::unique_ptr<QuerySolutionNode> FetchNode::clone() const {
     auto copy = std::make_unique<FetchNode>(nss, batchingHint);
     cloneBaseData(copy.get());
-    // TODO SERVER-140616: Ensure this is included in explain output.
     if (staleKeyFilter) {
         copy->staleKeyFilter = staleKeyFilter->clone();
     }
