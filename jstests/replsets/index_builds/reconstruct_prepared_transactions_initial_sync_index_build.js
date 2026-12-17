@@ -10,6 +10,7 @@
  */
 
 import {PrepareHelpers} from "jstests/core/txns/libs/prepare_helpers.js";
+import {withAbortAndRetryOnTransientTxnError} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {kDefaultWaitForFailPointTimeout} from "jstests/libs/fail_point_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {IndexBuildTest} from "jstests/noPassthrough/libs/index_builds/index_build.js";
@@ -43,7 +44,7 @@ let testColl = testDB.getCollection(collName);
 
 assert.commandWorked(testColl.insert({_id: 0}));
 
-jsTestLog("Restarting the secondary");
+jsTest.log.info("Restarting the secondary");
 
 // Restart the secondary with startClean set to true so that it goes through initial sync. Also
 // restart the node with a failpoint turned on that will pause initial sync. This way we can do
@@ -75,7 +76,7 @@ assert.commandWorked(
     }),
 );
 
-jsTestLog("Running operations while collection cloning is paused");
+jsTest.log.info("Running operations while collection cloning is paused");
 
 // Perform writes while collection cloning is paused so that we know they must be applied during
 // the oplog application stage of initial sync.
@@ -84,25 +85,37 @@ assert.commandWorked(testColl.insert({_id: 1, a: 1}));
 // Make the index build hang on the primary so that only a startIndexBuild oplog entry is
 // replicated and initial sync gets to the prepared-txn reconstruct stage with the index build
 // still running.
-jsTest.log("Hanging index build on the primary node");
+jsTest.log.info("Hanging index build on the primary node");
 IndexBuildTest.pauseIndexBuilds(primary);
 
-jsTest.log("Beginning index build");
+jsTest.log.info("Beginning index build");
 let awaitIndexBuild = IndexBuildTest.startIndexBuild(primary, testColl.getFullName(), {a: 1});
+assert.commandWorked(
+    primary.adminCommand({
+        waitForFailPoint: "hangAfterStartingIndexBuild",
+        timesEntered: 1,
+        maxTimeMS: kDefaultWaitForFailPointTimeout,
+    }),
+);
 
 let session = primary.startSession();
 let sessionDB = session.getDatabase(dbName);
 const sessionColl = sessionDB.getCollection(collName);
 
-jsTestLog("Preparing the transaction");
+jsTest.log.info("Preparing the transaction");
 
 // Prepare a transaction while collection cloning is paused so that its oplog entry must be
 // applied during the oplog application phase of initial sync.
-session.startTransaction();
-assert.commandWorked(sessionColl.update({_id: 1, a: 1}, {_id: 1, a: 2}));
+// The primary driven index builds variants inject spurious WriteConflict exceptions
+// which abort the transaction with a TransientTransactionError.
+// Retry the transaction until it succeeds.
+withAbortAndRetryOnTransientTxnError(session, () => {
+    session.startTransaction();
+    assert.commandWorked(sessionColl.update({_id: 1, a: 1}, {_id: 1, a: 2}));
+});
 const prepareTimestamp = PrepareHelpers.prepareTransaction(session, {w: 1});
 
-jsTestLog("Resuming initial sync");
+jsTest.log.info("Resuming initial sync");
 
 // Resume initial sync.
 assert.commandWorked(
@@ -119,7 +132,7 @@ IndexBuildTest.resumeIndexBuilds(primary);
 // Wait for the secondary to complete initial sync.
 replTest.awaitSecondaryNodes();
 
-jsTestLog("Initial sync completed");
+jsTest.log.info("Initial sync completed");
 
 secondary.setSecondaryOk();
 const secondaryColl = secondary.getDB(dbName).getCollection(collName);
@@ -134,7 +147,7 @@ assert.eq(res, [{_id: 0}, {_id: 1, a: 1}], res);
 // transaction.
 PrepareHelpers.awaitMajorityCommitted(replTest, prepareTimestamp);
 
-jsTestLog("Committing the transaction");
+jsTest.log.info("Committing the transaction");
 
 assert.commandWorked(PrepareHelpers.commitTransaction(session, prepareTimestamp));
 replTest.awaitReplication();
