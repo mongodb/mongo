@@ -689,7 +689,36 @@ protected:
         }
 
         txnParticipant.restorePreparedTxnFromPreciseCheckpoint(opCtx, std::move(recoveryRecord));
+        // In production startup recovery, the storage engine has already recovered the prepared
+        // transaction. Here we only reset the SessionCatalog, so prepare the replacement
+        // WriteUnitOfWork at the restored prepareTimestamp before stashing/committing.
+        shard_role_details::getWriteUnitOfWork(opCtx)->prepare();
         return session;
+    }
+
+    std::pair<NamespaceString, UUID> createHashCollection(std::string_view collName) {
+        const auto nss =
+            NamespaceString::createNamespaceString_forTest("replicated_fast_count_test", collName);
+        ASSERT_OK(createCollection(_opCtx, nss.dbName(), BSON("create" << nss.coll())));
+        const auto uuid = acquireCollection(_opCtx,
+                                            CollectionAcquisitionRequest::fromOpCtx(
+                                                _opCtx, nss, AcquisitionPrerequisites::kRead),
+                                            LockMode::MODE_IS)
+                              .uuid();
+        return {nss, uuid};
+    }
+
+    void assertLatestCommitOplogSizeMetadata(const std::vector<ExpectedSizeEntry>& expected) {
+        repl::OplogInterfaceLocal oplogInterface(_opCtx);
+        auto oplogIter = oplogInterface.makeIterator();
+        auto commitOplogObj = unittest::assertGet(oplogIter->next()).first;
+        auto commitEntry = unittest::assertGet(repl::OplogEntry::parse(commitOplogObj));
+
+        ASSERT_TRUE(commitEntry.getSizeMetadata().has_value());
+        const auto* multiOpMeta =
+            std::get_if<std::vector<MultiOpSizeMetadata>>(&commitEntry.getSizeMetadata().value());
+        ASSERT_NE(multiOpMeta, nullptr);
+        assertSizeMetadata(*multiOpMeta, expected);
     }
 };
 
@@ -788,6 +817,11 @@ TEST_F(PreparedSizeMetadataTest,
 
     ASSERT_TRUE(restoredSizeMetadata.has_value());
     assertSizeMetadataEqual(*restoredSizeMetadata, sizeMetadataBeforeRestart);
+    // Per-document validation hashing (featureFlagContinuousInternodeValidationPerDocument) is not
+    // enabled in this test, so the prepared writes carry no document hashes and 'h' stays absent.
+    for (const auto& entry : *restoredSizeMetadata) {
+        EXPECT_FALSE(entry.getH().has_value());
+    }
 }
 
 TEST_F(PreparedSizeMetadataTest, RestorePreciseCheckpointSeedsUncommittedFastCountChanges) {
@@ -956,6 +990,81 @@ TEST_F(PreparedSizeMetadataTest, PrepareAndCommitTransactionWriteHashToSizeMetad
         std::get_if<std::vector<MultiOpSizeMetadata>>(&commitEntry.getSizeMetadata().value());
     ASSERT_NE(multiOpMeta, nullptr);
     assertSizeMetadata(*multiOpMeta, expectedEntries);
+}
+
+TEST_F(PreparedSizeMetadataTest,
+       RestorePreciseCheckpointPreservesHashAndCommitWritesHashToOplogEntry) {
+    unittest::ServerParameterGuard flagReplicatedFastCount("featureFlagReplicatedFastCount", true);
+    unittest::ServerParameterGuard flagPerDocValidation(
+        "featureFlagContinuousInternodeValidationPerDocument", true);
+    unittest::ServerParameterGuard flagRecordIdsReplicated("featureFlagRecordIdsReplicated", true);
+
+    const auto [hashNss1, hashUuid1] = createHashCollection("hash_coll1");
+    const auto [hashNss2, hashUuid2] = createHashCollection("hash_coll2");
+
+    auto sessionId = makeLogicalSessionIdForTest();
+    TxnNumber txnNumber(0);
+    BSONObj docAUpdated;
+
+    beginTxn(sessionId, txnNumber, [&](OperationContext* opCtx) {
+        {
+            auto coll1 = acquireCollection(opCtx,
+                                           CollectionAcquisitionRequest::fromOpCtx(
+                                               opCtx, hashNss1, AcquisitionPrerequisites::kWrite),
+                                           MODE_IX);
+            {
+                WriteUnitOfWork wuow{opCtx};
+                ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docA));
+                ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docB));
+                wuow.commit();
+            }
+            {
+                WriteUnitOfWork wuow{opCtx};
+                Helpers::update(
+                    opCtx, coll1, BSON("_id" << 0), BSON("$set" << BSON("data" << "updated")));
+                wuow.commit();
+            }
+            docAUpdated = Helpers::findOneForTesting(opCtx, coll1, BSON("_id" << 0)).getOwned();
+        }
+        {
+            auto coll2 = acquireCollection(opCtx,
+                                           CollectionAcquisitionRequest::fromOpCtx(
+                                               opCtx, hashNss2, AcquisitionPrerequisites::kWrite),
+                                           MODE_IX);
+            WriteUnitOfWork wuow{opCtx};
+            ASSERT_OK(Helpers::insert(opCtx, coll2.getCollectionPtr(), docC));
+            wuow.commit();
+        }
+    });
+
+    const CollectionHash expectedHash1 =
+        repl::computeDocValidationHash(docAUpdated) ^ repl::computeDocValidationHash(docB);
+    const CollectionHash expectedHash2 = repl::computeDocValidationHash(docC);
+    const std::vector<ExpectedSizeEntry> expectedEntries{
+        {hashUuid1, docAUpdated.objsize() + docB.objsize(), 2, expectedHash1},
+        {hashUuid2, docC.objsize(), 1, expectedHash2},
+    };
+
+    auto recoveryRecord = prepareTxnAndCaptureRecoveryRecord(sessionId, txnNumber);
+    const auto prepareTs = recoveryRecord.getPrepareTimestamp();
+    ASSERT_TRUE(recoveryRecord.getSizeMetadata().has_value());
+    assertSizeMetadata(*recoveryRecord.getSizeMetadata(), expectedEntries);
+
+    SessionCatalog::get(getServiceContext())->reset_forTest();
+
+    {
+        auto session = restoreFromCheckpointAndGetSession(
+            _opCtx, sessionId, txnNumber, std::move(recoveryRecord));
+        auto txnParticipant = TransactionParticipant::get(_opCtx);
+        const auto restoredSizeMetadata = txnParticipant.getPreparedSizeMetadata();
+        ASSERT_TRUE(restoredSizeMetadata.has_value());
+        assertSizeMetadata(*restoredSizeMetadata, expectedEntries);
+
+        txnParticipant.stashTransactionResources(_opCtx);
+    }
+
+    commitPreparedTxn(sessionId, txnNumber, prepareTs);
+    assertLatestCommitOplogSizeMetadata(expectedEntries);
 }
 
 }  // namespace
