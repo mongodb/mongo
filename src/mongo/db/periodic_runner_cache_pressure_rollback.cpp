@@ -135,6 +135,8 @@ void PeriodicThreadToRollbackUnderCachePressure::_init(ServiceContext* serviceCo
                 LOGV2_DEBUG(10036701, 2, "Periodic job canceled", "reason"_attr = ex.reason());
             } catch (ExceptionFor<ErrorCategory::Interruption>& ex) {
                 LOGV2_DEBUG(10036702, 2, "Periodic job interrupted", "reason"_attr = ex.reason());
+            } catch (const DBException& ex) {
+                LOGV2_WARNING(13524200, "Periodic job failed", "reason"_attr = ex.toStatus());
             }
         },
         Milliseconds(gCachePressureQueryPeriodMilliseconds.load()),
