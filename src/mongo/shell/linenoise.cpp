@@ -490,12 +490,12 @@ static DWORD oldMode;
 static WORD oldDisplayAttribute;
 #else
 static struct termios orig_termios; /* in order to restore at exit */
+static int rawmode = 0;             /* for atexit() function to check if restore is needed */
+static int atexit_registered = 0;   /* register atexit just 1 time */
 #endif
 
 static KillRing killRing;
 
-static int rawmode = 0;           /* for atexit() function to check if restore is needed*/
-static int atexit_registered = 0; /* register atexit just 1 time */
 static int historyMaxLen = LINENOISE_DEFAULT_HISTORY_MAX_LEN;
 static int historyLen = 0;
 static int historyIndex = 0;

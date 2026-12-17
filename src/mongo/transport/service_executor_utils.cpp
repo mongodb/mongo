@@ -39,7 +39,6 @@ namespace {
 // ClientThreadNiceMetricsSink, see below.
 Atomic<int64_t> gClientThreadsRenicedCount{0};
 Atomic<int64_t> gClientThreadReniceFailedCount{0};
-Atomic<bool> gLoggedFirstRenice{false};
 Atomic<bool> gLoggedReniceFailure{false};
 
 synchronized_value<ClientThreadNiceEligibilityPredicate> gClientThreadNiceEligibilityPredicate;
@@ -143,7 +142,8 @@ void applyClientThreadNiceValue() {
 
     gClientThreadsRenicedCount.fetchAndAddRelaxed(1);
     reportThreadReniced();
-    if (!gLoggedFirstRenice.swap(true)) {
+    static Atomic<bool> loggedFirstRenice{false};
+    if (!loggedFirstRenice.swap(true)) {
         LOGV2(13483701,
               "Applying client thread nice value to client connection threads; client threads will "
               "run at a lower CFS priority than internal threads. This is logged once per process",

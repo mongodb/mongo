@@ -807,11 +807,10 @@ ssl_want SSLReadManager::processPostHandshakeToken(const uint8_t* tokenData,
 
 ssl_want SSLReadManager::decryptBuffer(asio::error_code& ec, DecryptState* pDecryptState) {
     while (true) {
-        // Save original buffer pointer and size before DecryptMessage.  For status 0x80090317,
+        // Save the original buffer size before DecryptMessage. For status 0x80090317,
         // Schannel sets securityBuffers[0].cbBuffer to the consumed NST record size rather than
         // the full input size, which would cause the TLS-header fallback to miss trailing bytes
         // (e.g. a KMIP response that arrived in the same recv() call as the NewSessionTicket).
-        const auto* const preCallInputPtr = static_cast<const uint8_t*>(_pInBuffer->data());
         const ULONG preCallInputLen = static_cast<ULONG>(_pInBuffer->size());
 
         std::array<SecBuffer, 4> securityBuffers;

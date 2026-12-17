@@ -260,6 +260,9 @@ int sspiSendClientAuthzId(SspiConnContext* pcctx,
                                   0,
                                   SASL_CU_AUTHID | SASL_CU_AUTHZID,
                                   oparams);
+    if (ret != SASL_OK) {
+        return ret;
+    }
 
     // Reply to server with security capability and authz name.
     SecPkgContext_Sizes sizes;

@@ -77,6 +77,12 @@ def _debug_policy_test_impl(ctx):
     static_assert_flag = "/clang:-Wno-microsoft-static-assert"
     c_compile_flags = _compile_flags(toolchain, features, ACTION_NAMES.c_compile, "test.c")
     first_party_c_compile_flags = _compile_flags(toolchain, first_party_features, ACTION_NAMES.c_compile, "test.c")
+    unused_variable_flag = "/clang:-Wno-unused-variable"
+    asserts.equals(env, ctx.attr.compiler == "clang-cl", unused_variable_flag in compile_flags, unused_variable_flag)
+    asserts.equals(env, ctx.attr.compiler == "clang-cl", unused_variable_flag in c_compile_flags, unused_variable_flag)
+    asserts.false(env, unused_variable_flag in first_party_compile_flags)
+    asserts.false(env, unused_variable_flag in first_party_c_compile_flags)
+    asserts.false(env, unused_variable_flag in link_flags)
     asserts.equals(env, ctx.attr.compiler == "clang-cl", static_assert_flag in c_compile_flags, static_assert_flag)
     asserts.false(env, static_assert_flag in first_party_c_compile_flags)
     asserts.false(env, static_assert_flag in compile_flags)

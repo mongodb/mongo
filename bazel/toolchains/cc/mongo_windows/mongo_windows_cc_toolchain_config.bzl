@@ -1661,7 +1661,7 @@ def _impl(ctx):
                     actions = all_compile_actions,
                     flag_groups = [flag_group(flags = [
                         "/clang:" + flag
-                        for flag in CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS
+                        for flag in CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS + ["-Wno-unused-variable"]
                     ])],
                 ),
                 flag_set(

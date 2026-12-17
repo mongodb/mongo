@@ -956,7 +956,9 @@ void DebuggerGlobal::handleStdinThread() {
         return;
     }
 
+#ifndef _WIN32
     int tty_fd = fileno(tty_in);
+#endif
     char buffer[256];
 
     while (!_shouldStop.load()) {

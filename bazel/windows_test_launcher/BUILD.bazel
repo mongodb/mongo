@@ -1,7 +1,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
 
-package(default_visibility = ["//visibility:public"])
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["-disable_warnings_for_third_party_libraries_clang"],
+)
 
 exports_files(["windows_test_launcher.ps1"])
 
