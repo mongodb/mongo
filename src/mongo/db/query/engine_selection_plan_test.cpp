@@ -26,6 +26,21 @@ namespace mongo {
 // Default sort memory limit used when constructing SortNodes in these tests.
 constexpr uint64_t kSortMaxMemoryUsageBytes = 100 * 1024 * 1024;
 
+namespace {
+// Runs plan-based engine selection without a main collection. EngineSelectionPlanFixture sets
+// internalQueryMinCollSizeForSbeCollScan to 0, so a collection scan find layer can still run in SBE
+// on its own.
+EngineSelectionResult selectEngine(const QuerySolution* solution,
+                                   const QuerySolutionNode* dataAccessNode,
+                                   IncrementalFeatureRolloutContext& ifrContext) {
+    return engineSelectionForPlan(solution,
+                                  dataAccessNode,
+                                  CollectionPtr(),
+                                  QueryKnobConfiguration{query_settings::QuerySettings{}},
+                                  ifrContext);
+}
+}  // namespace
+
 class EngineSelectionPlanFixture : public mongo::unittest::Test {
 public:
     EngineSelectionPlanFixture()
@@ -216,6 +231,8 @@ protected:
     unittest::ServerParameterGuard _efficientMaterializationParamGuard{
         "featureFlagSbeEfficientBoundaryMaterialization", true};
     unittest::ServerParameterGuard _collscansInSbeParamGuard{"featureFlagCollscansInSbe", false};
+    unittest::ServerParameterGuard _minCollSizeForSbeCollScanParamGuard{
+        "internalQueryMinCollSizeForSbeCollScan", 0LL};
 };
 
 // Test selection of IXSCAN + FETCH + LU plans.
@@ -226,7 +243,7 @@ TEST_F(EngineSelectionPlanFixture, LookupUnwindFetchIxScanSelection) {
         makeLuNodeWithStrategy(std::move(dataAccess), EqLookupNode::LookupStrategy::kHashJoin));
 
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kSbe);
     ASSERT_EQ(result.planPushdownRoot, solution->root());
 }
@@ -289,7 +306,7 @@ TEST_F(EngineSelectionPlanFixture, FetchIxScanSelection) {
     std::unique_ptr<QuerySolution> solution = makePlan(std::move(dataAccess));
 
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kClassic);
     ASSERT_EQ(result.planPushdownRoot, nullptr);
 }
@@ -303,7 +320,7 @@ TEST_F(EngineSelectionPlanFixture, LookupUnwindFetchOrIxScanSelection) {
             makeLuNodeWithStrategy(std::move(dataAccess), EqLookupNode::LookupStrategy::kHashJoin));
 
         IncrementalFeatureRolloutContext ctx;
-        EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+        EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
         ASSERT_EQ(result.engine, engine);
         ASSERT_EQ(result.planPushdownRoot,
                   engine == EngineChoice::kClassic ? nullptr : solution->root());
@@ -338,7 +355,7 @@ TEST_F(EngineSelectionPlanFixture, MatchProjectLookupUnwindFetchSortIxScanSelect
     auto solution = makePlan(std::move(matchNode));
 
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kSbe);
     ASSERT_EQ(result.planPushdownRoot, lookupUnwindNodePtr);
 }
@@ -350,7 +367,7 @@ TEST_F(EngineSelectionPlanFixture, LookupUnwindFetchSortIxScanWithAbsorbedLimitS
         makeLuNodeWithStrategy(std::move(dataAccess), EqLookupNode::LookupStrategy::kHashJoin));
 
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kClassic);
     ASSERT_EQ(result.planPushdownRoot, nullptr);
 }
@@ -383,7 +400,7 @@ TEST_F(EngineSelectionPlanFixture, GroupLookupUnwindProjectFetchIxScanSelection)
     auto solution = makePlan(std::move(lookupUnwindNode));
 
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kSbe);
     ASSERT_EQ(result.planPushdownRoot, groupNodePtr);
 }
@@ -409,7 +426,7 @@ TEST_F(EngineSelectionPlanFixture, LuAllFlagsEnabledSelectsSbeForAllCombinations
         const auto* dan = dataAccessNode.get();
         auto solution = makePlan(makeLuNodeWithStrategy(std::move(dataAccessNode), strategy));
         IncrementalFeatureRolloutContext ctx;
-        EngineSelectionResult result = engineSelectionForPlan(solution.get(), dan, ctx);
+        EngineSelectionResult result = selectEngine(solution.get(), dan, ctx);
         auto strategyStr = EqLookupNode::serializeLookupStrategy(strategy);
         ASSERT_EQ(result.engine, EngineChoice::kSbe)
             << label << " + " << strategyStr << ": expected SBE";
@@ -436,7 +453,7 @@ TEST_F(EngineSelectionPlanFixture, LuIxscanFetchFlagDoesNotAffectNonLuQuery) {
     // down), and disabling the LU access plan flag must not change that result.
     auto solution = makePlan(makeFetchIxScanNode(fromjson("{a: 1}")));
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), solution->root(), ctx);
     ASSERT_EQ(result.engine, EngineChoice::kClassic);
     ASSERT_EQ(result.planPushdownRoot, nullptr);
 
@@ -448,7 +465,7 @@ TEST_F(EngineSelectionPlanFixture, LuIxscanFetchFlagDoesNotAffectNonLuQuery) {
     const auto* groupPtr = groupNode.get();
     auto sol2 = makePlan(std::move(groupNode));
     IncrementalFeatureRolloutContext ctx2;
-    auto result2 = engineSelectionForPlan(sol2.get(), sol2->root(), ctx2);
+    auto result2 = selectEngine(sol2.get(), sol2->root(), ctx2);
     ASSERT_EQ(result2.engine, EngineChoice::kSbe);
     ASSERT_EQ(result2.planPushdownRoot, groupPtr);
 }
@@ -460,7 +477,7 @@ TEST_F(EngineSelectionPlanFixture, LuCollscanFlagDoesNotAffectNonLuQuery) {
     // A plain COLLSCAN without any LU node stays Classic regardless of the LU collscan flag.
     auto solution = makePlan(std::make_unique<CollectionScanNode>(nss));
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), solution->root(), ctx);
     ASSERT_EQ(result.engine, EngineChoice::kClassic);
     ASSERT_EQ(result.planPushdownRoot, nullptr);
 
@@ -472,7 +489,7 @@ TEST_F(EngineSelectionPlanFixture, LuCollscanFlagDoesNotAffectNonLuQuery) {
     const auto* groupPtr = groupNode.get();
     auto sol2 = makePlan(std::move(groupNode));
     IncrementalFeatureRolloutContext ctx2;
-    auto result2 = engineSelectionForPlan(sol2.get(), sol2->root(), ctx2);
+    auto result2 = selectEngine(sol2.get(), sol2->root(), ctx2);
     ASSERT_EQ(result2.engine, EngineChoice::kSbe);
     ASSERT_EQ(result2.planPushdownRoot, groupPtr);
 }
@@ -486,7 +503,7 @@ TEST_F(EngineSelectionPlanFixture, LuComplexFlagDoesNotAffectNonLuQuery) {
     // A plain FETCH+SORT+IXSCAN without any LU node stays Classic regardless of the complex flag.
     auto solution = makePlan(makeFetchSortIxScanNode(fromjson("{a: 1}"), fromjson("{a: 1}")));
     IncrementalFeatureRolloutContext ctx;
-    EngineSelectionResult result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+    EngineSelectionResult result = selectEngine(solution.get(), solution->root(), ctx);
     ASSERT_EQ(result.engine, EngineChoice::kClassic);
     ASSERT_EQ(result.planPushdownRoot, nullptr);
 
@@ -499,7 +516,7 @@ TEST_F(EngineSelectionPlanFixture, LuComplexFlagDoesNotAffectNonLuQuery) {
     const auto* groupPtr = groupNode.get();
     auto sol2 = makePlan(std::move(groupNode));
     IncrementalFeatureRolloutContext ctx2;
-    auto result2 = engineSelectionForPlan(sol2.get(), sol2->root(), ctx2);
+    auto result2 = selectEngine(sol2.get(), sol2->root(), ctx2);
     ASSERT_EQ(result2.engine, EngineChoice::kSbe);
     ASSERT_EQ(result2.planPushdownRoot, groupPtr);
 }
@@ -514,7 +531,7 @@ TEST_F(EngineSelectionPlanFixture, LuRuleMatchesListedPatternsAndRejectsOthers) 
         auto solution = makePlan(
             makeLuNodeWithStrategy(std::move(dataAccess), EqLookupNode::LookupStrategy::kHashJoin));
         IncrementalFeatureRolloutContext ctx;
-        return engineSelectionForPlan(solution.get(), dan, ctx).engine;
+        return selectEngine(solution.get(), dan, ctx).engine;
     };
 
     // Listed patterns: all should match (SBE).
@@ -721,7 +738,7 @@ TEST_F(EngineSelectionPlanFixture, LuEachFlagDisablesExactlyExpectedCombinations
             const auto* dan = dataAccess.get();
             auto solution = makePlan(makeLuNodeWithStrategy(std::move(dataAccess), combo.strategy));
             IncrementalFeatureRolloutContext ctx;
-            auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+            auto result = selectEngine(solution.get(), dan, ctx);
             ASSERT_EQ(result.engine, expectClassic ? EngineChoice::kClassic : EngineChoice::kSbe)
                 << "flag=" << flag->getName() << " combo=" << combo.label;
         }
@@ -739,7 +756,7 @@ TEST_F(EngineSelectionPlanFixture, LuNonExistentForeignCollectionFlagGatedByNlj)
         auto solution = makePlan(
             makeLuNodeWithStrategy(std::move(dataAccess), Strategy::kNonExistentForeignCollection));
         IncrementalFeatureRolloutContext ctx;
-        EngineSelectionResult result = engineSelectionForPlan(solution.get(), dan, ctx);
+        EngineSelectionResult result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe);
     }
 
@@ -751,7 +768,7 @@ TEST_F(EngineSelectionPlanFixture, LuNonExistentForeignCollectionFlagGatedByNlj)
         auto solution = makePlan(
             makeLuNodeWithStrategy(std::move(dataAccess), Strategy::kNonExistentForeignCollection));
         IncrementalFeatureRolloutContext ctx;
-        EngineSelectionResult result = engineSelectionForPlan(solution.get(), dan, ctx);
+        EngineSelectionResult result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kClassic);
         ASSERT_EQ(result.planPushdownRoot, nullptr);
     }
@@ -770,7 +787,7 @@ TEST_F(EngineSelectionPlanFixture, LuWithDottedAsOrArrayIndexStaysClassic) {
         auto solution =
             makePlan(makeLuNodeWithStrategy(std::move(dataAccess), strategy, joinField, indexPath));
         IncrementalFeatureRolloutContext ctx;
-        return engineSelectionForPlan(solution.get(), dan, ctx);
+        return selectEngine(solution.get(), dan, ctx);
     };
 
     for (auto strategy : {Strategy::kHashJoin, Strategy::kIndexedLoopJoin}) {
@@ -805,7 +822,7 @@ TEST_F(EngineSelectionPlanFixture, LuMustSitOnDataAccessPlan) {
         const auto* lowerLuPtr = lowerLu.get();
         auto solution = makePlan(makeLuNodeWithStrategy(std::move(lowerLu), Strategy::kHashJoin));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe);
         ASSERT_EQ(result.planPushdownRoot, lowerLuPtr);
     }
@@ -818,7 +835,7 @@ TEST_F(EngineSelectionPlanFixture, LuMustSitOnDataAccessPlan) {
         const auto* lookupPtr = lookup.get();
         auto solution = makePlan(makeLuNodeWithStrategy(std::move(lookup), Strategy::kHashJoin));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe);
         ASSERT_EQ(result.planPushdownRoot, lookupPtr);
     }
@@ -834,7 +851,7 @@ TEST_F(EngineSelectionPlanFixture, LuGatedByEfficientMaterializationFlag) {
         auto solution = makePlan(
             makeLuNodeWithStrategy(std::move(dataAccess), EqLookupNode::LookupStrategy::kHashJoin));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, flagOn ? EngineChoice::kSbe : EngineChoice::kClassic) << flagOn;
     }
 }
@@ -852,7 +869,7 @@ TEST_F(EngineSelectionPlanFixture, GroupNotGatedByEfficientMaterializationFlag) 
         const auto* dan = dataAccess.get();
         auto solution = makePlan(makeSimpleGroupNode(std::move(dataAccess), expCtx));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe) << flagOn;
     }
 }
@@ -870,7 +887,7 @@ TEST_F(EngineSelectionPlanFixture, StagesAboveLuAreLeftToClassic) {
     const auto* luPtr = lu.get();
     auto solution = makePlan(makeSimpleGroupNode(std::move(lu), expCtx));
     IncrementalFeatureRolloutContext ctx;
-    auto result = engineSelectionForPlan(solution.get(), dataAccessNode, ctx);
+    auto result = selectEngine(solution.get(), dataAccessNode, ctx);
     ASSERT_EQ(result.engine, EngineChoice::kSbe);
     ASSERT_EQ(result.planPushdownRoot, luPtr);
 }
@@ -888,13 +905,55 @@ TEST_F(EngineSelectionPlanFixture, CollScanFindLayerGatedByCollscansInSbeFlag) {
         for (auto& root : roots) {
             auto solution = makePlan(std::move(root));
             IncrementalFeatureRolloutContext ctx;
-            auto result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+            auto result = selectEngine(solution.get(), solution->root(), ctx);
             ASSERT_EQ(result.engine, flagOn ? EngineChoice::kSbe : EngineChoice::kClassic)
                 << solution->toString();
             ASSERT_EQ(result.planPushdownRoot, flagOn ? solution->root() : nullptr)
                 << solution->toString();
         }
     }
+}
+
+// A collection scan find layer only runs in SBE on its own when the collection has enough
+// documents. With no main collection, that only holds when internalQueryMinCollSizeForSbeCollScan
+// is 0. A GROUP above it is pushed down whatever the collection size.
+TEST_F(EngineSelectionPlanFixture, CollScanFindLayerGatedByCollectionSize) {
+    unittest::ServerParameterGuard collscansInSbeOn{"featureFlagCollscansInSbe", true};
+
+    // Check that collscan with no aggregation is eligible based on collection size.
+    for (long long minCollSize : {1000LL, 0LL}) {
+        unittest::ServerParameterGuard minCollSizeGuard{"internalQueryMinCollSizeForSbeCollScan",
+                                                        minCollSize};
+        const bool eligible = minCollSize == 0;
+        std::unique_ptr<QuerySolutionNode> roots[] = {
+            std::make_unique<CollectionScanNode>(nss),
+            makeSortCollScanNode<SortNodeDefault>(),
+            makeSortCollScanNode<SortNodeSimple>(),
+        };
+        for (auto& root : roots) {
+            auto solution = makePlan(std::move(root));
+            IncrementalFeatureRolloutContext ctx;
+            auto result = selectEngine(solution.get(), solution->root(), ctx);
+            ASSERT_EQ(result.engine, eligible ? EngineChoice::kSbe : EngineChoice::kClassic)
+                << "minCollSize: " << minCollSize << ", " << solution->toString();
+            ASSERT_EQ(result.planPushdownRoot, eligible ? solution->root() : nullptr)
+                << "minCollSize: " << minCollSize << ", " << solution->toString();
+        }
+    }
+
+    // Check that collscan-group is always eligible.
+    unittest::ServerParameterGuard minCollSizeGuard{"internalQueryMinCollSizeForSbeCollScan",
+                                                    1000LL};
+    QueryTestServiceContext serviceCtx;
+    auto opCtx = serviceCtx.makeOperationContext();
+    auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx.get()).ns(nss).build();
+    auto findLayer = std::make_unique<CollectionScanNode>(nss);
+    const auto* dan = findLayer.get();
+    auto solution = makePlan(makeSimpleGroupNode(std::move(findLayer), expCtx));
+    IncrementalFeatureRolloutContext ctx;
+    auto result = selectEngine(solution.get(), dan, ctx);
+    ASSERT_EQ(result.engine, EngineChoice::kSbe);
+    ASSERT_EQ(result.planPushdownRoot, solution->root());
 }
 
 // A find layer whose COLLSCAN is backward, over a clustered collection, has RecordId bounds or
@@ -931,7 +990,7 @@ TEST_F(EngineSelectionPlanFixture, CollScanFindLayerRejectsOtherScansAndShapes) 
     for (auto& root : roots) {
         auto solution = makePlan(std::move(root));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), solution->root(), ctx);
+        auto result = selectEngine(solution.get(), solution->root(), ctx);
         ASSERT_EQ(result.engine, EngineChoice::kClassic) << solution->toString();
         ASSERT_EQ(result.planPushdownRoot, nullptr) << solution->toString();
     }
@@ -954,7 +1013,7 @@ TEST_F(EngineSelectionPlanFixture, CollScanFindLayerUnderPipelineStages) {
             std::move(findLayer),
             UnwindNode::UnwindSpec{FieldPath("a"), /*preserveNullAndEmptyArrays=*/false}));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe);
         ASSERT_EQ(result.planPushdownRoot, dan);
     }
@@ -965,7 +1024,7 @@ TEST_F(EngineSelectionPlanFixture, CollScanFindLayerUnderPipelineStages) {
         const auto* dan = findLayer.get();
         auto solution = makePlan(makeSimpleGroupNode(std::move(findLayer), expCtx));
         IncrementalFeatureRolloutContext ctx;
-        auto result = engineSelectionForPlan(solution.get(), dan, ctx);
+        auto result = selectEngine(solution.get(), dan, ctx);
         ASSERT_EQ(result.engine, EngineChoice::kSbe);
         ASSERT_EQ(result.planPushdownRoot, solution->root());
     }

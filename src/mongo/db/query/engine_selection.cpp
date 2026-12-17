@@ -107,7 +107,9 @@ EngineSelectionResult shouldUseRegularSbeDeferredEngineSelection(
 
     const QuerySolutionNode* dataAccessNode = solution->root();
     extendSolutionWithPipelineFn();
-    return engineSelectionForPlan(solution, dataAccessNode, *cq.getExpCtx()->getIfrContext());
+
+    return engineSelectionForPlan(
+        solution, dataAccessNode, mainCollection, queryKnob, *cq.getExpCtx()->getIfrContext());
 }
 }  // namespace
 

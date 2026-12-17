@@ -6,6 +6,8 @@
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/engine_selection.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration.h"
+#include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/util/modules.h"
 
 namespace mongo {
@@ -20,12 +22,17 @@ bool isPlanSbeCompatible(const QuerySolution* solution);
 /**
  * Returns the engine of choice for executing the specified query plan.
  *
+ * 'mainCollection' and 'knobs' decide whether the main collection has enough documents for a
+ * collection scan find layer to run in SBE on its own.
+ *
  * 'ifrContext' is used to snapshot IFR flag values for consistent reads within a single query
  * operation. Tests that construct query solution trees directly should pass a
  * default-constructed IncrementalFeatureRolloutContext, which falls back to direct flag reads.
  */
 EngineSelectionResult engineSelectionForPlan(const QuerySolution* solution,
                                              const QuerySolutionNode* dataAccessNode,
+                                             const CollectionPtr& mainCollection,
+                                             const QueryKnobConfiguration& knobs,
                                              IncrementalFeatureRolloutContext& ifrContext);
 
 /**

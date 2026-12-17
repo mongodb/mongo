@@ -102,6 +102,18 @@ StateMachine makeCollScanFindLayerRule() {
 }
 
 /**
+ * Returns true if the main collection has enough documents for a collection scan to run in SBE on
+ * its own.
+ */
+bool isEligibleForCollScanInSbe(const QueryKnobConfiguration& knobs,
+                                const CollectionPtr& mainCollection) {
+    const long long minNumRecords = knobs.getMinCollSizeForSbeCollScan();
+    return minNumRecords == 0 ||
+        (mainCollection &&
+         mainCollection->getRecordStore()->approximateNumRecords() >= minNumRecords);
+}
+
+/**
  * This pattern matches when SBE must be used for the input plan. The matched node points to the
  * top of the section that will be pushed down to SBE.
  *
@@ -109,8 +121,8 @@ StateMachine makeCollScanFindLayerRule() {
  * down, no further stages are pushed.
  *
  * When no pipeline stage requires SBE, a find layer matched by makeCollScanFindLayerRule() is still
- * pushed down on its own if `featureFlagCollscansInSbe` is enabled, leaving every stage above it in
- * classic.
+ * pushed down on its own if `featureFlagCollscansInSbe` is enabled and the collection has at least
+ * internalQueryMinCollSizeForSbeCollScan documents, leaving every stage above it in classic.
  */
 class PlanPushdownSelector {
 public:
@@ -236,7 +248,8 @@ private:
     // 'true' when the solution tree contains a LookupUnwind access plan pattern, 'false' otherwise.
     bool _containsLuPattern = false;
 
-    // 'true' when the find layer is a collscan or collscan-sort
+    // 'true' when the find layer is a collscan or collscan-sort over a collection with at least
+    // internalQueryMinCollSizeForSbeCollScan documents.
     bool _isCollScanFindLayer = false;
 
     // The root of the data access plan, which the pipeline stages were added on top of.
@@ -344,6 +357,8 @@ bool isPlanSbeCompatible(const QuerySolution* solution) {
 
 EngineSelectionResult engineSelectionForPlan(const QuerySolution* solution,
                                              const QuerySolutionNode* dataAccessNode,
+                                             const CollectionPtr& mainCollection,
+                                             const QueryKnobConfiguration& knobs,
                                              IncrementalFeatureRolloutContext& ifrContext) {
     LOGV2_DEBUG(11986305,
                 1,
@@ -376,8 +391,10 @@ EngineSelectionResult engineSelectionForPlan(const QuerySolution* solution,
 
     // TODO SERVER-141235 merge LU and collscan QSN analysis into one pass.
     static const StateMachine kCollScanFindLayerRule = makeCollScanFindLayerRule();
-    const bool isCollScanFindLayer = treeMatchesAny(
-        dataAccessNode, /*allowEarlyExit=*/true, StateMachineMatcher(kCollScanFindLayerRule));
+    const bool isCollScanFindLayer = isEligibleForCollScanInSbe(knobs, mainCollection) &&
+        treeMatchesAny(dataAccessNode,
+                       /*allowEarlyExit=*/true,
+                       StateMachineMatcher(kCollScanFindLayerRule));
 
     const QuerySolutionNode* planPushdownRoot = treeSearch(
         solution->root(),

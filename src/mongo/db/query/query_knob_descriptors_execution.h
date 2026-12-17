@@ -113,6 +113,10 @@
          kInternalQueryCollectionMaxStorageSizeBytesToChooseHashJoinName,                 \
          internalQueryCollectionMaxStorageSizeBytesToChooseHashJoin,                      \
          getCollectionMaxStorageSizeBytesToChooseHashJoin)                                \
+    KNOB(kMinCollSizeForSbeCollScan,                                                      \
+         kInternalQueryMinCollSizeForSbeCollScanName,                                     \
+         internalQueryMinCollSizeForSbeCollScan,                                          \
+         getMinCollSizeForSbeCollScan)                                                    \
     KNOB(kDisableSingleFieldExpressExecutor,                                              \
          kInternalQueryDisableSingleFieldExpressExecutorName,                             \
          internalQueryDisableSingleFieldExpressExecutor,                                  \

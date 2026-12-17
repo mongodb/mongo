@@ -60,6 +60,7 @@ const expectedParamDefaults = {
     internalQueryCollectionMaxNoOfDocumentsToChooseHashJoin: 10 * 1000,
     internalQueryCollectionMaxDataSizeBytesToChooseHashJoin: 100 * 1024 * 1024,
     internalQueryCollectionMaxStorageSizeBytesToChooseHashJoin: 100 * 1024 * 1024,
+    internalQueryMinCollSizeForSbeCollScan: 1000,
     internalQueryFLERewriteMemoryLimit: 14 * 1024 * 1024,
     internalQueryDisableLookupExecutionUsingHashJoin: false,
     internalQuerySlotBasedExecutionDisableLookupPushdown: false,
@@ -292,6 +293,10 @@ assertSetParameterFails("internalQueryCollectionMaxDataSizeBytesToChooseHashJoin
 assertSetParameterSucceeds("internalQueryCollectionMaxStorageSizeBytesToChooseHashJoin", 100);
 assertSetParameterFails("internalQueryCollectionMaxStorageSizeBytesToChooseHashJoin", 0);
 assertSetParameterFails("internalQueryCollectionMaxStorageSizeBytesToChooseHashJoin", -1);
+
+assertSetParameterSucceeds("internalQueryMinCollSizeForSbeCollScan", 0);
+assertSetParameterSucceeds("internalQueryMinCollSizeForSbeCollScan", 100);
+assertSetParameterFails("internalQueryMinCollSizeForSbeCollScan", -1);
 
 assertSetParameterSucceeds("internalQueryDisableLookupExecutionUsingHashJoin", true);
 assertSetParameterSucceeds("internalQueryDisableLookupExecutionUsingHashJoin", false);

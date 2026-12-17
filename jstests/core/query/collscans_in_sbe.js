@@ -1,6 +1,6 @@
 /**
- * Tests that with featureFlagCollscansInSbe, a find layer collscan or collscan-sort
- * are executed in SBE, and in classic without it.
+ * Tests that with featureFlagCollscansInSbe, a find layer collscan or collscan-sort over a collection
+ * with at least 1000 records is executed in SBE, and in classic without it.
  *
  * @tags: [
  *   uses_explain,
@@ -21,18 +21,21 @@ if (!checkSbeRestricted(db)) {
 
 const collscansInSbe = FeatureFlagUtil.isPresentAndEnabled(db, "CollscansInSbe");
 
+function makeDocs(numDocs) {
+    return Array.from({length: numDocs}, (_, i) => ({a: i, b: i, c: i}));
+}
+
 const coll = db[jsTestName()];
 assert(coll.drop());
-assert.commandWorked(
-    coll.insert([
-        {a: 1, b: 1, c: 1},
-        {a: 2, b: 2, c: 2},
-    ]),
-);
+assert.commandWorked(coll.insert(makeDocs(10000)));
 assert.commandWorked(coll.createIndex({a: 1}));
 
-function assertSbe(pipeline, expectedClassicStages) {
-    const explain = coll.explain().aggregate(pipeline);
+const smallColl = db[jsTestName() + "_small"];
+assert(smallColl.drop());
+assert.commandWorked(smallColl.insert(makeDocs(500)));
+
+function assertSbe(pipeline, expectedClassicStages, collection = coll) {
+    const explain = collection.explain().aggregate(pipeline);
     assert.eq(getEngine(explain), "sbe", "Expected SBE", {pipeline, explain});
     // The first stage is the $cursor holding the SBE plan.
     const classicStages = (explain.stages || []).slice(1).map((stage) => Object.keys(stage)[0]);
@@ -73,3 +76,9 @@ assertClassic(coll.explain().aggregate([{$project: {b: 0}}]));
 assertClassic(coll.explain().aggregate([{$match: {c: 1}}, {$sort: {c: 1}}, {$project: {b: 0}}]));
 assertClassic(coll.explain().aggregate([{$match: {a: 1}}]));
 assertClassic(coll.find({c: 1}).sort({$natural: -1}).explain());
+
+// On a collection with fewer than 1000 records the find layer stays in classic, but a stage pushed
+// down to SBE still takes it along.
+assertClassic(smallColl.explain().aggregate([{$match: {c: 1}}]));
+assertClassic(smallColl.explain().aggregate([{$match: {c: 1}}, {$sort: {c: 1}}]));
+assertSbe([{$match: {c: 1}}, {$group: {_id: "$c"}}], [], smallColl);

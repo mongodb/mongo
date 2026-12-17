@@ -940,6 +940,20 @@ server_parameters:
                 fcv:
                     min: "9.0"
 
+    internalQueryMinCollSizeForSbeCollScan:
+        description: >-
+            The minimum number of documents needed to execute collscan plans in SBE when `featureFlagCollscansInSbe` is enabled.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQueryMinCollSizeForSbeCollScan"
+        cpp_vartype: Atomic<long long>
+        default: 1000
+        validator:
+            gte: 0
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: minCollSizeForSbeCollScan
+
     internalQueryDisableLookupExecutionUsingHashJoin:
         description: >-
             Disable lookup execution using hash join algorithm, this will cause the plans,
