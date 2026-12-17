@@ -15,6 +15,7 @@ mongo_cc_library(
         "ce_common.cpp",
     ],
     deps = [
+        "//src/mongo/db/query/compiler/ce/sampling:ce_multikey_dotted_path_support",
         "//src/mongo/db/query/compiler/optimizer/cost_based_ranker:estimates",
         "//src/mongo/db/query/compiler/physical_model/index_bounds",
         "//src/mongo/db/query/compiler/stats:stats_gen",

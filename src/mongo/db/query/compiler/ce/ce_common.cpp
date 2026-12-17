@@ -10,6 +10,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/dotted_path/dotted_path_support.h"
 #include "mongo/db/matcher/path.h"
+#include "mongo/db/query/compiler/ce/sampling/ce_multikey_dotted_path_support.h"
 
 #include <algorithm>
 #include <concepts>
@@ -59,24 +60,47 @@ static const BSONElement kUndefinedElt = kUndefinedObj.firstElement();
  * Provided callback is invoked exactly once, with a vector of projected BSONElements
  * corresponding to the provided fields.
  *
- * Does not traverse arrays.
+ * Does not unwind arrays.
  */
 class NonArrayProjector {
 public:
-    NonArrayProjector(const std::vector<FieldPathAndEqSemantics>& fields) : fields(fields) {
+    NonArrayProjector(const std::vector<FieldPathAndEqSemantics>& fields)
+        : fields(fields), indexPathIterators(fields.size()) {
         projectedFieldValues.reserve(fields.size());
+        for (size_t i = 0; i < fields.size(); ++i) {
+            if (!fields[i].isExprEq) {
+                // Use MultiKeyDottedPathIterator for fields that need MQL semantics.
+                indexPathIterators[i].emplace(fields[i].path);
+            }
+        }
     }
 
     /**
      * Invoke the callback with the projected version of the BSONObj.
      *
-     * As arrays are not traversed, the callback will be invoked with a single vector of fields.
+     * As arrays are not unwound, the callback will be invoked with a single vector of fields.
      */
     void operator()(const BSONObj& doc, std::invocable<std::vector<BSONElement>> auto&& callback) {
+        auto assertPlanKilled = [](const std::string& path) {
+            uasserted(ErrorCodes::QueryPlanKilled,
+                      str::stream() << "query plan killed :: non-array path became "
+                                       "multikey while the query "
+                                       "was suspended: path="
+                                    << path);
+        };
         projectedFieldValues.clear();
-        for (const auto& field : fields) {
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const auto& path = fields[i].path;
+            if (auto& iterator = indexPathIterators[i]) {
+                projectedFieldValues.push_back(iterator->resetObj(&doc));
+                if (iterator->hasNext()) {
+                    assertPlanKilled(path);
+                }
+                continue;
+            }
+
             // These "array behavior" settings ensure we stop and return any arrays we encounter.
-            const ElementPath eltPath(field.path,
+            const ElementPath eltPath(path,
                                       ElementPath::LeafArrayBehavior::kNoTraversal,
                                       ElementPath::NonLeafArrayBehavior::kMatchSubpath);
             BSONElementIterator it(&eltPath, doc);
@@ -84,26 +108,18 @@ public:
                 11158501, "Should always find at least one element at path in document", it.more());
 
             const auto elt = it.next();
-            // This function is used for index scan nodes with non-multikey indices.
             // If we see a document with an array-valued field, it must have been inserted
-            // after planning.
+            // after planning. Aggregation semantics unwind path accesses through arrays,
+            // but this projector does not, so uassert instead of returning an inaccurate
+            // estimate.
             if (elt.element().type() == BSONType::array) {
                 // TODO(SERVER-132305): This can be removed after we switch to using the
                 // PathArrayness api.
-                uasserted(
-                    ErrorCodes::QueryPlanKilled,
-                    str::stream()
-                        << "query plan killed :: non-array path became multikey while the query "
-                           "was suspended: path="
-                        << field.path);
+                assertPlanKilled(path);
             }
-            if (elt.element().eoo() && !field.isExprEq) {
-                // Use $eq equality semantics, which consider null & missing to be equal.
-                projectedFieldValues.push_back(kNullElt);
-            } else {
-                // Use $expr equality semantics.
-                projectedFieldValues.push_back(elt.element());
-            }
+
+            // Preserve missing for $expr equality.
+            projectedFieldValues.push_back(elt.element());
         }
 
         tassert(11214701,
@@ -113,6 +129,9 @@ public:
     }
 
     const std::vector<FieldPathAndEqSemantics>& fields;
+    // An iterator per field.
+    // Only positions corresponding to fields with !isExprEq are populated.
+    std::vector<boost::optional<MultiKeyDottedPathIterator>> indexPathIterators;
 
     std::vector<BSONElement> projectedFieldValues;
 };

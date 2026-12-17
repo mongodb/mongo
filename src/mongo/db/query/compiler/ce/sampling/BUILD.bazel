@@ -65,7 +65,7 @@ mongo_cc_library(
         "ce_multikey_dotted_path_support.cpp",
     ],
     deps = [
-        "//src/mongo/db/query/compiler/ce:ce_common",
+        "//src/mongo:base",
     ],
 )
 

@@ -98,9 +98,8 @@ struct KeyCountResult {
  * - The field order of fields in 'fields' in the documents in 'docs' is not significant: given
  *   documents [{a: 1, b: 2}, {b: 2, a: 1}], the NDV of ["a","b"] is 1.
  *
- * Does not support counting NDV over array-valued fields; uasserts with QueryPlanKilled if any of
- * 'fields' are array-valued in 'docs', as this implies the underlying index's multikeyness
- * changed since planning.
+ * For array-valued fields, this function may uassert with QueryPlanKilled to avoid returning an
+ * inaccurate estimate.
  */
 KeyCountResult countNDV(const std::vector<FieldPathAndEqSemantics>& fields,
                         const std::vector<BSONObj>& docs,

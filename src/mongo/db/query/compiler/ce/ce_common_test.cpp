@@ -232,40 +232,49 @@ TEST(CountNDV, DifferentNumericTypesAreNotDistinguished) {
                fromjson("{a: NumberDecimal('1.00000')}")});
 }
 
-DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnEmptyArray,
-           "non-array path became multikey while the query was suspended") {
-    countNDV({{.path = "a"}}, {fromjson("{a: []}")});
+TEST(CountNDV, MQLEmptyArray) {
+    // undefined if leaf
+    assertNDV(1, {{.path = "a"}}, {fromjson("{a: []}"), fromjson("{a: undefined}")});
+    assertNDV(1, {{.path = "a.b"}}, {fromjson("{a: {b: []}}"), fromjson("{a: {b: undefined}}")});
+    // null if not
+    assertNDV(1, {{.path = "a.b"}}, {fromjson("{a: []}"), fromjson("{a: null}")});
+}
+
+TEST(CountNDV, MQLArrayOneKey) {
+    assertNDV(1, {{.path = "a"}}, {fromjson("{a: [1]}"), fromjson("{a: 1}")});
+    assertNDV(1, {{.path = "a.b"}}, {fromjson("{a: [{b: 1}]}"), fromjson("{a: {b: 1}}")});
+}
+
+TEST(CountNDV, PositionalPath) {
+    // 1 == 1
+    assertNDV(1, {{.path = "a.0"}}, {fromjson("{a: [1]}"), fromjson("{a: {'0': 1}}")});
+
+    // [1] != 1
+    assertNDV(2, {{.path = "a.0"}}, {fromjson("{a: [[1]]}"), fromjson("{a: {'0': 1}}")});
 }
 
 DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnNonEmptyArray,
+           ThrowsOnArrayMultipleKeys,
            "non-array path became multikey while the query was suspended") {
     countNDV({{.path = "a"}}, {fromjson("{a: [1, 2, 3]}")});
 }
 
 DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnNestedEmptyArray,
-           "non-array path became multikey while the query was suspended") {
-    countNDV({{.path = "a.b"}}, {fromjson("{a: {b: []}}")});
-}
-
-DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnNestedArray,
+           ThrowsOnNestedArrayMultipleKeys,
            "non-array path became multikey while the query was suspended") {
     countNDV({{.path = "a.b"}}, {fromjson("{a: {b: [1, 2, 3]}}")});
 }
 
 DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnEmptyArrayInTraversal,
+           ExprEqArrayLeaf,
            "non-array path became multikey while the query was suspended") {
-    countNDV({{.path = "a.b"}}, {fromjson("{a: []}")});
+    countNDV({{.path = "a", .isExprEq = true}}, {fromjson("{a: [1]}")});
 }
 
 DEATH_TEST(CountNDVDeathTest,
-           ThrowsOnArrayInTraversal,
+           ExprEqArrayNonLeaf,
            "non-array path became multikey while the query was suspended") {
-    countNDV({{.path = "a.b"}}, {fromjson("{a: [{b: 1}]}")});
+    countNDV({{.path = "a.b", .isExprEq = true}}, {fromjson("{a: [{b: 0}]}")});
 }
 
 TEST(CountNDV, BasicMultiField) {
