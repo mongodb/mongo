@@ -791,13 +791,6 @@ ValidationOptions parseValidateOptions(OperationContext* opCtx,
                                 << " supported with any other options");
     }
 
-    const auto rawConfigOverride = cmdObj["wiredtigerVerifyConfigurationOverride"];
-    if (rawConfigOverride && !(fullValidate || enforceFastCount || enforceFastSize)) {
-        uasserted(ErrorCodes::InvalidOptions,
-                  str::stream() << "Overriding the verify configuration is only supported with "
-                                   "full validation set.");
-    }
-
     // Background validation uses point-in-time catalog lookups. This requires an instance of
     // the collection at the checkpoint timestamp. Because timestamps aren't used in standalone
     // mode, this prevents the CollectionCatalog from being able to establish the correct
@@ -945,6 +938,13 @@ ValidationOptions parseValidateOptions(OperationContext* opCtx,
         }
         return collection_validation::ValidateMode::kForeground;
     }();
+
+    const auto rawConfigOverride = cmdObj["wiredtigerVerifyConfigurationOverride"];
+    if (rawConfigOverride && !ValidationOptions{.validateMode = validateMode}.isFullValidation()) {
+        uasserted(ErrorCodes::InvalidOptions,
+                  "Overriding the verify configuration is only supported with full validation "
+                  "set.");
+    }
 
     const auto repairMode = [&] {
         if (opCtx->readOnly()) {

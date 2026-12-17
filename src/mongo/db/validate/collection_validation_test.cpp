@@ -1186,6 +1186,37 @@ TEST_F(CollectionValidationTest, CollHashAcceptsAlgorithmSelection) {
     EXPECT_EQ(parse(BSON("collHash" << "default")), parse(BSONObj()));
 }
 
+TEST_F(CollectionValidationTest, VerifyConfigOverrideRequiresResolvedFullValidation) {
+    auto parse = [&](BSONObj cmd) {
+        return collection_validation::parseValidateOptions(operationContext(), kNss, cmd);
+    };
+    for (const auto& cmd : {
+             BSON("full" << true << "collHash" << "default"),
+             BSON("enforceFastCount" << true << "collHash" << "default"),
+             BSON("enforceFastCount" << true << "collHash" << true),
+             BSON("enforceFastSize" << true << "collHash" << "sha256"),
+             BSON("enforceFastCount" << true << "enforceFastSize" << true << "collHash" << "xxh3"),
+             BSON("full" << true << "collHash" << BSON_ARRAY("sha256" << "xxh3")),
+         }) {
+        const auto options =
+            parse(cmd.addField(BSON("wiredtigerVerifyConfigurationOverride" << "").firstElement()));
+        EXPECT_TRUE(options.isFullValidation());
+        EXPECT_TRUE(options.verifyConfigurationOverride);
+    }
+    for (const auto& cmd : {
+             BSON("full" << true << "collHash" << true << "hashPrefixes" << BSONArray()
+                         << "wiredtigerVerifyConfigurationOverride" << ""),
+             BSON("collHash" << "default" << "wiredtigerVerifyConfigurationOverride" << ""),
+             BSON("enforceFastCount" << true << "collHash" << true << "hashPrefixes" << BSONArray()
+                                     << "wiredtigerVerifyConfigurationOverride" << ""),
+         }) {
+        EXPECT_THAT(
+            [&] { parse(cmd); },
+            testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::InvalidOptions)))
+            << "Command: " << cmd;
+    }
+}
+
 TEST_F(CollectionValidationTest, CollHashRejectsInvalidSelection) {
     auto parse = [&](BSONObj cmd) {
         return collection_validation::parseValidateOptions(operationContext(), kNss, cmd);
