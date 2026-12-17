@@ -21,6 +21,8 @@ public:
 
     ~YieldPolicyCallbacksImpl() override = default;
 
+    std::unique_ptr<YieldPolicyCallbacks> clone() const override;
+
     void duringYield(OperationContext*) const override;
     void preCheckInterruptOnly(OperationContext*) const override;
 

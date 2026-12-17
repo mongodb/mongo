@@ -31,6 +31,10 @@ class YieldPolicyCallbacks {
 public:
     virtual ~YieldPolicyCallbacks() = default;
 
+    // Clones the callbacks for a parallel-execution copy of a yield policy. May return nullptr
+    // if the callbacks are not meaningfully cloneable (e.g. test-only ones).
+    virtual std::unique_ptr<YieldPolicyCallbacks> clone() const = 0;
+
     /**
      * Called once the execution plan has been fully saved, all locks have been relinquished, and
      * the storage engine snapshot has been abandoned.
@@ -263,11 +267,23 @@ public:
         return _policy;
     }
 
+    ClockSource* fastClockSource() const {
+        return _fastClock;
+    }
+
 protected:
     /**
      * The function that actually do check for interrupt or release locks or storage engine state.
      */
     MONGO_COMPILER_NOINLINE virtual bool doShouldYieldOrInterrupt(OperationContext* opCtx);
+
+    // For derived classes that clone a policy's configuration (e.g. parallel-execution copies).
+    const ElapsedTracker& elapsedTracker() const {
+        return _elapsedTracker;
+    }
+    const YieldPolicyCallbacks* callbacks() const {
+        return _callbacks.get();
+    }
 
 private:
     /**

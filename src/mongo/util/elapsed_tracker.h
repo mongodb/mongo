@@ -36,6 +36,14 @@ public:
 
     void resetLastTime();
 
+    int32_t hitsBetweenMarks() const {
+        return _hitsBetweenMarks;
+    }
+
+    Milliseconds msBetweenMarks() const {
+        return _msBetweenMarks;
+    }
+
 private:
     ClockSource* const _clock;
     const int32_t _hitsBetweenMarks;

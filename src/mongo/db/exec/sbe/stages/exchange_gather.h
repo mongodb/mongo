@@ -12,7 +12,7 @@
 #include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
-#include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/platform/pause.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/util/duration.h"
@@ -91,10 +91,6 @@ private:
      */
     const size_t _dop;
 
-    // Global lock mode held by the originating operation, captured on the consumer thread in
-    // open(). The producer threads take the same mode on their own OperationContexts.
-    LockMode _globalLockMode = MODE_IS;
-
     /**
      * Class representing one producer running in its own dedicated thread.
      */
@@ -116,6 +112,11 @@ private:
             // The plan's stages hold acquisitions on the worker's OperationContext, which returning
             // the worker destroys, so the plan must go first.
             plan.reset();
+            // Resources yielded between jobs and never restored must be failed, not destroyed.
+            if (yieldedResources) {
+                yieldedResources->transitionTransactionResourcesToFailedState(
+                    worker->opCtxHolder.get());
+            }
             worker.reset();
         }
 
@@ -139,9 +140,43 @@ private:
             return worker->waitIdle(timeout);
         }
 
+        // True if the worker's TransactionResources can be yielded, i.e. are not already yielded
+        // and the locks it holds are saveable.
+        bool canYieldResources() const {
+            return !yieldedResources &&
+                shard_role_details::getLocker(worker->opCtxHolder.get())->canSaveLockState();
+        }
+
+        // Ends a job: if the worker's resources can be yielded, saves the plan and yields them,
+        // so an idle producer holds no locks.
+        void yield() {
+            if (canYieldResources()) {
+                plan->saveState();
+                yieldedResources.emplace(
+                    yieldTransactionResourcesFromOperationContext(worker->opCtxHolder.get()));
+            }
+        }
+
+        // Starts a job: if the previous job yielded the worker's resources, re-acquires them and
+        // (unless closing) restores the plan they were saved with.
+        void unyield(bool close) {
+            if (yieldedResources) {
+                restoreTransactionResourcesToOperationContext(worker->opCtxHolder.get(),
+                                                              std::move(*yieldedResources));
+                yieldedResources = boost::none;
+                if (!close) {
+                    plan->restoreState();
+                }
+            }
+        }
+
         // The worker thread leased from the process-wide pool; empty for the single-threaded
         // fallback producer.
         ExchangeWorkerPool::Handle worker;
+
+        // The yield policy used by the plan subtree. Owned here, one per producer, since
+        // PlanYieldPolicy is not thread-safe and the consumer's policy cannot be shared.
+        std::unique_ptr<PlanYieldPolicySBE> yieldPolicy;
 
         // The plan subtree that should be executed inside the parallel thread.
         std::unique_ptr<PlanStage> plan;
@@ -156,6 +191,8 @@ private:
         // Why the plan couldn't be prepared. The preparation job records its failure here rather
         // than failing its future, so that any error from waiting for it comes from the consumer.
         Status prepareStatus = Status::OK();
+        // The worker's TransactionResources while yielded between jobs; engaged iff yielded.
+        boost::optional<YieldedTransactionResources> yieldedResources;
 
         // Stats counters.
         Microseconds totalWallTime{0};

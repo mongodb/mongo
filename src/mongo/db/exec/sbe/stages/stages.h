@@ -740,6 +740,10 @@ public:
         }
     }
 
+    bool hasYieldPolicy() const {
+        return _yieldPolicy != nullptr;
+    }
+
 protected:
     PlanYieldPolicySBE* _yieldPolicy{nullptr};
 

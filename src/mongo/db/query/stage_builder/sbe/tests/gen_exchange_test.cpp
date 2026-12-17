@@ -88,6 +88,9 @@ protected:
     std::vector<BSONObj> run(std::unique_ptr<QuerySolutionNode> root) {
         auto colls = acquireCollections(_nss, {});
         attachCollectionAcquisition(colls);
+        // Recreate the policy with the acquisitions held, or the construction-time override
+        // downgrades it to INTERRUPT_ONLY and the exchange falls back to single-threaded.
+        resetYieldPolicy();
         auto [resultSlots, stage, data, expCtx] = buildPlanStage(makeQuerySolution(std::move(root)),
                                                                  colls,
                                                                  /*hasRecordId=*/false,

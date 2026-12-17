@@ -28,6 +28,10 @@ MONGO_FAIL_POINT_DEFINE(setYieldAllLocksWait);
 YieldPolicyCallbacksImpl::YieldPolicyCallbacksImpl(NamespaceString nssForFailpoints)
     : _nss(std::move(nssForFailpoints)) {}
 
+std::unique_ptr<YieldPolicyCallbacks> YieldPolicyCallbacksImpl::clone() const {
+    return std::make_unique<YieldPolicyCallbacksImpl>(_nss);
+}
+
 void YieldPolicyCallbacksImpl::duringYield(OperationContext* opCtx) const {
     CurOp::get(opCtx)->yielded();
 

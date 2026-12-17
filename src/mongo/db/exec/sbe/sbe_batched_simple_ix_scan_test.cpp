@@ -51,6 +51,11 @@ public:
 
     void preCheckInterruptOnly(OperationContext*) const override {}
 
+    // Not meaningfully cloneable: the callbacks point into the test's own state.
+    std::unique_ptr<YieldPolicyCallbacks> clone() const override {
+        return nullptr;
+    }
+
 private:
     const PlanStage** _stage;
     std::vector<size_t>* _yieldPositions;

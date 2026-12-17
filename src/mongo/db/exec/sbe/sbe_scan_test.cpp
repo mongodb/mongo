@@ -416,6 +416,7 @@ void ScanStageTest::runScanParallel(ScanKind kind,
         expected.assign(expected.begin() + kFirst, expected.begin() + kLast + 1);
     }
 
+    resetYieldPolicy();
     auto makeStageFn = [this, kind, uuid, dbName, forward, minSlot, maxSlot, maxBatchSize](
                            value::SlotId scanSlot, std::unique_ptr<PlanStage> stage) {
         auto fieldSlot = generateSlotId();
@@ -435,7 +436,7 @@ void ScanStageTest::runScanParallel(ScanKind kind,
         auto gather = sbe::makeS<sbe::ExchangeGather>(std::move(scanStage),
                                                       sbe::value::SlotVector{scanSlot, fieldSlot},
                                                       /*dop=*/4,
-                                                      /*yieldPolicy=*/nullptr,
+                                                      getYieldPolicy(),
                                                       kEmptyPlanNodeId,
                                                       /*participateInTrialRunTracking=*/false);
         return std::make_pair(fieldSlot, std::move(gather));
@@ -520,10 +521,11 @@ void ScanStageTest::runParallelReopen(ScanKind kind) {
                          /*fieldSlots=*/{},
                          /*forward=*/true);
     auto partialCount = std::make_unique<MockCountStage>(std::move(scan), partialCountSlot);
+    resetYieldPolicy();
     auto gather = sbe::makeS<sbe::ExchangeGather>(std::move(partialCount),
                                                   sbe::value::SlotVector{partialCountSlot},
                                                   /*dop=*/4,
-                                                  /*yieldPolicy=*/nullptr,
+                                                  getYieldPolicy(),
                                                   kEmptyPlanNodeId,
                                                   /*participateInTrialRunTracking=*/false);
     auto root =

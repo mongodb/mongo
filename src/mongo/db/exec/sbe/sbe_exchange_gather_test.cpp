@@ -13,6 +13,7 @@
 #include "mongo/db/exec/sbe/stages/filter.h"
 #include "mongo/db/exec/sbe/stages/scan.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
+#include "mongo/db/exec/sbe/stages/virtual_scan.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
@@ -142,7 +143,7 @@ public:
         auto stage = std::make_unique<ExchangeGather>(std::move(scanStage),
                                                       value::SlotVector{scanSlot},
                                                       4 /* dop */,
-                                                      nullptr /* yieldPolicy */,
+                                                      getYieldPolicy(),
                                                       kEmptyPlanNodeId);
         // Make every virtual scan block until its operation is interrupted.
         FailPointEnableBlock hangVirtualScan("hangVirtualScan");
@@ -201,7 +202,7 @@ public:
         auto stage = std::make_unique<ExchangeGather>(std::move(scanStage),
                                                       value::SlotVector{scanSlot},
                                                       4 /* dop */,
-                                                      nullptr /* yieldPolicy */,
+                                                      getYieldPolicy(),
                                                       kEmptyPlanNodeId);
         // Make every virtual scan block until its operation is interrupted.
         FailPointEnableBlock hangVirtualScan("hangVirtualScan");
@@ -262,7 +263,8 @@ public:
     static std::unique_ptr<PlanStage> makeParallelScan(const UUID& uuid,
                                                        const DatabaseName& dbName,
                                                        std::vector<std::string> fieldNames,
-                                                       value::SlotVector fieldSlots) {
+                                                       value::SlotVector fieldSlots,
+                                                       PlanYieldPolicySBE* yieldPolicy) {
         auto scan = makeS<ScanStage>(uuid,
                                      dbName,
                                      /*recordSlot=*/boost::none,
@@ -283,7 +285,7 @@ public:
         return makeS<ExchangeGather>(std::move(scan),
                                      std::move(fieldSlots),
                                      /*dop=*/4,
-                                     /*yieldPolicy=*/nullptr,
+                                     yieldPolicy,
                                      kEmptyPlanNodeId,
                                      /*participateInTrialRunTracking=*/false);
     }
@@ -346,6 +348,24 @@ TEST_F(ExchangeGatherTest, CloneProducesAnIndependentlyUsableCopy) {
     ASSERT_SBE_VALUE_EQ(results.tag(), results.value(), expected.tag(), expected.value());
 
     clone->close();
+}
+
+TEST_F(ExchangeGatherTest, ParallelVirtualScanClonesInheritYieldPolicy) {
+    // The original scan carries a yield policy; clones must inherit it, so that
+    // ExchangeGather::prepare() can replace it with a fresh per-producer policy.
+    auto [arrTag, arrVal] = stage_builder::makeValue(BSON_ARRAY(1 << 2 << 3 << 4));
+    VirtualScanStage scanStage(kEmptyPlanNodeId,
+                               generateSlotId(),
+                               value::TagValueMaybeOwned::fromRaw(true, arrTag, arrVal),
+                               getYieldPolicy());
+
+    auto ctx = makeCompileCtx();
+    // dop (2) is lower than the number of input elements (4), so the scan splits in two.
+    auto clones = scanStage.cloneForParallelExecution(*ctx, 2);
+    ASSERT_EQ(clones.size(), 2);
+    for (auto& clone : clones) {
+        ASSERT_TRUE(clone->hasYieldPolicy());
+    }
 }
 
 TEST_F(ExchangeGatherTest, StatsReportRequestedAndActualDop) {
@@ -491,7 +511,8 @@ TEST_F(ExchangeGatherTest, ProducersUseTheirOwnAcquisitions) {
     // the number of producers it runs with.
     auto prepareAndCountReferences = [&]() -> std::pair<int64_t, long long> {
         auto aSlot = generateSlotId();
-        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot});
+        resetYieldPolicy();
+        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot}, getYieldPolicy());
         const auto referencesBefore = consumerResources.collectionAcquisitionReferences;
         auto ctx = makeCompileCtx();
         prepareTree(ctx.get(), root.get(), aSlot);
@@ -533,7 +554,8 @@ TEST_F(ExchangeGatherTest, DestroyWithoutCloseReleasesProducerAcquisitions) {
     long long dop = 0;
     {
         auto aSlot = generateSlotId();
-        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot});
+        resetYieldPolicy();
+        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot}, getYieldPolicy());
         auto ctx = makeCompileCtx();
         prepareTree(ctx.get(), root.get(), aSlot);
         dop = actualDop(*root);
@@ -543,6 +565,127 @@ TEST_F(ExchangeGatherTest, DestroyWithoutCloseReleasesProducerAcquisitions) {
     }
 
     ASSERT_GTE(pool.idleCount(), static_cast<size_t>(dop));
+}
+
+// A consumer whose policy cannot release locks (e.g. INTERRUPT_ONLY in a multi-document
+// transaction) has no deadlock-avoidance protocol while waiting for producers, so the exchange
+// must fall back to single-threaded execution.
+TEST_F(ExchangeGatherTest, NonYieldingConsumerPolicyFallsBackToSingleThreaded) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    auto interruptOnly = PlanYieldPolicySBE::make(operationContext(),
+                                                  PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY,
+                                                  &operationContext()->fastClockSource(),
+                                                  0,
+                                                  Milliseconds::zero());
+    auto aSlot = generateSlotId();
+    auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot}, interruptOnly.get());
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), root.get(), aSlot);
+    ASSERT_EQ(exhaustStage(root.get(), accessor), static_cast<size_t>(kNumDocs));
+    ASSERT_EQ(actualDop(*root), 1);
+    root->close();
+}
+
+// With a YIELD_AUTO consumer and the yield knobs set to fire on every getNext(), the producers
+// yield mid-batch through their own per-producer policies and still return every document.
+TEST_F(ExchangeGatherTest, ParallelScanWithYieldingProducers) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    // Force every getNext() to pass the yield check.
+    unittest::ServerParameterGuard yieldIterations("internalQueryExecYieldIterations", 1);
+
+    // The policy must be created after acquiring, or the construction-time override downgrades
+    // it to INTERRUPT_ONLY.
+    resetYieldPolicy();
+    auto aSlot = generateSlotId();
+    auto scan = makeS<ScanStage>(uuid,
+                                 _nss.dbName(),
+                                 /*recordSlot=*/boost::none,
+                                 /*recordIdSlot=*/boost::none,
+                                 /*snapshotIdSlot=*/boost::none,
+                                 /*indexIdentSlot=*/boost::none,
+                                 /*indexKeySlot=*/boost::none,
+                                 /*indexKeyPatternSlot=*/boost::none,
+                                 std::vector<std::string>{"a"},
+                                 value::SlotVector{aSlot},
+                                 /*minRecordIdSlot=*/boost::none,
+                                 /*maxRecordIdSlot=*/boost::none,
+                                 /*forward=*/true,
+                                 getYieldPolicy(),
+                                 kEmptyPlanNodeId,
+                                 /*scanOpenCallback=*/nullptr,
+                                 /*participateInTrialRunTracking=*/false);
+    auto root = makeS<ExchangeGather>(std::move(scan),
+                                      value::SlotVector{aSlot},
+                                      /*dop=*/4,
+                                      getYieldPolicy(),
+                                      kEmptyPlanNodeId,
+                                      /*participateInTrialRunTracking=*/false);
+
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), root.get(), aSlot);
+
+    std::vector<int> results;
+    while (root->getNext() == PlanState::ADVANCED) {
+        auto [tag, val] = accessor->getViewOfValue();
+        ASSERT_EQ(tag, value::TypeTags::NumberInt32);
+        results.push_back(value::bitcastTo<int32_t>(val));
+    }
+    root->close();
+
+    // Every document must be returned exactly once, in no particular order.
+    std::sort(results.begin(), results.end());
+    std::vector<int> expected;
+    for (int i = 0; i < kNumDocs; ++i) {
+        expected.push_back(i);
+    }
+    ASSERT_EQ(results, expected);
+    ASSERT_GTE(actualDop(*root), 2);
+}
+
+// Regression pin for the boundary-yield lifecycle: producers must actually yield their
+// resources between batches, or an idle producer holds its locks and read ticket while parked.
+TEST_F(ExchangeGatherTest, ProducersYieldResourcesBetweenBatches) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    resetYieldPolicy();
+    auto aSlot = generateSlotId();
+    auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot}, getYieldPolicy());
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), root.get(), aSlot);
+    exhaustStage(root.get(), accessor);
+
+    // saveState() bumps the yields counter, and producers only saveState when yielding.
+    auto stats = root->getStats(true /* includeDebugInfo */);
+    ASSERT_GTE(stats->debugInfo["actualDop"].numberLong(), 2);
+    long long yields = 0;
+    for (const auto& producerStats : stats->children) {
+        yields += producerStats->common.yields;
+    }
+    ASSERT_GT(yields, 0) << "producers never yielded their resources between batches";
+    root->close();
 }
 
 // Each namespace in the producers' MultipleCollectionAccessor must map to its own collection: the
@@ -580,7 +723,9 @@ void ExchangeGatherTest::runParallelScanWithSecondaries(bool scanSecondary) {
 
     auto aSlot = generateSlotId();
     auto cSlot = generateSlotId();
-    auto root = makeParallelScan(scanned.uuid(), _nss.dbName(), {"a", "c"}, {aSlot, cSlot});
+    resetYieldPolicy();
+    auto root = makeParallelScan(
+        scanned.uuid(), _nss.dbName(), {"a", "c"}, {aSlot, cSlot}, getYieldPolicy());
     auto ctx = makeCompileCtx();
     auto accessors = prepareTree(ctx.get(), root.get(), value::SlotVector{aSlot, cSlot});
     // A failed producer acquisition falls back to single-threaded, which would hide a bad mapping.
@@ -1042,7 +1187,7 @@ void ExchangeGatherTest::runConflictingLockTest(LockMode queryMode,
                                                     0,
                                                     Milliseconds::zero());
         auto ctx = makeCompileCtx();
-        stage->attachNewYieldPolicy(yieldPolicy.get());
+        stage->attachNewYieldPolicy(getYieldPolicy());
         yieldPolicy->registerPlan(stage.get());
         stage->attachToOperationContext(queryOpCtx.get());
         try {

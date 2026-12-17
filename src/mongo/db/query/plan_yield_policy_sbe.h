@@ -27,6 +27,12 @@ class PlanStage;
 namespace mongo {
 
 class PlanYieldPolicySBE final : public PlanYieldPolicy {
+    // Passkey gating construction to this class's own factory methods.
+    class CtorPasskey {
+        CtorPasskey() = default;
+        friend class PlanYieldPolicySBE;
+    };
+
 public:
     static std::unique_ptr<PlanYieldPolicySBE> make(OperationContext* opCtx,
                                                     PlanYieldPolicy::YieldPolicy policy,
@@ -40,6 +46,21 @@ public:
         int yieldFrequency,
         Milliseconds yieldPeriod,
         std::unique_ptr<YieldPolicyCallbacks> callbacks = nullptr);
+
+    /**
+     * Returns a new policy with this policy's (post-override) type, clock source, cadence, and
+     * cloned callbacks; registered plans and the arrayness/schema checkers are not copied.
+     */
+    std::unique_ptr<PlanYieldPolicySBE> clone(OperationContext* opCtx) const;
+
+    // Public but gated by CtorPasskey; use make() or clone().
+    PlanYieldPolicySBE(CtorPasskey,
+                       OperationContext* opCtx,
+                       YieldPolicy policy,
+                       ClockSource* clockSource,
+                       int yieldFrequency,
+                       Milliseconds yieldPeriod,
+                       std::unique_ptr<YieldPolicyCallbacks> callbacks);
 
     /**
      * Registers the tree rooted at 'plan' to yield, in addition to all other plans that have been
@@ -89,13 +110,6 @@ public:
     void checkConstraintsValid();
 
 private:
-    PlanYieldPolicySBE(OperationContext* opCtx,
-                       YieldPolicy policy,
-                       ClockSource* clockSource,
-                       int yieldFrequency,
-                       Milliseconds yieldPeriod,
-                       std::unique_ptr<YieldPolicyCallbacks> callbacks);
-
     void saveState(OperationContext* opCtx) override;
 
     void restoreState(OperationContext* opCtx,

@@ -27,11 +27,27 @@ std::unique_ptr<PlanYieldPolicySBE> PlanYieldPolicySBE::make(
     int yieldFrequency,
     Milliseconds yieldPeriod,
     std::unique_ptr<YieldPolicyCallbacks> callbacks) {
-    return std::unique_ptr<PlanYieldPolicySBE>(new PlanYieldPolicySBE(
-        opCtx, policy, clockSource, yieldFrequency, yieldPeriod, std::move(callbacks)));
+    return std::make_unique<PlanYieldPolicySBE>(CtorPasskey{},
+                                                opCtx,
+                                                policy,
+                                                clockSource,
+                                                yieldFrequency,
+                                                yieldPeriod,
+                                                std::move(callbacks));
 }
 
-PlanYieldPolicySBE::PlanYieldPolicySBE(OperationContext* opCtx,
+std::unique_ptr<PlanYieldPolicySBE> PlanYieldPolicySBE::clone(OperationContext* opCtx) const {
+    return std::make_unique<PlanYieldPolicySBE>(CtorPasskey{},
+                                                opCtx,
+                                                getPolicy(),
+                                                fastClockSource(),
+                                                elapsedTracker().hitsBetweenMarks(),
+                                                elapsedTracker().msBetweenMarks(),
+                                                callbacks() ? callbacks()->clone() : nullptr);
+}
+
+PlanYieldPolicySBE::PlanYieldPolicySBE(CtorPasskey,
+                                       OperationContext* opCtx,
                                        YieldPolicy policy,
                                        ClockSource* clockSource,
                                        int yieldFrequency,

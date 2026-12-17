@@ -68,12 +68,11 @@ std::vector<std::unique_ptr<PlanStage>> VirtualScanStage::cloneForParallelExecut
             enumerator.advance();
         }
 
-        result.emplace_back(std::make_unique<VirtualScanStage>(
-            _commonStats.nodeId,
-            _outField,
-            std::move(chunk),
-            nullptr,  // TODO: SERVER-137779 make PlanYieldPolicy thread safe
-            participateInTrialRunTracking()));
+        result.emplace_back(std::make_unique<VirtualScanStage>(_commonStats.nodeId,
+                                                               _outField,
+                                                               std::move(chunk),
+                                                               _yieldPolicy,
+                                                               participateInTrialRunTracking()));
     }
 
     return result;

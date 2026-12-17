@@ -10,6 +10,7 @@
 #include "mongo/db/exec/sbe/size_estimator.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/repl/read_concern_args.h"
+#include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/locker.h"
 #include "mongo/db/shard_role/shard_role.h"
@@ -42,15 +43,6 @@ constexpr Microseconds kReadAheadMaxThreshold{Milliseconds{5}};
 // Maximum time the consumer thread can wait for a producer before waking up and checking whether
 // the query has been interrupted or if it's time to yield.
 constexpr Microseconds kMaxWaitBeforeYield{Milliseconds{5}};
-
-// Takes the global lock on a producer's opCtx with the mode held by the originating operation. If
-// the originating operation holds no global lock, none is taken.
-boost::optional<Lock::GlobalLock> acquireGlobalLock(OperationContext* opCtx, LockMode mode) {
-    if (!opCtx || mode == MODE_NONE) {
-        return boost::none;
-    }
-    return boost::optional<Lock::GlobalLock>{boost::in_place_init, opCtx, mode};
-}
 
 // What a producer needs to acquire, on its own OperationContext, i.e. the collections that the
 // consumer acquired.
@@ -164,6 +156,18 @@ void ExchangeGather::prepare(CompileCtx& ctx) {
     // preparation hasn't been done.
     _children[0]->prepare(ctx);
 
+    tassert(13777902,
+            "ExchangeGather requires an OperationContext and a consumer-side yield policy",
+            _opCtx && _yieldPolicy);
+    // Deadlock avoidance only matters when producers acquire collections while the consumer holds
+    // a global lock it cannot release, by policy (INTERRUPT_ONLY in txns) or locker state.
+    if (ctx.mca &&
+        shard_role_details::getLocker(_opCtx)->getLockMode(resourceIdGlobal) != MODE_NONE &&
+        (!_yieldPolicy->canReleaseLocksDuringExecution() ||
+         !shard_role_details::getLocker(_opCtx)->canSaveLockState())) {
+        return;
+    }
+
     if (!ctx.correlated.empty()) {
         // If we are part of a plan branch that needs to access correlated slots produced by another
         // branch that is running in serial mode, we don't have a safe way of accessing those slot,
@@ -192,7 +196,8 @@ void ExchangeGather::prepare(CompileCtx& ctx) {
         // Some stages don't support parallel execution, so fallback to single threaded mode.
         return;
     }
-    // Prepare N copies of the child stage subtree.
+    // Prepare N copies of the child stage subtree. PlanYieldPolicy is not thread-safe, so each
+    // clone's inherited consumer-policy pointer is replaced in its preparation job.
     for (auto& t : clones) {
         auto worker = std::move(workers.back());
         workers.pop_back();
@@ -233,42 +238,48 @@ void ExchangeGather::submitProducerPreparation(const CompileCtx& ctx) {
     if (ctx.mca) {
         requests = ProducerAcquisitionRequests::make(_opCtx, *ctx.mca);
     }
-    // Producers must take the same global lock mode that the originating operation holds.
-    _globalLockMode = shard_role_details::getLocker(_opCtx)->getLockMode(resourceIdGlobal);
     _prepareFutures.reserve(_producers.size());
     for (auto& producer : _producers) {
         // Capture by pointer: the producers and this stage outlive the jobs, since every producer
         // waits for its job before being destroyed.
         _prepareFutures.emplace_back(
-            producer->submitAsPromise([producerPtr = producer.get(),
+            producer->submitAsPromise([this,
+                                       producerPtr = producer.get(),
                                        requests,
                                        inputVals = &_inputVals,
-                                       lockMode = _globalLockMode,
                                        precision = _commonStats.executionTime.precision] {
                 try {
                     auto* producerOpCtx = producerPtr->worker->opCtxHolder.get();
-                    auto lock = acquireGlobalLock(producerOpCtx, lockMode);
-                    // Each stage copies the acquisition it needs during prepare(), and those copies
-                    // keep it alive; the accessor itself is only needed until then.
-                    boost::optional<MultipleCollectionAccessor> mca;
-                    if (requests) {
-                        mca.emplace(requests->acquire(producerOpCtx));
-                        producerPtr->compileCtx.mca = &*mca;
-                    }
-                    ON_BLOCK_EXIT([&] { producerPtr->compileCtx.mca = nullptr; });
+                    {
+                        // Each stage copies the acquisition it needs during prepare(), and those
+                        // copies keep it alive; the accessor itself is only needed until then.
+                        // Scope it to die before the yield: releasing while yielded drops the
+                        // decrement.
+                        boost::optional<MultipleCollectionAccessor> mca;
+                        if (requests) {
+                            mca.emplace(requests->acquire(producerOpCtx));
+                            producerPtr->compileCtx.mca = &*mca;
+                        }
+                        ON_BLOCK_EXIT([&] { producerPtr->compileCtx.mca = nullptr; });
 
-                    producerPtr->plan->markShouldCollectTimingInfo(precision);
-                    producerPtr->plan->prepare(producerPtr->compileCtx);
-                    // A stage's getAccessor() only returns a valid accessor once it has been
-                    // prepared.
-                    for (auto inputSlot : *inputVals) {
-                        producerPtr->accessors.emplace_back(
-                            producerPtr->plan->getAccessor(producerPtr->compileCtx, inputSlot));
+                        // Clone the consumer's policy for this producer on its own opCtx (post-
+                        // acquisition, so the override sees its locks), and register its tree.
+                        producerPtr->yieldPolicy = _yieldPolicy->clone(producerOpCtx);
+                        producerPtr->plan->attachNewYieldPolicy(producerPtr->yieldPolicy.get());
+                        producerPtr->yieldPolicy->registerPlan(producerPtr->plan.get());
+
+                        producerPtr->plan->markShouldCollectTimingInfo(precision);
+                        producerPtr->plan->prepare(producerPtr->compileCtx);
+                        // A stage's getAccessor() only returns a valid accessor once it has been
+                        // prepared.
+                        for (auto inputSlot : *inputVals) {
+                            producerPtr->accessors.emplace_back(
+                                producerPtr->plan->getAccessor(producerPtr->compileCtx, inputSlot));
+                        }
                     }
-                    // TODO SERVER-137779: save the plan and yield the worker's TransactionResources
-                    // at the end of this job, so that a producer that has prepared its plan
-                    // doesn't hold the global lock and a read ticket while the others are still
-                    // preparing theirs.
+                    // A prepared producer must not hold the global lock or a read ticket while
+                    // the others are still preparing theirs.
+                    producerPtr->yield();
                 } catch (const DBException& ex) {
                     producerPtr->prepareStatus = ex.toStatus();
                 }
@@ -370,11 +381,6 @@ void ExchangeGather::open(bool reOpen) {
     _started = false;
     _pending = PendingResult{};
 
-    // Producers must take the same global lock mode that the originating operation holds. Read it
-    // here, on the consumer thread, as the locker must not be accessed concurrently from the
-    // producers (it can be released and reacquired while yielding).
-    _globalLockMode = shard_role_details::getLocker(_opCtx)->getLockMode(resourceIdGlobal);
-
     // Open each producer's input stage on its own dedicated thread, then block until all of them
     // have finished before returning.
     std::vector<Future<void>> futures;
@@ -384,14 +390,14 @@ void ExchangeGather::open(bool reOpen) {
 
         // Capture the producer by raw pointer: the objects are heap-allocated with stable
         // addresses and '_producers' outlives this call, since we wait for every future below.
-        futures.emplace_back(producer->submitAsPromise(
-            [producerPtr = producer.get(), reOpen, lockMode = _globalLockMode] {
-                auto lock = acquireGlobalLock(producerPtr->worker->opCtxHolder.get(), lockMode);
-                // TODO SERVER-137779: restore the worker's TransactionResources before opening the
-                // plan, and yield them again after saving it.
-                producerPtr->plan->open(reOpen);
-                producerPtr->plan->saveState();
-            }));
+        futures.emplace_back(producer->submitAsPromise([producerPtr = producer.get(), reOpen] {
+            // If the prepare job saved the plan and yielded the worker's resources, bring
+            // both back before opening.
+            producerPtr->unyield(/*close=*/false);
+            producerPtr->plan->open(reOpen);
+            // An opened producer must not hold locks while the others open.
+            producerPtr->yield();
+        }));
     }
 
     // Wait for all the open() calls to finish, propagating the first exception if any.
@@ -479,10 +485,8 @@ PlanState ExchangeGather::getNext() {
             ReadyResult ready = _readyQueue.allocate();
             ready.idx = idx;
             try {
-                auto lock = acquireGlobalLock(producer->worker->opCtxHolder.get(), _globalLockMode);
-                // TODO SERVER-137779: restore the worker's TransactionResources before restoring
-                // the plan.
-                producer->plan->restoreState();
+                // Bring back the resources yielded between jobs before restoring the plan.
+                producer->unyield(/*close=*/false);
                 Timer timer;
                 // Every row produced, including the last one, is materialized into a row that owns
                 // its values, so the producer keeps nothing live in its own accessors once the
@@ -526,9 +530,8 @@ PlanState ExchangeGather::getNext() {
                     : std::min(producer->minWallTime, elapsed);
                 producer->numExecutions++;
                 producer->numProducedDocs += ready.rows.size();
-                producer->plan->saveState();
-                // TODO SERVER-137779: yield the worker's TransactionResources here, so that a
-                // producer between batches holds no locks.
+                // A producer between batches holds no locks.
+                producer->yield();
             } catch (...) {
                 ready.exception = std::current_exception();
             }
@@ -644,18 +647,22 @@ void ExchangeGather::close() {
     for (auto& producer : _producers) {
         // Capture the producer by raw pointer: the objects are heap-allocated with stable
         // addresses and '_producers' outlives this call, since we wait for every future below.
-        futures.emplace_back(producer->submitAsPromise([producerPtr = producer.get(),
-                                                        lockMode = _globalLockMode,
-                                                        detachOpCtx = (_opCtx == nullptr)] {
-            // Don't lock the OperationContext, there is no request for close() to have a lock
-            // available. If the closing operation requires access to the database, it will do the
-            // locking as needed. Also, if the main query has been detached, detach also this
-            // parallel query so that it doesn't attempt to access the storage.
-            if (detachOpCtx) {
-                producerPtr->plan->detachFromOperationContext();
-            }
-            producerPtr->plan->close();
-        }));
+        futures.emplace_back(producer->submitAsPromise(
+            [producerPtr = producer.get(), detachOpCtx = (_opCtx == nullptr)] {
+                // Bring back resources yielded between jobs so close() releases them normally;
+                // if detached, skip re-acquiring locks — ~Producer fails them instead.
+                if (!detachOpCtx) {
+                    producerPtr->unyield(/*close=*/true);
+                }
+                // Don't lock the OperationContext, there is no request for close() to have a lock
+                // available. If the closing operation requires access to the database, it will do
+                // the locking as needed. Also, if the main query has been detached, detach also
+                // this parallel query so that it doesn't attempt to access the storage.
+                if (detachOpCtx) {
+                    producerPtr->plan->detachFromOperationContext();
+                }
+                producerPtr->plan->close();
+            }));
     }
 
     // Wait for all the close() calls to finish, ignoring any failure that could be generated.

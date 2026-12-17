@@ -622,17 +622,16 @@ std::vector<std::unique_ptr<PlanStage>> ScanStage::cloneForParallelExecution(Com
         return clones;
     }
     for (size_t i = 0; i < dop; i++) {
-        clones.push_back(std::make_unique<ScanStage>(
-            _state,
-            /*yieldPolicy=*/nullptr,  // TODO: SERVER-137779 make PlanYieldPolicy thread safe
-            _commonStats.nodeId,
-            _minRecordIdSlot,
-            _maxRecordIdSlot,
-            participateInTrialRunTracking(),
-            _includeScanStartRecordId,
-            _includeScanEndRecordId,
-            chunks,
-            i));
+        clones.push_back(std::make_unique<ScanStage>(_state,
+                                                     _yieldPolicy,
+                                                     _commonStats.nodeId,
+                                                     _minRecordIdSlot,
+                                                     _maxRecordIdSlot,
+                                                     participateInTrialRunTracking(),
+                                                     _includeScanStartRecordId,
+                                                     _includeScanEndRecordId,
+                                                     chunks,
+                                                     i));
     }
 
     return clones;

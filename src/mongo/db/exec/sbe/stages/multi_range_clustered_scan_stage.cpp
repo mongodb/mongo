@@ -101,14 +101,14 @@ std::vector<std::unique_ptr<PlanStage>> MultiRangeClusteredScanStage::cloneForPa
         return clones;
     }
     for (size_t i = 0; i < dop; i++) {
-        clones.push_back(std::make_unique<MultiRangeClusteredScanStage>(
-            _state,
-            /*yieldPolicy=*/nullptr,  // TODO: SERVER-137779 make PlanYieldPolicy thread safe
-            _commonStats.nodeId,
-            _rangeList,
-            participateInTrialRunTracking(),
-            chunks,
-            i));
+        clones.push_back(
+            std::make_unique<MultiRangeClusteredScanStage>(_state,
+                                                           _yieldPolicy,
+                                                           _commonStats.nodeId,
+                                                           _rangeList,
+                                                           participateInTrialRunTracking(),
+                                                           chunks,
+                                                           i));
     }
     return clones;
 }

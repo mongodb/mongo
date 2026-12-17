@@ -195,7 +195,11 @@ public:
         value::TagValueOwned inputArr =
             value::TagValueOwned::fromRaw(stage_builder::makeValue(BSONArray()));
 
-        auto makeStageFn = [dop, filter, uuid, dbName, makeScanStageFn](
+        // ExchangeGather requires a consumer-side yield policy; recreate it with the acquisition
+        // held so the construction-time override keeps YIELD_AUTO.
+        dummyTest.resetYieldPolicy();
+
+        auto makeStageFn = [&dummyTest, dop, filter, uuid, dbName, makeScanStageFn](
                                value::SlotId scanSlot,
                                std::unique_ptr<PlanStage> stage,
                                auto genSlotFn) {
@@ -221,7 +225,7 @@ public:
                 scanStage = makeS<ExchangeGather>(std::move(scanStage),
                                                   value::SlotVector{scanSlot},
                                                   dop,
-                                                  /*yieldPolicy=*/nullptr,
+                                                  dummyTest.getYieldPolicy(),
                                                   kEmptyPlanNodeId,
                                                   /*participateInTrialRunTracking=*/false);
             }
