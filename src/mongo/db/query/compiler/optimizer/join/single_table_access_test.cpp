@@ -74,7 +74,8 @@ TEST_F(SingleTableAccessTestFixture, EstimatesPopulated) {
     ASSERT(node2);
 
     JoinGraph graph(std::move(mgraph));
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
+    OpDebug::JoinOptimizationMetrics metrics;  // Unused for testing.
+    metrics.planEnumerationMetrics.emplace();
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
     ASSERT_OK(swRes);
 
@@ -140,7 +141,8 @@ TEST_F(SingleTableAccessTestFixture, ZeroScanEstimateStillYieldsSingleCostedPlan
     ASSERT(node);
 
     JoinGraph graph(std::move(mgraph));
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
+    OpDebug::JoinOptimizationMetrics metrics;  // Unused for testing.
+    metrics.planEnumerationMetrics.emplace();
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
     ASSERT_OK(swRes);
 
@@ -176,9 +178,48 @@ TEST_F(SingleTableAccessTestFixture, SoleUnestimablePlanFails) {
     ASSERT(mgraph.addNode(nss, std::move(cq), boost::none));
 
     JoinGraph graph(std::move(mgraph));
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
+    OpDebug::JoinOptimizationMetrics metrics;
+    metrics.planEnumerationMetrics.emplace();
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
     ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, swRes.getStatus().code());
+    ASSERT_EQ(JoinFallbackReason::kCbrCouldNotEstimateSingleTablePlan, *metrics.fallbackReason);
+}
+
+TEST_F(SingleTableAccessTestFixture, MultipleUnrankablePlansFail) {
+    auto opCtx = operationContext();
+    auto nss = NamespaceString::createNamespaceString_forTest("test", "coll");
+
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < 10; ++i) {
+        docs.push_back(BSON("_id" << i << "a" << i << "b" << i));
+    }
+    ce::createCollAndInsertDocuments(opCtx, nss, docs);
+
+    {
+        auto mca = multipleCollectionAccessor(opCtx, {nss});
+        auto uuid = mca.lookupCollection(nss)->uuid();
+        createIndex(uuid, fromjson("{a: 1}"), "a_1");
+        createIndex(uuid, fromjson("{b: 1}"), "b_1");
+    }
+
+    auto mca = multipleCollectionAccessor(opCtx, {nss});
+    SamplingEstimatorMap estimators;
+    estimators[nss] = samplingEstimator(mca, nss, 1.0);
+
+    auto cq = makeCanonicalQuery(nss, fromjson("{a: 1, b: 1}"));
+    QueryMetadataBitSet sortKey;
+    sortKey.set(DocumentMetadataFields::kSortKey);
+    cq->requestAdditionalMetadata(sortKey);
+
+    MutableJoinGraph mgraph;
+    ASSERT(mgraph.addNode(nss, std::move(cq), boost::none));
+
+    JoinGraph graph(std::move(mgraph));
+    OpDebug::JoinOptimizationMetrics metrics;
+    metrics.planEnumerationMetrics.emplace();
+    auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
+    ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, swRes.getStatus().code());
+    ASSERT_EQ(JoinFallbackReason::kCbrFailedToFindBestSingleTablePlan, *metrics.fallbackReason);
 }
 
 // Query settings for 'test.coll' allowing only index {a: 1}.
@@ -222,7 +263,8 @@ SingleNodePlanOutcome planSingleNode(SingleTableAccessTestFixture& fixture, BSON
     ASSERT(node);
     JoinGraph graph(std::move(mgraph));
 
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
+    OpDebug::JoinOptimizationMetrics metrics;  // Unused for testing.
+    metrics.planEnumerationMetrics.emplace();
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
 
     SingleNodePlanOutcome outcome;
@@ -301,9 +343,11 @@ TEST_F(SingleTableAccessTestFixture, MultikeyIndexScanPlanFails) {
     ASSERT(node);
 
     JoinGraph graph(std::move(mgraph));
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;
+    OpDebug::JoinOptimizationMetrics metrics;
+    metrics.planEnumerationMetrics.emplace();
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
     ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, swRes.getStatus().code());
+    ASSERT_EQ(JoinFallbackReason::kSingleTablePlanUnsupportedIndex, *metrics.fallbackReason);
 }
 
 }  // namespace mongo::join_ordering

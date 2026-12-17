@@ -1098,7 +1098,7 @@ assertResultsStableAndJoinOptUsed(
         assert.commandWorked(baseColl.createIndex({b: 1, a: 1}));
 
         const runner = eligible ? runTestCaseEligiblePipeline : runTestCaseIneligiblePipeline;
-        const reason = eligible ? null : "failedToGetSingleTableAccessViaCBR";
+        const reason = eligible ? null : "singleTablePlanUnsupportedIndex";
 
         runner({
             coll: baseColl,
@@ -1145,7 +1145,7 @@ assertResultsStableAndJoinOptUsed(
             {$unwind: "$test"},
         ],
         expectedCount: 0,
-        expectedFallbackReason: "failedToGetSingleTableAccessViaCBR",
+        expectedFallbackReason: "singleTablePlanUnsupportedIndex",
     });
 }
 

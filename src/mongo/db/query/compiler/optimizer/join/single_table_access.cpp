@@ -150,7 +150,8 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
     const JoinNode& node,
     const MultipleCollectionAccessor& singleMca,
     size_t plannerOptions,
-    ce::SamplingEstimator* samplingEstimator) {
+    ce::SamplingEstimator* samplingEstimator,
+    OpDebug::JoinOptimizationMetrics& metrics) {
     QueryPlannerParams querySolutionParams(QueryPlannerParams::ArgsForSingleCollectionQuery{
         .opCtx = opCtx,
         .canonicalQuery = *node.accessPath,
@@ -173,6 +174,7 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
 
     auto swSolns = QueryPlanner::plan(*node.accessPath, querySolutionParams);
     if (!swSolns.isOK()) {
+        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
         return swSolns.getStatus();
     }
     auto swCbrResult =
@@ -185,10 +187,12 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
                                                false /* considerZeroCESampledIXScanNonEstimable */);
     // Return bad status if CBR is unable to produce a plan
     if (!swCbrResult.isOK()) {
+        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
         return swCbrResult.getStatus();
     }
     auto& cbrResult = swCbrResult.getValue();
     if (cbrResult.solutions.size() != 1) {
+        metrics.fallbackReason = JoinFallbackReason::kCbrFailedToFindBestSingleTablePlan;
         return Status(ErrorCodes::NoQueryExecutionPlans,
                       fmt::format("CBR failed to find best plan for nss: {}",
                                   node.accessPath->nss().toStringForErrorMsg()));
@@ -202,6 +206,7 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
 
     if (containsUnsupportedIndexScan(*rootQsn)) {
         // CBR can cost these indexes, but the join cost model cannot model them faithfully.
+        metrics.fallbackReason = JoinFallbackReason::kSingleTablePlanUnsupportedIndex;
         return Status(ErrorCodes::NoQueryExecutionPlans,
                       "winning single-table plan uses a hashed, wildcard, collated, partial or "
                       "multikey index");
@@ -211,6 +216,7 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
     // candidate, such a plan looks like a winner but has no cost.
     auto rootEstIt = cbrResult.maybeExplainData->estimates.find(rootQsn);
     if (rootEstIt == cbrResult.maybeExplainData->estimates.end()) {
+        metrics.fallbackReason = JoinFallbackReason::kCbrCouldNotEstimateSingleTablePlan;
         return Status(ErrorCodes::NoQueryExecutionPlans,
                       fmt::format("CBR could not estimate the only plan for nss: {}",
                                   node.accessPath->nss().toStringForErrorMsg()));
@@ -228,12 +234,13 @@ StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
     const MultipleCollectionAccessor& collections,
     const JoinGraph& graph,
     const SamplingEstimatorMap& samplingEstimators,
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics,
+    OpDebug::JoinOptimizationMetrics& metrics,
     size_t baseOptions) {
+    auto& peMetrics = *metrics.planEnumerationMetrics;
     // Record the planning time even if we bail out, so that the cost of an unsuccessful attempt is
     // visible.
     Timer cbrPlanningTimer;
-    ON_BLOCK_EXIT([&]() { metrics.cbrPlanningTimeMicros += cbrPlanningTimer.micros(); });
+    ON_BLOCK_EXIT([&]() { peMetrics.cbrPlanningTimeMicros += cbrPlanningTimer.micros(); });
     sleepWhileCbrPlanningForJoinOptimization.execute([](const BSONObj& data) {
         if (data.isEmpty()) {
             sleepWhileCbrPlanningForJoinOptimization.pauseWhileSet();
@@ -243,6 +250,7 @@ StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
     });
 
     if (MONGO_unlikely(failSingleTableAccessPlansForJoinOptimization.shouldFail())) {
+        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
         return Status(ErrorCodes::InternalError,
                       "single-table access planning failed due to "
                       "'failSingleTableAccessPlansForJoinOptimization' fail point");
@@ -299,13 +307,14 @@ StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
             opCtx, node, singleMca, options, samplingEstimator.get(), collCardinalities.back());
 
         if (!nodeCardinalityEstimateOrigFilterRes.isOK()) {
+            metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
             return nodeCardinalityEstimateOrigFilterRes.getStatus();
         }
         nodeCardinalitiesOriginalFilter.push_back(nodeCardinalityEstimateOrigFilterRes.getValue());
 
 
         auto swPlan = accessPlanForFilterWithDerivedPredicates(
-            opCtx, node, singleMca, options, samplingEstimator.get());
+            opCtx, node, singleMca, options, samplingEstimator.get(), metrics);
         if (!swPlan.isOK()) {
             return swPlan.getStatus();
         }

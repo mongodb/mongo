@@ -66,6 +66,9 @@ namespace mongo::join_ordering {
     F(kMatchPredicateOnSameNode)           \
     F(kUnsupportedStage)                   \
     F(kFailedToGetSingleTableAccessViaCBR) \
+    F(kSingleTablePlanUnsupportedIndex)    \
+    F(kCbrFailedToFindBestSingleTablePlan) \
+    F(kCbrCouldNotEstimateSingleTablePlan) \
     F(kFailedToEnumerateJoinPlans)
 
 QUERY_UTIL_NAMED_ENUM_DEFINE(JoinFallbackReason, JOIN_FALLBACK_REASON_TABLE)

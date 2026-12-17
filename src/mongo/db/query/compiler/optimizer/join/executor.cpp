@@ -649,10 +649,9 @@ StatusWith<ReorderedJoinSolution> planJoin(
                                                    : QueryPlannerParams::DEFAULT;
 
     auto swAccessPlans = singleTableAccessPlans(
-        opCtx, graphOnlyMca, ctx.joinGraph, *ctx.samplingEstimators, peMetrics, baseOptions);
+        opCtx, graphOnlyMca, ctx.joinGraph, *ctx.samplingEstimators, metrics, baseOptions);
 
     if (!swAccessPlans.isOK()) {
-        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
         return swAccessPlans.getStatus();
     }
 
