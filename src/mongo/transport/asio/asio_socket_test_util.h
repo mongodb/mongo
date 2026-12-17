@@ -124,6 +124,11 @@ public:
     asio::ip::tcp::socket& clientSocket() {
         return _clientSocket;
     }
+
+    /** The `io_context` of both sockets. */
+    asio::io_context& ioContext() {
+        return _io_context;
+    }
 };
 
 }  // namespace mongo
