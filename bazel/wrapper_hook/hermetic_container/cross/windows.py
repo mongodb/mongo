@@ -136,6 +136,7 @@ WINDOWS_CONTAINER_ACTION_WRAPPER_SCRIPT = (
 WINDOWS_CONTAINER_ACTIONS_LAYOUT_VERSION = "v1"
 WINDOWS_CROSS_UNIX_ROOT = "C:/bazel-linux"
 WINDOWS_LOCAL_CONTAINER_MNEMONICS = ("CppLink", "PackageZip")
+WINDOWS_STAGED_ACTION_MNEMONICS = ("CppCompile", "CppArchive", "IdlcGenerator", "WheelInstall")
 # Actions using tools built for the Linux execution platform cannot run on the
 # Windows client. In local mode they all use the same persistent container.
 WINDOWS_CROSS_CONTAINER_MNEMONICS = (
@@ -1171,7 +1172,10 @@ def _prepare_windows_container_actions(
             host_args,
             [
                 f"--experimental_persistent_container_config={config_path}",
-                "--experimental_persistent_container_input_manifest_mnemonic=CppCompile",
+                *(
+                    f"--experimental_persistent_container_input_manifest_mnemonic={mnemonic}"
+                    for mnemonic in WINDOWS_STAGED_ACTION_MNEMONICS
+                ),
             ],
         )
     return host_args, 0

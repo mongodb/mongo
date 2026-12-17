@@ -284,7 +284,7 @@ the existing mounted sandbox and a WSL2 Docker endpoint at `tcp://127.0.0.1:<por
 confirms completion through Docker's exec status and can renew the action's heartbeat when archive
 writes stall. Other Docker routes, including `tcp://localhost:<port>`, continue to use the CLI.
 
-### Compile input staging
+### Action input staging
 
 The pinned Bazel includes [manifest support](https://github.com/mongodb-forks/bazel/pull/31). To try
 staging, set `MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST=1` and run a local cross build on WSL2:
@@ -294,10 +294,11 @@ $env:MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST="1"
 bazel build --config=local //src/mongo/stdx:stdx
 ```
 
-The manifest applies only to local C++ compile actions. Eligible `clang-cl` actions with declared
-file outputs read their inputs from the Linux filesystem. Each action has its own execroot, with
-input bytes shared across compiles in the same build. The runner copies its declared outputs back to
-Bazel. Other compilers and unsupported input or output layouts use the mounted Windows sandbox.
+Eligible local Windows and WASI C/C++ compiles, static archives, IDL generation, and Python wheel
+installations read their declared inputs from the WSL filesystem. Each action has its own Linux
+execroot and shares input bytes with other actions in the same build. The runner copies declared
+file outputs and wheel output directories back to Bazel. Thin archives and unsupported input or
+output layouts use the mounted Windows sandbox.
 
 Set `MONGO_WINDOWS_CROSS_STAGE_TRACE=1` to have staged actions emit timings for Linux input setup,
 compilation, and output archiving. Bazel may suppress action output on successful builds.

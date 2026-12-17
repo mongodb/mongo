@@ -2519,7 +2519,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                 (config_path.parent / container_actions.CONTAINER_ACTIONS_LOCK_FILENAME).exists()
             )
 
-    def test_compile_input_manifest_is_only_requested_for_cpp_compile_on_wsl(self):
+    def test_input_manifests_are_only_requested_for_stageable_actions_on_wsl(self):
         for mode in ("", cross_windows.windows_action_runner.engine.WSL_DOCKER_HOST_MODE):
             with (
                 self.subTest(mode=mode),
@@ -2550,7 +2550,18 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                 flags = [arg for arg in args if arg.startswith(prefix)]
                 if mode:
                     self.assertEqual(rc, 0)
-                    self.assertEqual(flags, [prefix + "CppCompile"])
+                    self.assertEqual(
+                        flags,
+                        [
+                            prefix + name
+                            for name in (
+                                "CppCompile",
+                                "CppArchive",
+                                "IdlcGenerator",
+                                "WheelInstall",
+                            )
+                        ],
+                    )
                     config = json.loads(preflight.call_args.args[0].read_text())
                     self.assertRegex(config["compile_input_stage_id"], r"^[0-9a-f]{32}$")
                     self.assertTrue(config["compile_input_stage_trace"])

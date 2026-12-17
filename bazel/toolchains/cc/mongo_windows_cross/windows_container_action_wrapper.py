@@ -1188,7 +1188,7 @@ def _run_owned_container(
                     and isinstance(stage_id, str)
                     and stage_id
                     and _uses_wsl_engine(config)
-                    and compile_staging.should_stage(tool, manifest)
+                    and compile_staging.should_stage(tool, manifest, tool_args)
                 ):
                     scratch_root.mkdir(parents=True, exist_ok=True)
                     staging_dir = pathlib.Path(
@@ -1202,9 +1202,7 @@ def _run_owned_container(
                             staging_dir, pack_root, tool, tool_args, environment, manifest
                         )
                     except compile_staging.UnsupportedSandbox as exc:
-                        print(
-                            f"INFO: using mounted Windows compile sandbox: {exc}", file=sys.stderr
-                        )
+                        print(f"INFO: using mounted Windows action sandbox: {exc}", file=sys.stderr)
                     else:
                         exchange = staging_dir
                         launch_cwd = pathlib.PurePosixPath("/tmp")
@@ -1220,15 +1218,15 @@ def _run_owned_container(
                             container_cwd.as_posix(),
                             str(int(bool(config.get("compile_input_stage_trace")))),
                             tool,
-                            *paths.debug_flags(container_cwd),
+                            *(paths.debug_flags(container_cwd) if paths is not None else ()),
                             *tool_args,
                         ]
                 if manifest is not None and exchange is None:
                     # Bazel omitted input links for this mnemonic. Restore them when
-                    # the compiler or input layout requires the mounted sandbox.
+                    # the executable or input layout requires the mounted sandbox.
                     compile_staging.link_bazel_inputs(cwd, manifest.inputs)
             except (OSError, ValueError) as exc:
-                print(f"ERROR: could not prepare Windows compile inputs: {exc}", file=sys.stderr)
+                print(f"ERROR: could not prepare Windows action inputs: {exc}", file=sys.stderr)
                 return 1
         if _is_lld_link(tool):
             arguments = _materialize_rust_stdlib_archives(

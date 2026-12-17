@@ -1,7 +1,7 @@
-"""Stage declared Windows Clang compile inputs on the WSL filesystem.
+"""Stage declared Windows cross-build inputs on the WSL filesystem.
 
 Windows packs inputs once per build. Each action gets a private Linux execroot
-backed by the shared input cache and returns only its declared file outputs.
+backed by the shared input cache and returns only its declared outputs.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import os
 import pathlib
 import posixpath
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from typing import NamedTuple
 
@@ -35,6 +36,18 @@ _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _WINDOWS_TOOLCHAIN_REPO = (
     "+setup_mongo_windows_cross_toolchain_extension+mongo_windows_cross_toolchain_files"
 )
+_WASI_SDK_REPO = "+setup_wasi_deps+wasi_sdk"
+_SHARED_TOOLCHAIN_REPOS = (
+    _WINDOWS_TOOLCHAIN_REPO,
+    _WASI_SDK_REPO,
+    "+setup_mongo_python_toolchains+py_host",
+    "+setup_mongo_python_toolchains+py_linux_x86_64",
+)
+_WASI_JOINED_PATH_OPTION = re.compile(
+    r"^-(?:include-pch|cxx-isystem|isystem|iquote|idirafter|isysroot|iprefix"
+    r"|imacros|include|MF|[BILFo])(?=.)"
+)
+_IDL_SCRIPT = "buildscripts/idl/idlc.py"
 _JOINED_PATH_OPTION = re.compile(
     r"^(?:/(?:external:I|imsvc|FI|Fo|Fd|Fa|Fe|Fi|Fp|Tc|Tp|I)"
     r"|-(?:idirafter|imsvc|iprefix|isysroot|isystem|iquote|iwithprefixbefore|iwithprefix|[ILF]))(?=.)"
@@ -102,11 +115,12 @@ class BazelManifest(NamedTuple):
 class CompilePaths(NamedTuple):
     explicit_debug_cwd: bool
     object_file: pathlib.PurePosixPath | None
+    driver_prefix: str = "/clang:"
 
     def debug_flags(self, original_cwd: pathlib.PurePosixPath) -> list[str]:
         flags = []
         if not self.explicit_debug_cwd:
-            flags.append(f"/clang:-fdebug-compilation-dir={original_cwd}")
+            flags.append(f"{self.driver_prefix}-fdebug-compilation-dir={original_cwd}")
         if self.object_file is not None:
             # CodeView stores the absolute object path separately from the
             # compilation directory, even when GRecordCommandLine is off.
@@ -208,6 +222,36 @@ def _check_compiler_environment(environment: Mapping[str, str]) -> None:
         raise UnsupportedSandbox("the compiler environment injects additional arguments")
 
 
+def _windows_response_words(data: str) -> list[str]:
+    return [token.replace('"', "") for token in _RESPONSE_ARGUMENT.findall(data)]
+
+
+def _response_arguments(
+    args: Sequence[str],
+    inputs: Mapping[str, pathlib.Path | None],
+    tokenize: Callable[[str], Sequence[str]],
+    seen: frozenset[str] = frozenset(),
+) -> Iterator[str]:
+    for argument in args:
+        if not argument.startswith("@"):
+            yield argument
+            continue
+        # Read only response files which Bazel placed in the sandbox.
+        try:
+            name = _relative(argument[1:].replace("\\", "/")).as_posix()
+            if name in seen or len(seen) >= 16:
+                raise ValueError("recursive response file")
+            source = inputs[name]
+            if source is None:
+                raise ValueError("empty response file input")
+            data = source.read_bytes()
+            encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            tokens = tokenize(data.decode(encoding))
+        except (KeyError, ValueError, FileNotFoundError) as exc:
+            raise UnsupportedSandbox(f"unsupported response file {argument!r}") from exc
+        yield from _response_arguments(tokens, inputs, tokenize, seen | {name})
+
+
 def _check_arguments(
     inputs: Mapping[str, pathlib.Path | None],
     tool: str,
@@ -219,34 +263,13 @@ def _check_arguments(
         raise UnsupportedSandbox("the compiler is not an execroot-relative declared input")
     _check_compiler_environment(environment)
 
-    def arguments(values: Sequence[str], seen: frozenset[str] = frozenset()) -> Iterator[str]:
-        for argument in values:
-            if not argument.startswith("@"):
-                yield argument
-                continue
-            # Read only response files which Bazel placed in the sandbox.
-            try:
-                name = _relative(argument[1:].replace("\\", "/")).as_posix()
-                if name in seen or len(seen) >= 16:
-                    raise ValueError("recursive response file")
-                source = inputs[name]
-                if source is None:
-                    raise ValueError("empty response file input")
-                data = source.read_bytes()
-                encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-                tokens = [
-                    token.replace('"', "")
-                    for token in _RESPONSE_ARGUMENT.findall(data.decode(encoding))
-                ]
-            except (KeyError, ValueError, UnicodeError) as exc:
-                raise UnsupportedSandbox(f"unsupported response file {argument!r}") from exc
-            yield from arguments(tokens, seen | {name})
-
     explicit_debug_cwd = False
     explicit_object_file = False
     debug_info = False
     object_file: pathlib.PurePosixPath | None = None
-    driver, clang, frontend = _compiler_argument_groups(arguments(args))
+    driver, clang, frontend = _compiler_argument_groups(
+        _response_arguments(args, inputs, _windows_response_words)
+    )
     for values, cc1 in ((driver, False), (clang, False), (frontend, True)):
         path_option = ""
         for flag in values:
@@ -383,7 +406,7 @@ def _describe_input(name: str, path: pathlib.Path) -> _InputFile:
 
 def _shared_toolchain_input(name: str) -> bool:
     parts = name.split("/", 2)
-    return len(parts) == 3 and parts[0] == "external" and parts[1].endswith(_WINDOWS_TOOLCHAIN_REPO)
+    return len(parts) == 3 and parts[0] == "external" and parts[1].endswith(_SHARED_TOOLCHAIN_REPOS)
 
 
 def _known_toolchain(
@@ -494,12 +517,110 @@ def _pack_inputs(
     }
 
 
-def should_stage(tool: str, manifest: BazelManifest) -> bool:
+def _is_clang_cl(tool: str) -> bool:
+    return pathlib.PurePosixPath(tool).name.lower() in {"clang-cl", "clang-cl.cmd"}
+
+
+def _is_wasi_clang(tool: str) -> bool:
+    parts = pathlib.PurePosixPath(tool).parts
     return (
-        manifest.mnemonic == "CppCompile"
-        and not manifest.output_directories
-        and pathlib.PurePosixPath(tool).name.lower() in {"clang-cl", "clang-cl.cmd"}
+        len(parts) == 4
+        and parts[0] == "external"
+        and parts[1].endswith(_WASI_SDK_REPO)
+        and parts[2] == "bin"
+        and parts[3] in {"mongo-wasm32-wasip2-clang", "mongo-wasm32-wasip2-clang++"}
     )
+
+
+def _is_msvc_archiver(tool: str) -> bool:
+    return pathlib.PurePosixPath(tool).name.lower() in {"llvm-lib", "llvm-lib.cmd"}
+
+
+def should_stage(tool: str, manifest: BazelManifest, args: Sequence[str] = ()) -> bool:
+    if manifest.output_directories and manifest.mnemonic != "WheelInstall":
+        return False
+    name = pathlib.PurePosixPath(tool).name
+    match manifest.mnemonic:
+        case "CppCompile":
+            return _is_clang_cl(tool) or _is_wasi_clang(tool)
+        case "CppArchive":
+            return _is_msvc_archiver(tool) or name in {"ar", "llvm-ar", "mongo-llvm-ar"}
+        case "IdlcGenerator":
+            return bool(
+                args and args[0] == _IDL_SCRIPT and re.fullmatch(r"python3(?:\.\d+)?", name)
+            )
+        case "WheelInstall":
+            return tool.endswith("/pycross/private/tools/wheel_installer")
+        case _:
+            return False
+
+
+def _check_helper_paths(args: Sequence[str], environment: Mapping[str, str]) -> None:
+    for flag in args:
+        value = flag.partition("=")[2] if flag.startswith("-") and "=" in flag else flag
+        if not _inside_execroot(value.removeprefix("@")):
+            raise UnsupportedSandbox(f"unsupported staged tool argument {flag!r}")
+    for key in ("PYTHONPATH", "RUNFILES_DIR", "RUNFILES_MANIFEST_FILE"):
+        value = environment.get(key, "")
+        if _DRIVE.search(value) or not all(_inside_execroot(path) for path in value.split(":")):
+            raise UnsupportedSandbox(f"{key} contains a path outside the execroot")
+
+
+def _check_wasi_arguments(args: Sequence[str], environment: Mapping[str, str]) -> CompilePaths:
+    _check_compiler_environment(environment)
+    explicit_debug_cwd = False
+    for flag in args:
+        # Clang concatenates -iprefix and -iwithprefix[before] operands.
+        # Checking them separately does not constrain the resulting path.
+        if flag.startswith("-iwithprefix"):
+            raise UnsupportedSandbox(f"unsupported WASI compiler argument {flag!r}")
+        if flag.startswith(
+            ("@", "--driver-mode", "--config", "-working-directory", "-X", "-Wp,", "-Wa,")
+        ):
+            raise UnsupportedSandbox(f"unsupported WASI compiler argument {flag!r}")
+        if flag.startswith(_DEBUG_PATH_OPTIONS):
+            explicit_debug_cwd |= flag.startswith("-fdebug-compilation-dir=")
+            continue
+        if flag.startswith("-D"):
+            continue  # Macro values are strings, not compiler input paths.
+        option = _WASI_JOINED_PATH_OPTION.match(flag)
+        value = flag.split("=", 1)[-1] if flag.startswith("-") else flag
+        if option:
+            value = flag[option.end() :].removeprefix("=")
+        elif flag.startswith("-fmodule-file="):
+            # Clang accepts either a path or a module name followed by "=" and a path.
+            value = value.split("=", 1)[-1]
+        if not _inside_execroot(value):
+            raise UnsupportedSandbox(f"unsupported WASI compiler argument {flag!r}")
+    return CompilePaths(explicit_debug_cwd, None, driver_prefix="")
+
+
+def _check_archive_arguments(tool: str, args: Sequence[str], manifest: BazelManifest) -> None:
+    msvc = _is_msvc_archiver(tool)
+    words = list(
+        _response_arguments(args, manifest.inputs, _windows_response_words if msvc else shlex.split)
+    )
+    output = None
+    if not msvc:
+        # Thin archives can refer to member paths after leaving the private execroot.
+        if len(words) < 2 or not re.fullmatch(r"-?[qr][csDSUv]*", words[0]):
+            raise UnsupportedSandbox("unsupported archive operation")
+        _, output, *words = words
+    for argument in words:
+        if msvc and argument.startswith(("/", "-")):
+            option, separator, value = argument[1:].lower().partition(":")
+            if option in {"nologo", "brepro", "wx"} and not separator:
+                continue
+            if option in {"machine", "ignore"} and value:
+                continue
+            if option == "out" and separator and output is None:
+                output = argument.partition(":")[2]
+                continue
+        name = posixpath.normpath(argument.replace("\\", "/"))
+        if argument.startswith("-") or not _inside_execroot(name) or name not in manifest.inputs:
+            raise UnsupportedSandbox(f"unsupported archive argument {argument!r}")
+    if output is None or posixpath.normpath(output.replace("\\", "/")) not in manifest.output_files:
+        raise UnsupportedSandbox("archive output is not a declared file")
 
 
 def prepare(
@@ -509,20 +630,37 @@ def prepare(
     args: Sequence[str],
     environment: Mapping[str, str],
     manifest: BazelManifest,
-) -> CompilePaths:
-    """Pack a Clang action before starting its Linux execroot."""
+) -> CompilePaths | None:
+    """Pack an action before starting its Linux execroot; return any debug flags."""
     files = manifest.inputs
     outputs = manifest.output_files
-    input_directories = _parent_directories(files)
-    occupied = {name.casefold() for name in itertools.chain(files, input_directories)}
-    if any(name.casefold() in occupied for name in outputs):
+    trees = manifest.output_directories
+    output_roots = outputs | trees
+    occupied = {name.casefold() for name in itertools.chain(files, _parent_directories(files))}
+    if any(name.casefold() in occupied for name in output_roots):
         raise UnsupportedSandbox("a declared output overlaps a staged input")
-    directories = _parent_directories(itertools.chain(files, outputs))
-    leaf_names = {name.casefold() for name in itertools.chain(files, outputs)}
-    if any(directory.casefold() in leaf_names for directory in directories):
-        raise UnsupportedSandbox("a declared file is also a parent directory")
+    directories = _parent_directories(itertools.chain(files, output_roots))
+    root_names = {name.casefold() for name in itertools.chain(files, output_roots)}
+    if outputs & trees or any(directory.casefold() in root_names for directory in directories):
+        raise UnsupportedSandbox("a declared input or output root is also a parent directory")
+    if len(root_names) != len(files) + len(output_roots):
+        raise UnsupportedSandbox("declared inputs or outputs have conflicting names")
 
-    paths = _check_arguments(files, tool, args, environment)
+    if files.get(tool) is None:
+        raise UnsupportedSandbox("the executable is not an execroot-relative declared input")
+    paths = None
+    if manifest.mnemonic == "CppCompile":
+        paths = (
+            _check_wasi_arguments(args, environment)
+            if _is_wasi_clang(tool)
+            else _check_arguments(files, tool, args, environment)
+        )
+    elif manifest.mnemonic == "CppArchive":
+        _check_archive_arguments(tool, args, manifest)
+    else:
+        if manifest.mnemonic == "IdlcGenerator" and files.get(_IDL_SCRIPT) is None:
+            raise UnsupportedSandbox("the IDL generator script is not a declared input")
+        _check_helper_paths(args, environment)
     try:
         packed = _pack_inputs(
             pack_root, {name: path for name, path in files.items() if path is not None}
@@ -536,6 +674,8 @@ def prepare(
                 "files": packed,
                 "empty_files": [name for name, path in files.items() if path is None],
                 "output_files": sorted(outputs),
+                "output_directories": sorted(trees),
+                "mnemonic": manifest.mnemonic,
             },
             separators=(",", ":"),
         ),
@@ -622,10 +762,36 @@ def _materialize(
 
 
 def _archive_outputs(
-    workspace: pathlib.Path, outputs: Iterable[str], archive: pathlib.Path
+    workspace: pathlib.Path, files: Iterable[str], trees: Iterable[str], archive: pathlib.Path
 ) -> None:
     with tarfile.open(archive, "w", dereference=True, copybufsize=1024 * 1024) as bundle:
-        for name in sorted(outputs):
+
+        def add(
+            path: pathlib.Path,
+            relative: pathlib.PurePosixPath,
+            *,
+            directory: bool,
+            missing_ok: bool = False,
+        ) -> None:
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                if missing_ok:
+                    return
+                raise
+            if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+                raise ValueError(f"action produced an invalid output: {relative}")
+            bundle.add(path, arcname=relative.as_posix(), recursive=False)
+            if directory:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        add(
+                            path / entry.name,
+                            relative / _relative(entry.name),
+                            directory=entry.is_dir(follow_symlinks=False),
+                        )
+
+        def add_root(name: str, *, directory: bool) -> None:
             relative = _relative(name)
             current = workspace
             try:
@@ -633,34 +799,53 @@ def _archive_outputs(
                     current /= part
                     if not stat.S_ISDIR(current.lstat().st_mode):
                         raise ValueError(f"action output parent is not a directory: {name}")
-                path = workspace / relative
-                mode = path.lstat().st_mode
             except FileNotFoundError:
                 # Bazel applies its normal policy for a missing declared output.
-                continue
-            if not stat.S_ISREG(mode):
-                raise ValueError(f"action did not produce a regular file output: {name}")
-            bundle.add(path, arcname=name, recursive=False)
+                return
+            add(workspace / relative, relative, directory=directory, missing_ok=True)
+
+        for name in sorted(files):
+            add_root(name, directory=False)
+        for name in sorted(trees):
+            add_root(name, directory=True)
 
 
 def restore_outputs(cwd: pathlib.Path, action_dir: pathlib.Path, manifest: BazelManifest) -> None:
-    """Return only declared regular files without following links or overwriting inputs."""
+    """Return only declared files and trees without following links or overwriting inputs."""
     with tarfile.open(action_dir / _OUTPUTS, "r:") as bundle:
         paths = [(_relative(member.name), member) for member in bundle.getmembers()]
         inputs = {name.casefold() for name in manifest.inputs}
-        seen = set()
+        seen = {}
+        spellings = {}
         for relative, member in paths:
             name = relative.as_posix()
             key = name.casefold()
             if key in inputs or key in seen:
                 raise ValueError(f"duplicate output or attempt to replace an input: {name}")
-            if not member.isfile() or name not in manifest.output_files:
+            in_tree = any(
+                parent.as_posix() in manifest.output_directories for parent in relative.parents
+            )
+            allowed = (
+                name in manifest.output_directories or in_tree
+                if member.isdir()
+                else member.isfile() and (name in manifest.output_files or in_tree)
+            )
+            if not allowed:
                 raise ValueError(f"invalid or undeclared action output: {name}")
-            seen.add(key)
+            seen[key] = member
+            for path in (relative, *relative.parents):
+                spelling = path.as_posix()
+                if spellings.setdefault(spelling.casefold(), spelling) != spelling:
+                    raise ValueError(f"conflicting output paths: {name}")
+        for relative, _ in paths:
+            for parent in relative.parents:
+                key = parent.as_posix().casefold()
+                if key in inputs or (key in seen and not seen[key].isdir()):
+                    raise ValueError(f"action output parent is not a directory: {parent}")
         prepared = {cwd}
         for relative, member in paths:
             parent = cwd
-            for part in relative.parts[:-1]:
+            for part in relative.parts if member.isdir() else relative.parts[:-1]:
                 parent /= part
                 if parent not in prepared:
                     parent.mkdir(exist_ok=True)
@@ -669,6 +854,8 @@ def restore_outputs(cwd: pathlib.Path, action_dir: pathlib.Path, manifest: Bazel
                             f"action output parent is not a sandbox directory: {parent}"
                         )
                     prepared.add(parent)
+            if member.isdir():
+                continue
             source = bundle.extractfile(member)
             if source is None:
                 raise ValueError(f"action output is missing from the archive: {relative}")
@@ -703,18 +890,26 @@ def _run_staged(argv: Sequence[str]) -> int:
         compiled = time.monotonic()
         if result.returncode == 0:
             archive = workspace.parent / _OUTPUTS
-            _archive_outputs(workspace, instructions["output_files"], archive)
+            _archive_outputs(
+                workspace, instructions["output_files"], instructions["output_directories"], archive
+            )
             shutil.copyfile(archive, action / _OUTPUTS)
         if trace == "1":
+            name = (
+                "clang-cl"
+                if _is_clang_cl(tool)
+                else ("WASI clang" if _is_wasi_clang(tool) else instructions["mnemonic"])
+            )
+            phase = "compiler" if instructions["mnemonic"] == "CppCompile" else "tool"
             print(
-                f"clang-cl staging: Linux inputs {ready - start:.3f}s, "
-                f"compiler {compiled - ready:.3f}s, "
+                f"{name} staging: Linux inputs {ready - start:.3f}s, "
+                f"{phase} {compiled - ready:.3f}s, "
                 f"output archive {time.monotonic() - compiled:.3f}s",
                 file=sys.stderr,
             )
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
     except (OSError, ValueError, tarfile.TarError) as exc:
-        print(f"ERROR: could not run staged Windows compile: {exc}", file=sys.stderr)
+        print(f"ERROR: could not run staged Windows action: {exc}", file=sys.stderr)
         return 125
 
 

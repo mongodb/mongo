@@ -33,12 +33,14 @@ class WindowsCompileInputStagingTest(unittest.TestCase):
         path.write_text(contents, encoding="utf-8")
         return path
 
-    def _manifest(self, inputs, files=(), directories=()) -> staging.BazelManifest:
+    def _manifest(
+        self, inputs, files=(), directories=(), *, mnemonic="CppCompile"
+    ) -> staging.BazelManifest:
         (self.root / staging._BAZEL_MANIFEST).write_text(
             json.dumps(
                 {
                     "version": 2,
-                    "mnemonic": "CppCompile",
+                    "mnemonic": mnemonic,
                     "files": {
                         name: None if source is None else str(source)
                         for name, source in inputs.items()
@@ -197,6 +199,149 @@ class WindowsCompileInputStagingTest(unittest.TestCase):
         self.assertTrue((self.sandbox / "include/header.h").samefile(header))
         self.assertEqual((self.sandbox / "empty").read_bytes(), b"")
 
+    def test_wasi_stages_only_supported_compilers_and_preserves_debug_cwd(self) -> None:
+        sdk = "external/+setup_wasi_deps+wasi_sdk"
+        tool = f"{sdk}/bin/mongo-wasm32-wasip2-clang++"
+        manifest = self._manifest({tool: self._input("compiler", "")}, ["out/main.o"])
+        self.assertTrue(staging.should_stage(tool, manifest, []))
+        self.assertFalse(staging.should_stage(tool.replace(sdk, "other"), manifest, []))
+        for args in (
+            ["--sysroot=/mnt/z/sdk"],
+            ["--sysroot", "/mnt/z/sdk"],
+            ["-isystem../headers"],
+            ["-cxx-isystem../headers"],
+            ["-iprefix../sdk/"],
+            ["-iwithprefixbefore../headers"],
+            ["-iwithprefix/mnt/z/headers"],
+            ["-iprefix.", "-iwithprefixbefore./headers"],
+            ["-iprefix", ".", "-iwithprefix", "./headers"],
+            ["-fmodule-file=sample=/mnt/z/modules/sample.pcm"],
+            ["-MF", "/outside/out.d"],
+            ["../outside=main.c"],
+            ["-Wp,-I/mnt/z/sdk"],
+            ["@compile.params"],
+        ):
+            with self.subTest(args=args), self.assertRaises(staging.UnsupportedSandbox):
+                staging.prepare(self.exchange, self.pack, tool, args, {}, manifest)
+        self.assertFalse(self.pack.exists())
+        cwd = pathlib.PurePosixPath("/mnt/z/execroot/_main")
+        paths = staging.prepare(
+            self.exchange,
+            self.pack,
+            tool,
+            [
+                "-isystem",
+                f"{sdk}/include",
+                f"-cxx-isystem{sdk}/include/c++/v1",
+                "-fmodule-file=sample=modules/sample.pcm",
+            ],
+            {},
+            manifest,
+        )
+        assert paths is not None
+        self.assertEqual(paths.debug_flags(cwd), [f"-fdebug-compilation-dir={cwd}"])
+
+    def test_archive_stages_regular_members_from_declared_response_files(self) -> None:
+        for tool, valid, invalid in (
+            (
+                "external/toolchain/wrappers/llvm-lib.cmd",
+                '/NOLOGO /MACHINE:X64 /OUT:out/lib.a "out/member file.obj"',
+                "/OUT:out/lib.a /llvmlibthin out/member.obj",
+            ),
+            (
+                "external/+setup_wasi_deps+wasi_sdk/bin/mongo-llvm-ar",
+                "rcsD out/lib.a 'out/member file.obj'",
+                "rcsT out/lib.a 'out/member file.obj'",
+            ),
+        ):
+            with self.subTest(tool=tool):
+                params = self._input("archive.params", valid)
+                manifest = self._manifest(
+                    {
+                        tool: self._input("archiver", ""),
+                        "archive.params": params,
+                        "out/member file.obj": self._input("member", ""),
+                    },
+                    ["out/lib.a"],
+                    mnemonic="CppArchive",
+                )
+                args = ["@archive.params"]
+                self.assertTrue(staging.should_stage(tool, manifest, args))
+                self.assertIsNone(
+                    staging.prepare(self.exchange, self.pack, tool, args, {}, manifest)
+                )
+                for contents in (invalid, "@archive.params", "@undeclared.params"):
+                    params.write_text(contents, encoding="utf-8")
+                    with self.assertRaises(staging.UnsupportedSandbox):
+                        staging.prepare(self.exchange, self.pack, tool, args, {}, manifest)
+
+    def test_idl_requires_the_declared_generator_and_relative_python_path(self) -> None:
+        tool = "external/+setup_mongo_python_toolchains+py_linux_x86_64/bin/python3.13"
+        script = "buildscripts/idl/idlc.py"
+        args = [script, "--include", "src", "--output", "out/generated.cpp"]
+        manifest = self._manifest(
+            {tool: self._input("python", ""), script: self._input("idlc", "")},
+            ["out/generated.cpp"],
+            mnemonic="IdlcGenerator",
+        )
+        self.assertTrue(staging.should_stage(tool, manifest, args))
+        self.assertFalse(staging.should_stage(tool, manifest, ["some_other_script.py"]))
+        self.assertIsNone(
+            staging.prepare(self.exchange, self.pack, tool, args, {"PYTHONPATH": "src"}, manifest)
+        )
+        with self.assertRaises(staging.UnsupportedSandbox):
+            staging.prepare(
+                self.exchange, self.pack, tool, args, {"PYTHONPATH": "/mnt/z/src"}, manifest
+            )
+
+    @unittest.skipIf(os.name == "nt", "The staged installer runs in the Linux container")
+    def test_wheel_restores_declared_tree_including_empty_directories(self) -> None:
+        tool = "bazel-out/exec/bin/external/rules_pycross+/pycross/private/tools/wheel_installer"
+        executable = self._input(
+            "installer",
+            "#!/bin/sh\nset -eu\n"
+            'mkdir -p "$1/site-packages/pkg/empty"\n'
+            'cat wheel > "$1/site-packages/pkg/data"\n'
+            'printf scratch > "$(dirname "$1")/scratch"\n',
+        )
+        executable.chmod(0o755)
+        tree = "out/installed"
+        manifest = self._manifest(
+            {tool: executable, "wheel": self._input("wheel", "wheel contents")},
+            directories=[tree],
+            mnemonic="WheelInstall",
+        )
+        self.assertTrue(staging.should_stage(tool, manifest, [tree]))
+        self.assertIsNone(staging.prepare(self.exchange, self.pack, tool, [tree], {}, manifest))
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        with (
+            mock.patch.object(staging, "_CACHE_ROOT", self.cache),
+            mock.patch.dict(os.environ, TMPDIR=str(scratch)),
+        ):
+            self.assertEqual(
+                staging._run_staged(
+                    [str(self.exchange), str(self.pack), "a" * 32, "/mnt/z/_main", "0", tool, tree]
+                ),
+                0,
+            )
+        staging.restore_outputs(self.sandbox, self.exchange, manifest)
+        package = self.sandbox / tree / "site-packages/pkg"
+        self.assertEqual((package / "data").read_text(encoding="utf-8"), "wheel contents")
+        self.assertTrue((package / "empty").is_dir())
+        self.assertFalse((self.sandbox / "out/scratch").exists())
+
+    def test_wheel_tree_cannot_overlap_an_input(self) -> None:
+        tool = "bazel-out/exec/bin/external/rules_pycross+/pycross/private/tools/wheel_installer"
+        manifest = self._manifest(
+            {tool: self._input("installer", ""), "out/pkg/wheel": self._input("wheel", "")},
+            directories=["out/PKG"],
+            mnemonic="WheelInstall",
+        )
+        with self.assertRaisesRegex(staging.UnsupportedSandbox, "overlaps"):
+            staging.prepare(self.exchange, self.pack, tool, [], {}, manifest)
+        self.assertFalse(self.pack.exists())
+
     def test_manifest_rejects_relative_sources_and_windows_path_aliases(self) -> None:
         source = self._input("header", "source")
         for inputs in (
@@ -228,6 +373,26 @@ class WindowsCompileInputStagingTest(unittest.TestCase):
             bundle.addfile(link)
         with self.assertRaisesRegex(ValueError, "invalid or undeclared"):
             staging.restore_outputs(self.sandbox, self.exchange, manifest)
+
+    def test_restore_rejects_invalid_tree_members(self) -> None:
+        manifest = self._manifest({}, ["out/stamp"], ["out/tree"], mnemonic="WheelInstall")
+        for name, kind in (
+            ("out/tree", tarfile.REGTYPE),
+            ("out/tree/link", tarfile.SYMTYPE),
+            ("out/tree-other/file", tarfile.REGTYPE),
+            ("out/TREE/dir/file", tarfile.REGTYPE),
+            ("out/tree/dir/child", tarfile.REGTYPE),
+        ):
+            with self.subTest(name=name, kind=kind):
+                with tarfile.open(self.exchange / staging._OUTPUTS, "w") as bundle:
+                    for entry in ("out/stamp", "out/tree/dir"):
+                        bundle.addfile(tarfile.TarInfo(entry), io.BytesIO())
+                    bad = tarfile.TarInfo(name)
+                    bad.type = kind
+                    bundle.addfile(bad, io.BytesIO())
+                with self.assertRaises(ValueError):
+                    staging.restore_outputs(self.sandbox, self.exchange, manifest)
+                self.assertFalse((self.sandbox / "out/stamp").exists())
 
 
 if __name__ == "__main__":

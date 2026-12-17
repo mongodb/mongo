@@ -1031,15 +1031,16 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                     self.assertIsNone(wrapper._wsl_action_engine_address(config, command))
 
     @unittest.skipIf(os.name == "nt", "Exercises the Linux helper and POSIX sandbox links")
-    def test_manifested_compile_stages_inputs_or_restores_mount_links(self):
-        for compiler, stage_id, args, should_stage in (
-            ("clang-cl.cmd", "a" * 32, [], True),
-            ("clang-cl.cmd", None, [], False),
-            ("clang-cl.cmd", "a" * 32, ["/clang:-idirafter../sdk"], False),
-            ("gcc", "a" * 32, [], False),
+    def test_manifested_action_stages_inputs_or_restores_mount_links(self):
+        for executable, mnemonic, stage_id, args, should_stage in (
+            ("clang-cl.cmd", "CppCompile", "a" * 32, [], True),
+            ("clang-cl.cmd", "CppCompile", None, [], False),
+            ("clang-cl.cmd", "CppCompile", "a" * 32, ["/clang:-idirafter../sdk"], False),
+            ("gcc", "CppCompile", "a" * 32, [], False),
+            ("llvm-lib.cmd", "CppArchive", "a" * 32, ["/OUT:out/result.obj", "input"], True),
         ):
             with (
-                self.subTest(compiler=compiler, stage_id=stage_id, args=args),
+                self.subTest(executable=executable, stage_id=stage_id, args=args),
                 tempfile.TemporaryDirectory() as temp_dir,
             ):
                 root = pathlib.Path(temp_dir).resolve()
@@ -1048,8 +1049,8 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                     config["compile_input_stage_id"] = stage_id
                 sandbox = root / "sandbox/persistent-container/1/execroot/_main"
                 sandbox.mkdir(parents=True)
-                tool = f"external/toolchain/{compiler}"
-                source = root / "compiler"
+                tool = f"external/toolchain/{executable}"
+                source = root / "tool"
                 source.write_text("cat input > out/result.obj\n", encoding="utf-8")
                 input_file = root / "source"
                 input_file.write_text("declared input", encoding="utf-8")
@@ -1058,7 +1059,7 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                     json.dumps(
                         {
                             "version": 2,
-                            "mnemonic": "CppCompile",
+                            "mnemonic": mnemonic,
                             "files": {tool: str(source), "input": str(input_file)},
                             "output_files": ["out/result.obj"],
                             "output_directories": [],
@@ -1079,6 +1080,8 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
                     self.assertEqual(cwd, pathlib.PurePosixPath("/tmp"))
                     self.assertTrue(command[1].endswith("/windows_compile_input_staging.py"))
                     self.assertFalse((sandbox / "input").exists())
+                    if mnemonic == "CppArchive":
+                        self.assertEqual(command[7:], [tool, *args])
                     return staging._run_staged(command[2:]), "", []
 
                 with (
