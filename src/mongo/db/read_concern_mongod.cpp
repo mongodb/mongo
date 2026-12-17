@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: SSPL-1.0
 
 
+#include "mongo/db/read_concern_mongod.h"
+
 #include "mongo/base/error_codes.h"
 #include "mongo/base/shim.h"
 #include "mongo/base/status.h"
@@ -24,6 +26,7 @@
 #include "mongo/db/repl/repl_client_info.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/speculative_majority_read_info.h"
+#include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
@@ -288,6 +291,34 @@ void setPrepareConflictBehaviorForReadConcernImpl(OperationContext* opCtx,
     shard_role_details::getRecoveryUnit(opCtx)->setPrepareConflictBehavior(prepareConflictBehavior);
 }
 
+/**
+ * Waits until the lastStableRecoveryTimestamp has advanced to the read's atClusterTime, ignored in
+ * DSC.
+ */
+void waitForLastStableRecoveryTimestamp(OperationContext* opCtx,
+                                        const repl::ReadConcernArgs& readConcernArgs,
+                                        const DatabaseName& dbName,
+                                        const boost::optional<LogicalTime>& atClusterTime) {
+    uassert(8138101,
+            "readConcern level 'snapshot' is required when specifying "
+            "$_waitLastStableRecoveryTimestamp",
+            readConcernArgs.getLevel() == repl::ReadConcernLevel::kSnapshotReadConcern);
+    uassert(ErrorCodes::InvalidOptions,
+            "atClusterTime is required for $_waitLastStableRecoveryTimestamp",
+            atClusterTime);
+    uassert(ErrorCodes::Unauthorized,
+            "Unauthorized",
+            AuthorizationSession::get(opCtx->getClient())
+                ->isAuthorizedForActionsOnResource(
+                    ResourcePattern::forClusterResource(dbName.tenantId()), ActionType::internal));
+
+    internal::waitForLastStableRecoveryTimestamp(
+        opCtx,
+        rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider(),
+        opCtx->getServiceContext()->getStorageEngine(),
+        atClusterTime->asTimestamp());
+}
+
 Status waitForReadConcernImpl(OperationContext* opCtx,
                               const repl::ReadConcernArgs& readConcernArgs,
                               const DatabaseName& dbName,
@@ -476,59 +507,7 @@ Status waitForReadConcernImpl(OperationContext* opCtx,
     }
 
     if (readConcernArgs.waitLastStableRecoveryTimestamp()) {
-        uassert(8138101,
-                "readConcern level 'snapshot' is required when specifying "
-                "$_waitLastStableRecoveryTimestamp",
-                readConcernArgs.getLevel() == repl::ReadConcernLevel::kSnapshotReadConcern);
-        uassert(ErrorCodes::InvalidOptions,
-                "atClusterTime is required for $_waitLastStableRecoveryTimestamp",
-                atClusterTime);
-        uassert(
-            ErrorCodes::Unauthorized,
-            "Unauthorized",
-            AuthorizationSession::get(opCtx->getClient())
-                ->isAuthorizedForActionsOnResource(
-                    ResourcePattern::forClusterResource(dbName.tenantId()), ActionType::internal));
-        auto* const storageEngine = opCtx->getServiceContext()->getStorageEngine();
-        bool needsPoll = false;
-
-        {
-            Lock::GlobalLock global(opCtx,
-                                    MODE_IS,
-                                    Date_t::max(),
-                                    Lock::InterruptBehavior::kThrow,
-                                    Lock::GlobalLockOptions{.skipRSTLLock = true});
-            auto lastStableRecoveryTimestamp = storageEngine->getLastStableRecoveryTimestamp();
-            if (!lastStableRecoveryTimestamp ||
-                *lastStableRecoveryTimestamp < atClusterTime->asTimestamp()) {
-                // flushAllFiles does not guarantee that the lastStableRecoveryTimestamp will
-                // advance, since with some persistence providers, secondaries do not take their own
-                // checkpoints.
-                storageEngine->flushAllFiles(opCtx, /*callerHoldsReadLock=*/true);
-                needsPoll = true;
-            }
-        }
-
-        // Poll until lastStableRecoveryTimestamp advances past atClusterTime. Each
-        // iteration briefly acquires Global IS to read the timestamp, then releases it
-        // before sleeping so that step-up (which needs Global X) can make progress.
-        while (needsPoll) {
-            opCtx->checkForInterrupt();
-            hangInWaitForLastStableRecoveryTimestampLoop.pauseWhileSet(opCtx);
-            {
-                Lock::GlobalLock global(opCtx,
-                                        MODE_IS,
-                                        Date_t::max(),
-                                        Lock::InterruptBehavior::kThrow,
-                                        Lock::GlobalLockOptions{.skipRSTLLock = true});
-                auto lastStableRecoveryTimestamp = storageEngine->getLastStableRecoveryTimestamp();
-                if (lastStableRecoveryTimestamp &&
-                    *lastStableRecoveryTimestamp >= atClusterTime->asTimestamp()) {
-                    break;
-                }
-            }
-            opCtx->sleepFor(Milliseconds(100));
-        }
+        waitForLastStableRecoveryTimestamp(opCtx, readConcernArgs, dbName, atClusterTime);
     }
     return Status::OK();
 }
@@ -662,5 +641,55 @@ auto waitForSpeculativeMajorityReadConcernRegistration = MONGO_WEAK_FUNCTION_REG
 auto makeNoopWriteToAdvanceClusterTimeRegistration = MONGO_WEAK_FUNCTION_REGISTRATION(
     makeNoopWriteToAdvanceClusterTime, makeNoopWriteToAdvanceClusterTimeImpl);
 }  // namespace
+
+namespace internal {
+void waitForLastStableRecoveryTimestamp(OperationContext* opCtx,
+                                        const rss::PersistenceProvider& persistenceProvider,
+                                        StorageEngine* storageEngine,
+                                        const Timestamp& atClusterTime) {
+    if (!persistenceProvider.supportsWaitLastStableRecoveryTimestampForReadConcern()) {
+        return;
+    }
+
+    bool needsPoll = false;
+
+    {
+        Lock::GlobalLock global(opCtx,
+                                MODE_IS,
+                                Date_t::max(),
+                                Lock::InterruptBehavior::kThrow,
+                                Lock::GlobalLockOptions{.skipRSTLLock = true});
+        auto lastStableRecoveryTimestamp = storageEngine->getLastStableRecoveryTimestamp();
+        if (!lastStableRecoveryTimestamp || *lastStableRecoveryTimestamp < atClusterTime) {
+            // flushAllFiles does not guarantee that the lastStableRecoveryTimestamp will
+            // advance, since with some persistence providers, secondaries do not take their own
+            // checkpoints.
+            storageEngine->flushAllFiles(opCtx, /*callerHoldsReadLock=*/true);
+            needsPoll = true;
+        }
+    }
+
+    // Poll until lastStableRecoveryTimestamp advances past atClusterTime. Each
+    // iteration briefly acquires Global IS to read the timestamp, then releases it
+    // before sleeping so that step-up (which needs Global X) can make progress.
+    while (needsPoll) {
+        opCtx->checkForInterrupt();
+        hangInWaitForLastStableRecoveryTimestampLoop.pauseWhileSet(opCtx);
+        {
+            Lock::GlobalLock global(opCtx,
+                                    MODE_IS,
+                                    Date_t::max(),
+                                    Lock::InterruptBehavior::kThrow,
+                                    Lock::GlobalLockOptions{.skipRSTLLock = true});
+            auto lastStableRecoveryTimestamp = storageEngine->getLastStableRecoveryTimestamp();
+            if (lastStableRecoveryTimestamp && *lastStableRecoveryTimestamp >= atClusterTime) {
+                break;
+            }
+        }
+        opCtx->sleepFor(Milliseconds(100));
+    }
+}
+
+}  // namespace internal
 
 }  // namespace mongo

@@ -123,6 +123,13 @@ public:
                   "StubPersistenceProvider::supportsLocalCollections() method not implemented");
     }
 
+    bool supportsWaitLastStableRecoveryTimestampForReadConcern() const override {
+        uasserted(mongo::ErrorCodes::NotImplemented,
+                  "StubPersistenceProvider::supportsWaitLastStableRecoveryTimestampForReadConcern()"
+                  " method "
+                  "not implemented");
+    }
+
     bool supportsUnstableCheckpoints() const override {
         uasserted(mongo::ErrorCodes::NotImplemented,
                   "StubPersistenceProvider::supportsUnstableCheckpoints() method not implemented");

@@ -2413,6 +2413,7 @@ mongo_cc_library(
         ":server_base",
         "//src/mongo/db/repl:repl_coordinator_interface",
         "//src/mongo/db/repl:speculative_majority_read_info",
+        "//src/mongo/db/rss:replicated_storage_service",
         "//src/mongo/db/shard_role",
         "//src/mongo/db/shard_role/lock_manager:exception_util",
     ],
@@ -3639,6 +3640,7 @@ mongo_cc_library(
 mongo_cc_unit_test(
     name = "read_write_concern_test",
     srcs = [
+        "read_concern_mongod_test.cpp",
         "read_concern_test.cpp",
         "read_write_concern_provenance_test.cpp",
         "write_concern_metrics_test.cpp",
@@ -3647,6 +3649,7 @@ mongo_cc_unit_test(
     ],
     tags = ["mongo_unittest_fifth_group"],
     deps = [
+        ":read_concern_d_impl",
         ":rw_concern_d",
         ":service_context_test_fixture",
         "//src/mongo/db/repl:repl_coordinator_impl",

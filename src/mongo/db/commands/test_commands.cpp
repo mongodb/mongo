@@ -429,34 +429,35 @@ public:
 
         const auto& provider = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
 
-#define BUILD_DESCRIPTOR_FOR_BOOL_CAPABILITIES(BOOL_FIELD_BUILDER_FN)        \
-    BOOL_FIELD_BUILDER_FN(mustUsePrimaryDrivenIndexBuilds)                   \
-    BOOL_FIELD_BUILDER_FN(mustUseContainerWrites)                            \
-    BOOL_FIELD_BUILDER_FN(shouldAvoidDuplicateCheckpoints)                   \
-    BOOL_FIELD_BUILDER_FN(shouldDelayDataAccessDuringStartup)                \
-    BOOL_FIELD_BUILDER_FN(shouldDisableTransactionUpdateCoalescing)          \
-    BOOL_FIELD_BUILDER_FN(shouldStepDownForShutdown)                         \
-    BOOL_FIELD_BUILDER_FN(usesSchemaEpochs)                                  \
-    BOOL_FIELD_BUILDER_FN(shouldUseClusteredCollectionOplogFastPath)         \
-    BOOL_FIELD_BUILDER_FN(shouldUseOplogWritesForFlowControlSampling)        \
-    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedCatalogIdentifiers)             \
-    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedFastCount)                      \
-    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedRecordIds)                      \
-    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedTruncates)                      \
-    BOOL_FIELD_BUILDER_FN(supportsCompaction)                                \
-    BOOL_FIELD_BUILDER_FN(supportsCrossShardTransactions)                    \
-    BOOL_FIELD_BUILDER_FN(supportsCursorReuseForExpressPathQueries)          \
-    BOOL_FIELD_BUILDER_FN(supportsFilesystemBackup)                          \
-    BOOL_FIELD_BUILDER_FN(supportsFindAndModifyImageCollection)              \
-    BOOL_FIELD_BUILDER_FN(supportsLocalCollections)                          \
-    BOOL_FIELD_BUILDER_FN(supportsPersistentOplogCapMaintainerThread)        \
-    BOOL_FIELD_BUILDER_FN(supportsAsyncOplogMarkerGeneration)                \
-    BOOL_FIELD_BUILDER_FN(supportsOplogSampling)                             \
-    BOOL_FIELD_BUILDER_FN(supportsOplogScanning)                             \
-    BOOL_FIELD_BUILDER_FN(supportsPreservingPreparedTxnInPreciseCheckpoints) \
-    BOOL_FIELD_BUILDER_FN(supportsTableLogging)                              \
-    BOOL_FIELD_BUILDER_FN(supportsUnstableCheckpoints)                       \
-    BOOL_FIELD_BUILDER_FN(supportsVersionCursor)                             \
+#define BUILD_DESCRIPTOR_FOR_BOOL_CAPABILITIES(BOOL_FIELD_BUILDER_FN)            \
+    BOOL_FIELD_BUILDER_FN(mustUsePrimaryDrivenIndexBuilds)                       \
+    BOOL_FIELD_BUILDER_FN(mustUseContainerWrites)                                \
+    BOOL_FIELD_BUILDER_FN(shouldAvoidDuplicateCheckpoints)                       \
+    BOOL_FIELD_BUILDER_FN(shouldDelayDataAccessDuringStartup)                    \
+    BOOL_FIELD_BUILDER_FN(shouldDisableTransactionUpdateCoalescing)              \
+    BOOL_FIELD_BUILDER_FN(shouldStepDownForShutdown)                             \
+    BOOL_FIELD_BUILDER_FN(usesSchemaEpochs)                                      \
+    BOOL_FIELD_BUILDER_FN(shouldUseClusteredCollectionOplogFastPath)             \
+    BOOL_FIELD_BUILDER_FN(shouldUseOplogWritesForFlowControlSampling)            \
+    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedCatalogIdentifiers)                 \
+    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedFastCount)                          \
+    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedRecordIds)                          \
+    BOOL_FIELD_BUILDER_FN(shouldUseReplicatedTruncates)                          \
+    BOOL_FIELD_BUILDER_FN(supportsCompaction)                                    \
+    BOOL_FIELD_BUILDER_FN(supportsCrossShardTransactions)                        \
+    BOOL_FIELD_BUILDER_FN(supportsCursorReuseForExpressPathQueries)              \
+    BOOL_FIELD_BUILDER_FN(supportsFilesystemBackup)                              \
+    BOOL_FIELD_BUILDER_FN(supportsFindAndModifyImageCollection)                  \
+    BOOL_FIELD_BUILDER_FN(supportsLocalCollections)                              \
+    BOOL_FIELD_BUILDER_FN(supportsPersistentOplogCapMaintainerThread)            \
+    BOOL_FIELD_BUILDER_FN(supportsAsyncOplogMarkerGeneration)                    \
+    BOOL_FIELD_BUILDER_FN(supportsOplogSampling)                                 \
+    BOOL_FIELD_BUILDER_FN(supportsOplogScanning)                                 \
+    BOOL_FIELD_BUILDER_FN(supportsPreservingPreparedTxnInPreciseCheckpoints)     \
+    BOOL_FIELD_BUILDER_FN(supportsTableLogging)                                  \
+    BOOL_FIELD_BUILDER_FN(supportsUnstableCheckpoints)                           \
+    BOOL_FIELD_BUILDER_FN(supportsVersionCursor)                                 \
+    BOOL_FIELD_BUILDER_FN(supportsWaitLastStableRecoveryTimestampForReadConcern) \
     BOOL_FIELD_BUILDER_FN(supportsColdCollections)
 
         // For each method listed in PERSISTENCE_PROVIDER_BOOL_CAPABILITIES, call the method and

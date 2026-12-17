@@ -35,7 +35,7 @@ public:
     bool isMDBCatalogOpen() const final {
         return true;
     }
-    void flushAllFiles(OperationContext* opCtx, bool callerHoldsReadLock) final {}
+    void flushAllFiles(OperationContext* opCtx, bool callerHoldsReadLock) override {}
     Status beginBackup() final {
         return Status(ErrorCodes::CommandNotSupported,
                       "The current storage engine doesn't support backup mode");
@@ -110,7 +110,7 @@ public:
     boost::optional<Timestamp> getRecoveryTimestamp() const final {
         MONGO_UNREACHABLE;
     }
-    boost::optional<Timestamp> getLastStableRecoveryTimestamp() const final {
+    boost::optional<Timestamp> getLastStableRecoveryTimestamp() const override {
         MONGO_UNREACHABLE;
     }
 

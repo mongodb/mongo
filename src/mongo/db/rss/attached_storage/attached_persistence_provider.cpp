@@ -117,6 +117,10 @@ bool AttachedPersistenceProvider::supportsLocalCollections() const {
     return true;
 }
 
+bool AttachedPersistenceProvider::supportsWaitLastStableRecoveryTimestampForReadConcern() const {
+    return true;
+}
+
 bool AttachedPersistenceProvider::supportsUnstableCheckpoints() const {
     return true;
 }

@@ -113,6 +113,11 @@ public:
     bool supportsLocalCollections() const override;
 
     /**
+     * We support waiting for lastStableRecoveryTimestamp to advance to the read's atClusterTime.
+     */
+    bool supportsWaitLastStableRecoveryTimestampForReadConcern() const override;
+
+    /**
      * We can support unstable checkpoints.
      */
     bool supportsUnstableCheckpoints() const override;

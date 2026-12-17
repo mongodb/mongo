@@ -49,7 +49,9 @@ structs:
                 type: bool
                 cpp_name: allowTransactionTableSnapshot
                 optional: true
+            # TODO: SERVER-142000 Remove this option.
             $_waitLastStableRecoveryTimestamp:
                 type: bool
+                description: "Deprecated. Please do not add more usages."
                 cpp_name: waitLastStableRecoveryTimestamp
                 optional: true

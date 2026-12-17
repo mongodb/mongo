@@ -160,6 +160,13 @@ public:
     virtual bool supportsPreservingPreparedTxnInPreciseCheckpoints() const = 0;
 
     /**
+     * If true, the provider supports honoring the $_waitLastStableRecoveryTimestamp option of
+     * readConcern, which waits for lastStableRecoveryTimestamp to advance to the read's
+     * atClusterTime. If false, the option is ignored.
+     */
+    virtual bool supportsWaitLastStableRecoveryTimestampForReadConcern() const = 0;
+
+    /**
      * If true, the provider can support logging (i.e. journaling) on individual tables.
      */
     virtual bool supportsTableLogging() const = 0;
