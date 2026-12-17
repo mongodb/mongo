@@ -121,13 +121,8 @@ private:
     void calculateRtt(boost::optional<HelloRTT> currentRtt, boost::optional<HelloRTT> lastRtt);
     void saveLastWriteInfo(BSONObj lastWriteBson);
 
-    void storeHostListIfPresent(std::string key,
-                                BSONObj response,
-                                std::set<HostAndPort>& destination);
-    void saveHosts(BSONObj response);
     void saveTags(BSONObj tagsObj);
     void saveElectionId(BSONElement electionId);
-    void saveTopologyVersion(BSONElement topologyVersionField);
 
     static inline const std::string kIsDbGrid = "isdbgrid";
     static inline const double kRttAlpha = 0.2;

@@ -546,4 +546,14 @@ TEST_F(ServerDescriptionTestFixture, ShouldStoreCorrectDefaultValuesOnFailure) {
     ASSERT_EQUALS(boost::none, description.getLogicalSessionTimeoutMinutes());
     ASSERT(boost::none == description.getTopologyVersion());
 }
+
+TEST_F(ServerDescriptionTestFixture, MalformedHelloReplyBecomesUnknownServerDescription) {
+    const auto outcome = HelloOutcome(
+        HostAndPort("foo:1234"), okBuilder().append("hosts", "foo:1234").obj(), HelloRTT::min());
+    ASSERT_FALSE(outcome.isSuccess());
+
+    const auto description = ServerDescription(clockSource, outcome);
+    ASSERT_EQUALS(ServerType::kUnknown, description.getType());
+    ASSERT(description.getError());
+}
 };  // namespace mongo::sdam

@@ -14,6 +14,15 @@ idl_generator(
     src = "sdam_configuration_parameters.idl",
 )
 
+idl_generator(
+    name = "sdam_hello_reply_gen",
+    src = "sdam_hello_reply.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
+        "//src/mongo/rpc:topology_version_gen",
+    ],
+)
+
 mongo_cc_library(
     name = "sdam",
     srcs = [
@@ -26,6 +35,7 @@ mongo_cc_library(
         "topology_manager.cpp",
         "topology_state_machine.cpp",
         ":sdam_configuration_parameters_gen",
+        ":sdam_hello_reply_gen",
     ],
     deps = [
         "//src/mongo/client:read_preference",
@@ -74,6 +84,7 @@ mongo_cc_unit_test(
     name = "sdam_test",
     srcs = [
         "election_id_set_version_pair_test.cpp",
+        "sdam_datatypes_test.cpp",
         "server_description_test.cpp",
         "server_selector_test.cpp",
         "topology_description_test.cpp",

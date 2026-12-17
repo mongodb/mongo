@@ -20,6 +20,7 @@
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/modules.h"
 #include "mongo/util/net/hostandport.h"
 #include "mongo/util/time_support.h"
 
@@ -30,6 +31,21 @@
 #include <boost/optional/optional.hpp>
 
 namespace mongo::sdam {
+
+/**
+ * The result of validating a hello response as soon as it is received. `status` is OK iff the
+ * response is a successful hello reply that passes parseSdamHelloReply(). `topologyVersion` is
+ * read leniently from error replies, which may carry one.
+ *
+ * Exposed for testing.
+ */
+struct [[MONGO_MOD_FILE_PRIVATE]] ParsedHelloResponse {
+    Status status;
+    boost::optional<TopologyVersion> topologyVersion;
+};
+
+[[MONGO_MOD_FILE_PRIVATE]] ParsedHelloResponse parseHelloResponse(
+    const executor::RemoteCommandResponse& response);
 
 class SingleServerDiscoveryMonitor
     : public std::enable_shared_from_this<SingleServerDiscoveryMonitor> {
@@ -86,11 +102,15 @@ private:
      */
     StatusWith<executor::TaskExecutor::CallbackHandle> _scheduleSingleHello();
 
+    enum class HelloMode { kSingle, kStreamable };
+
     /**
-     * Dispatches to one of `_onHelloSuccess` or `_onHelloFailure` depending on the remote command
-     * response.
+     * Handles a hello response from either protocol: updates the monitor's state, schedules the
+     * next check, then reports success or failure to the listener.
      */
-    void _onHello(const executor::RemoteCommandResponse&);
+    void _processHelloResponse(const executor::RemoteCommandResponse& response,
+                               uint64_t generation,
+                               HelloMode mode);
     void _onHelloSuccess(BSONObj bson);
     void _onHelloFailure(const Status& status, BSONObj bson);
 
@@ -119,6 +139,8 @@ private:
 
     boost::optional<Date_t> _lastHelloAt;
     bool _helloOutstanding = false;
+    // Incremented per hello request so that responses from a superseded request are ignored.
+    uint64_t _helloGeneration = 0;
     bool _isExpedited;
     executor::TaskExecutor::CallbackHandle _nextHelloHandle;
     executor::TaskExecutor::CallbackHandle _remoteCommandHandle;

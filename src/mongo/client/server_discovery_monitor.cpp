@@ -82,6 +82,35 @@ bool looksOK(const BSONObj& helloResponseBody) {
 
 }  // namespace
 
+ParsedHelloResponse parseHelloResponse(const executor::RemoteCommandResponse& response) {
+    // 1. Transport failure: the status is `response.status`.
+    // 2. `ok: 1`: the reply must pass parseSdamHelloReply().
+    // 3. Otherwise the server sent an error reply; the status comes from its ErrorReply fields, or
+    //    is an IDL parse failure if it has none.
+    if (!response.isOK()) {
+        return {response.status, extractTopologyVersion(response.data)};
+    }
+    if (looksOK(response.data)) {
+        auto swReply = parseSdamHelloReply(response.data);
+        if (!swReply.isOK()) {
+            return {swReply.getStatus().withContext("SingleServerDiscoveryMonitor"), boost::none};
+        }
+        return {Status::OK(), swReply.getValue().getTopologyVersion()};
+    }
+    auto topologyVersion = extractTopologyVersion(response.data);
+    try {
+        const auto reply = ErrorReply::parse(response.data);
+        // Code 0 means OK, which an error reply must not produce.
+        const auto code =
+            reply.getCode() == 0 ? ErrorCodes::UnknownError : ErrorCodes::Error{reply.getCode()};
+        return {Status(code, reply.getErrmsg()), topologyVersion};
+    } catch (const DBException& error) {
+        return {error.toStatus("unable to parse ErrorReply from non-OK hello response in "
+                               "SingleServerDiscoveryMonitor"),
+                topologyVersion};
+    }
+}
+
 SingleServerDiscoveryMonitor::SingleServerDiscoveryMonitor(
     const MongoURI& setUri,
     const HostAndPort& host,
@@ -227,6 +256,8 @@ void SingleServerDiscoveryMonitor::_doRemoteCommand() {
     if (_isShutdown)
         return;
 
+    // A racing reschedule may have left a request outstanding; cancel it so it can't leak.
+    _cancelOutstandingRequest(lock);
     StatusWith<executor::TaskExecutor::CallbackHandle> swCbHandle = [&]() {
         if (exhaustEnabled(_topologyVersion)) {
             return _scheduleStreamableHello();
@@ -270,39 +301,11 @@ StatusWith<TaskExecutor::CallbackHandle> SingleServerDiscoveryMonitor::_schedule
 
     auto swCbHandle = _executor->scheduleExhaustRemoteCommand(
         request,
-        [self = shared_from_this(), helloStats = _stats->collectHelloStats()](
+        [self = shared_from_this(),
+         generation = _helloGeneration,
+         helloStats = _stats->collectHelloStats()](
             const executor::TaskExecutor::RemoteCommandCallbackArgs& result) mutable {
-            Milliseconds nextRefreshPeriod;
-            {
-                std::lock_guard lk(self->_mutex);
-
-                if (self->_isShutdown) {
-                    self->_helloOutstanding = false;
-                    LOGV2_DEBUG(4495400,
-                                kLogLevel,
-                                "RSM not processing response",
-                                "error"_attr = result.response.status,
-                                "replicaSet"_attr = self->_setUri.getSetName());
-                    return;
-                }
-
-                auto responseTopologyVersion = result.response.data.getField("topologyVersion");
-                if (responseTopologyVersion) {
-                    self->_topologyVersion = TopologyVersion::parse(
-                        responseTopologyVersion.Obj(), IDLParserContext("TopologyVersion"));
-                } else {
-                    self->_topologyVersion = boost::none;
-                }
-
-                self->_lastHelloAt = self->_executor->now();
-                if (!result.response.isOK() || !result.response.moreToCome) {
-                    self->_helloOutstanding = false;
-                    nextRefreshPeriod = self->_currentRefreshPeriod(lk, result.response.isOK());
-                    self->_scheduleNextHello(lk, nextRefreshPeriod);
-                }
-            }
-
-            self->_onHello(result.response);
+            self->_processHelloResponse(result.response, generation, HelloMode::kStreamable);
         });
 
     return swCbHandle;
@@ -320,44 +323,11 @@ StatusWith<TaskExecutor::CallbackHandle> SingleServerDiscoveryMonitor::_schedule
 
     auto swCbHandle = _executor->scheduleRemoteCommand(
         request,
-        [self = shared_from_this(), helloStats = _stats->collectHelloStats()](
+        [self = shared_from_this(),
+         generation = _helloGeneration,
+         helloStats = _stats->collectHelloStats()](
             const executor::TaskExecutor::RemoteCommandCallbackArgs& result) mutable {
-            Milliseconds nextRefreshPeriod;
-            {
-                std::lock_guard lk(self->_mutex);
-                self->_helloOutstanding = false;
-
-                if (self->_isShutdown) {
-                    LOGV2_DEBUG(4333219,
-                                kLogLevel,
-                                "RSM not processing response",
-                                "error"_attr = result.response.status,
-                                "replicaSet"_attr = self->_setUri.getSetName());
-                    return;
-                }
-
-                self->_lastHelloAt = self->_executor->now();
-
-                auto responseTopologyVersion = result.response.data.getField("topologyVersion");
-                if (responseTopologyVersion) {
-                    self->_topologyVersion = TopologyVersion::parse(
-                        responseTopologyVersion.Obj(), IDLParserContext("TopologyVersion"));
-                } else {
-                    self->_topologyVersion = boost::none;
-                }
-
-                if (!result.response.isOK() || !result.response.moreToCome) {
-                    self->_helloOutstanding = false;
-
-                    // Prevent immediate rescheduling when exhaust is not supported.
-                    auto scheduleImmediately =
-                        (exhaustEnabled(self->_topologyVersion)) ? result.response.isOK() : false;
-                    nextRefreshPeriod = self->_currentRefreshPeriod(lk, scheduleImmediately);
-                    self->_scheduleNextHello(lk, nextRefreshPeriod);
-                }
-            }
-
-            self->_onHello(result.response);
+            self->_processHelloResponse(result.response, generation, HelloMode::kSingle);
         });
 
     return swCbHandle;
@@ -385,6 +355,8 @@ void SingleServerDiscoveryMonitor::shutdown() {
 }
 
 void SingleServerDiscoveryMonitor::_cancelOutstandingRequest(WithLock) {
+    // Callbacks from the cancelled request must not be processed as replies.
+    ++_helloGeneration;
     if (_remoteCommandHandle) {
         _executor->cancel(_remoteCommandHandle);
     }
@@ -396,37 +368,49 @@ void SingleServerDiscoveryMonitor::_cancelOutstandingRequest(WithLock) {
     _helloOutstanding = false;
 }
 
-void SingleServerDiscoveryMonitor::_onHello(const executor::RemoteCommandResponse& response) {
-    // There are four success/failure cases to consider:
-    //
-    // 1. If `!response.isOK()` (i.e. not ok) then something failed in the sending of the hello
-    //    command or the receiving of the response. In this case, invoke `_onHelloFailure` with the
-    //    `response.status`.
-    // 2. Otherwise, if `response.isOK()` and `response.data` has `ok: 1.0`, then the command
-    //    request/response was transmitted successfully and the resulting hello response was a
-    //    success. In this case, invoke `_onHelloSuccess` with the `response.data`.
-    // 3. Otherwise, if we're able to parse an `ErrorReply` from `response.data`, then the server
-    //    delivered a "not OK" hello response from which we can construct an error `Status`. In this
-    //    case, invoke `_onHelloFailure` with the error status derived from the response body.
-    // 4. Otherwise, if we're unable to parse an `ErrorReply` from `response.data`, then the server
-    //    delivered a "not OK" hello response that did not contain the required error response
-    //    fields. In this case, invoke `_onHelloFailure` with an IDL parse failure status.
-    if (!response.isOK()) {  // (1)
-        _onHelloFailure(response.status, response.data);
+void SingleServerDiscoveryMonitor::_processHelloResponse(
+    const executor::RemoteCommandResponse& response, uint64_t generation, HelloMode mode) {
+    std::unique_lock lk(_mutex);
+    if (_isShutdown) {
+        _helloOutstanding = false;
+        LOGV2_DEBUG(mode == HelloMode::kStreamable ? 4495400 : 4333219,
+                    kLogLevel,
+                    "RSM not processing response",
+                    "error"_attr = response.status,
+                    "replicaSet"_attr = _setUri.getSetName());
         return;
     }
-    if (looksOK(response.data)) {  // (2)
+    // The request was cancelled, so this callback is stale.
+    if (generation != _helloGeneration) {
+        return;
+    }
+
+    auto parsed = parseHelloResponse(response);
+    _topologyVersion = parsed.topologyVersion;
+    _lastHelloAt = _executor->now();
+
+    const bool succeeded = parsed.status.isOK();
+    const bool streamOpen =
+        mode == HelloMode::kStreamable && response.isOK() && response.moreToCome;
+    if (!succeeded || !streamOpen) {
+        if (streamOpen) {
+            // The server will keep streaming, but this check failed, so restart it like any other
+            // failure.
+            _cancelOutstandingRequest(lk);
+        }
+        _helloOutstanding = false;
+        // A streamable reply leads straight into the next exhaust hello. A single hello only does
+        // so when its reply enables exhaust; otherwise wait the refresh period.
+        const bool scheduleImmediately =
+            succeeded && (mode == HelloMode::kStreamable || exhaustEnabled(_topologyVersion));
+        _scheduleNextHello(lk, _currentRefreshPeriod(lk, scheduleImmediately));
+    }
+    lk.unlock();
+
+    if (succeeded) {
         _onHelloSuccess(response.data);
-        return;
-    }
-    try {  // (3)
-        const auto reply = ErrorReply::parse(response.data);
-        _onHelloFailure(Status(ErrorCodes::Error{reply.getCode()}, reply.getErrmsg()),
-                        response.data);
-    } catch (const DBException& error) {  // (4)
-        _onHelloFailure(error.toStatus("unable to parse ErrorReply from non-OK hello "
-                                       "response in SingleServerDiscoveryMonitor"),
-                        response.data);
+    } else {
+        _onHelloFailure(parsed.status, response.data);
     }
 }
 

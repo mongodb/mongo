@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/bson/oid.h"
 #include "mongo/client/connection_string.h"
 #include "mongo/client/sdam/sdam_datatypes.h"
 #include "mongo/db/repl/member_config.h"
@@ -138,6 +139,8 @@ private:
     int getState(const std::string& hostAndPort) const;
 
     const std::string _setName;
+    // Every real hello reply carries a topologyVersion; the mock uses one fixed processId.
+    const OID _topologyProcessId = OID::gen();
     ReplNodeMap _nodeMap;
     repl::ReplSetConfig _replConfig;
 

@@ -43,19 +43,41 @@ ServerDescription::ServerDescription(ClockSource* clockSource,
                                      boost::optional<TopologyVersion> topologyVersion)
     : ServerDescription(helloOutcome.getServer()) {
     if (helloOutcome.isSuccess()) {
-        const auto response = *helloOutcome.getResponse();
+        const auto& response = *helloOutcome.getResponse();
+        const auto& reply = *helloOutcome.getReply();
 
         // type must be parsed before RTT is calculated.
         parseTypeFromHelloReply(response);
         calculateRtt(helloOutcome.getRtt(), lastRtt);
 
         _lastUpdateTime = clockSource->now();
-        _minWireVersion = response["minWireVersion"].numberInt();
-        _maxWireVersion = response["maxWireVersion"].numberInt();
+        _minWireVersion = reply.getMinWireVersion();
+        _maxWireVersion = reply.getMaxWireVersion();
         _topologyVersion = topologyVersion;
 
+        const auto toHostSet = [](const auto& hosts) {
+            std::set<HostAndPort> result;
+            if (hosts) {
+                for (const auto& host : *hosts) {
+                    result.emplace(host);
+                }
+            }
+            return result;
+        };
+        _hosts = toHostSet(reply.getHosts());
+        _passives = toHostSet(reply.getPassives());
+        _arbiters = toHostSet(reply.getArbiters());
+        if (const auto& me = reply.getMe()) {
+            _me = HostAndPort(*me);
+        }
+        if (const auto& setName = reply.getSetName()) {
+            _setName = std::string{*setName};
+        }
+        if (const auto& primary = reply.getPrimary()) {
+            _primary = HostAndPort(*primary);
+        }
+
         saveLastWriteInfo(response.getObjectField("lastWrite"));
-        saveHosts(response);
         saveTags(response.getObjectField("tags"));
         saveElectionId(response.getField("electionId"));
 
@@ -66,17 +88,7 @@ ServerDescription::ServerDescription(ClockSource* clockSource,
 
         auto setVersionField = response.getField("setVersion");
         if (setVersionField.type() == BSONType::numberInt) {
-            _setVersion = response["setVersion"].numberInt();
-        }
-
-        auto setNameField = response.getField("setName");
-        if (setNameField.type() == BSONType::string) {
-            _setName = response["setName"].str();
-        }
-
-        auto primaryField = response.getField("primary");
-        if (primaryField.type() == BSONType::string) {
-            _primary = HostAndPort(response.getStringField("primary"));
+            _setVersion = setVersionField.numberInt();
         }
     } else {
         _error = helloOutcome.getErrorMsg();
@@ -87,29 +99,6 @@ ServerDescription::ServerDescription(ClockSource* clockSource,
 ServerDescription::ServerDescription(const ServerDescriptionPtr& source, ServerType serverType)
     : ServerDescription(*source) {
     _type = serverType;
-}
-
-void ServerDescription::storeHostListIfPresent(const std::string key,
-                                               const BSONObj response,
-                                               std::set<HostAndPort>& destination) {
-    if (response.hasField(key)) {
-        auto hostsBsonArray = response[key].Array();
-        std::transform(hostsBsonArray.begin(),
-                       hostsBsonArray.end(),
-                       std::inserter(destination, destination.begin()),
-                       [](const BSONElement e) { return HostAndPort(e.String()); });
-    }
-}
-
-void ServerDescription::saveHosts(const BSONObj response) {
-    if (response.hasField("me")) {
-        auto me = response.getField("me");
-        _me = HostAndPort(me.str());
-    }
-
-    storeHostListIfPresent("hosts", response, _hosts);
-    storeHostListIfPresent("passives", response, _passives);
-    storeHostListIfPresent("arbiters", response, _arbiters);
 }
 
 void ServerDescription::saveTags(BSONObj tagsObj) {

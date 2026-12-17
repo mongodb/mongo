@@ -501,6 +501,89 @@ TEST_P(SingleServerDiscoveryMonitorProtocolTestFixture,
 }
 
 /**
+ * A transport-OK but malformed hello reply is a failed heartbeat, so it must be scheduled like any
+ * other failure: after the refresh period, not immediately as a successful streamable reply is.
+ */
+TEST_P(SingleServerDiscoveryMonitorProtocolTestFixture, MalformedReplyIsScheduledAsFailure) {
+    auto replSet = std::make_unique<MockReplicaSet>(
+        "test", 1, /* hasPrimary = */ false, /* dollarPrefixHosts = */ false);
+    const HostAndPort hostAndPort{replSet->getSecondaries()[0]};
+    auto* const node = replSet->getNode(hostAndPort.toString());
+
+    const auto malformed = makeHelloResponseWithTopologyVersion().addFields(BSON("hosts" << "x"));
+    if (isStreamableProtocol()) {
+        node->setCommandReply("hello", {makeHelloResponseWithTopologyVersion(), malformed});
+    } else {
+        node->setCommandReply("hello", malformed);
+    }
+
+    const SdamConfiguration config{std::vector<HostAndPort>{hostAndPort}};
+    const auto ssHelloMonitor =
+        initSingleServerDiscoveryMonitor(config, hostAndPort, replSet.get());
+    ssHelloMonitor->disableExpeditedChecking();
+    primeForStreamableIfNeeded(replSet.get(), hostAndPort, config);
+
+    auto* const topologyListener = getTopologyListener();
+    processHelloRequest(replSet.get(), hostAndPort);
+    const Milliseconds timeout = config.getConnectionTimeout();
+    while (elapsed() < timeout && !topologyListener->hasHelloResponse(hostAndPort)) {
+        advanceTime(Milliseconds(1));
+    }
+    const auto responses = topologyListener->getHelloResponse(hostAndPort);
+    ASSERT_EQ(responses.size(), 1);
+    ASSERT_NOT_OK(responses[0]);
+
+    const auto heartbeatFrequency = config.getHeartBeatFrequency();
+    checkNoActivityBefore(elapsed() + heartbeatFrequency / 2);
+    waitForNextHello(heartbeatFrequency);
+}
+
+// A malformed reply on an open exhaust stream cancels the stream; the cancellation callback must
+// not be reported as a second failure or schedule a second check.
+TEST_F(ServerDiscoveryMonitorTestFixture, MalformedReplyOnOpenExhaustStreamReportsOneFailure) {
+    ReplicaSetMonitorProtocolTestUtil::setRSMProtocol(ReplicaSetMonitorProtocol::kStreamable);
+    auto replSet = std::make_unique<MockReplicaSet>(
+        "test", 1, /* hasPrimary = */ false, /* dollarPrefixHosts = */ false);
+    const HostAndPort hostAndPort{replSet->getSecondaries()[0]};
+    replSet->getNode(hostAndPort.toString())
+        ->setCommandReply("hello", makeHelloResponseWithTopologyVersion());
+
+    const SdamConfiguration config{std::vector<HostAndPort>{hostAndPort}};
+    const auto ssHelloMonitor =
+        initSingleServerDiscoveryMonitor(config, hostAndPort, replSet.get());
+    ssHelloMonitor->disableExpeditedChecking();
+    auto* const topologyListener = getTopologyListener();
+    const Milliseconds timeout = config.getConnectionTimeout();
+
+    processHelloRequest(replSet.get(), hostAndPort);
+    while (elapsed() < timeout && !topologyListener->hasHelloResponse(hostAndPort)) {
+        advanceTime(Milliseconds(1));
+    }
+    ASSERT_OK(topologyListener->getHelloResponse(hostAndPort)[0]);
+    waitForNextHello(timeout);
+
+    const auto malformed = makeHelloResponseWithTopologyVersion().addFields(BSON("hosts" << "x"));
+    {
+        NetworkInterfaceMock::InNetworkGuard guard(getNet());
+        auto noi = getNet()->getNextReadyRequest();
+        getNet()->scheduleSuccessfulResponse(
+            noi,
+            RemoteCommandResponse::make_forTest(malformed, Milliseconds(0), /*moreToCome*/ true));
+        getNet()->runReadyNetworkOperations();
+    }
+    while (elapsed() < timeout && !topologyListener->hasHelloResponse(hostAndPort)) {
+        advanceTime(Milliseconds(1));
+    }
+    const auto responses = topologyListener->getHelloResponse(hostAndPort);
+    ASSERT_EQ(responses.size(), 1);
+    ASSERT_NOT_OK(responses[0]);
+
+    const auto heartbeatFrequency = config.getHeartBeatFrequency();
+    checkNoActivityBefore(elapsed() + heartbeatFrequency / 2, hostAndPort);
+    waitForNextHello(heartbeatFrequency);
+}
+
+/**
  * Confirms that a SingleServerDiscoveryMonitor reports to the TopologyListener when a "hello"
  * command generates a network error.
  */
@@ -757,6 +840,84 @@ TEST_F(ServerDiscoveryMonitorTestFixture, ServerHelloMonitorRequestImmediateChec
     // Confirm expedited requests continue since there is no primary.
     waitForNextHello(sdamConfig0.getConnectionTimeout());
     checkSingleHello(minHeartbeatFrequency, hostVec[0], replSet.get());
+}
+
+// Tests for parseHelloResponse, which validates hello replies as soon as they are received.
+
+BSONObj validTopologyVersionBSON() {
+    return TopologyVersion(OID::gen(), 0).toBSON();
+}
+
+BSONObj validHelloReply() {
+    return BSON("ok" << 1 << "isWritablePrimary" << true << "setName" << "rs0" << "hosts"
+                     << BSON_ARRAY("a:27017" << "b:27017") << "minWireVersion" << 0
+                     << "maxWireVersion" << 25 << "topologyVersion" << validTopologyVersionBSON());
+}
+
+executor::RemoteCommandResponse makeResponse(BSONObj data) {
+    return executor::RemoteCommandResponse(
+        HostAndPort("a:27017"), std::move(data), Microseconds(1), false);
+}
+
+TEST(ParseHelloResponseTest, ValidReplySucceedsAndExtractsTopologyVersion) {
+    auto tv = TopologyVersion(OID::gen(), 7);
+    auto data = validHelloReply().addFields(BSON("topologyVersion" << tv.toBSON()));
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_OK(parsed.status);
+    ASSERT(parsed.topologyVersion);
+    ASSERT_EQ(parsed.topologyVersion->getProcessId(), tv.getProcessId());
+    ASSERT_EQ(parsed.topologyVersion->getCounter(), 7);
+}
+
+TEST(ParseHelloResponseTest, MissingTopologyVersionSucceedsWithNoTopologyVersion) {
+    auto data = validHelloReply().removeField("topologyVersion");
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_OK(parsed.status);
+    ASSERT_FALSE(parsed.topologyVersion);
+}
+
+TEST(ParseHelloResponseTest, ErrorReplyKeepsWellFormedTopologyVersion) {
+    auto data = BSON("ok" << 0 << "code" << ErrorCodes::ShutdownInProgress << "codeName"
+                          << "ShutdownInProgress" << "errmsg"
+                          << "shutting down" << "topologyVersion" << validTopologyVersionBSON());
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_EQ(parsed.status, ErrorCodes::ShutdownInProgress);
+    ASSERT(parsed.topologyVersion);
+}
+
+TEST(ParseHelloResponseTest, ErrorReplyWithMalformedTopologyVersionDoesNotThrow) {
+    auto data = BSON("ok" << 0 << "code" << ErrorCodes::ShutdownInProgress << "codeName"
+                          << "ShutdownInProgress" << "errmsg"
+                          << "shutting down" << "topologyVersion" << 5);
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_EQ(parsed.status, ErrorCodes::ShutdownInProgress);
+    ASSERT_FALSE(parsed.topologyVersion);
+}
+
+TEST(ParseHelloResponseTest, ErrorReplyWithoutTopologyVersion) {
+    auto data = BSON("ok" << 0 << "code" << ErrorCodes::HostUnreachable << "codeName"
+                          << "HostUnreachable" << "errmsg" << "x");
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_EQ(parsed.status, ErrorCodes::HostUnreachable);
+    ASSERT_FALSE(parsed.topologyVersion);
+}
+
+TEST(ParseHelloResponseTest, UnparseableErrorReplyFails) {
+    auto parsed = parseHelloResponse(makeResponse(BSON("ok" << 0)));
+    ASSERT_NOT_OK(parsed.status);
+}
+
+TEST(ParseHelloResponseTest, ErrorReplyWithZeroCodeFails) {
+    auto data = BSON("ok" << 0 << "code" << 0 << "codeName" << "OK" << "errmsg" << "x");
+    auto parsed = parseHelloResponse(makeResponse(data));
+    ASSERT_EQ(parsed.status, ErrorCodes::UnknownError);
+}
+
+TEST(ParseHelloResponseTest, TransportErrorPassesThrough) {
+    auto parsed = parseHelloResponse(executor::RemoteCommandResponse(
+        HostAndPort("a:27017"), Status(ErrorCodes::NetworkTimeout, "timeout")));
+    ASSERT_EQ(parsed.status, ErrorCodes::NetworkTimeout);
+    ASSERT_FALSE(parsed.topologyVersion);
 }
 
 }  // namespace

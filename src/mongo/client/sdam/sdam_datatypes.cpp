@@ -129,6 +129,76 @@ std::vector<TopologyType> allTopologyTypes() {
     return result;
 }
 
+namespace {
+// Checks that `me`, `primary`, `hosts`, `passives` and `arbiters` are all valid HostAndPorts.
+Status validateHostFields(const SdamHelloReply& reply) {
+    const auto check = [](std::string_view host) {
+        auto status = HostAndPort::parse(host).getStatus();
+        return status.isOK() ? status : status.withContext("malformed host in hello reply");
+    };
+    for (const auto& host : {reply.getMe(), reply.getPrimary()}) {
+        if (host) {
+            if (auto status = check(*host); !status.isOK()) {
+                return status;
+            }
+        }
+    }
+    for (const auto& list : {reply.getHosts(), reply.getPassives(), reply.getArbiters()}) {
+        for (const auto& host : list.value_or(std::vector<std::string_view>{})) {
+            if (auto status = check(host); !status.isOK()) {
+                return status;
+            }
+        }
+    }
+    return Status::OK();
+}
+}  // namespace
+
+StatusWith<SdamHelloReply> parseSdamHelloReply(const BSONObj& reply) {
+    try {
+        auto parsed = SdamHelloReply::parse(reply, IDLParserContext("SdamHelloReply"));
+        if (auto status = validateHostFields(parsed); !status.isOK()) {
+            return status;
+        }
+        return parsed;
+    } catch (const DBException& ex) {
+        return ex.toStatus("malformed hello reply");
+    }
+}
+
+boost::optional<TopologyVersion> extractTopologyVersion(const BSONObj& reply) {
+    const auto elem = reply.getField("topologyVersion");
+    if (elem.type() != BSONType::object) {
+        return boost::none;
+    }
+    try {
+        return TopologyVersion::parse(elem.Obj(), IDLParserContext("TopologyVersion"));
+    } catch (const DBException&) {
+        return boost::none;
+    }
+}
+
+HelloOutcome::HelloOutcome(HostAndPort server, BSONObj response, boost::optional<HelloRTT> rtt)
+    : _server(std::move(server)), _success(true), _rtt(rtt) {
+    auto swReply = parseSdamHelloReply(response);
+    if (!swReply.isOK()) {
+        _success = false;
+        _errorMsg = swReply.getStatus().toString();
+        _rtt = boost::none;
+        _topologyVersion = extractTopologyVersion(response);
+        return;
+    }
+    _response = response.getOwned();
+    _reply = std::move(swReply.getValue());
+    _topologyVersion = _reply->getTopologyVersion();
+}
+
+HelloOutcome::HelloOutcome(HostAndPort server, BSONObj response, std::string errorMsg)
+    : _server(std::move(server)),
+      _success(false),
+      _errorMsg(std::move(errorMsg)),
+      _topologyVersion(extractTopologyVersion(response)) {}
+
 const HostAndPort& HelloOutcome::getServer() const {
     return _server;
 }
@@ -137,6 +207,9 @@ bool HelloOutcome::isSuccess() const {
 }
 const boost::optional<BSONObj>& HelloOutcome::getResponse() const {
     return _response;
+}
+const boost::optional<SdamHelloReply>& HelloOutcome::getReply() const {
+    return _reply;
 }
 const boost::optional<HelloRTT>& HelloOutcome::getRtt() const {
     return _rtt;

@@ -1,0 +1,55 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+# The client-side view of a hello reply, with the optionality the SDAM spec allows. This is
+# deliberately separate from the server's HelloCommandReply, whose topologyVersion is required.
+
+global:
+    cpp_namespace: "mongo::sdam"
+    mod_visibility: public
+
+imports:
+    - "mongo/db/basic_types.idl"
+    - "mongo/rpc/topology_version.idl"
+
+structs:
+    SdamHelloReply:
+        description: "The hello reply fields a ServerDescription reads."
+        strict: false
+        fields:
+            topologyVersion:
+                description: "The server's topology version. Absent from servers that do not report one."
+                type: TopologyVersion
+                optional: true
+            minWireVersion:
+                description: "Lowest wire protocol version the server supports."
+                type: safeInt
+                default: 0
+            maxWireVersion:
+                description: "Highest wire protocol version the server supports."
+                type: safeInt
+                default: 0
+            me:
+                description: "The server's own address as it knows itself."
+                type: string
+                optional: true
+            setName:
+                description: "The replica set name. Absent for standalones and mongos."
+                type: string
+                optional: true
+            primary:
+                description: "The address of the current primary, if the server knows of one."
+                type: string
+                optional: true
+            hosts:
+                description: "Addresses of the data-bearing, non-passive replica set members."
+                type: array<string>
+                optional: true
+            passives:
+                description: "Addresses of priority 0 replica set members."
+                type: array<string>
+                optional: true
+            arbiters:
+                description: "Addresses of the arbiters in the replica set."
+                type: array<string>
+                optional: true

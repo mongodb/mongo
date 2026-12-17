@@ -6,6 +6,7 @@
 #include "mongo/base/status_with.h"
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonobj.h"
+#include "mongo/client/sdam/sdam_hello_reply_gen.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/rpc/topology_version_gen.h"
 #include "mongo/util/duration.h"
@@ -63,35 +64,37 @@ std::ostream& operator<<(std::ostream& os, ServerType serverType);
 
 using HelloRTT = Microseconds;
 
+/**
+ * Parses and validates a hello reply with the SDAM spec's rules. Unknown reply fields are ignored.
+ */
+StatusWith<SdamHelloReply> parseSdamHelloReply(const BSONObj& reply);
+
+/**
+ * Returns the reply's topologyVersion, or boost::none if it is absent or malformed.
+ */
+boost::optional<TopologyVersion> extractTopologyVersion(const BSONObj& reply);
+
 // The result of an attempt to call the "hello" command on a server.
 class HelloOutcome {
     HelloOutcome() = delete;
 
 public:
     // Success constructor.
-    HelloOutcome(HostAndPort server, BSONObj response, boost::optional<HelloRTT> rtt = boost::none)
-        : _server(std::move(server)), _success(true), _response(response), _rtt(rtt) {
-        const auto topologyVersionField = response.getField("topologyVersion");
-        if (topologyVersionField) {
-            _topologyVersion = TopologyVersion::parse(topologyVersionField.Obj(),
-                                                      IDLParserContext("TopologyVersion"));
-        }
-    }
+    HelloOutcome(HostAndPort server, BSONObj response, boost::optional<HelloRTT> rtt = boost::none);
 
     // Failure constructor.
-    HelloOutcome(HostAndPort server, BSONObj response, std::string errorMsg)
-        : _server(std::move(server)), _success(false), _errorMsg(errorMsg) {
-        const auto topologyVersionField = response.getField("topologyVersion");
-        if (topologyVersionField) {
-            _topologyVersion = TopologyVersion::parse(topologyVersionField.Obj(),
-                                                      IDLParserContext("TopologyVersion"));
-        }
-    }
+    HelloOutcome(HostAndPort server, BSONObj response, std::string errorMsg);
 
     const HostAndPort& getServer() const;
     bool isSuccess() const;
     const boost::optional<BSONObj>& getResponse() const;
+    /** Returns the parsed response; set iff isSuccess(). */
+    const boost::optional<SdamHelloReply>& getReply() const;
     const boost::optional<HelloRTT>& getRtt() const;
+    /**
+     * Returns the reply's topologyVersion. This can be set even if the outcome is a failure or the
+     * reply is malformed, as long as the topologyVersion itself is well-formed.
+     */
     const boost::optional<TopologyVersion>& getTopologyVersion() const;
     const std::string& getErrorMsg() const;
     BSONObj toBSON() const;
@@ -104,6 +107,7 @@ private:
     std::string _errorMsg;
     // A document containing the command response (or boost::none if it failed).
     boost::optional<BSONObj> _response;
+    boost::optional<SdamHelloReply> _reply;
     // The round trip time to execute the command (or boost::none if it failed or is not the outcome
     // from an initial handshake exchange).
     boost::optional<HelloRTT> _rtt;

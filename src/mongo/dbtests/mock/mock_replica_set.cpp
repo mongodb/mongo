@@ -14,6 +14,7 @@
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/repl_set_tag.h"
 #include "mongo/dbtests/mock/mock_conn_registry.h"
+#include "mongo/rpc/topology_version_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
 
@@ -268,6 +269,7 @@ BSONObj MockReplicaSet::mockHelloResponseFor(const MockRemoteDBServer& server) c
     }
 
     builder.append("me", hostAndPort.toString());
+    builder.append("topologyVersion", TopologyVersion(_topologyProcessId, 0).toBSON());
     builder.append("ok", 1);
 
     return builder.obj();
