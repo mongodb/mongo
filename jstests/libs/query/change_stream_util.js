@@ -2,11 +2,12 @@
  * A class with helper functions which operate on change streams. The class maintains a list of
  * opened cursors and kills them on cleanup.
  */
+import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {indexAccessOpsByName} from "jstests/libs/index_stats_utils.js";
 import {getLocalReadCount} from "jstests/libs/local_reads.js";
-import {it} from "jstests/libs/mochalite.js";
+import {after, afterEach, beforeEach, it} from "jstests/libs/mochalite.js";
 import {getCollectionNameFromFullNamespace} from "jstests/libs/namespace_utils.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {getFirstOplogEntry} from "jstests/replsets/rslib.js";
@@ -571,6 +572,186 @@ export function collectUntilInvalidate(cst, cursor) {
 }
 
 /**
+ * The error code with which the pipelines of 'kFailingUserStagePipelines' fail.
+ */
+export const kFailingUserStageError = 31393;
+
+/**
+ * A stage that stops the optimizer from pushing the stages after it down to the shards, so that
+ * they run on the router.
+ */
+export const kKeepOnRouter = Object.freeze({$_internalInhibitOptimization: {}});
+
+/**
+ * User pipelines that each fail with code 31393 ($bsonSize of a string) on any event whose
+ * fullDocument.name is a string. One per stage kind that can fail in a user pipeline.
+ */
+export const kFailingUserStagePipelines = Object.freeze({
+    addFields: Object.freeze([{$addFields: {sz: {$bsonSize: "$fullDocument.name"}}}]),
+    project: Object.freeze([{$project: {sz: {$bsonSize: "$fullDocument.name"}}}]),
+    redact: Object.freeze([
+        {$redact: {$cond: [{$gte: [{$bsonSize: "$fullDocument.name"}, 0]}, "$$KEEP", "$$PRUNE"]}},
+    ]),
+});
+
+/**
+ * Returns a user pipeline which fails with 'kFailingUserStageError', as $bsonSize of a string does,
+ * on the events of 'operationType' only.
+ */
+export function failOnOperationType(operationType) {
+    return [
+        {
+            $addFields: {
+                sz: {
+                    $cond: [
+                        {$eq: ["$operationType", operationType]},
+                        {$bsonSize: "$operationType"},
+                        0,
+                    ],
+                },
+            },
+        },
+    ];
+}
+
+/**
+ * The change stream option which opts a stream in to receiving errors as events.
+ */
+export const kErrorsAsEventsOptIn = {showErrorsAsEvents: true};
+
+/**
+ * Values of the 'name' field of a document: it fails in the pipelines of
+ * 'kFailingUserStagePipelines' if it is a string, and does not if it is an object.
+ */
+export const kFailingName = "fails";
+export const kGoodName = {};
+
+/**
+ * The size of a string which, in an update with 'updateLookup' or in a replacement, yields an event
+ * about twice the maximum deliverable size.
+ */
+export const kLargeStringSize = 16 * 1024 * 1024 - bsonsize({_id: 1, a: "", name: "fails"}) - 1024;
+
+/**
+ * Declares, for the calling describe, the collection 'collName' of 'testDB' and a ChangeStreamTest
+ * which are recreated for each test case, and returns the state holding them as 'coll' and 'cst'
+ * together with:
+ *  - open(pipeline, options): opens a stream of 'watchMode' (a ChangeStreamWatchMode, by default
+ *    the collection) with an empty first batch, so that every result is read with a getMore.
+ *  - insertDocs(names): writes one document per entry of 'names', with _ids from 1.
+ * The 'cst' of a whole-cluster stream runs its commands on the admin database.
+ */
+export function setUpChangeStreamTest(
+    testDB,
+    collName,
+    watchMode = ChangeStreamWatchMode.kCollection,
+) {
+    const state = {};
+
+    beforeEach(function () {
+        state.coll = assertDropAndRecreateCollection(testDB, collName);
+        state.cst = new ChangeStreamTest(ChangeStreamTest.getDBForChangeStream(watchMode, testDB));
+    });
+
+    afterEach(function () {
+        state.cst.cleanUp();
+    });
+
+    after(function () {
+        assert.commandWorked(testDB.dropDatabase());
+    });
+
+    state.open = function (pipeline, options = {}) {
+        return state.cst.startWatchingChanges({
+            pipeline: [
+                {$changeStream: state.cst.getChangeStreamStage(watchMode, null, null, options)},
+                ...pipeline,
+            ],
+            collection: watchMode == ChangeStreamWatchMode.kCollection ? state.coll : 1,
+            aggregateOptions: {cursor: {batchSize: 0}},
+        });
+    };
+
+    state.insertDocs = function (names, coll = state.coll) {
+        names.forEach((name, i) => assert.commandWorked(coll.insert({_id: 1 + i, name})));
+    };
+
+    return state;
+}
+
+/**
+ * Asserts that 'actual' holds an error event for each failing name of 'names', and the reference
+ * event otherwise. The names are matched to the events by the _id of the inserted document, which
+ * is 1 + the index of its name.
+ */
+export function assertEventsForNames(actual, referenceEvents, names) {
+    actual.forEach((event, i) => {
+        if (names[referenceEvents[i].documentKey._id - 1] === kFailingName) {
+            assertUserPipelineErrorEvent(event, referenceEvents[i], {code: kFailingUserStageError});
+        } else {
+            assert.eq(event.operationType, "insert", event);
+            assert.eq(event._id, referenceEvents[i]._id, event);
+        }
+    });
+}
+
+/**
+ * Asserts 'event' is a per-event error event for 'failingEvent': operationType "error",
+ * error.source "user-pipeline", and _id/clusterTime/wallTime/ns/documentKey equal to those of
+ * 'failingEvent'. Checks error.code/codeName/message only when 'code' is given. When
+ * 'expectNoShardId' is true, asserts error.shardId is absent.
+ */
+export function assertUserPipelineErrorEvent(
+    event,
+    failingEvent,
+    {code, expectNoShardId = false} = {},
+) {
+    assert.eq(event.operationType, "error", event);
+    assert.eq(event.error.source, "user-pipeline", event);
+    for (const field of ["_id", "clusterTime", "wallTime", "ns", "documentKey"]) {
+        assert.eq(event[field], failingEvent[field], {field, event, failingEvent});
+    }
+    if (code !== undefined) {
+        assert.eq(event.error.code, code, event);
+        assert(typeof event.error.codeName === "string" && event.error.codeName.length > 0, event);
+        assert(typeof event.error.message === "string" && event.error.message.length > 0, event);
+    }
+    if (expectNoShardId) {
+        assert(!event.error.hasOwnProperty("shardId"), event);
+    }
+}
+
+/**
+ * Asserts 'event' is a resume-gap error event: operationType "error", error.source "resume-gap",
+ * error.codeName 'codeName' (ChangeStreamHistoryLost or ChangeStreamResumedTokenFilteredOut), _id
+ * equal to 'token', skippedClusterTimeRange equal to {from, to}, and wallTime/ns/documentKey
+ * absent. error.earliestOplogTimestamp must equal 'earliestOplogTimestamp' for
+ * ChangeStreamHistoryLost and be absent for ChangeStreamResumedTokenFilteredOut. error.shardId is
+ * checked only when 'shardId' is given.
+ */
+export function assertResumeGapEvent(
+    event,
+    {codeName, token, from, to, earliestOplogTimestamp, shardId},
+) {
+    assert.eq(event.operationType, "error", event);
+    assert.eq(event.error.source, "resume-gap", event);
+    assert.eq(event.error.codeName, codeName, event);
+    assert.eq(event._id, token, event);
+    assert.eq(event.error.skippedClusterTimeRange, {from, to}, event);
+    for (const field of ["wallTime", "ns", "documentKey"]) {
+        assert(!event.hasOwnProperty(field), {field, event});
+    }
+    if (codeName === "ChangeStreamHistoryLost") {
+        assert.eq(event.error.earliestOplogTimestamp, earliestOplogTimestamp, event);
+    } else {
+        assert(!event.error.hasOwnProperty("earliestOplogTimestamp"), event);
+    }
+    if (shardId !== undefined) {
+        assert.eq(event.error.shardId, shardId, event);
+    }
+}
+
+/**
  * Inserts documents with a large string into 'coll' with majority write concern until the first
  * majority-readable oplog entry of 'primary' is newer than 'ts', i.e. the oplog has rolled over
  * past 'ts'. Asserts after 'timeoutMS'. Each retry of the condition inserts a batch of documents,
@@ -622,6 +803,26 @@ export function lowerOplogRetentionForRollover(primary) {
             }),
         );
     };
+}
+
+/**
+ * Waits until the first majority-readable oplog entry of 'primary' stops advancing. Truncation runs
+ * in the background, so right after 'rollOplogPast' returns the first entry can still jump forward.
+ * A test which reads the earliest oplog entry, or resumes a change stream, in that window races
+ * with the truncation.
+ */
+export function waitForOplogTruncationToSettle(primary, timeoutMS = 60 * 1000) {
+    let previous = getFirstOplogEntry(primary, {readConcern: "majority"}).ts;
+    assert.soon(
+        () => {
+            const current = getFirstOplogEntry(primary, {readConcern: "majority"}).ts;
+            const settled = bsonWoCompare(previous, current) === 0;
+            previous = current;
+            return settled;
+        },
+        "Timeout waiting for oplog truncation to settle",
+        timeoutMS,
+    );
 }
 
 export function isResumableChangeStreamError(error) {

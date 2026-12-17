@@ -67,11 +67,23 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_next(
         return _emitDisplacedEvent();
     }
 
-    // Past the resume point, deliver what follows it. The merger's undo mode is only needed while
-    // positioning, so end this handler's use of it here.
+    // Past the resume point, deliver what follows it.
     if (_resumeStatus == ResumeStatus::kSurpassedToken) {
         _releaseUndoMode();
-        return source.getNext();
+        auto next = source.getNext();
+        // Swallow the requeued copy of the displaced event if it is next; it may never come back.
+        if (_pendingSwallowToken && next.isAdvanced()) {
+            const auto pending = *std::exchange(_pendingSwallowToken, boost::none);
+            const auto& metadata = next.getDocument().metadata();
+            if (metadata.hasSortKey() &&
+                ResumeToken::parse(metadata.getSortKey().getDocument().toBson())
+                    .getData()
+                    .compareStreamPosition(pending)
+                    .sameEventIdentifier) {
+                next = source.getNext();
+            }
+        }
+        return next;
     }
 
     // Positioning: swallow the events up to the resume point, answering failures and an absent
@@ -248,6 +260,9 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
     try {
         return source.getNext();
     } catch (const ExceptionFor<ErrorCodes::ChangeStreamStartAfterInvalidate>& ex) {
+        // Internal checks must fail closed, not become error events.
+        change_stream::clearActiveErrorState(_expCtx);
+
         const auto extraInfo = ex.extraInfo<ChangeStreamStartAfterInvalidateInfo>();
         tassert(13924608, "Missing ChangeStreamStartAfterInvalidationInfo on exception", extraInfo);
 
@@ -260,7 +275,7 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
         // This exception should always contain the client-provided resume token.
         tassert(13924609,
                 "Client resume token did not match with the resume token on the invalidate event",
-                skipErrorEventOnFailure(_expCtx, _resumeStatus == ResumeStatus::kFoundToken));
+                _resumeStatus == ResumeStatus::kFoundToken);
 
         return nextInput;
     } catch (const ExceptionFor<ErrorCodes::ChangeStreamHistoryLost>&) {
@@ -357,28 +372,22 @@ Document ChangeStreamErrorEventsResumeHandler::_makeFilteredTokenGap(Timestamp s
 }
 
 GetNextResult ChangeStreamErrorEventsResumeHandler::_emitFilteredTokenGap(GetNextResult&& input) {
-    const auto skippedTo =
+    // The event was positioned against the client's token, so it carries a sort key.
+    auto inputToken =
         ResumeToken::parse(input.getDocument().metadata().getSortKey().getDocument().toBson())
-            .getData()
-            .clusterTime;
+            .getData();
     // Whether 'input' is an error event built here, before the gap takes over the pending count.
     auto inputConvertedError = _pendingConvertedError;
-    auto gap = _makeFilteredTokenGap(skippedTo);
+    auto gap = _makeFilteredTokenGap(inputToken.clusterTime);
 
-    // On a router, the displaced event goes back into the merger. The post-batch resume token is
-    // the merger's client high water mark: the undo restores it to its value before the event,
-    // and the merger does not advance it from the shards' promised sort keys while a result is
-    // ready to return, so a batch which ends at the gap cannot report a token past the event, and
-    // a client resuming from it does not skip it. The next pull reads the event again. On a single
-    // node the post-batch resume token is the gap's own sort key, the client's token. Otherwise
-    // the event is held and delivered after the gap, when its identity is recorded again.
+    // On a router, requeue the event and hold it: the replay cannot rebuild an endOfTransaction.
     if (_undoModeHeld) {
         _mergeStage->undoNext();
         _releaseUndoMode();
-    } else {
-        _inputDisplacedByGap = std::move(input);
-        _displacedInputConvertedError = inputConvertedError;
+        _pendingSwallowToken = std::move(inputToken);
     }
+    _inputDisplacedByGap = std::move(input);
+    _displacedInputConvertedError = inputConvertedError;
     return gap;
 }
 
@@ -422,6 +431,11 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_emitDisplacedEvent() {
         change_stream::recordActiveEventIdentity(_expCtx, doc);
     } else {
         change_stream::clearActiveErrorState(_expCtx);
+    }
+    // The gap's batch ended at the client's token: raise the merger's mark onto this event, which
+    // the gap's boundary licenses.
+    if (_mergeStage && metadata.hasSortKey()) {
+        _mergeStage->setHighWaterMark(metadata.getSortKey().getDocument().toBson());
     }
     return input;
 }

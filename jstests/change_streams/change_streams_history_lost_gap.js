@@ -2,7 +2,8 @@
  * Tests that a change stream opted in with 'showErrorsAsEvents' reports lost oplog history as a
  * resumable operationType:"error" resume-gap event, rather than failing with
  * ChangeStreamHistoryLost, when the position it is opened at has rolled off the oplog of a replica
- * set, and that an open stream whose position rolls off fails with a resumable error.
+ * set, followed by the events which survived the rollover, and that an open stream whose position
+ * rolls off fails with a resumable error.
  *
  * Rolling over the oplog is not covered for a sharded cluster through a router yet, as it requires
  * targeting the oplog of each shard. The test rolls over the oplog of the node it is connected to,
@@ -29,16 +30,18 @@ import {
 import {
     assertGetMoreFailsWithExpectedError,
     ChangeStreamTest,
+    ChangeStreamWatchMode,
     isResumableChangeStreamError,
+    kErrorsAsEventsOptIn,
     rollOplogPast,
+    waitForOplogTruncationToSettle,
+    watchModeToString,
 } from "jstests/libs/query/change_stream_util.js";
 import {getFirstOplogEntry, getLatestOp} from "jstests/replsets/rslib.js";
 
 // This test relies on marker-based oplog truncation, which may be disabled in disagg.
 // TODO(SERVER-125068) remove this once this feature flag is deleted
 skipTestIfSizeBasedOplogTruncationDisabled(db.getMongo(), () => {});
-
-const kOptIn = {showErrorsAsEvents: true};
 
 // The retention is only reported when it is non-zero.
 function getOplogMinRetentionHours(conn) {
@@ -120,7 +123,7 @@ describe("A change stream which shows errors as events", function () {
 
         before(function () {
             const stream = cst.startWatchingChanges({
-                pipeline: [{$changeStream: kOptIn}],
+                pipeline: [{$changeStream: kErrorsAsEventsOptIn}],
                 collection: testColl.getName(),
             });
             assert.commandWorked(testColl.insert({_id: 1}));
@@ -132,60 +135,163 @@ describe("A change stream which shows errors as events", function () {
 
             // Roll the whole oplog over, so the position's entry is no longer present.
             rollOplogPast(primary, fillerColl, getLatestOp(primary).ts);
+            // Truncation keeps running in the background after the rollover, so wait for the first
+            // oplog entry which the gap reports to stop advancing.
+            waitForOplogTruncationToSettle(primary);
             earliestOplogTimestamp = getFirstOplogEntry(primary, {readConcern: "majority"}).ts;
             assert.gt(earliestOplogTimestamp, positionEvent.clusterTime);
         });
 
-        for (const {name, specFromEvent, hasToken} of kStartPositions) {
-            it(`reports lost history as a resume gap with ${name}`, function () {
-                const stream = cst.startWatchingChanges({
-                    pipeline: [{$changeStream: {...kOptIn, ...specFromEvent(positionEvent)}}],
-                    aggregateOptions: {cursor: {batchSize: 0}},
-                    collection: testColl.getName(),
-                });
-                const expectedGap = {
-                    operationType: "error",
-                    clusterTime: positionEvent.clusterTime,
-                    error: {
-                        source: "resume-gap",
-                        code: ErrorCodes.ChangeStreamHistoryLost,
-                        codeName: "ChangeStreamHistoryLost",
-                        message: "resume point predates the earliest available oplog entry",
-                        earliestOplogTimestamp: earliestOplogTimestamp,
-                        // An ordinary resume scans from the resume point and is not a lookback.
-                        scanStartTimestamp: positionEvent.clusterTime,
-                        lookback: false,
-                        // A node of a sharded cluster (e.g. a direct shard connection)
-                        // identifies the shard in the event. A plain replica set has no
-                        // shard, so there is no 'shardId'.
-                        ...(isClusterNode(db)
-                            ? {
-                                  shardId: assert.commandWorked(db.adminCommand({shardingState: 1}))
-                                      .shardName,
-                              }
-                            : {}),
-                        skippedClusterTimeRange: {
-                            from: positionEvent.clusterTime,
-                            to: earliestOplogTimestamp,
-                        },
+        // The resume gap expected for a stream opened at 'positionEvent', when the first entry of the
+        // oplog is at 'earliestOplogTimestamp'.
+        function expectedResumeGap(hasToken, earliestOplogTimestamp) {
+            const expectedGap = {
+                operationType: "error",
+                clusterTime: positionEvent.clusterTime,
+                error: {
+                    source: "resume-gap",
+                    code: ErrorCodes.ChangeStreamHistoryLost,
+                    codeName: "ChangeStreamHistoryLost",
+                    message: "resume point predates the earliest available oplog entry",
+                    earliestOplogTimestamp: earliestOplogTimestamp,
+                    // An ordinary resume scans from the resume point and is not a lookback.
+                    scanStartTimestamp: positionEvent.clusterTime,
+                    lookback: false,
+                    // A node of a sharded cluster (e.g. a direct shard connection) identifies the
+                    // shard in the event. A plain replica set has no shard, so there is no
+                    // 'shardId'.
+                    ...(isClusterNode(db)
+                        ? {
+                              shardId: assert.commandWorked(db.adminCommand({shardingState: 1}))
+                                  .shardName,
+                          }
+                        : {}),
+                    skippedClusterTimeRange: {
+                        from: positionEvent.clusterTime,
+                        to: earliestOplogTimestamp,
                     },
-                };
-                if (shardingState.enabled) {
-                    // A shard names itself in the gap, whereas a replica set has no 'shardId'.
-                    expectedGap.error.shardId = shardingState.shardName;
-                }
-                if (hasToken) {
-                    // The event is addressed by the client's requested resume token.
-                    expectedGap._id = positionEvent._id;
-                }
-                cst.assertNextChangesEqual({cursor: stream, expectedChanges: [expectedGap]});
+                },
+            };
+            if (shardingState.enabled) {
+                // A shard names itself in the gap, whereas a replica set has no 'shardId'.
+                expectedGap.error.shardId = shardingState.shardName;
+            }
+            if (hasToken) {
+                // The event is addressed by the client's requested resume token.
+                expectedGap._id = positionEvent._id;
+            }
+            return expectedGap;
+        }
+
+        function openStreamAt(spec, aggregateOptions = {}) {
+            return cst.startWatchingChanges({
+                pipeline: [{$changeStream: {...kErrorsAsEventsOptIn, ...spec}}],
+                aggregateOptions,
+                collection: testColl.getName(),
             });
         }
+
+        for (const {name, specFromEvent, hasToken} of kStartPositions) {
+            it(`reports lost history as a resume gap with ${name}`, function () {
+                const stream = openStreamAt(specFromEvent(positionEvent), {cursor: {batchSize: 0}});
+                cst.assertNextChangesEqual({
+                    cursor: stream,
+                    expectedChanges: [expectedResumeGap(hasToken, earliestOplogTimestamp)],
+                });
+            });
+        }
+
+        for (const watchMode of [ChangeStreamWatchMode.kDb, ChangeStreamWatchMode.kCluster]) {
+            it(`reports lost history as a resume gap on a ${watchModeToString(watchMode)} stream`, function () {
+                const modeCst = new ChangeStreamTest(
+                    ChangeStreamTest.getDBForChangeStream(watchMode, testDB),
+                );
+                try {
+                    const stream = modeCst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: modeCst.getChangeStreamStage(
+                                    watchMode,
+                                    positionEvent._id,
+                                    undefined,
+                                    kErrorsAsEventsOptIn,
+                                ),
+                            },
+                        ],
+                        collection: 1,
+                        aggregateOptions: {cursor: {batchSize: 0}},
+                    });
+                    modeCst.assertNextChangesEqual({
+                        cursor: stream,
+                        expectedChanges: [expectedResumeGap(true, earliestOplogTimestamp)],
+                    });
+                } finally {
+                    modeCst.cleanUp();
+                }
+            });
+        }
+
+        for (const {name, specFromEvent} of kStartPositions) {
+            it(`fails a stream which is not opted in with ChangeStreamHistoryLost with ${name}`, function () {
+                assert.commandFailedWithCode(
+                    testDB.runCommand({
+                        aggregate: testColl.getName(),
+                        pipeline: [{$changeStream: specFromEvent(positionEvent)}],
+                        cursor: {},
+                    }),
+                    ErrorCodes.ChangeStreamHistoryLost,
+                );
+            });
+        }
+
+        describe("once events survive the rollover", function () {
+            // The oplog is truncated further by the events which survive, so it starts later.
+            let earliestAfterSurvivors;
+
+            before(function () {
+                assert.commandWorked(testColl.insert({_id: "survivor1"}));
+                assert.commandWorked(testColl.insert({_id: "survivor2"}));
+                // Truncation keeps running in the background after the rollover, so wait for the
+                // first oplog entry which the gap reports to stop advancing.
+                waitForOplogTruncationToSettle(primary);
+                earliestAfterSurvivors = getFirstOplogEntry(primary, {
+                    readConcern: "majority",
+                }).ts;
+            });
+
+            for (const {name, specFromEvent, hasToken} of kStartPositions) {
+                it(`returns one gap, then the surviving events, with ${name}`, function () {
+                    const stream = openStreamAt(specFromEvent(positionEvent));
+                    cst.assertNextChangesEqual({
+                        cursor: stream,
+                        expectedChanges: [
+                            expectedResumeGap(hasToken, earliestAfterSurvivors),
+                            insertEvent("survivor1"),
+                            insertEvent("survivor2"),
+                        ],
+                    });
+                });
+            }
+
+            it("returns the same gap when resumed from the gap's _id", function () {
+                const first = openStreamAt({resumeAfter: positionEvent._id});
+                const [gap] = cst.assertNextChangesEqual({
+                    cursor: first,
+                    expectedChanges: [expectedResumeGap(true, earliestAfterSurvivors)],
+                });
+
+                const second = openStreamAt({resumeAfter: gap._id});
+                cst.assertNextChangesEqual({
+                    cursor: second,
+                    expectedChanges: [gap, insertEvent("survivor1"), insertEvent("survivor2")],
+                });
+            });
+        });
     });
 
     it("fails an open stream whose position rolled off with a resumable error", function () {
         const stream = cst.startWatchingChanges({
-            pipeline: [{$changeStream: kOptIn}],
+            pipeline: [{$changeStream: kErrorsAsEventsOptIn}],
             collection: testColl.getName(),
         });
         assert.commandWorked(testColl.insert({_id: "open"}));

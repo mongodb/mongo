@@ -85,6 +85,17 @@ function _combineMetrics(a, b, combine) {
     return b;
 }
 
+/**
+ * Returns the sum, over every shard node of the fixture (or the replica set nodes), of the
+ * serverStatus metric 'changeStreams.<metricName>'.
+ */
+export function getChangeStreamMetricFromShardsSum(testDB, metricName) {
+    return FixtureHelpers.mapOnEachShardNode({
+        db: testDB,
+        func: (db) => db.serverStatus().metrics.changeStreams[metricName],
+    }).reduce((total, val) => total + val, 0);
+}
+
 // Helper object for retrieving change stream metrics from the 'serverStatus' command's output.
 export class ServerStatusMetrics {
     static getCsCursorTotalOpened(db) {

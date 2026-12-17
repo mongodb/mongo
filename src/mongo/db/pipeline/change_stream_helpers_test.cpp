@@ -712,5 +712,46 @@ TEST_F(ChangeStreamHelpersTest, TryBuildErrorEventOnInvalidateIsAttributedToIt) 
                     Value(ResumeToken(invalidateToken).toDocument()));
 }
 
+// A failure on an endOfTransaction event is never converted into an error event: the event has no
+// document identity, and converting it would hide the end of the transaction from the client.
+TEST_F(ChangeStreamHelpersTest, TryBuildErrorEventOnEndOfTransactionIsNone) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    const auto endOfTransactionToken = ResumeTokenData(Timestamp(100, 1),
+                                                       ResumeTokenData::kDefaultTokenVersion,
+                                                       kEndOfTransactionTxnOpIndex,
+                                                       UUID::gen(),
+                                                       Value(Document{{"_id", 1}}));
+    change_stream::recordActiveEventIdentity(
+        getExpCtx(), eventDoc(Value(ResumeToken(endOfTransactionToken).toDocument())));
+
+    ASSERT_FALSE(change_stream::tryBuildErrorEvent(ExceptionFor<ErrorCodes::BadValue>(Status(
+                                                       ErrorCodes::BadValue, "user stage failed")),
+                                                   getExpCtx())
+                     .has_value());
+}
+
+// An oversized endOfTransaction event is not replaced by an error event either: the original error
+// propagates instead.
+TEST_F(ChangeStreamHelpersTest, OversizedEndOfTransactionEventIsNotConverted) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    const auto endOfTransactionToken = ResumeTokenData(Timestamp(100, 1),
+                                                       ResumeTokenData::kDefaultTokenVersion,
+                                                       kEndOfTransactionTxnOpIndex,
+                                                       UUID::gen(),
+                                                       Value(Document{{"_id", 1}}));
+    const auto event = eventDoc(Value(ResumeToken(endOfTransactionToken).toDocument()));
+    try {
+        uasserted(ErrorCodes::BSONObjectTooLarge, "event too large");
+    } catch (const DBException& ex) {
+        ASSERT_FALSE(tryBuildOversizedEventError(ex, event, getExpCtx()).has_value());
+    }
+}
+
 }  // namespace
 }  // namespace mongo

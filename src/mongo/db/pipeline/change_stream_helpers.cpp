@@ -242,6 +242,8 @@ void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& ex
     // $project/$addFields transformations that may strip these fields from the live event.
     MutableDocument identity;
     identity[DocumentSourceChangeStream::kIdField] = doc[DocumentSourceChangeStream::kIdField];
+    identity[DocumentSourceChangeStream::kOperationTypeField] =
+        doc[DocumentSourceChangeStream::kOperationTypeField];
     identity[DocumentSourceChangeStream::kClusterTimeField] =
         doc[DocumentSourceChangeStream::kClusterTimeField];
     identity[DocumentSourceChangeStream::kWallTimeField] =
@@ -280,6 +282,21 @@ void classifyLookupFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx
     }
 }
 
+namespace {
+// True when the event with the given 'metadata' is an endOfTransaction event. Read from the event's
+// resume token (its sort key), which the user pipeline cannot rewrite.
+bool isEndOfTransactionEvent(const DocumentMetadataFields& metadata) {
+    if (!metadata.hasSortKey() || !metadata.isSingleElementKey()) {
+        return false;
+    }
+    const auto tokenDoc = metadata.getSortKey().getDocument();
+    if (tokenDoc[ResumeToken::kDataFieldName].getType() != BSONType::string) {
+        return false;
+    }
+    return ResumeToken::parse(tokenDoc).getData().txnOpIndex == kEndOfTransactionTxnOpIndex;
+}
+}  // namespace
+
 bool isClientResumeToken(const Document& event, const ExpressionContext& expCtx) {
     const auto& spec = expCtx.getChangeStreamSpec();
     if (!spec || !event.metadata().hasSortKey()) {
@@ -303,6 +320,11 @@ boost::optional<Document> tryBuildErrorEvent(
     }
     const auto& activeEvent = expCtx->getActiveChangeStreamEvent();
     if (!activeEvent || !isConvertibleChangeStreamError(ex.code())) {
+        return boost::none;
+    }
+    // A failure on an endOfTransaction event is never converted: the event has no document
+    // identity, and converting it would hide the end of the transaction from the client.
+    if (isEndOfTransactionEvent(activeEvent->metadata())) {
         return boost::none;
     }
     return makeChangeStreamErrorEvent(
@@ -435,6 +457,11 @@ boost::optional<Document> tryBuildOversizedEventError(
     // built in isolation in unit tests).
     const auto& activeEvent = expCtx->getActiveChangeStreamEvent();
     const Document source = activeEvent ? *activeEvent : doc;
+    // An oversized endOfTransaction event must not be replaced by an error event: that would hide
+    // the end of the transaction from the client. Let the original error propagate instead.
+    if (isEndOfTransactionEvent(source.metadata())) {
+        return boost::none;
+    }
     return withPreInvalidateResumeToken(makeChangeStreamErrorEvent(
         ex,
         ChangeStreamErrorSource::kOversizedEvent,

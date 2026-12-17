@@ -171,6 +171,9 @@ GetNextResult ChangeStreamEnsureResumeTokenPresentStage::_tryGetNext() {
     try {
         return ChangeStreamCheckResumabilityStage::doGetNext();
     } catch (const ExceptionFor<ErrorCodes::ChangeStreamStartAfterInvalidate>& ex) {
+        // Internal checks must fail closed, not become error events.
+        change_stream::clearActiveErrorState(pExpCtx);
+
         const auto extraInfo = ex.extraInfo<ChangeStreamStartAfterInvalidateInfo>();
         tassert(5779200, "Missing ChangeStreamStartAfterInvalidationInfo on exception", extraInfo);
 

@@ -158,6 +158,9 @@ private:
     // The merger stage below the stage on a router; null until first found.
     MergeCursorsStage* _mergeStage = nullptr;
 
+    // The requeued copy of the displaced event, swallowed if it is the next result.
+    boost::optional<ResumeTokenData> _pendingSwallowToken;
+
     // Whether this handler holds the merger's undo mode (see '_acquireUndoMode()').
     bool _undoModeHeld = false;
 };
