@@ -24,7 +24,7 @@ describe("multi-worker range deleter", function () {
     const configDB = db.getSiblingDB("config");
     const shards = db.adminCommand({listShards: 1}).shards;
     const shardConns = Object.fromEntries(
-        shards.map((shard) => [shard._id, new Mongo(shard.host)]),
+        shards.map((shard) => [shard._id, new Mongo(shard.host, undefined, {gRPC: false})]),
     );
 
     const numRangeDeleterThreads = 4;
