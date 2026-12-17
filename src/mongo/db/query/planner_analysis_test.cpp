@@ -77,7 +77,12 @@ protected:
             raw, cq->getExpCtx(), pipeline_factory::kOptionsMinimal);
     }
 
-    void check(const QuerySolution& solution, bool allowBatching) {
+    /**
+     * Asserts that 'solution' contains a Fetch node above an IndexScan node whose batching hints
+     * match 'allowBatching': both the fetch's batching hint and stale key filter, and the index
+     * scan's allowBatching flag, must agree.
+     */
+    void assertBatchingHints(const QuerySolution& solution, bool allowBatching) {
         auto scan = solution.root()->getFirstNodeByType(STAGE_IXSCAN).first;
         auto fetch = solution.root()->getFirstNodeByType(STAGE_FETCH).first;
         ASSERT(scan);
@@ -99,7 +104,7 @@ TEST_F(BatchedFetchConversionTest, BlockingSortEnablesBatchingAndClonePreservesE
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
     ASSERT_EQ(solns.size(), 1);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     auto cloned = solns[0]->root()->clone();
     ASSERT_TRUE(static_cast<const IndexScanNode*>(cloned->getFirstNodeByType(STAGE_IXSCAN).first)
                     ->allowBatching);
@@ -115,7 +120,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllWithoutSortQualifiesDuringPlanning)
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     addIndex(BSON("a" << 1));
     runQueryHint(BSON("a" << 1), BSON("a" << 1));
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     ASSERT_EQ(solns[0]->root()->getType(), STAGE_FETCH);
 }
 
@@ -123,7 +128,7 @@ TEST_F(BatchedFetchConversionTest, IndexProvidedExplicitSortRejectsGroup) {
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << BSON("$gte" << 1)), BSON("a" << 1), BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, ConvertsInPlaceAndRechecksFullFilterAndPreservesScanLimit) {
@@ -139,7 +144,7 @@ TEST_F(BatchedFetchConversionTest, ConvertsInPlaceAndRechecksFullFilterAndPreser
 
     auto solution = QueryPlannerAnalysis::analyzeDataAccess(*cq, params, std::move(root));
     ASSERT(solution);
-    check(*solution, true);
+    assertBatchingHints(*solution, true);
     ASSERT_EQ(solution->root(), fetch);
     ASSERT_EQ(solution->root()->getType(), STAGE_FETCH);
     ASSERT_EQ(solution->root()->children[0].get(), child);
@@ -155,7 +160,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllWithBlockingSortQualifies) {
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
 }
 
 TEST_F(BatchedFetchConversionTest, PipelineExtensionPreservesBatchingEligibility) {
@@ -166,7 +171,7 @@ TEST_F(BatchedFetchConversionTest, PipelineExtensionPreservesBatchingEligibility
     cq->setCqPipeline({pushedDown->getSources().front()}, true);
     auto solution = QueryPlanner::extendWithAggPipeline(*cq, std::move(solns[0]), {});
     ASSERT(solution->hasExtension());
-    check(*solution, true);
+    assertBatchingHints(*solution, true);
     ASSERT_EQ(eligibleAccessPaths(*solution), 1);
 }
 
@@ -181,7 +186,7 @@ TEST_F(BatchedFetchConversionTest,
     auto solution = QueryPlanner::extendWithAggPipeline(*cq, std::move(solns[0]), {});
     ASSERT(solution->hasExtension());
     ASSERT(solution->root()->getFirstNodeByType(STAGE_SORT_DEFAULT).first);
-    check(*solution, false);
+    assertBatchingHints(*solution, false);
 }
 
 TEST_F(BatchedFetchConversionTest, StructuralOrderingBelowBlockerRejectsBatching) {
@@ -194,13 +199,13 @@ TEST_F(BatchedFetchConversionTest, StructuralOrderingBelowBlockerRejectsBatching
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     auto solution = QueryPlannerAnalysis::analyzeDataAccess(*cq, params, std::move(merge));
     ASSERT(solution);
-    check(*solution, false);
+    assertBatchingHints(*solution, false);
 }
 
 TEST_F(BatchedFetchConversionTest, RequiresBlocker) {
     addIndex(BSON("a" << 1));
     runQueryHint(BSON("a" << 1), BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, ConsumeAllPreservesCountScanRewrite) {
@@ -216,7 +221,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllPreservesCountScanRewrite) {
 TEST_F(BatchedFetchConversionTest, RejectsMultikey) {
     addIndex(BSON("a" << 1), true);
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, RejectsIndexKeyMetadata) {
@@ -228,7 +233,7 @@ TEST_F(BatchedFetchConversionTest, RejectsIndexKeyMetadata) {
     auto* scan = solns[0]->root()->getFirstNodeByType(STAGE_IXSCAN).first;
     ASSERT(scan);
     ASSERT_TRUE(static_cast<const IndexScanNode*>(scan)->addKeyMetadata);
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, RejectsPartialIndex) {
@@ -238,7 +243,7 @@ TEST_F(BatchedFetchConversionTest, RejectsPartialIndex) {
     addIndex(BSON("a" << 1), partialFilter.get());
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
     ASSERT_EQ(solns.size(), 1);
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, RejectsPreFetchResidualFilters) {
@@ -246,7 +251,7 @@ TEST_F(BatchedFetchConversionTest, RejectsPreFetchResidualFilters) {
     for (auto filter : {"{a: {$mod: [2, 0]}}", "{a: /foo/}"}) {
         runQuerySortHint(fromjson(filter), BSON("b" << 1), BSON("a" << 1));
         ASSERT(solns[0]->root()->getFirstNodeByType(STAGE_IXSCAN).first->filter);
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
     }
 }
 
@@ -263,13 +268,13 @@ TEST_F(BatchedFetchConversionTest, AllowsFetchResidualFilter) {
     ASSERT_EQ(fetch->nss, cq->nss());
     ASSERT_EQ(fetch->children.size(), 1);
     ASSERT_EQ(fetch->children[0]->getType(), STAGE_IXSCAN);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
 }
 
 TEST_F(BatchedFetchConversionTest, RechecksIndexPredicateWithoutFetchResidualFilter) {
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     auto* fetch =
         static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
     ASSERT_FALSE(fetch->filter);
@@ -283,7 +288,7 @@ TEST_F(BatchedFetchConversionTest, CollapsedOrRechecksEntirePredicate) {
     runQuerySortHint(
         fromjson("{$or: [{a: 1, c: 2}, {a: 1, d: 3}]}"), BSON("b" << 1), BSON("a" << 1));
     ASSERT_EQ(solns.size(), 1);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     ASSERT_FALSE(solns[0]->hasNode(STAGE_OR));
     ASSERT_EQ(solns[0]->root()->getFirstNodeByType(STAGE_IXSCAN).second, 1U);
     const auto* fetch =
@@ -303,7 +308,7 @@ TEST_F(BatchedFetchConversionTest, RemovesImpreciseExprFiltersAfterConversion) {
     for (auto filter : {"{$expr: {$eq: ['$a', 123]}}", "{a: 1, $expr: {$eq: ['$c', 123]}}"}) {
         runQuerySortHint(fromjson(filter), BSON("b" << 1), BSON("a" << 1));
         ASSERT_EQ(solns.size(), 1);
-        check(*solns[0], true);
+        assertBatchingHints(*solns[0], true);
         ASSERT_STRING_CONTAINS(cq->getPrimaryMatchExpression()->serialize().toString(),
                                "$_internalExprEq");
         auto* fetch =
@@ -320,7 +325,7 @@ TEST_F(BatchedFetchConversionTest, PreservesImpreciseExprFiltersOnTimeseriesAfte
     addIndex(BSON("a" << 1));
     runQuerySortHint(fromjson("{a: 1, $expr: {$eq: ['$c', 123]}}"), BSON("b" << 1), BSON("a" << 1));
     ASSERT_EQ(solns.size(), 1);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     auto* fetch =
         static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
     ASSERT_STRING_CONTAINS(fetch->staleKeyFilter->serialize().toString(), "$_internalExprEq");
@@ -331,7 +336,7 @@ TEST_F(BatchedFetchConversionTest, FlagDisabledLeavesDefaults) {
     unittest::ServerParameterGuard flagOff("featureFlagBatchedIndexScanFetch", false);
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
 }
 
 TEST_F(BatchedFetchConversionTest, ReportsEligibleBlockingSortAccessPathWithEitherFlagValue) {
@@ -344,7 +349,7 @@ TEST_F(BatchedFetchConversionTest, ReportsEligibleBlockingSortAccessPathWithEith
         runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
         ASSERT_EQ(solns.size(), 1);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 1);
-        check(*solns[0], enabled);
+        assertBatchingHints(*solns[0], enabled);
     }
 }
 
@@ -358,7 +363,7 @@ TEST_F(BatchedFetchConversionTest, ReportsEligibleConsumeAllAccessPathWithEither
         runQueryHint(BSON("a" << 1), BSON("a" << 1));
         ASSERT_EQ(solns.size(), 1);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 1);
-        check(*solns[0], enabled);
+        assertBatchingHints(*solns[0], enabled);
         auto pushedDown = pipeline({"{$group: {_id: null, total: {$sum: '$a'}}}"});
         cq->setCqPipeline({pushedDown->getSources().front()}, true);
         auto solution = QueryPlanner::extendWithAggPipeline(*cq, std::move(solns[0]), {});
@@ -380,7 +385,7 @@ TEST_F(BatchedFetchConversionTest,
                     BSON("a" << 1), BSON("b" << 1), BSONObj(), skip, limit, BSON("a" << 1));
                 ASSERT_EQ(solns.size(), 1);
                 ASSERT_EQ(eligibleAccessPaths(*solns[0]), 1);
-                check(*solns[0], enabled);
+                assertBatchingHints(*solns[0], enabled);
             }
         }
     }
@@ -398,7 +403,7 @@ TEST_F(BatchedFetchConversionTest, ReportsEligibilityOnEachCandidateWithEitherFl
         ASSERT_EQ(solns.size(), 2);
         for (const auto& solution : solns) {
             ASSERT_EQ(eligibleAccessPaths(*solution), 1);
-            check(*solution, enabled);
+            assertBatchingHints(*solution, enabled);
         }
     }
 }
@@ -410,28 +415,28 @@ TEST_F(BatchedFetchConversionTest, DoesNotReportIneligibleAccessPathsWithEitherF
         IncrementalFeatureRolloutContext::set(opCtx.get(),
                                               std::make_shared<IncrementalFeatureRolloutContext>());
         runQueryHint(BSON("a" << 1), BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         // Even a consume-all pipeline cannot override an explicit index-provided sort, limit,
         // or skip.
         params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
         runQuerySortHint(BSON("a" << BSON("$gte" << 1)), BSON("a" << 1), BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         runQuerySortProjSkipLimitHint(BSON("a" << 1), BSONObj(), BSONObj(), 0, 1, BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         runQuerySortProjSkipLimitHint(BSON("a" << 1), BSONObj(), BSONObj(), 1, 0, BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         // An index-provided sort cannot restore eligibility for skip and limit.
         runQuerySortProjSkipLimitHint(
             BSON("a" << 1), BSON("a" << 1), BSONObj(), 1, 1, BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         // A blocking sort is insufficient when the index scan has a residual filter.
         runQuerySortHint(fromjson("{a: {$mod: [2, 0]}}"), BSON("b" << 1), BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
         params.mainCollectionInfo.options &= ~QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     }
@@ -444,7 +449,7 @@ TEST_F(BatchedFetchConversionTest, DoesNotReportMultikeyAccessPathsWithEitherFla
         IncrementalFeatureRolloutContext::set(opCtx.get(),
                                               std::make_shared<IncrementalFeatureRolloutContext>());
         runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
-        check(*solns[0], false);
+        assertBatchingHints(*solns[0], false);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
     }
 }
@@ -453,7 +458,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllDoesNotAllowFindLimitConversion) {
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     addIndex(BSON("a" << 1));
     runQuerySortProjSkipLimitHint(BSON("a" << 1), BSONObj(), BSONObj(), 0, 1, BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
     ASSERT(solns[0]->hasNode(STAGE_LIMIT));
     ASSERT_FALSE(solns[0]->eligibleForBatchedIndexScanFetch);
     ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
@@ -463,7 +468,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllDoesNotAllowFindSkipConversion) {
     params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
     addIndex(BSON("a" << 1));
     runQuerySortProjSkipLimitHint(BSON("a" << 1), BSONObj(), BSONObj(), 1, 0, BSON("a" << 1));
-    check(*solns[0], false);
+    assertBatchingHints(*solns[0], false);
     ASSERT(solns[0]->hasNode(STAGE_SKIP));
     ASSERT_FALSE(solns[0]->eligibleForBatchedIndexScanFetch);
     ASSERT_EQ(eligibleAccessPaths(*solns[0]), 0);
@@ -476,7 +481,7 @@ TEST_F(BatchedFetchConversionTest, TopKSortEnablesBatching) {
     const auto* root = solns[0]->root();
     ASSERT_EQ(root->getType(), STAGE_SORT_SIMPLE);
     ASSERT_EQ(static_cast<const SortNode*>(root)->limit, 1U);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
 }
 
 TEST_F(BatchedFetchConversionTest, ConsumeAllWithTopKSortQualifies) {
@@ -486,7 +491,7 @@ TEST_F(BatchedFetchConversionTest, ConsumeAllWithTopKSortQualifies) {
     ASSERT_EQ(solns.size(), 1);
     ASSERT_EQ(solns[0]->root()->getType(), STAGE_SORT_SIMPLE);
     ASSERT_EQ(static_cast<const SortNode*>(solns[0]->root())->limit, 1U);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
 }
 
 TEST_F(BatchedFetchConversionTest, TopKDefaultSortEnablesBatching) {
@@ -498,7 +503,7 @@ TEST_F(BatchedFetchConversionTest, TopKDefaultSortEnablesBatching) {
     const auto* sort = solns[0]->root()->getFirstNodeByType(STAGE_SORT_DEFAULT).first;
     ASSERT(sort);
     ASSERT_EQ(static_cast<const SortNode*>(sort)->limit, 1U);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
 }
 
 TEST_F(BatchedFetchConversionTest, TopKSortWithSkipEnablesBatching) {
@@ -512,7 +517,7 @@ TEST_F(BatchedFetchConversionTest, TopKSortWithSkipEnablesBatching) {
     const auto* sort = root->children[0].get();
     ASSERT_EQ(sort->getType(), STAGE_SORT_SIMPLE);
     ASSERT_EQ(static_cast<const SortNode*>(sort)->limit, 2U);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     ASSERT_TRUE(solns[0]->eligibleForBatchedIndexScanFetch);
 }
 
@@ -529,7 +534,7 @@ TEST_F(BatchedFetchConversionTest, SkipAboveBlockingSortQualifiesWithEitherFlagV
         ASSERT_EQ(root->getType(), STAGE_SKIP);
         ASSERT_EQ(root->children[0]->getType(), STAGE_SORT_SIMPLE);
         ASSERT_EQ(static_cast<const SortNode*>(root->children[0].get())->limit, 0U);
-        check(*solns[0], enabled);
+        assertBatchingHints(*solns[0], enabled);
         ASSERT_TRUE(solns[0]->eligibleForBatchedIndexScanFetch);
         ASSERT_EQ(eligibleAccessPaths(*solns[0]), 1);
     }
@@ -546,7 +551,7 @@ TEST_F(BatchedFetchConversionTest, SkipAboveDefaultBlockingSortQualifies) {
     ASSERT_EQ(root->getType(), STAGE_SKIP);
     ASSERT_EQ(root->children[0]->getType(), STAGE_SORT_DEFAULT);
     ASSERT_EQ(static_cast<const SortNode*>(root->children[0].get())->limit, 0U);
-    check(*solns[0], true);
+    assertBatchingHints(*solns[0], true);
     ASSERT_TRUE(solns[0]->eligibleForBatchedIndexScanFetch);
 }
 
@@ -573,7 +578,7 @@ TEST_F(BatchedFetchConversionTest, SkipOrLimitBeforeBlockingSortPreventsBatching
                                                       100 * 1024 * 1024);
         auto solution = QueryPlannerAnalysis::analyzeDataAccess(*cq, params, std::move(sort));
         ASSERT(solution);
-        check(*solution, false);
+        assertBatchingHints(*solution, false);
         ASSERT_EQ(eligibleAccessPaths(*solution), 0);
     }
 }
