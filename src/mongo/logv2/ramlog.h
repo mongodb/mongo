@@ -28,7 +28,8 @@ namespace mongo::logv2 {
  * RamLog::getIfExists().
  *
  * RamLogs and their registry are self-synchronizing.  See documentary comments.
- * To read a RamLog, instantiate a RamLog::LineIterator, documented below.
+ * To read a RamLog, either take a getSnapshot() or instantiate a RamLog::LineIterator, documented
+ * below. getSnapshot() is preferred: it releases the lock before returning.
  *
  * Note:
  * 1. In the degenerate case of a single log line being above ramLogMaxSizeBytes, it may
@@ -113,6 +114,26 @@ public:
         return _maxSizeBytes;
     }
 
+    struct Snapshot {
+        // Lines in oldest-to-newest order, bounded by getSnapshot()'s maxTotalBytes.
+        std::vector<std::string> lines;
+        size_t totalLinesWritten{0};
+        // Set only when getSnapshot() dropped lines to fit maxTotalBytes, not for lines the RamLog
+        // itself already evicted under its line or size limits.
+        bool truncated{false};
+    };
+
+    /**
+     * Returns a Snapshot of the log, holding the lock only for the duration of the call, so
+     * callers may log freely while consuming the result.
+     *
+     * Keeps only the most recent contiguous run of lines that fits in maxTotalBytes, charging each
+     * line perLineOverheadBytes on top of its length. Callers that frame each line (e.g. into a
+     * BSON array) pass their per-line framing cost so the snapshot serializes within
+     * maxTotalBytes.
+     */
+    Snapshot getSnapshot(size_t maxTotalBytes, size_t perLineOverheadBytes) const;
+
 private:
     explicit RamLog(std::string name, size_t maxLines, size_t maxSizeBytes);
 
@@ -166,7 +187,8 @@ private:
  * Also acts as a means of inspecting other properties of a RamLog consistently.
  *
  * Instances of LineIterator hold the lock for the underlying RamLog for their whole lifetime;
- * trying to call RamLog APIs directly while the iterator is alive may deadlock.
+ * trying to call RamLog APIs directly while the iterator is alive may deadlock. The same goes for
+ * anything that can log, such as uassert and massert: their log records re-enter RamLog::write.
  */
 class [[MONGO_MOD_NEEDS_REPLACEMENT]] RamLog::LineIterator {
     LineIterator(const LineIterator&) = delete;

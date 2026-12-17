@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/oid.h"
+#include "mongo/bson/util/builder.h"
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/auth/action_type.h"
 #include "mongo/db/auth/authorization_session.h"
@@ -293,6 +294,14 @@ OkReply LogRotateCmd::Invocation::typedRun(OperationContext* opCtx) {
 }
 MONGO_REGISTER_COMMAND(LogRotateCmd).forRouter().forShard();
 
+// The reply message is rejected by OpMsgBuilder::finish() past kOpMsgReplyBSONBufferMaxSize, so
+// budget the log data below that with room for the rest of the reply. getSnapshot() charges each
+// line a per-line allowance to cover its BSON array element framing (type byte, index name,
+// length field, terminator).
+constexpr size_t kMaxGetLogReplyBytes = kOpMsgReplyBSONBufferMaxSize - (64 * 1024);
+constexpr size_t kGetLogPerLineOverheadBytes = 32;
+static_assert(kMaxGetLogReplyBytes + (16 * 1024) <= size_t{kOpMsgReplyBSONBufferMaxSize});
+
 // { getLog: '*' or 'logName' }
 // We use BasicCommand here instead of TypedCommand
 // to avoid having to do an extra set of string copies
@@ -357,14 +366,22 @@ public:
             uassert(ErrorCodes::OperationFailed,
                     str::stream() << "No log named '" << logName << "'",
                     ramlog != nullptr);
-            logv2::RamLog::LineIterator rl(ramlog);
+
+            // Appending to the reply can fail an assertion (e.g. BufBuilder's size massert), and
+            // assertions log. That log record goes through RamLog::write, which would self-deadlock
+            // on the RamLog mutex if this thread still held it, so take a snapshot first.
+            const auto snapshot =
+                ramlog->getSnapshot(kMaxGetLogReplyBytes, kGetLogPerLineOverheadBytes);
 
             result.appendNumber("totalLinesWritten",
-                                static_cast<long long>(rl.getTotalLinesWritten()));
+                                static_cast<long long>(snapshot.totalLinesWritten));
+            if (snapshot.truncated) {
+                result.append("truncated", true);
+            }
 
             BSONArrayBuilder arr(result.subarrayStart("log"));
-            while (rl.more()) {
-                arr.append(rl.next());
+            for (const auto& line : snapshot.lines) {
+                arr.append(line);
             }
             arr.doneFast();
         }

@@ -131,6 +131,31 @@ void RamLog::clear() {
     }
 }
 
+RamLog::Snapshot RamLog::getSnapshot(size_t maxTotalBytes, size_t perLineOverheadBytes) const {
+    std::lock_guard lk(_mutex);
+    const size_t count = getLineCount(lk);
+
+    // Walk back from the newest line to find the oldest one that still fits, so the snapshot keeps
+    // the most recent lines.
+    size_t firstIncluded = count;
+    size_t totalBytes = 0;
+    for (; firstIncluded > 0; --firstIncluded) {
+        const size_t lineSize = getLine(firstIncluded - 1, lk).size();
+        // totalBytes never exceeds maxTotalBytes, so the subtraction cannot underflow.
+        if (lineSize + perLineOverheadBytes > maxTotalBytes - totalBytes) {
+            break;
+        }
+        totalBytes += lineSize + perLineOverheadBytes;
+    }
+
+    std::vector<std::string> lines;
+    lines.reserve(count - firstIncluded);
+    for (size_t i = firstIncluded; i < count; ++i) {
+        lines.emplace_back(getLine(i, lk));
+    }
+    return {std::move(lines), _totalLinesWritten, firstIncluded > 0};
+}
+
 RamLog::RamLog(std::string name, size_t maxLines, size_t maxSizeBytes)
     : _maxLines(maxLines), _maxSizeBytes(maxSizeBytes), _lines(maxLines), _name(std::move(name)) {
     std::string tagName{_name};

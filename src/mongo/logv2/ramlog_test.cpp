@@ -15,6 +15,7 @@
 #include "mongo/stdx/thread.h"
 #include "mongo/unittest/enhanced_reporter.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/synchronized_value.h"
 #include "mongo/util/time_support.h"
 
@@ -610,6 +611,151 @@ TEST_F(RamLogTest, LineIteratorApis) {
     EXPECT_EQ(iter.next(), "second");
     ASSERT_FALSE(iter.more());
     EXPECT_EQ(iter.next(), "");
+}
+
+TEST_F(RamLogTest, GetSnapshotReturnsAllLinesWhenTheyFit) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotAll");
+    ramlog->clear();
+
+    ramlog->write("first");
+    ramlog->write("second");
+
+    const auto snapshot = ramlog->getSnapshot(1024, 0);
+    EXPECT_EQ(snapshot.totalLinesWritten, 2);
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>({"first", "second"}));
+    EXPECT_FALSE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotExactFitIsNotTruncated) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotExactFit");
+    ramlog->clear();
+
+    ramlog->write("line0");
+    ramlog->write("line1");
+
+    const auto snapshot = ramlog->getSnapshot(20, 5);
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>({"line0", "line1"}));
+    EXPECT_FALSE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotKeepsMostRecentLinesWithinBudget) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotBounded");
+    ramlog->clear();
+
+    ramlog->write("line0");
+    ramlog->write("line1");
+    ramlog->write("line2");
+
+    // The budget of 20 with a per-line charge of 5 fits "line1" and "line2" (10 bytes each) but
+    // not "line0" (30 bytes total).
+    const auto snapshot = ramlog->getSnapshot(20, 5);
+    EXPECT_EQ(snapshot.totalLinesWritten, 3);
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>({"line1", "line2"}));
+    EXPECT_TRUE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotDropsLineLargerThanBudget) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotGiantLine");
+    ramlog->clear();
+
+    ramlog->write("small");
+    ramlog->write(std::string(64, 'x'));
+
+    const auto snapshot = ramlog->getSnapshot(32, 8);
+    EXPECT_EQ(snapshot.totalLinesWritten, 2);
+    EXPECT_TRUE(snapshot.lines.empty());
+    EXPECT_TRUE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotReleasesLock) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotLock");
+    ramlog->clear();
+
+    ramlog->write("before");
+    const auto snapshot = ramlog->getSnapshot(1024, 8);
+
+    // If getSnapshot leaked the lock, this write would deadlock on the non-recursive mutex.
+    ramlog->write("after");
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>{"before"});
+    EXPECT_EQ(readRamLogLines(ramlog), std::vector<std::string>({"before", "after"}));
+}
+
+TEST_F(RamLogTest, GetSnapshotEmptyLog) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotEmpty");
+    ramlog->clear();
+
+    const auto snapshot = ramlog->getSnapshot(1024, 8);
+    EXPECT_EQ(snapshot.totalLinesWritten, 0);
+    EXPECT_TRUE(snapshot.lines.empty());
+    EXPECT_FALSE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotAfterWraparound) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotWraparound");
+    ramlog->clear();
+
+    RamLog::setGlobalMaxLines(4);
+    for (size_t i = 0; i < 6; ++i) {
+        ramlog->write(fmt::format("line{}", i));
+    }
+
+    // Same budget arithmetic as GetSnapshotKeepsMostRecentLinesWithinBudget, but now
+    // _firstLinePosition != 0.
+    const auto snapshot = ramlog->getSnapshot(20, 5);
+    EXPECT_EQ(snapshot.totalLinesWritten, 6);
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>({"line4", "line5"}));
+    EXPECT_TRUE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotNotTruncatedByRamLogEviction) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotEviction");
+    ramlog->clear();
+
+    // The ring buffer keeps maxLines - 1 lines, so only "line2" and "line3" survive.
+    RamLog::setGlobalMaxLines(3);
+    for (size_t i = 0; i < 4; ++i) {
+        ramlog->write(fmt::format("line{}", i));
+    }
+
+    const auto snapshot = ramlog->getSnapshot(1024, 8);
+    EXPECT_EQ(snapshot.totalLinesWritten, 4);
+    EXPECT_EQ(snapshot.lines, std::vector<std::string>({"line2", "line3"}));
+    EXPECT_FALSE(snapshot.truncated);
+}
+
+TEST_F(RamLogTest, GetSnapshotWhileWriting) {
+    auto* ramlog = RamLog::get("TestRamlogGetSnapshotWhileWriting");
+    ramlog->clear();
+
+    constexpr size_t kWrites = 5000;
+    std::atomic<bool> writerDone{false};
+    stdx::thread writer([&] {
+        for (size_t i = 0; i < kWrites; ++i) {
+            ramlog->write(fmt::to_string(i));
+        }
+        writerDone.store(true);
+    });
+    ScopeGuard joinWriter([&] { writer.join(); });
+
+    size_t lastTotalLinesWritten = 0;
+    while (!writerDone.load()) {
+        const auto snapshot = ramlog->getSnapshot(1024 * 1024, 0);
+
+        ASSERT_GTE(snapshot.totalLinesWritten, lastTotalLinesWritten);
+        lastTotalLinesWritten = snapshot.totalLinesWritten;
+
+        // A snapshot must be a contiguous run of lines, even while writers trim the log.
+        for (size_t i = 1; i < snapshot.lines.size(); ++i) {
+            ASSERT_EQ(std::stoul(snapshot.lines[i]), std::stoul(snapshot.lines[i - 1]) + 1);
+        }
+        if (!snapshot.lines.empty()) {
+            ASSERT_LT(std::stoul(snapshot.lines.back()), snapshot.totalLinesWritten);
+        }
+    }
+
+    const auto finalSnapshot = ramlog->getSnapshot(1024 * 1024, 0);
+    ASSERT_EQ(finalSnapshot.totalLinesWritten, kWrites);
+    ASSERT_EQ(finalSnapshot.lines.back(), fmt::to_string(kWrites - 1));
 }
 
 }  // namespace
