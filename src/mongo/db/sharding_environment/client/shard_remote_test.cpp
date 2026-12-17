@@ -97,7 +97,8 @@ protected:
     void runDummyCommandOnShardWithMaxTimeMS(
         ShardId shardId,
         Milliseconds maxTimeMS,
-        Shard::RetryPolicy retryPolicy = Shard::RetryPolicy::kNoRetry) {
+        Shard::RetryPolicy retryPolicy = Shard::RetryPolicy::kNoRetry,
+        Shard::TimeoutPolicy timeoutPolicy = Shard::TimeoutPolicy::kMaxTimeMS) {
         auto shard = unittest::assertGet(shardRegistry()->getShard(operationContext(), shardId));
         auto result = uassertStatusOK(
             shard->runCommand(operationContext(),
@@ -105,7 +106,8 @@ protected:
                               DatabaseName::createDatabaseName_forTest(boost::none, "unusedDb"),
                               BSON("unused" << "cmd"),
                               maxTimeMS,
-                              retryPolicy));
+                              retryPolicy,
+                              timeoutPolicy));
         uassertStatusOK(result.commandStatus);
     }
 
@@ -686,6 +688,34 @@ TEST_F(ShardRemoteTest, TimeoutCodeSetToMaxTimeMSExpiredWhenMaxTimeMSSet) {
     });
 
     ASSERT_THROWS_CODE(future.default_timed_get(), DBException, ErrorCodes::CommandFailed);
+}
+
+TEST_F(ShardRemoteTest, NetworkTimeoutOverrideRetriesOnNewConfigPrimary) {
+    constexpr Milliseconds timeout{100};
+    const HostAndPort newPrimary("NewConfigHost", 12345);
+
+    auto future = launchAsync([&] {
+        runDummyCommandOnShardWithMaxTimeMS(kConfigShard,
+                                            timeout,
+                                            Shard::RetryPolicy::kIdempotent,
+                                            Shard::TimeoutPolicy::kNetworkTimeout);
+    });
+
+    onCommand([&](const executor::RemoteCommandRequest& request) {
+        ASSERT_EQ(request.target, kTestConfigShardHost);
+        ASSERT_EQ(request.timeout, timeout);
+        ASSERT(request.timeoutCode);
+        ASSERT_EQ(*request.timeoutCode, ErrorCodes::NetworkTimeout);
+        configTargeter()->setFindHostReturnValue(newPrimary);
+        return Status(*request.timeoutCode, "Timed out waiting for the old config primary");
+    });
+    onCommand([&](const executor::RemoteCommandRequest& request) {
+        ASSERT_EQ(request.target, newPrimary);
+        ASSERT_EQ(request.timeout, timeout);
+        return BSON("ok" << 1);
+    });
+
+    future.default_timed_get();
 }
 
 TEST_F(ShardRemoteTest, TimeoutCodeUnsetWhenMaxTimeMSNotSet) {

@@ -100,7 +100,8 @@ private:
                                                    const TargetingMetadata& targetingMetadata,
                                                    const DatabaseName& dbName,
                                                    Milliseconds maxTimeMSOverride,
-                                                   const BSONObj& cmdObj) final {
+                                                   const BSONObj& cmdObj,
+                                                   TimeoutPolicy /* timeoutPolicy */) final {
         lastReadPref = readPref;
         return Shard::CommandResponse{boost::none, BSON("ok" << 1), Status::OK(), Status::OK()};
     }
