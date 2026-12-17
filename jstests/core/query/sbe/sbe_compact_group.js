@@ -154,15 +154,20 @@ describe("$group with CompactHashAggStage", function () {
         ]);
     });
 
-    it("takes the minimum using the query collation and ignores nullish inputs", function () {
+    it("takes the minimum and maximum using the query collation and ignores nullish inputs", function () {
+        const stringValue = {$cond: [{$eq: ["$y", 10]}, "value-10", "value-2"]};
+        const nullableValue = {$cond: [{$eq: ["$y", 10]}, null, "$y"]};
         runGroup(
             [
                 {
                     $group: {
                         _id: "$k",
-                        min: {$min: {$cond: [{$eq: ["$y", 10]}, "value-10", "value-2"]}},
-                        nullable: {$min: {$cond: [{$eq: ["$y", 10]}, null, "$y"]}},
-                        missing: {$min: "$nope"},
+                        min: {$min: stringValue},
+                        max: {$max: stringValue},
+                        minNullable: {$min: nullableValue},
+                        maxNullable: {$max: nullableValue},
+                        minMissing: {$min: "$nope"},
+                        maxMissing: {$max: "$nope"},
                     },
                 },
             ],

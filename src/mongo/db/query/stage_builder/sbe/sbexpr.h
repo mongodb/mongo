@@ -784,6 +784,7 @@ struct SbHashAggAccumulator {
         SbHashAggSinglePurposeScalarAccumulator<sbe::CompactFirstHashAggAccumulator>,
         SbHashAggSinglePurposeScalarAccumulator<sbe::CompactLastHashAggAccumulator>,
         SbHashAggSinglePurposeScalarAccumulator<sbe::CompactMinHashAggAccumulator>,
+        SbHashAggSinglePurposeScalarAccumulator<sbe::CompactMaxHashAggAccumulator>,
         SbHashAggMinMaxNAccumulator<sbe::MinNHashAggAccumulator>,
         SbHashAggMinMaxNAccumulator<sbe::MaxNHashAggAccumulator>,
         SbHashAggMinMaxNAccumulator<sbe::MinNHashAggAccumulatorPartial>,

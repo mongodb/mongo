@@ -780,8 +780,10 @@ TEST_F(CompactGroupStageBuilderTest, LastUsesCompactStage) {
     }
 }
 
-TEST_F(CompactGroupStageBuilderTest, MinUsesCompactStage) {
-    constexpr auto kAccs = "{min: {$min: '$b'}, missing: {$min: '$missing'}, n: {$sum: 1}}";
+TEST_F(CompactGroupStageBuilderTest, MinAndMaxUseCompactStage) {
+    constexpr auto kAccs =
+        "{min: {$min: '$b'}, max: {$max: '$b'}, missingMin: {$min: '$missing'}, "
+        "missingMax: {$max: '$missing'}, n: {$sum: 1}}";
     for (bool merge : {false, true}) {
         assertSameResults(runGroup(kAccs, true, false, merge),
                           runGroup(kAccs, false, false, merge));

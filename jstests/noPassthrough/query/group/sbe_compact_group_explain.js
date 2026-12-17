@@ -67,8 +67,8 @@ describe("Compact hash aggregation stage selection and execution", function () {
         assert(usesCompactGroup({l: {$last: "$x"}}, false));
     });
 
-    it("uses compact aggregation for $min", function () {
-        assert(usesCompactGroup({m: {$min: "$x"}}, false));
+    it("uses compact aggregation for $min and $max", function () {
+        assert(usesCompactGroup({min: {$min: "$x"}, max: {$max: "$x"}}, false));
     });
 
     it("uses compact aggregation for $count after $match", function () {
@@ -87,10 +87,6 @@ describe("Compact hash aggregation stage selection and execution", function () {
 
     it("falls back to hash aggregation when disk use is allowed", function () {
         assert(!usesCompactGroup({total: {$sum: "$x"}}, true));
-    });
-
-    it("falls back to hash aggregation for unsupported accumulators", function () {
-        assert(!usesCompactGroup({top: {$max: "$x"}}, false));
     });
 
     it("executes compact $sum and $push accumulators", function () {

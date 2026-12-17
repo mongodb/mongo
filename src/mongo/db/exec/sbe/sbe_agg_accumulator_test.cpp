@@ -289,13 +289,18 @@ protected:
         return vmEdge(inputs, true);
     }
 
-    static TagValueOwned vmMin(const Sequence& inputs) {
+    template <CompactMinMaxSense Sense>
+    static TagValueOwned vmMinMax(const Sequence& inputs) {
         value::OwnedValueAccessor state;
         value::OwnedValueAccessor field;
         vm::CodeFragment fragment;
         fragment.appendAccessVal(&state);
         fragment.appendAccessVal(&field);
-        fragment.appendMin();
+        if constexpr (Sense == CompactMinMaxSense::kMin) {
+            fragment.appendMin();
+        } else {
+            fragment.appendMax();
+        }
         vm::ByteCode bytecode;
         for (const auto& input : inputs) {
             field.reset(value::isNullish(input.tag()) ? TagValueView::nothing() : input.view());
@@ -305,7 +310,8 @@ protected:
         return result.tag() == value::TypeTags::Nothing ? TagValueOwned::null() : std::move(result);
     }
 
-    CompactMinHashAggAccumulator collatedMinAccumulator(CollatorInterface& collator) {
+    template <class Accumulator>
+    Accumulator collatedAccumulator(CollatorInterface& collator) {
         _ctx.getRuntimeEnvAccessor(_collatorSlot)
             ->reset(TagValueView{value::TypeTags::collator,
                                  value::bitcastFrom<CollatorInterface*>(&collator)});
@@ -1139,11 +1145,11 @@ TEST_F(AggAccumulatorTest, LastSplitPartialSerialization) {
 }
 
 TEST_F(AggAccumulatorTest, MinMatchesVm) {
-    checkMatchesExpected<CompactMinHashAggAccumulator>(vmMin);
+    checkMatchesExpected<CompactMinHashAggAccumulator>(vmMinMax<CompactMinMaxSense::kMin>);
 }
 
 TEST_F(AggAccumulatorTest, MinOwnsItsValue) {
-    checkOwnsItsValue<CompactMinHashAggAccumulator>(vmMin);
+    checkOwnsItsValue<CompactMinHashAggAccumulator>(vmMinMax<CompactMinMaxSense::kMin>);
 }
 
 TEST_F(AggAccumulatorTest, MinIgnoresNullishInputs) {
@@ -1159,7 +1165,7 @@ TEST_F(AggAccumulatorTest, MinIgnoresNullishInputs) {
 
 TEST_F(AggAccumulatorTest, MinUsesCollatorAfterClone) {
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
-    auto accumulator = collatedMinAccumulator(collator);
+    auto accumulator = collatedAccumulator<CompactMinHashAggAccumulator>(collator);
     auto clone = accumulator.clone();
     Sequence inputs;
     inputs.push_back(TagValueOwned::fromRaw(value::makeNewString("long-owned-string-by")));
@@ -1207,7 +1213,7 @@ TEST_F(AggAccumulatorTest, MinSplitPartialSerialization) {
 
 TEST_F(AggAccumulatorTest, MinPartialSerializeMergeUsesCollator) {
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
-    auto accumulator = collatedMinAccumulator(collator);
+    auto accumulator = collatedAccumulator<CompactMinHashAggAccumulator>(collator);
     std::vector<TagValueOwned> partials;
     partials.push_back(getPartial(
         accumulator,
@@ -1218,6 +1224,76 @@ TEST_F(AggAccumulatorTest, MinPartialSerializeMergeUsesCollator) {
     // The reversing collation orders "by" before "az", unlike the binary order.
     ASSERT_BSONOBJ_EQ(BSON("" << "long-owned-string-by"),
                       toBson(mergeAndFinalize(accumulator, partials).view()));
+}
+
+TEST_F(AggAccumulatorTest, MaxMatchesVm) {
+    checkMatchesExpected<CompactMaxHashAggAccumulator>(vmMinMax<CompactMinMaxSense::kMax>);
+}
+
+TEST_F(AggAccumulatorTest, MaxOwnsItsValue) {
+    checkOwnsItsValue<CompactMaxHashAggAccumulator>(vmMinMax<CompactMinMaxSense::kMax>);
+}
+
+TEST_F(AggAccumulatorTest, MaxIgnoresNullishInputs) {
+    auto accumulator = inputAccumulator<CompactMaxHashAggAccumulator>();
+    auto inputs = sequence({TagValueView::nothing(),
+                            TagValueView::null(),
+                            TagValueView{value::TypeTags::bsonUndefined, 0}});
+    ASSERT_THAT(getPartial(accumulator, inputs).view(), IdenticalTo(TagValueView::nothing()));
+    ASSERT_THAT(run(accumulator, inputs).view(), IdenticalTo(TagValueView::null()));
+    inputs.push_back(TagValueOwned::numberInt32(7));
+    inputs.push_back(TagValueOwned::fromRaw(value::TypeTags::bsonUndefined, 0));
+    ASSERT_THAT(run(accumulator, inputs).view(), IdenticalTo(TagValueView::numberInt32(7)));
+}
+
+TEST_F(AggAccumulatorTest, MaxUsesCollatorAfterClone) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    auto accumulator = collatedAccumulator<CompactMaxHashAggAccumulator>(collator);
+    auto clone = accumulator.clone();
+    Sequence inputs;
+    inputs.push_back(TagValueOwned::fromRaw(value::makeNewString("long-owned-string-az")));
+    inputs.push_back(TagValueOwned::fromRaw(value::makeNewString("long-owned-string-by")));
+    ASSERT_BSONOBJ_EQ(BSON("" << "long-owned-string-az"), toBson(run(*clone, inputs).view()));
+}
+
+TEST_F(AggAccumulatorTest, MaxHeapMemUsage) {
+    auto accumulator = inputAccumulator<CompactMaxHashAggAccumulator>();
+    checkHeapMemUsage(accumulator);
+    checkHeapMemUsageAfterMerge(accumulator);
+}
+
+TEST_F(AggAccumulatorTest, MaxSinglePartialSerialization) {
+    checkSinglePartialSerialization(inputAccumulator<CompactMaxHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MaxEmptyPartialSerialization) {
+    checkMergeWithEmptyRange(inputAccumulator<CompactMaxHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MaxOneByOnePartialSerialization) {
+    checkPerElementPartialSerialization(inputAccumulator<CompactMaxHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MaxSplitPartialSerialization) {
+    checkSplitPartialSerializationMatchesExpected(inputAccumulator<CompactMaxHashAggAccumulator>());
+}
+
+TEST_F(AggAccumulatorTest, MaxPartialMergeUsesCollatorAndOwnsValue) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    auto accumulator = collatedAccumulator<CompactMaxHashAggAccumulator>(collator);
+    const auto low = TagValueOwned::fromRaw(value::makeNewString("long-owned-string-by"));
+    const auto high = TagValueOwned::fromRaw(value::makeNewString("long-owned-string-az"));
+    const auto lowPartial = getPartial(accumulator, sequence({low.view()}));
+    const auto highPartial = getPartial(accumulator, sequence({high.view()}));
+
+    withState(accumulator, [&](std::byte* buffer) {
+        accumulator.mergePartial(buffer, lowPartial.view());
+        accumulator.mergePartial(buffer, highPartial.view());
+        value::OwnedValueAccessor result;
+        accumulator.finalize(buffer, result);
+        ASSERT_NE(result.getViewOfValue().value, highPartial.value());
+        ASSERT_THAT(result.getViewOfValue(), IdenticalTo(high.view()));
+    });
 }
 
 TEST_F(AggAccumulatorTest, SumAndPushLayout) {

@@ -358,19 +358,22 @@ protected:
     }
 };
 
-struct CompactMinState {
+enum class CompactMinMaxSense { kMin, kMax };
+
+struct CompactMinMaxState {
     value::TagValueOwned value = value::TagValueOwned::nothing();
 };
 
-class CompactMinHashAggAccumulator final : public TypedAggAccumulator<CompactMinState> {
+template <CompactMinMaxSense Sense>
+class CompactMinMaxHashAggAccumulator final : public TypedAggAccumulator<CompactMinMaxState> {
 public:
-    CompactMinHashAggAccumulator(value::SlotId outSlot,
-                                 std::unique_ptr<EExpression> inputExpr,
-                                 boost::optional<value::SlotId> collatorSlot = boost::none)
+    CompactMinMaxHashAggAccumulator(value::SlotId outSlot,
+                                    std::unique_ptr<EExpression> inputExpr,
+                                    boost::optional<value::SlotId> collatorSlot = boost::none)
         : TypedAggAccumulator(outSlot, std::move(inputExpr)), _collatorSlot(collatorSlot) {}
 
     std::unique_ptr<AggAccumulator> clone() const final {
-        return std::make_unique<CompactMinHashAggAccumulator>(
+        return std::make_unique<CompactMinMaxHashAggAccumulator>(
             _outSlot, _inputExpr->clone(), _collatorSlot);
     }
 
@@ -382,27 +385,29 @@ public:
 
 protected:
     void accumulateState(vm::ByteCode& bytecode,
-                         CompactMinState& state,
+                         CompactMinMaxState& state,
                          Interruptible* interruptible) const final;
 
-    value::TagValueMaybeOwned finalizeState(CompactMinState& state) const final;
+    value::TagValueMaybeOwned finalizeState(CompactMinMaxState& state) const final;
 
-    value::TagValueOwned serializePartialState(const CompactMinState& state) const final;
-    void mergePartialState(CompactMinState& state, value::TagValueView partial) const final;
+    value::TagValueOwned serializePartialState(const CompactMinMaxState& state) const final;
+    void mergePartialState(CompactMinMaxState& state, value::TagValueView partial) const final;
 
-    size_t stateHeapMemUsage(const CompactMinState& state) const final;
+    size_t stateHeapMemUsage(const CompactMinMaxState& state) const final;
 
     std::string getDebugName() const final {
-        return "_compactMin";
+        return Sense == CompactMinMaxSense::kMin ? "_compactMin" : "_compactMax";
     }
 
 private:
-    // Updates the current min value with the input, ignoring nullish inputs.
-    void updateMin(CompactMinState& state, value::TagValueMaybeOwned input) const;
+    void updateState(CompactMinMaxState& state, value::TagValueMaybeOwned input) const;
 
     boost::optional<value::SlotId> _collatorSlot;
     value::SlotAccessor* _collatorAccessor = nullptr;
 };
+
+using CompactMinHashAggAccumulator = CompactMinMaxHashAggAccumulator<CompactMinMaxSense::kMin>;
+using CompactMaxHashAggAccumulator = CompactMinMaxHashAggAccumulator<CompactMinMaxSense::kMax>;
 
 namespace size_estimator {
 inline size_t estimate(const std::unique_ptr<AggAccumulator>& accumulator) {

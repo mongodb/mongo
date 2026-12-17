@@ -164,7 +164,7 @@ describe("Compact streaming aggregation", function () {
         });
     });
 
-    it("takes the minimum value of each cluster, skipping null and missing inputs", function () {
+    it("takes the minimum and maximum of each cluster, skipping null and missing inputs", function () {
         assert.commandWorked(
             coll.insertMany([
                 {a: 0, d: 0, payload: "large-owned-string-Z"},
@@ -177,7 +177,7 @@ describe("Compact streaming aggregation", function () {
                 {a: 2, d: 1, payload: 1},
             ]),
         );
-        compareWithHash({_id: "$a", min: {$min: "$payload"}});
+        compareWithHash({_id: "$a", min: {$min: "$payload"}, max: {$max: "$payload"}});
     });
 
     it("falls back for a mix of supported and unsupported accumulators", function () {

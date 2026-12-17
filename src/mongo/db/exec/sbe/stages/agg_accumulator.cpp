@@ -208,19 +208,22 @@ size_t CompactLastHashAggAccumulator::stateHeapMemUsage(const CompactLastState& 
     return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
 }
 
-void CompactMinHashAggAccumulator::prepare(CompileCtx& ctx) {
+template <CompactMinMaxSense Sense>
+void CompactMinMaxHashAggAccumulator<Sense>::prepare(CompileCtx& ctx) {
     AggAccumulator::prepare(ctx);
     _collatorAccessor = _collatorSlot ? ctx.getAccessor(*_collatorSlot) : nullptr;
 }
 
-void CompactMinHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
-                                                   CompactMinState& state,
-                                                   Interruptible* interruptible) const {
-    updateMin(state, runInput(bytecode, interruptible));
+template <CompactMinMaxSense Sense>
+void CompactMinMaxHashAggAccumulator<Sense>::accumulateState(vm::ByteCode& bytecode,
+                                                             CompactMinMaxState& state,
+                                                             Interruptible* interruptible) const {
+    updateState(state, runInput(bytecode, interruptible));
 }
 
-void CompactMinHashAggAccumulator::updateMin(CompactMinState& state,
-                                             value::TagValueMaybeOwned input) const {
+template <CompactMinMaxSense Sense>
+void CompactMinMaxHashAggAccumulator<Sense>::updateState(CompactMinMaxState& state,
+                                                         value::TagValueMaybeOwned input) const {
     if (value::isNullish(input.tag())) {
         return;
     }
@@ -237,36 +240,46 @@ void CompactMinHashAggAccumulator::updateMin(CompactMinState& state,
     if (state.value.tag() != value::TypeTags::Nothing) {
         auto [tag, val] = value::compareValue(
             state.value.tag(), state.value.value(), input.tag(), input.value(), collator);
-        if (tag == value::TypeTags::NumberInt32 && value::bitcastTo<int32_t>(val) < 0) {
-            return;
+        if (tag == value::TypeTags::NumberInt32) {
+            const auto cmp = value::bitcastTo<int32_t>(val);
+            if (Sense == CompactMinMaxSense::kMin ? cmp < 0 : cmp > 0) {
+                return;
+            }
         }
     }
-    // Match the VM's $min: when the values compare equal, keep the newer input.
     state.value = input.moveToOwned();
 }
 
-value::TagValueMaybeOwned CompactMinHashAggAccumulator::finalizeState(
-    CompactMinState& state) const {
+template <CompactMinMaxSense Sense>
+value::TagValueMaybeOwned CompactMinMaxHashAggAccumulator<Sense>::finalizeState(
+    CompactMinMaxState& state) const {
     if (state.value.tag() == value::TypeTags::Nothing) {
         return value::TagValueMaybeOwned{value::TagValueView::null()};
     }
     return value::TagValueMaybeOwned{std::move(state.value)};
 }
 
-value::TagValueOwned CompactMinHashAggAccumulator::serializePartialState(
-    const CompactMinState& state) const {
+template <CompactMinMaxSense Sense>
+value::TagValueOwned CompactMinMaxHashAggAccumulator<Sense>::serializePartialState(
+    const CompactMinMaxState& state) const {
     return state.value.copy();
 }
 
-void CompactMinHashAggAccumulator::mergePartialState(CompactMinState& state,
-                                                     value::TagValueView partial) const {
-    updateMin(state, value::TagValueMaybeOwned{partial});
+template <CompactMinMaxSense Sense>
+void CompactMinMaxHashAggAccumulator<Sense>::mergePartialState(CompactMinMaxState& state,
+                                                               value::TagValueView partial) const {
+    updateState(state, value::TagValueMaybeOwned{partial});
 }
 
-size_t CompactMinHashAggAccumulator::stateHeapMemUsage(const CompactMinState& state) const {
+template <CompactMinMaxSense Sense>
+size_t CompactMinMaxHashAggAccumulator<Sense>::stateHeapMemUsage(
+    const CompactMinMaxState& state) const {
     constexpr size_t kInlineSize = sizeof(value::TypeTags) + sizeof(value::Value);
     return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
 }
+
+template class CompactMinMaxHashAggAccumulator<CompactMinMaxSense::kMin>;
+template class CompactMinMaxHashAggAccumulator<CompactMinMaxSense::kMax>;
 
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
                                                     CompactPushState& state,
