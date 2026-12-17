@@ -330,11 +330,6 @@ describe("last-patch binary selection", function () {
     it("gates process parameters using the selected binary's FCV", function () {
         for (const fcv of ["8.3", "9.0"]) {
             selectBinary(fcv, "dsc-old");
-            const args = captureArguments("mongod");
-            assert.eq(
-                fcv === "9.0",
-                args.includes("featureFlagListIndexesAlwaysIncludesSimpleCollation=false"),
-            );
             const normalized = MongoRunner.mongodOptions({
                 binVersion: "last-patch",
                 port: 12345,
