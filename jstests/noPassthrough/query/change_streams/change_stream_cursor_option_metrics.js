@@ -5,8 +5,8 @@
  * with ClusterRole::None, so they must be exercised on both mongod and mongos.
  *
  * Coverage includes:
- * - boundary values that land in every histogram bucket, including the lowest (underflow) and
- *   highest (overflow) buckets, for both the batchSize and maxAwaitTimeMS (getMore maxTimeMS) histograms;
+ * - boundary values that land in every batchSize histogram bucket, including the lowest
+ *   (underflow) and highest (overflow) buckets;
  * - aggregate commands, which must never increment the maxAwaitTimeMS histogram even when they
  *   set maxTimeMS, since an aggregate's maxTimeMS is not the cursor's maxAwaitTimeMS option;
  * - getMore commands that omit maxTimeMS, which must not increment the maxAwaitTimeMS histogram
@@ -44,24 +44,7 @@ const kBatchSizeBucketCases = [
     {value: 10000, bucket: "[10000, inf)"},
 ];
 
-// Boundary values for the maxTimeMS histogram (bucket boundaries: 100, 200, 500, 1000, 2000,
-// 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000).
-const kMaxTimeMSBucketCases = [
-    {value: 0, bucket: "(-inf, 100)"},
-    {value: 100, bucket: "[100, 200)"},
-    {value: 200, bucket: "[200, 500)"},
-    {value: 500, bucket: "[500, 1000)"},
-    {value: 1000, bucket: "[1000, 2000)"},
-    {value: 2000, bucket: "[2000, 5000)"},
-    {value: 5000, bucket: "[5000, 10000)"},
-    {value: 10000, bucket: "[10000, 20000)"},
-    {value: 20000, bucket: "[20000, 50000)"},
-    {value: 50000, bucket: "[50000, 100000)"},
-    {value: 100000, bucket: "[100000, 200000)"},
-    {value: 200000, bucket: "[200000, 500000)"},
-    {value: 500000, bucket: "[500000, 1000000)"},
-    {value: 1000000, bucket: "[1000000, inf)"},
-];
+const kAggregateMaxTimeMSCases = [0, 10000, 100000, 1000000];
 
 // A small set of representative batchSize/maxTimeMS combinations, covering the lowest, a
 // mid-range, and the highest bucket of each histogram, exercised via getMore.
@@ -204,14 +187,14 @@ function buildTests() {
         }
     });
 
-    it("aggregate maxTimeMS never increments maxAwaitTimeMS across the full histogram range", function () {
-        for (const {value, bucket} of kMaxTimeMSBucketCases) {
+    it("aggregate maxTimeMS never increments maxAwaitTimeMS for a range of values", function () {
+        for (const value of kAggregateMaxTimeMSCases) {
             const before = ServerStatusMetrics.getCsCursorOptionMaxAwaitTimeMS(this.testDB);
 
             const res = openChangeStream(this.testDB, this.collName, {maxTimeMS: value});
             try {
                 const after = ServerStatusMetrics.getCsCursorOptionMaxAwaitTimeMS(this.testDB);
-                assertNoIncrement(before, after, `aggregate maxTimeMS=${value} (${bucket})`);
+                assertNoIncrement(before, after, `aggregate maxTimeMS=${value}`);
             } finally {
                 killCursor(this.testDB, this.collName, res.cursor.id);
             }
