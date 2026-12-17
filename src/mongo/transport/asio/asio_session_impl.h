@@ -9,12 +9,9 @@
 #include "mongo/transport/baton.h"
 #include "mongo/util/modules.h"
 
-#include <chrono>
 #include <cstddef>
-#include <memory>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include <asio.hpp>
 
@@ -138,17 +135,7 @@ protected:
 #endif
 
     GenericSocket& getSocket() override;
-    ExecutorFuture<void> pollForProxyProtocolHeader(const ReactorHandle& reactor) override;
-    Future<void> sourceProxyProtocolHeader() override;
-    /**
-     * Reads from the socket into `_readAheadBytes`, which holds all the bytes received so far,
-     * until `_readAheadBytes` begins with a complete PROXY protocol header of at most
-     * `maxHeaderSize` bytes.
-     * Fails if the header is invalid, or if it hasn't been received by `deadline`.
-     */
-    Future<ParserResults> readProxyProtocolHeader(size_t maxHeaderSize,
-                                                  std::chrono::steady_clock::time_point deadline);
-    void moveSocketTo(asio::io_context& ioContext) override;
+    ExecutorFuture<void> parseProxyProtocolHeader(const ReactorHandle& reactor) override;
     /** Sets internal state according to the values in a successfully parsed PROXY header. */
     void applyProxyParseResults(const ParserResults& results);
     /** Largest proxy protocol header accepted on this session's port. */
@@ -211,16 +198,6 @@ protected:
 
     template <typename MutableBufferSequence>
     Future<void> read(const MutableBufferSequence& buffers, const BatonHandle& baton = nullptr);
-
-    /**
-     * Fills `buffers` from `_readAheadBytes` first, if any, and then from `_socket`.
-     * Used for reads that are not (yet) encrypted.
-     * If there is no data remaining in `_readAheadBytes`, then `readUnencrypted` forwards to
-     * `opportunisiticRead`, which might use `baton`.
-     */
-    template <typename MutableBufferSequence>
-    Future<void> readUnencrypted(const MutableBufferSequence& buffers,
-                                 const BatonHandle& baton = nullptr);
 
     template <typename ConstBufferSequence>
     Future<void> write(const ConstBufferSequence& buffers, const BatonHandle& baton = nullptr);
@@ -307,12 +284,6 @@ protected:
 
     bool isExemptedByCIDRList(const CIDRList& exemptions) const override;
 
-    /**
-     * Returns a shared pointer to `this`, intended to be used to ensure that the lifetime of this
-     * object extends beyond the invocation of any callbacks that refer to it.
-     */
-    std::shared_ptr<CommonAsioSession> sharedThis();
-
     enum BlockingMode {
         unknown,
         sync,
@@ -333,12 +304,6 @@ protected:
     boost::optional<Milliseconds> _socketTimeout;
 
     GenericSocket _socket;
-    // Bytes that were read from `_socket` but not yet consumed. While a PROXY protocol header is
-    // being read, `_readAheadBytes` is the header received so far. Afterward, it's whatever
-    // followed the header in the reads that received it. Subsequently, `_readAheadBytes` is
-    // consumed before anything else is read from the socket: by the TLS handshake, or by
-    // `readUnencrypted()`.
-    std::vector<char> _readAheadBytes;
 #ifdef MONGO_CONFIG_SSL
     boost::optional<asio::ssl::stream<decltype(_socket)>> _sslSocket;
     bool _ranHandshake = false;

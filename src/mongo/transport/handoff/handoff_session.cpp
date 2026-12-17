@@ -625,7 +625,7 @@ transport::ParserResults HandoffSession::_parseProxyProtocolHeader() {
     // _isShutDown, it must hold a lock on _mutex.
 
     // Apply the proxy header read timeout for the duration of this call only.
-    const int64_t proxyTimeoutSecs = gProxyProtocolTimeoutSecs.loadRelaxed();
+    const int64_t proxyTimeoutSecs = gProxyProtocolTimeoutSecs.load();
 
     {
         struct timeval tv;
