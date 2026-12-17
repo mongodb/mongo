@@ -57,6 +57,8 @@ last-patch:
       ticket: SERVER-126499
     - test_file: jstests/core/index/index_for_sort.js
       ticket: SERVER-137529
+    - test_file: jstests/core/index/index_for_sort.js
+      ticket: SERVER-140602
     - test_file: jstests/core/index/wildcard/compound_wildcard_index_residual.js
       ticket: SERVER-83322
     - test_file: jstests/core/index/wildcard/wildcard_index_basic_index_bounds.js
