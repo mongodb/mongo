@@ -7,8 +7,10 @@
 #include "mongo/base/init.h"  // IWYU pragma: keep
 #include "mongo/base/initializer.h"
 #include "mongo/base/status_with.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/client.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/record_id.h"
 #include "mongo/db/rss/attached_storage/attached_persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
@@ -31,6 +33,7 @@
 #include "mongo/util/str.h"
 
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1785,11 +1788,33 @@ TEST_F(WiredTigerRecoveryUnitTestFixture, CommitRollbackThrowsWriteConflictAndCl
     bool onRollbackCalled = false;
 
     {
-        FailPointEnableBlock fp("WTStepDownRollbackAtCommit");
+        auto comment = BSON("comment" << "commit rollback");
+        FailPointEnableBlock fp("WTStepDownRollbackAtCommit", comment);
 
+        {
+            StorageWriteTransaction txn{*ru2};
+            ru2->getSession();
+            txn.commit();
+        }
+        {
+            std::lock_guard<Client> lk{*clientAndCtx2.first};
+            clientAndCtx2.second->setComment(BSON("comment" << "different comment"));
+        }
+        {
+            StorageWriteTransaction txn{*ru2};
+            ru2->getSession();
+            txn.commit();
+        }
+
+        {
+            std::lock_guard<Client> lk{*clientAndCtx1.first};
+            clientAndCtx1.second->setComment(comment);
+        }
         StorageWriteTransaction txn(*ru1);
+        ru1->setNoEvictionAfterCommitOrRollback();
 
         // Set up a write that will fail on commit.
+        ASSERT_OK(ru1->setTimestamp(Timestamp{2, 0}));
         WT_CURSOR* cursor;
         getCursor(ru1, &cursor);
         cursor->set_key(cursor, "key");
@@ -1805,6 +1830,9 @@ TEST_F(WiredTigerRecoveryUnitTestFixture, CommitRollbackThrowsWriteConflictAndCl
 
     EXPECT_FALSE(onCommitCalled);
     EXPECT_TRUE(onRollbackCalled);
+    EXPECT_FALSE(ru1->isTimestamped());
+    EXPECT_FALSE(
+        ru1->getSessionNoTxn()->getUndoConfigStrings().contains("ignore_cache_size=false"));
 
     // The RU must be in a clean state so it can be reused for a new transaction.
     {

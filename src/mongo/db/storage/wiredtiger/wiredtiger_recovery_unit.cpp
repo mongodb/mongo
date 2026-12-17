@@ -8,6 +8,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/rss/persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_options.h"
@@ -536,6 +537,31 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
         }
     }
 
+    auto cleanUpAfterTransactionClose = [&] {
+        // Restore the session unless the recovery unit as a whole opted out of eviction, in which
+        // case the flag must stay set for the sessions that outlive this transaction.
+        if (_noEvictionAfterCommitOrRollback && !_ignoreCacheSize) {
+            _session->modifyConfiguration("ignore_cache_size=false", "ignore_cache_size=false");
+        }
+
+        if (_isTimestamped) {
+            if (!_orderedCommit && _oplogManager) {
+                // An out-of-order commit or rollback can fill the last oplog hole on the primary.
+                _oplogManager->triggerOplogVisibilityUpdate();
+            }
+            _isTimestamped = false;
+        }
+    };
+
+    // TODO SERVER-132427: Handle prepared transactions during disagg stepdown.
+    auto throwStepDownWriteConflict = [&] {
+        // WT has already released the transaction. Reset the recovery unit for the retry.
+        _resetPerTransactionState();
+        _wtTransactionReleasedOnCommitFailure = true;
+        throwWriteConflictException(
+            "Storage engine no longer in primary mode when committing storage transaction");
+    };
+
     int wtRet;
     if (commit) {
         if (!_commitTimestamp.isNull()) {
@@ -565,12 +591,19 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
             _forceCheckpointOnTableCreateForTestingIfEnabled();
         }
 
-        if (MONGO_unlikely(WTStepDownRollbackAtCommit.shouldFail())) {
+        auto matchesComment = [&](const BSONObj& data) {
+            auto targetComment = data["comment"];
+            if (targetComment.eoo()) {
+                return true;
+            }
+            auto comment = _opCtx ? _opCtx->getComment() : boost::none;
+            return comment && comment->woCompare(targetComment) == 0;
+        };
+        if (MONGO_unlikely(WTStepDownRollbackAtCommit.shouldFail(matchesComment))) {
             // Simulate a WT_ROLLBACK error with WT_STEP_DOWN sub-error from commit_transaction.
-            _session->rollback_transaction(nullptr);
-            _resetPerTransactionState();
-            _wtTransactionReleasedOnCommitFailure = true;
-            throwWriteConflictException("WT_ROLLBACK due to WT_STEP_DOWN at commit_transaction");
+            invariantWTOK(_session->rollback_transaction(nullptr), *_session);
+            cleanUpAfterTransactionClose();
+            throwStepDownWriteConflict();
         }
         wtRet = _session->commit_transaction(nullptr);
 
@@ -601,39 +634,10 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
                     "rollbackTimestamp"_attr = _rollbackTimestamp);
     }
 
-    // Restore the session unless the recovery unit as a whole opted out of eviction, in which case
-    // the flag must stay set for the sessions that outlive this transaction.
-    if (_noEvictionAfterCommitOrRollback && !_ignoreCacheSize) {
-        _session->modifyConfiguration("ignore_cache_size=false", "ignore_cache_size=false");
-    }
+    cleanUpAfterTransactionClose();
 
-    if (_isTimestamped) {
-        if (!_orderedCommit && _oplogManager) {
-            // We only need to update oplog visibility where commits can be out-of-order with
-            // respect to their assigned optime. This will ensure the oplog read timestamp gets
-            // updated when oplog 'holes' are filled: the last commit filling the last hole will
-            // prompt the oplog read timestamp to be forwarded.
-            //
-            // This should happen only on primary nodes.
-            _oplogManager->triggerOplogVisibilityUpdate();
-        }
-        _isTimestamped = false;
-    }
-    // TODO SERVER-132427: Handle prepared transactions during disagg stepdown.
-    //
-    // If the commit_transaction fails due to a concurrent stepdown, clean up the
-    // per-transaction state so the recovery unit can be reused for a retry, and throw a
-    // WriteConflictException so that callers (e.g. writeConflictRetry) can retry. We need to
-    // clean up the per-transaction state because WT has already released the transaction
-    // internally.
-    if (commit && wtRet == WT_ROLLBACK) {
-        auto gle = _session->getLastError();
-        if (gle.sub_level_err == WT_STEP_DOWN) {
-            _resetPerTransactionState();
-            _wtTransactionReleasedOnCommitFailure = true;
-            throwWriteConflictException(
-                "Storage engine no longer in primary mode when committing storage transaction");
-        }
+    if (commit && wtRet == WT_ROLLBACK && _session->getLastError().sub_level_err == WT_STEP_DOWN) {
+        throwStepDownWriteConflict();
     }
 
     // EFBIG means the commit log record exceeded WT's 4GB limit, and WT has already rolled back
