@@ -624,11 +624,12 @@ flags in common: {common_set}
     _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS = config.pop("enable_unreleased_rollout_flags")
     # TODO(SERVER-138989): Remove this deprecated option and its conflict check.
     if _config.DISABLE_UNRELEASED_IFR_FLAGS:
-        if _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS:
+        if values.get("enable_unreleased_rollout_flags") is True:
             raise ValueError(
                 "The --disableUnreleasedIFRFlags and --enableUnreleasedRolloutFlags arguments "
                 "cannot be used together."
             )
+        _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS = False
         print(
             "WARNING: --disableUnreleasedIFRFlags is deprecated; use --enableUnreleasedRolloutFlags "
             "to control 'rollout' flags instead.",

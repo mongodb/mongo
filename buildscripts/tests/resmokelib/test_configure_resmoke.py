@@ -3,6 +3,7 @@
 import io
 import os
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 from buildscripts.idl import gen_all_feature_flag_list
@@ -141,8 +142,8 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
         _, parsed_args = parse(["run", "--suite=my_suite", *args, "my_test.js"])
         return parsed_args["enable_unreleased_rollout_flags"]
 
-    def test_defaults_to_disabled(self):
-        self.assertIs(_config.DEFAULTS["enable_unreleased_rollout_flags"], False)
+    def test_omitted_enables_only_rollout_flags(self):
+        self.assertEqual(self._enabled_flags(), set(self.ROLLOUT_FLAGS))
 
     # --- flag parsing ---
 
@@ -162,6 +163,13 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIs(self._parsed_flag(f"--enableUnreleasedRolloutFlags={value}"), False)
 
+    def test_invalid_value_is_rejected(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            self._parsed_flag("--enableUnreleasedRolloutFlags=ture")
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("expected true, false, or no", stderr.getvalue())
+
     def test_bare_flag_parses_as_true(self):
         # The bare form (no value) enables, matching the mongod startup option of the same name.
         _, parsed_args = parse(["run", "--suite=my_suite", "--enableUnreleasedRolloutFlags"])
@@ -180,22 +188,10 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
         )
         self.assertEqual(set(_config.ENABLED_FEATURE_FLAGS), set(self.ROLLOUT_FLAGS))
 
-    def test_global_default_can_be_overridden_off(self):
-        # A single global default of true (e.g. applied to every Evergreen build variant) is
-        # overridden by an explicit false at the build variant level.
-        original = _config.DEFAULTS["enable_unreleased_rollout_flags"]
-        self.addCleanup(_config.DEFAULTS.__setitem__, "enable_unreleased_rollout_flags", original)
-        _config.DEFAULTS["enable_unreleased_rollout_flags"] = True
-        self.assertEqual(self._enabled_flags(), set(self.ROLLOUT_FLAGS))
-        self.assertEqual(self._enabled_flags("--enableUnreleasedRolloutFlags=false"), set())
-
     def test_enables_only_rollout_flags(self):
         self.assertEqual(
             self._enabled_flags("--enableUnreleasedRolloutFlags=true"), set(self.ROLLOUT_FLAGS)
         )
-
-    def test_omitted_enables_nothing(self):
-        self.assertEqual(self._enabled_flags(), set())
 
     def test_explicitly_disabled_rollout_flag_stays_disabled(self):
         enabled = self._enabled_flags(
@@ -210,15 +206,16 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
         )
         self.assertEqual(enabled, set(self.ROLLOUT_FLAGS) | {"featureFlagInDev"})
 
-    def test_explicitly_added_rollout_flag_is_enabled_without_the_option(self):
-        # An individual rollout flag can still be enabled by name, without the option.
-        enabled = self._enabled_flags("--additionalFeatureFlags=featureFlagRollingOut")
+    def test_explicitly_added_rollout_flag_is_enabled_when_group_is_disabled(self):
+        enabled = self._enabled_flags(
+            "--enableUnreleasedRolloutFlags=false", "--additionalFeatureFlags=featureFlagRollingOut"
+        )
         self.assertEqual(enabled, {"featureFlagRollingOut"})
 
     def test_run_all_feature_flag_tests_enables_rollout_flags(self):
-        # --runAllFeatureFlagTests enables rollout flags even though they are off by default.
+        # --runAllFeatureFlagTests enables rollout flags independently of the rollout option.
         self.assertEqual(
-            self._enabled_flags("--runAllFeatureFlagTests"),
+            self._enabled_flags("--runAllFeatureFlagTests", "--enableUnreleasedRolloutFlags=false"),
             set(self.ROLLOUT_FLAGS) | {"featureFlagInDev", "featureFlagOther"},
         )
 

@@ -1968,18 +1968,26 @@ class RunPlugin(PluginInterface):
             "--disableUnreleasedIFRFlags",
             dest="disable_unreleased_ifr_flags",
             action="store_true",
-            help="DEPRECATED. Explicitly disable Incremental Feature Rollout (IFR) flags in the 'in_development' or 'rollout' state, even if they would be enabled by --runAllFeatureFlagTests. Cannot be combined with --enableUnreleasedRolloutFlags.",
+            help="DEPRECATED. Explicitly disable Incremental Feature Rollout (IFR) flags in the 'in_development' or 'rollout' state, even if they would be enabled by --runAllFeatureFlagTests. Cannot be combined with --enableUnreleasedRolloutFlags=true.",
         )
+
+        def parse_rollout_flag(value: str) -> bool:
+            normalized = value.lower()
+            if normalized == "true":
+                return True
+            if normalized in ("false", "no"):
+                return False
+            raise argparse.ArgumentTypeError(f"expected true, false, or no; got {value!r}")
 
         parser.add_argument(
             "--enableUnreleasedRolloutFlags",
             dest="enable_unreleased_rollout_flags",
-            type=lambda v: v.lower() == "true",
+            type=parse_rollout_flag,
             nargs="?",
             const=True,
-            metavar="{true,false}",
+            metavar="{true,false,no}",
             default=None,
-            help="Enable (true) or disable (false) all Incremental Feature Rollout (IFR) flags in the 'rollout' state, which are disabled by default, without having to name them. Given with no value it enables (true), matching the mongod startup option. When omitted, the value from the resmoke configuration is used, so a single global default can be overridden per build variant. Flags in the 'in_development' state are unaffected, and a flag named in --disableFeatureFlags stays disabled. Cannot be combined with --disableUnreleasedIFRFlags.",
+            help="Enable all Incremental Feature Rollout (IFR) flags in the 'rollout' state by default. A bare option also enables them. Pass false to skip enabling them as a group; --runAllFeatureFlagTests and --additionalFeatureFlags can still enable them. Flags in the 'in_development' state are unaffected, and a flag named in --disableFeatureFlags stays disabled.",
         )
 
         parser.add_argument(

@@ -165,6 +165,26 @@ class DetermineJobsTest(unittest.TestCase):
         jobs = under_test.determine_jobs(task_name, variant, "windows-2022-large", jobs_max=2)
         self.assertEqual(1, jobs)
 
+    @patch.multiple(
+        under_test,
+        CPU_COUNT=32,
+        PLATFORM_MACHINE="aarch64",
+        SYS_PLATFORM="linux",
+        MACHINE_TASK_FACTOR_OVERRIDES=under_test.MACHINE_TASK_FACTOR_OVERRIDES,
+        PLATFORM_TASK_FACTOR_OVERRIDES=under_test.PLATFORM_TASK_FACTOR_OVERRIDES,
+        VARIANT_TASK_FACTOR_OVERRIDES=under_test.VARIANT_TASK_FACTOR_OVERRIDES,
+        GLOBAL_TASK_FACTOR_OVERRIDES=under_test.GLOBAL_TASK_FACTOR_OVERRIDES,
+    )
+    def test_aubsan_disagg_sharded_collections_uses_one_job(self) -> None:
+        task = "disagg_sharded_collections_jscore_passthrough_with_config_transitions_and_add_remove_shard"
+        for flag_set in ("all", "no"):
+            variant = f"amazon-linux2023-aubsan-{flag_set}-feature-flags-extra-system-deps-sharded-clusters"
+            with self.subTest(variant=variant):
+                jobs = under_test.determine_jobs(
+                    task, variant, "amazon2023-arm64-latest-m8g-8xlarge", jobs_max=4, job_factor=0.2
+                )
+                self.assertEqual(1, jobs)
+
 
 if __name__ == "__main__":
     unittest.main()

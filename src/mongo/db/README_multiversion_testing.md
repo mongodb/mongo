@@ -72,13 +72,10 @@ operations with `setParameter` commands (for toggling the flag) on multiple thre
 
 No special considerations are needed for the common case where an IFR flag state does not change at
 runtime. Test coverage for `in-development` IFR flags is included by the "all feature flags"
-variants. Additionally, the "all non-rollback feature flags" and "roll back incremental feature
-flags" variants run tests with `rollout` IFR flags _disabled_ to ensure that it remains safe to turn
-features back off in the event that an IFR deployment needs to be rolled back. The former variant
-tests the server with all non-`rollout` flags turned on, and the latter only turns on release
-features (IFR flags in the `release` state and non-IFR flags with `default: true`). There is no test
-coverage for disabling IFR flags in the `release` state, because that is not a supported
-configuration.
+variants. Resmoke enables `rollout` IFR flags by default. The "no rollout feature flags" and "roll
+back incremental feature flags" variants pass `--enableUnreleasedRolloutFlags=false` to check that
+it remains safe to turn those features off if an IFR deployment needs to be rolled back. These
+variants do not test disabling IFR flags in the `release` state.
 
 ### Implicit mixed binary version testing
 

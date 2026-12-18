@@ -112,7 +112,7 @@ VARIANT_TASK_FACTOR_OVERRIDES = {
     ],
     "rhel8-debug-aubsan-classic-engine": _AUBSAN_TASK_FACTOR_OVERRIDES,
     "rhel8-debug-aubsan-all-feature-flags": _AUBSAN_TASK_FACTOR_OVERRIDES,
-    "rhel8-debug-aubsan-non-rollback-feature-flags": _AUBSAN_TASK_FACTOR_OVERRIDES,
+    "rhel8-debug-aubsan-no-rollout-feature-flags": _AUBSAN_TASK_FACTOR_OVERRIDES,
     "rhel8-debug-aubsan-roll-back-incremental-feature-flags": _AUBSAN_TASK_FACTOR_OVERRIDES,
     "rhel8-debug-aubsan-x86": _AUBSAN_TASK_FACTOR_OVERRIDES,
     "rhel8-debug-aubsan-arm64": _AUBSAN_TASK_FACTOR_OVERRIDES,
@@ -156,9 +156,9 @@ VARIANT_TASK_FACTOR_OVERRIDES = {
             "factor": 0.25,
         },
     ],
-    "amazon-linux2023-aubsan-all-feature-flags-extra-system-deps-sharded-clusters": [
+    "amazon-linux2023-aubsan-(all|no)-feature-flags-extra-system-deps-sharded-clusters": [
         # Restrict this suite to a single resmoke job to avoid running out of memory under
-        # {A,UB}SAN on this variant.
+        # {A,UB}SAN on these variants.
         {
             "task": r"disagg_sharded_collections_jscore_passthrough_with_config_transitions_and_add_remove_shard.*",
             "factor": 0.02,
