@@ -76,6 +76,7 @@ mongo_cc_unit_test(
         "//src/mongo/transport:transport_layer",
         "//src/mongo/transport:transport_layer_common",
         "//src/mongo/transport:transport_layer_mock",
+        "//src/mongo/util/net:ssl_manager",
         "//src/third_party/s2n:s2n-tls",
     ],
 )
@@ -111,6 +112,7 @@ mongo_cc_fuzztest(
         ":handoff_session",
         ":handoff_test_util",
         "//src/mongo:base",
+        "//src/mongo/db:service_context",
         "//src/mongo/rpc:message",
     ],
 )

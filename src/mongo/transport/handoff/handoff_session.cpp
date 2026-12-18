@@ -21,6 +21,7 @@
 #include "mongo/transport/transport_options_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/errno_util.h"
+#include "mongo/util/net/ssl_manager.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/shared_buffer.h"
 
@@ -77,6 +78,24 @@ Status s2nCheck(int result, std::string_view op) {
     }
     return Status(ErrorCodes::InternalError,
                   fmt::format("{} failed: {}", op, s2n_strerror(s2n_errno, "EN")));
+}
+
+/**
+ * Maps the protocol version that s2n reports for a connection to the platform-neutral TLSVersion.
+ */
+TLSVersion toTLSVersion(int s2nProtocolVersion) {
+    switch (s2nProtocolVersion) {
+        case S2N_TLS10:
+            return TLSVersion::kTLS10;
+        case S2N_TLS11:
+            return TLSVersion::kTLS11;
+        case S2N_TLS12:
+            return TLSVersion::kTLS12;
+        case S2N_TLS13:
+            return TLSVersion::kTLS13;
+        default:
+            return TLSVersion::kUnknown;
+    }
 }
 
 std::string toString(HandoffSession::State state) {
@@ -523,6 +542,12 @@ Status HandoffSession::_handleSessionHandoff(const Message& msg, int clientFd) {
 
     cleanupOnFailure.dismiss();
     totalSuccessfulConnectionHandoffs.add(1);
+
+    // The pre-auth process performs the TLS handshake for a handed-off connection, so this process
+    // does not see the handshake and must record the negotiated TLS version for serverStatus here.
+    // The deserialized s2n connection carries that version.
+    recordTLSVersion(toTLSVersion(s2n_connection_get_actual_protocol_version(_s2nConnection)),
+                     _endpointsAfterHandoff.remote);
 
     LOGV2(12823501,
           "S2N session handoff complete",
