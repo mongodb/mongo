@@ -1306,7 +1306,7 @@ void ShardingCatalogManager::initializePlacementHistory(OperationContext* opCtx,
         initializePlacementHistoryHangAfterSettingSnapshotReadConcern.pauseWhileSet();
 
         auto noopCallback = [](const std::vector<BSONObj>& batch,
-                               const boost::optional<BSONObj>& postBatchResumeToken) {
+                               const Shard::AggregationBatchInfo&) {
             return true;
         };
 
@@ -1333,7 +1333,7 @@ void ShardingCatalogManager::initializePlacementHistory(OperationContext* opCtx,
         findAllShardsReq.setReadConcern(snapshotReadConcern);
 
         std::vector<ShardId> shardsAtInitializationTime;
-        auto consumeBatchResponse = [&](const auto& batch, const boost::optional<BSONObj>&) {
+        auto consumeBatchResponse = [&](const auto& batch, const Shard::AggregationBatchInfo&) {
             for (const auto& doc : batch) {
                 shardsAtInitializationTime.emplace_back(
                     ShardId(std::string(doc.getStringField(ShardType::name.name()))));
@@ -1415,9 +1415,8 @@ void ShardingCatalogManager::cleanUpPlacementHistory(OperationContext* opCtx,
      * 2.2 For each namespace found, compose a delete statement.
      */
     std::vector<write_ops::DeleteOpEntry> deleteStatements;
-    auto callback = [&deleteStatements,
-                     &earliestClusterTime](const std::vector<BSONObj>& batch,
-                                           const boost::optional<BSONObj>& postBatchResumeToken) {
+    auto callback = [&deleteStatements, &earliestClusterTime](const std::vector<BSONObj>& batch,
+                                                              const Shard::AggregationBatchInfo&) {
         deleteStatements.reserve(batch.size());
         for (const auto& obj : batch) {
             const auto nss = NamespaceStringUtil::deserialize(

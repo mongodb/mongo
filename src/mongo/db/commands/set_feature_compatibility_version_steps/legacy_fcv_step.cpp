@@ -99,7 +99,7 @@ void handleDropPendingDBsGarbage(OperationContext* parentOpCtx) {
             opCtx,
             request,
             Shard::RetryPolicy::kIdempotent,
-            [&](const std::vector<BSONObj>& batch, const boost::optional<BSONObj>&) {
+            [&](const std::vector<BSONObj>& batch, const Shard::AggregationBatchInfo&) {
                 invariant(batch.size() == 1);
                 const auto bsonVersion = batch[0][DatabaseType::kVersionFieldName];
                 tassert(10291400,

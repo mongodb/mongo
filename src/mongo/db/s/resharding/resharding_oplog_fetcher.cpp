@@ -634,7 +634,7 @@ bool ReshardingOplogFetcher::consume(
         Shard::RetryPolicy::kIdempotent,
         [this, &currentNumBatchesProcessed, &moreToCome, &opCtxRaii, &batchTimer, factory](
             const std::vector<BSONObj>& aggregateBatch,
-            const boost::optional<BSONObj>& postBatchResumeToken) {
+            const Shard::AggregationBatchInfo& batchInfo) {
             _env->metrics()->onBatchRetrievedDuringOplogFetching(Milliseconds(batchTimer.millis()));
 
             ThreadClient client(fmt::format("ReshardingFetcher-{}-{}",
@@ -712,8 +712,8 @@ bool ReshardingOplogFetcher::consume(
                 currBatchLastOplogTs = insertBatches.back().lastOplogId.getTs();
             }
 
-            if (postBatchResumeToken) {
-                currBatchLastOplogTs = postBatchResumeToken->getField("ts").timestamp();
+            if (batchInfo.postBatchResumeToken) {
+                currBatchLastOplogTs = batchInfo.postBatchResumeToken->getField("ts").timestamp();
 
                 // Insert a noop entry with the latest oplog timestamp from the donor's cursor
                 // response. This will allow the fetcher to resume reading from the last oplog entry

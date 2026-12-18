@@ -434,10 +434,10 @@ public:
 
     /**
      * Synchronously runs the aggregation request, with a best effort to honor the request
-     * options. `onBatch` is a callback that will be called with the batch and resume token
-     * contained in each response. `onBatch` should return `true` to execute another getmore.
-     * Returning `false` will send a `killCursors`. If the aggregation results are exhausted,
-     * there will be no additional calls to `onBatch`.
+     * options. `onBatch` is a callback that will be called with each response's batch and an
+     * AggregationBatchInfo describing it. `onBatch` should return `true` to execute another
+     * getmore. Returning `false` will send a `killCursors`. If the aggregation results are
+     * exhausted, there will be no additional calls to `onBatch`.
      *
      * `onRetry` is a callback that will be called when the aggregation process is restarted.
      * Depending on the retry policy, the function might restart the entire aggregation process. The
@@ -447,18 +447,6 @@ public:
      * If using a retry policy other than kNoRetry, the entire aggregation may be retried after some
      * batches have already been processed, so the onRetry callback should reset any state modified
      * by previous invocations of onBatch.
-     */
-    Status runAggregation(
-        OperationContext* opCtx,
-        const AggregateCommandRequest& aggRequest,
-        RetryPolicy retryPolicy,
-        std::function<bool(const std::vector<BSONObj>& batch,
-                           const boost::optional<BSONObj>& postBatchResumeToken)> onBatch,
-        std::function<void(const Status&)> onRetry);
-
-    /**
-     * Same as above, but `onBatch` is called with an AggregationBatchInfo describing each batch
-     * rather than just its resume token.
      */
     Status runAggregation(OperationContext* opCtx,
                           const AggregateCommandRequest& aggRequest,

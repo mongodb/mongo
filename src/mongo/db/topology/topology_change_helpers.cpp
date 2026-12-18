@@ -172,7 +172,7 @@ long long getCollectionsToMoveForShardCount(OperationContext* opCtx,
         listCollectionAggReq,
         Shard::RetryPolicy::kIdempotent,
         [&collectionsCounter](const std::vector<BSONObj>& batch,
-                              const boost::optional<BSONObj>& postBatchResumeToken) {
+                              const Shard::AggregationBatchInfo&) {
             if (batch.size() > 0) {
                 tassert(8988300, "totalCount field is missing", batch[0].hasField("totalCount"));
                 collectionsCounter = batch[0].getField("totalCount").safeNumberLong();
@@ -234,8 +234,7 @@ size_t getEstimatedBytesToMoveForShard(OperationContext* opCtx,
         opCtx,
         listCollectionAggReq,
         Shard::RetryPolicy::kStrictlyNotIdempotent,
-        [&collNames](const std::vector<BSONObj>& batch,
-                     const boost::optional<BSONObj>& postBatchResumeToken) {
+        [&collNames](const std::vector<BSONObj>& batch, const Shard::AggregationBatchInfo&) {
             for (const auto& coll : batch) {
                 auto nss = NamespaceStringUtil::deserialize(boost::none,
                                                             coll.getField("ns").String(),
@@ -269,7 +268,7 @@ size_t getEstimatedBytesToMoveForShard(OperationContext* opCtx,
                 aggRequest,
                 Shard::RetryPolicy::kIdempotent,
                 [&totalSize, &nss](const std::vector<BSONObj>& batch,
-                                   const boost::optional<BSONObj>&) {
+                                   const Shard::AggregationBatchInfo&) {
                     if (!batch.empty()) {
                         if (nss.isTimeseriesBucketsCollection()) {
                             totalSize = batch[0].getField(kNumBytesFieldName).safeNumberLong();
@@ -320,8 +319,7 @@ long long getChunkForShardCount(OperationContext* opCtx, Shard* shard, const Sha
         opCtx,
         chunkCounterAggReq,
         Shard::RetryPolicy::kIdempotent,
-        [&chunkCounter](const std::vector<BSONObj>& batch,
-                        const boost::optional<BSONObj>& postBatchResumeToken) {
+        [&chunkCounter](const std::vector<BSONObj>& batch, const Shard::AggregationBatchInfo&) {
             if (batch.size() > 0) {
                 chunkCounter = batch[0].getField("totalChunks").safeNumberLong();
             }

@@ -119,7 +119,7 @@ std::vector<NamespaceString> getAllClusterTimeseriesNamespaces(OperationContext*
         opCtx,
         aggRequest,
         Shard::RetryPolicy::kIdempotent,
-        [&out](const std::vector<BSONObj>& batch, const boost::optional<BSONObj>&) {
+        [&out](const std::vector<BSONObj>& batch, const Shard::AggregationBatchInfo&) {
             for (const auto& doc : batch) {
                 out.push_back(
                     NamespaceStringUtil::deserialize(boost::none,

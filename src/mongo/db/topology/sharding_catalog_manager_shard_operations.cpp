@@ -179,8 +179,7 @@ std::vector<NamespaceString> getCollectionsToMoveForShard(OperationContext* opCt
         opCtx,
         listCollectionAggReq,
         Shard::RetryPolicy::kStrictlyNotIdempotent,
-        [&collections](const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken) {
+        [&collections](const std::vector<BSONObj>& batch, const Shard::AggregationBatchInfo&) {
             for (const auto& doc : batch) {
                 collections.push_back(
                     NamespaceStringUtil::deserialize(boost::none,

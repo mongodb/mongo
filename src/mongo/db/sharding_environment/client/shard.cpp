@@ -528,24 +528,6 @@ StatusWith<Shard::QueryResponse> Shard::exhaustiveFindOnConfig(
         });
 }
 
-Status Shard::runAggregation(
-    OperationContext* opCtx,
-    const AggregateCommandRequest& aggRequest,
-    RetryPolicy retryPolicy,
-    std::function<bool(const std::vector<BSONObj>& batch,
-                       const boost::optional<BSONObj>& postBatchResumeToken)> onBatch,
-    std::function<void(const Status&)> onRetry) {
-    return runAggregation(
-        opCtx,
-        aggRequest,
-        retryPolicy,
-        [onBatch = std::move(onBatch)](const std::vector<BSONObj>& batch,
-                                       const AggregationBatchInfo& info) {
-            return onBatch(batch, info.postBatchResumeToken);
-        },
-        std::move(onRetry));
-}
-
 Status Shard::runAggregation(OperationContext* opCtx,
                              const AggregateCommandRequest& aggRequest,
                              RetryPolicy retryPolicy,

@@ -74,7 +74,7 @@ void fetchSplitPoints(OperationContext* opCtx,
             opCtx,
             aggRequest,
             Shard::RetryPolicy::kIdempotent,
-            [&](const std::vector<BSONObj>& docs, const boost::optional<BSONObj>&) -> bool {
+            [&](const std::vector<BSONObj>& docs, const Shard::AggregationBatchInfo&) -> bool {
                 for (const auto& doc : docs) {
                     callbackFn(doc);
                 }
