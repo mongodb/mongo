@@ -843,6 +843,38 @@ public:
 };
 MONGO_REGISTER_COMMAND(CmdReplSetHeartbeat).forShard();
 
+// An OK reply hands the election back to the requesting candidate, which is still
+// waiting in its original term. Older primaries do not advertise this command.
+class CmdReplSetRequestPriorityHandoff : public ReplSetCommand {
+public:
+    CmdReplSetRequestPriorityHandoff() : ReplSetCommand("replSetRequestPriorityHandoff") {}
+
+    bool shouldCheckoutSession() const final {
+        return false;
+    }
+
+    bool run(OperationContext* opCtx,
+             const DatabaseName&,
+             const BSONObj& cmd,
+             BSONObjBuilder& result) override {
+        auto replCoord = ReplicationCoordinator::get(opCtx);
+        uassertStatusOK(replCoord->checkReplEnabledForCommand(&result));
+        ReplicationCoordinator::PriorityTakeoverRequest request;
+        uassertStatusOK(bsonExtractOIDField(cmd, "replicaSetId", &request.replicaSetId));
+        uassertStatusOK(bsonExtractIntegerField(cmd, "term", &request.term));
+        uassertStatusOK(bsonExtractIntegerField(cmd, "configVersion", &request.configVersion));
+        uassertStatusOK(bsonExtractIntegerField(cmd, "configTerm", &request.configTerm));
+        long long index;
+        uassertStatusOK(bsonExtractIntegerField(cmd, "candidateIndex", &index));
+        uassert(ErrorCodes::BadValue, "Invalid candidateIndex", std::in_range<int>(index));
+        request.candidateIndex = static_cast<int>(index);
+        const auto timeout = replCoord->getConfig().getElectionTimeoutPeriod();
+        replCoord->stepDown(opCtx, false, timeout, timeout, boost::none, request);
+        return true;
+    }
+};
+MONGO_REGISTER_COMMAND(CmdReplSetRequestPriorityHandoff).forShard();
+
 class CmdReplSetStepUp : public ReplSetCommand {
 public:
     CmdReplSetStepUp() : ReplSetCommand("replSetStepUp") {}
