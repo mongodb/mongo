@@ -9,6 +9,7 @@
  * @tags: [
  *   featureFlagEndOfTransactionChangeEventSynthesis,
  *   incompatible_aubsan,
+ *   requires_fcv_91,
  *   tsan_incompatible,
  *   uses_change_streams,
  *   uses_end_of_transaction_events,

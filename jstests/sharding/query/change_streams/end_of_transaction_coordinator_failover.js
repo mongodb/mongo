@@ -22,7 +22,7 @@
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   featureFlagChangeStreamReaderV2,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_change_streams,
  *   uses_multi_shard_transaction,
@@ -94,11 +94,13 @@ describe("endOfTransaction coordinator failover mid-commit", function () {
         const eotParams = isShowEndOfTransactionChangeStreamOptionAvailable()
             ? {allowEndOfTransaction: true}
             : {};
-        // A coordinator failover needs a secondary to fail over to.
+        // A coordinator failover needs a secondary to fail over to. Use three nodes so majority
+        // writes still succeed while one secondary is catching up; two-node sets made the setup
+        // moveChunk flaky under CI load.
         this.st = new ShardingTest({
             shards: 2,
             rs: {
-                nodes: 2,
+                nodes: 3,
                 setParameter: {
                     ...eotParams,
                     writePeriodicNoops: true,
@@ -107,6 +109,8 @@ describe("endOfTransaction coordinator failover mid-commit", function () {
             },
             other: {mongosOptions: {setParameter: {...eotParams}}},
         });
+        this.st.rs0.awaitReplication();
+        this.st.rs1.awaitReplication();
         this.db = this.st.s.getDB(jsTestName());
         const dbName = this.db.getName();
         assert.commandWorked(

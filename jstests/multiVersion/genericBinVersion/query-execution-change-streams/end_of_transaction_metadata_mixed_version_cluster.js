@@ -532,6 +532,23 @@ describe("end-of-transaction metadata in a mixed-version replica-set cluster: me
             {controlEntry},
         );
 
+        // The metadata-bearing entry must not only be accepted by the latest primary. It must also
+        // replicate to and be applied by shard1's last-LTS secondary, which must understand the
+        // forward-declared field in the commit oplog entry.
+        st.rs1.awaitReplication();
+        const oldSecondary = st.rs1.nodes[0];
+        const replicatedEntry = oldSecondary.getDB("local").oplog.rs.findOne({ts: controlEntry.ts});
+        assert(
+            replicatedEntry && replicatedEntry.o.endOfTransactionScopes,
+            "expected the last-LTS secondary to store the metadata-bearing commit entry",
+            {entryTs: controlEntry.ts, replicatedEntry},
+        );
+        assert.eq(
+            1,
+            oldSecondary.getCollection(ns).countDocuments({_id: 104}),
+            "expected the last-LTS secondary to apply the control transaction",
+        );
+
         // Pause the coordinator after all participants have prepared (and shard1's latest primary
         // has reported its namespaces) but before it writes the commit decision, i.e. before it
         // sends any commit command.

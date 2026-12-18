@@ -20,7 +20,7 @@
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   featureFlagChangeStreamReaderV2,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_change_streams,
  * ]

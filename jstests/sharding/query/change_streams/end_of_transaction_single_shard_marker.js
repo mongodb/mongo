@@ -8,23 +8,35 @@
  *   - no accounting metadata ('endOfTransactionScopes') is written, because a single-shard
  *     transaction is not coordinated.
  *
- * The feature flag is enabled through the tag below; the 'allowEndOfTransaction' server parameter
- * is toggled per case.
+ * The test cases run only when the end-of-transaction feature is usable, and each case sets
+ * 'allowEndOfTransaction' explicitly, independently of its default value.
  *
  * @tags: [
  *   assumes_stable_shard_list,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_transactions,
  * ]
  */
 
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
-import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {after, before, describe} from "jstests/libs/mochalite.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
-import {withSession} from "jstests/libs/query/change_stream_util.js";
+import {
+    isShowEndOfTransactionChangeStreamOptionAvailable,
+    itWhenEndOfTransactionIsUsable,
+    withSession,
+} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
+
+// Skip before starting the cluster in configurations where the feature is not usable. Multiversion
+// nodes do not know the 'allowEndOfTransaction' parameter, and implicit v1 streams do not support
+// the feature. The feature flag is checked after the cluster is up, in the test cases below.
+if (TestData.implicitChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
 
 describe("allowEndOfTransaction oplog marker for a single-shard transaction", function () {
     const dbName = jsTestName();
@@ -34,6 +46,9 @@ describe("allowEndOfTransaction oplog marker for a single-shard transaction", fu
     let st;
     let mongos;
     let shard0Name;
+
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(() => mongos.getDB(dbName), name, block);
 
     before(function () {
         st = new ShardingTest({shards: 2, rs: {nodes: 2}});
@@ -85,68 +100,79 @@ describe("allowEndOfTransaction oplog marker for a single-shard transaction", fu
             .toArray();
     }
 
-    it("marks the final applyOps entry on the primary and replicates it to the secondary", function () {
-        const {lsid, txnNumber} = runTransaction(1, true);
+    itUsable(
+        "marks the final applyOps entry on the primary and replicates it to the secondary",
+        function () {
+            const {lsid, txnNumber} = runTransaction(1, true);
 
-        const primaryEntries = getTransactionEntries(st.shard0, lsid, txnNumber);
-        const applyOps = primaryEntries.filter((entry) => entry.o.hasOwnProperty("applyOps"));
-        assert.gt(applyOps.length, 0, "expected at least one applyOps entry", {primaryEntries});
+            const primaryEntries = getTransactionEntries(st.shard0, lsid, txnNumber);
+            const applyOps = primaryEntries.filter((entry) => entry.o.hasOwnProperty("applyOps"));
+            assert.gt(applyOps.length, 0, "expected at least one applyOps entry", {primaryEntries});
 
-        // A single-shard transaction is not coordinated, so no accounting metadata is written.
-        assert.eq(
-            0,
-            primaryEntries.filter((entry) => entry.o.hasOwnProperty("endOfTransactionScopes"))
-                .length,
-            "unexpected accounting metadata",
-            {primaryEntries},
-        );
-
-        // Only the final applyOps entry carries the marker.
-        for (let i = 0; i < applyOps.length - 1; i++) {
-            assert(
-                !applyOps[i].o.hasOwnProperty("allowEndOfTransaction"),
-                "unexpected marker on a non-final applyOps entry",
-                {entry: applyOps[i]},
+            // A single-shard transaction is not coordinated, so no accounting metadata is written.
+            assert.eq(
+                0,
+                primaryEntries.filter((entry) => entry.o.hasOwnProperty("endOfTransactionScopes"))
+                    .length,
+                "unexpected accounting metadata",
+                {primaryEntries},
             );
-        }
-        const last = applyOps[applyOps.length - 1];
-        assert.eq(true, last.o.allowEndOfTransaction, "missing marker on the primary", {last});
 
-        // The entry carries the transaction's own operations.
-        assert.sameMembers(
-            [nss, nss],
-            last.o.applyOps.map((op) => op.ns),
-            "unexpected applyOps namespaces",
-            undefined,
-            {last},
-        );
-        assert.sameMembers(
-            ["i", "i"],
-            last.o.applyOps.map((op) => op.op),
-            "unexpected applyOps operation types",
-            undefined,
-            {last},
-        );
+            // Only the final applyOps entry carries the marker.
+            for (let i = 0; i < applyOps.length - 1; i++) {
+                assert(
+                    !applyOps[i].o.hasOwnProperty("allowEndOfTransaction"),
+                    "unexpected marker on a non-final applyOps entry",
+                    {entry: applyOps[i]},
+                );
+            }
+            const last = applyOps[applyOps.length - 1];
+            assert.eq(true, last.o.allowEndOfTransaction, "missing marker on the primary", {last});
 
-        // The marker replicates verbatim to the shard secondary.
-        st.rs0.awaitReplication();
-        const secondaryEntry = st.rs0.getSecondary().getDB("local").oplog.rs.findOne({ts: last.ts});
-        assert(secondaryEntry, "the final applyOps entry did not replicate to the secondary", {
-            ts: last.ts,
-        });
-        assert.eq(true, secondaryEntry.o.allowEndOfTransaction, "missing marker on the secondary", {
-            secondaryEntry,
-        });
+            // The entry carries the transaction's own operations.
+            assert.sameMembers(
+                [nss, nss],
+                last.o.applyOps.map((op) => op.ns),
+                "unexpected applyOps namespaces",
+                undefined,
+                {last},
+            );
+            assert.sameMembers(
+                ["i", "i"],
+                last.o.applyOps.map((op) => op.op),
+                "unexpected applyOps operation types",
+                undefined,
+                {last},
+            );
 
-        // The other shard did not participate.
-        assert.eq(
-            0,
-            getTransactionEntries(st.shard1, lsid, txnNumber).length,
-            "unexpected entries on the non-participating shard",
-        );
-    });
+            // The marker replicates verbatim to the shard secondary.
+            st.rs0.awaitReplication();
+            const secondaryEntry = st.rs0
+                .getSecondary()
+                .getDB("local")
+                .oplog.rs.findOne({ts: last.ts});
+            assert(secondaryEntry, "the final applyOps entry did not replicate to the secondary", {
+                ts: last.ts,
+            });
+            assert.eq(
+                true,
+                secondaryEntry.o.allowEndOfTransaction,
+                "missing marker on the secondary",
+                {
+                    secondaryEntry,
+                },
+            );
 
-    it("writes no marker when the parameter is disabled", function () {
+            // The other shard did not participate.
+            assert.eq(
+                0,
+                getTransactionEntries(st.shard1, lsid, txnNumber).length,
+                "unexpected entries on the non-participating shard",
+            );
+        },
+    );
+
+    itUsable("writes no marker when the parameter is disabled", function () {
         const {lsid, txnNumber} = runTransaction(10, false);
 
         const primaryEntries = getTransactionEntries(st.shard0, lsid, txnNumber);

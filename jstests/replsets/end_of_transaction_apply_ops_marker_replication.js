@@ -3,23 +3,35 @@
  * unprepared multi-document transaction is replicated verbatim from the replica-set primary to the
  * secondaries.
  *
- * The feature flag is enabled through the tag below; the 'allowEndOfTransaction' server parameter
- * is enabled per case. One operation per applyOps entry is forced so that a transaction with more
- * than one operation spans multiple applyOps entries, and only the final entry is marked.
+ * The test case runs only when the end-of-transaction feature is usable, and it sets
+ * 'allowEndOfTransaction' explicitly, independently of its default value. One operation per applyOps
+ * entry is forced so that a transaction with more than one operation spans multiple applyOps
+ * entries, and only the final entry is marked.
  *
  * @tags: [
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_replication,
  *   uses_transactions,
  * ]
  */
 
-import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {after, before, describe} from "jstests/libs/mochalite.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
-import {withSession} from "jstests/libs/query/change_stream_util.js";
+import {
+    isShowEndOfTransactionChangeStreamOptionAvailable,
+    itWhenEndOfTransactionIsUsable,
+    withSession,
+} from "jstests/libs/query/change_stream_util.js";
+
+// Multiversion nodes do not know the 'allowEndOfTransaction' parameter. Skip before starting the
+// replica set; the feature flag is checked after startup, in the test case below.
+if (!isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
 
 describe("allowEndOfTransaction marker replicated to secondaries", function () {
     const dbName = jsTestName();
@@ -29,6 +41,9 @@ describe("allowEndOfTransaction marker replicated to secondaries", function () {
     let rst;
     let primary;
     let secondary;
+
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(() => primary.getDB(dbName), name, block);
 
     before(function () {
         // Force one operation per applyOps entry so that a transaction with more than one
@@ -91,7 +106,7 @@ describe("allowEndOfTransaction marker replicated to secondaries", function () {
         assert.eq(last.o.allowEndOfTransaction, true, "missing marker on the " + label, {last});
     }
 
-    it("replicates the marker on the final applyOps entry to the secondary", function () {
+    itUsable("replicates the marker on the final applyOps entry to the secondary", function () {
         runWithParamsAllNonConfigNodes(primary.getDB(dbName), {allowEndOfTransaction: true}, () => {
             const applyOps = runTransactionAndGetApplyOps(3);
             assert.eq(applyOps.length, 3, "expected three applyOps entries", {applyOps});

@@ -12,7 +12,7 @@
  * namespaces).
  *
  * @tags: [
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   uses_change_streams,
  *   uses_transactions,
  *   featureFlagEndOfTransactionChangeEventSynthesis,

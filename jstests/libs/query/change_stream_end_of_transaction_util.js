@@ -11,6 +11,7 @@
  * writes made with retryable writes also carry an lsid and a txnNumber.
  */
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
+import {waitForCurOpByFailPointNoNS} from "jstests/libs/curop_helpers.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
@@ -323,15 +324,13 @@ export function startHungShardedTransaction({mongos, dbA, dbB, coll, id, shardTo
     return txnThread;
 }
 
-// Waits until 'shard' has entered the 'hangBeforeCommitingTxn' fail point once.
+// Waits until the target transaction is actually blocked in the fail point. Its hit count is
+// process-wide and cumulative, so 'waitForFailPoint' with a fixed 'timesEntered' returns
+// immediately once an earlier test case has hit it.
 export function waitForHungCommit(shard) {
-    assert.commandWorked(
-        shard.getDB("admin").runCommand({
-            waitForFailPoint: "hangBeforeCommitingTxn",
-            timesEntered: 1,
-            maxTimeMS: 60 * 1000,
-        }),
-    );
+    waitForCurOpByFailPointNoNS(shard.getDB("admin"), "hangBeforeCommitingTxn", {
+        "command.commitTransaction": {$exists: true},
+    });
 }
 
 // Releases the hung commit on 'shard'.

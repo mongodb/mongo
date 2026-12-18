@@ -2,7 +2,7 @@
  * Tests that a change stream will correctly resume from endOfTransaction event.
  * @tags: [
  *   uses_transactions,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_majority_read_concern,
  *   requires_snapshot_read,
  *   featureFlagEndOfTransactionChangeEventSynthesis,

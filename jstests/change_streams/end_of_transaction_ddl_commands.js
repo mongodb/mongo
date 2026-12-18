@@ -12,7 +12,7 @@
  *   assumes_read_preference_unchanged,
  *   requires_majority_read_concern,
  *   requires_snapshot_read,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   featureFlagChangeStreamReaderV2,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
  * ]

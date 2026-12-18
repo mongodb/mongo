@@ -11,6 +11,7 @@
  *   uses_transactions,
  *   uses_prepare_transaction,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
+ *   requires_fcv_91,
  *   # 'prepareTransaction' is a mongod command and is not available on mongos, so the test can
  *   # only run against a replica set or a shard server, not through a router.
  *   assumes_against_mongod_not_mongos,

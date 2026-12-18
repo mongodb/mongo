@@ -7,6 +7,7 @@
  *
  * @tags: [
  *   featureFlagEndOfTransactionChangeEventSynthesis,
+ *   requires_fcv_91,
  *   requires_replication,
  * ]
  */

@@ -5,7 +5,7 @@
  *
  * @tags: [
  *   uses_transactions,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_majority_read_concern,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
  *   featureFlagChangeStreamReaderV2,

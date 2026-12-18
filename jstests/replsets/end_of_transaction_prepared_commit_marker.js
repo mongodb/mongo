@@ -6,12 +6,12 @@
  * The marker goes on 'o2' because 'commitTransaction.o' is parsed strictly and an older binary
  * would reject an unknown field there, whereas 'o2' is a generic, already-declared oplog field.
  *
- * The feature flag is enabled through the tag below; the 'allowEndOfTransaction' server parameter
- * is toggled per case.
+ * The test cases run only when the end-of-transaction feature is usable, and each case sets
+ * 'allowEndOfTransaction' explicitly, independently of its default value.
  *
  * @tags: [
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_replication,
  *   uses_prepare_transaction,
  *   uses_transactions,
@@ -19,11 +19,22 @@
  */
 
 import {PrepareHelpers} from "jstests/core/txns/libs/prepare_helpers.js";
-import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {after, before, describe} from "jstests/libs/mochalite.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
-import {withSession} from "jstests/libs/query/change_stream_util.js";
+import {
+    isShowEndOfTransactionChangeStreamOptionAvailable,
+    itWhenEndOfTransactionIsUsable,
+    withSession,
+} from "jstests/libs/query/change_stream_util.js";
+
+// Multiversion nodes do not know the 'allowEndOfTransaction' parameter. Skip before starting the
+// replica set; the feature flag is checked after startup, in the test cases below.
+if (!isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
 
 describe("allowEndOfTransaction marker on a prepared transaction's commit entry", function () {
     const dbName = jsTestName();
@@ -32,6 +43,9 @@ describe("allowEndOfTransaction marker on a prepared transaction's commit entry"
     let rst;
     let primary;
     let secondaries;
+
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(() => primary.getDB(dbName), name, block);
 
     before(function () {
         rst = new ReplSetTest({nodes: 2});
@@ -74,7 +88,7 @@ describe("allowEndOfTransaction marker on a prepared transaction's commit entry"
         return entries[0];
     }
 
-    it("writes the marker on 'o2' and replicates it to the secondaries", function () {
+    itUsable("writes the marker on 'o2' and replicates it to the secondaries", function () {
         runWithParamsAllNonConfigNodes(primary.getDB(dbName), {allowEndOfTransaction: true}, () => {
             const entry = runPreparedTransactionAndGetCommitEntry(1);
             assert.eq(
@@ -106,7 +120,7 @@ describe("allowEndOfTransaction marker on a prepared transaction's commit entry"
         });
     });
 
-    it("writes no marker when the parameter is disabled", function () {
+    itUsable("writes no marker when the parameter is disabled", function () {
         runWithParamsAllNonConfigNodes(
             primary.getDB(dbName),
             {allowEndOfTransaction: false},

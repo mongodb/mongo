@@ -10,7 +10,7 @@
  * generated.
  *
  * @tags: [
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_majority_read_concern,
  *   requires_snapshot_read,
  *   uses_change_streams,

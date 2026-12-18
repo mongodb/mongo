@@ -16,7 +16,7 @@
  *   uses_end_of_transaction_events,
  *   featureFlagChangeStreamReaderV2,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   uses_change_streams,
  *   # The test runs bulkWrite, which is not allowed with a security token or in serverless.
  *   not_allowed_with_signed_security_token,

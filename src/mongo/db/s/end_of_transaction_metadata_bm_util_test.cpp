@@ -7,6 +7,7 @@
 #include "mongo/db/commands/txn_cmds_gen.h"
 #include "mongo/db/end_of_transaction_parameter.h"
 #include "mongo/idl/idl_parser.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <set>
@@ -84,6 +85,8 @@ TEST(EndOfTransactionMetadataBmShapeTest, ComputedScopesMatchShapeAndRoundTrip) 
 }
 
 TEST(EndOfTransactionMetadataBmShapeTest, ComputeScopesRestoresTheWritePathSetting) {
+    unittest::ServerParameterGuard flag("featureFlagEndOfTransactionChangeEventSynthesis", false);
+    unittest::ServerParameterGuard allow("allowEndOfTransaction", false);
     ASSERT_FALSE(isEndOfTransactionWritePathEnabled());
     computeScopes(makeShape(2, 1, 2));
     ASSERT_FALSE(isEndOfTransactionWritePathEnabled());

@@ -98,7 +98,7 @@ feature_flags:
             commit-entry accounting metadata, as well as the replica-set / single-shard applyOps
             synthesis.
         cpp_varname: feature_flags::gFeatureFlagEndOfTransactionChangeEventSynthesis
-        default: false
+        default: true
         fcv_gated: false
     featureFlagAllMongodsAreSharded:
         description: "Feature flag to enable and autobootstrap sharding for all mongods"
