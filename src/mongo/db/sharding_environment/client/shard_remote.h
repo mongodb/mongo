@@ -95,7 +95,8 @@ private:
                                                    const TargetingMetadata& targetingMetadata,
                                                    const DatabaseName& dbName,
                                                    Milliseconds maxTimeMSOverride,
-                                                   const BSONObj& cmdObj) final;
+                                                   const BSONObj& cmdObj,
+                                                   TimeoutPolicy timeoutPolicy) final;
 
     RetryStrategy::Result<Shard::QueryResponse> _runExhaustiveCursorCommand(
         OperationContext* opCtx,
@@ -132,7 +133,8 @@ private:
         const DatabaseName& dbName,
         Milliseconds maxTimeMSOverride,
         const BSONObj& cmdObj,
-        const executor::TaskExecutor::RemoteCommandCallbackFn& cb);
+        const executor::TaskExecutor::RemoteCommandCallbackFn& cb,
+        TimeoutPolicy timeoutPolicy = TimeoutPolicy::kMaxTimeMS);
 
     /**
      * Connection string for the shard at the creation time.
