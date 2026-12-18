@@ -1,0 +1,18 @@
+# Minimal suite for the meta-sorted time-series bucket write path. The feature flag is disabled
+# everywhere else, so this suite turns it on manually. More tests will be added as development continues.
+test_kind: js_test
+
+selector:
+  roots:
+    - jstests/core/timeseries/write/timeseries_insert.js
+
+executor:
+  config:
+    shell_options:
+      eval: await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+  fixture:
+    class: MongoDFixture
+    mongod_options:
+      set_parameters:
+        enableTestCommands: 1
+        featureFlagTimeseriesMetaSortedBuckets: true

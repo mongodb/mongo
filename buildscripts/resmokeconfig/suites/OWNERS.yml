@@ -306,6 +306,9 @@ filters:
   - "timeseries_write_pbt*":
     approvers:
       - 10gen/server-timeseries-testing
+  - "timeseries_meta_sorted_buckets_jscore.yml":
+    approvers:
+      - 10gen/server-timeseries-bucket-catalog
   - "sharding_csrs_continuous_config_stepdown.yml":
     approvers:
       - 10gen/server-cluster-scalability
