@@ -708,6 +708,14 @@ void RollbackImpl::_runPhaseFromAbortToReconstructPreparedTxns(
     // cache before oplog recovery replays any entries.
     _replicationProcess->getConsistencyMarkers()->reloadEffectiveRecordIdsGroupId(opCtx);
 
+    // Rollback corrects fast counts from the rolled-back oplog entries, but the recordIdsGroupId
+    // collection is unreplicated, so a reverted clear restores its document without its count.
+    // Recount it by scanning once oplog recovery is done; it holds at most one document.
+    if (const auto groupIdUuid = CollectionCatalog::get(opCtx)->lookupUUIDByNSS(
+            opCtx, NamespaceString::kDefaultRecordIdsGroupIdNamespace)) {
+        _newCounts[*groupIdUuid] = kCollectionScanRequired;
+    }
+
     _rollbackStats.stableTimestamp = stableTimestamp;
     _listener->onRecoverToStableTimestamp(stableTimestamp);
 

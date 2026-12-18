@@ -259,7 +259,6 @@ protected:
                                                    OplogApplication::Mode oplogApplicationMode);
 
     ServiceContext::UniqueOperationContext _opCtx;
-    std::unique_ptr<ReplicationConsistencyMarkers> _consistencyMarkers;
     ServiceContext* serviceContext;
     OplogApplierImplOpObserver* _opObserver = nullptr;
     // TODO SERVER-99926: We disable all lock ordering checks for unit tests to avoid having to fix

@@ -274,11 +274,13 @@ BatchAction getBatchActionForEntry(OplogApplication::Mode mode,
                                                : BatchAction::kContinueBatch;
     };
 
-    // We split the batch on the new Primary entry to ensure there is not record ID reuse within
-    // a batch. It can be batched with any subsequent oplog that is batchable as the only
-    // possibility of record ID reuse in between a new Primary start.
+    // The new-primary no-op is applied in a batch of its own. Splitting the batch before it
+    // ensures there is no record ID reuse within a batch. Splitting it after the no-op as well
+    // fences the replicated record ID: entries in a batch apply concurrently, so if the no-op
+    // shared a batch with later entries of the new primary's term, those could honor rids before
+    // the no-op's clear of a mismatched groupId commits.
     if (entry.isNewPrimaryNoop()) {
-        return BatchAction::kStartNewBatch;
+        return BatchAction::kProcessIndividually;
     }
 
     if (!entry.isCommand()) {

@@ -25,6 +25,8 @@
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
 #include "mongo/db/repl/replication_consistency_markers_mock.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
+#include "mongo/db/repl/replication_process.h"
+#include "mongo/db/repl/replication_recovery_mock.h"
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/repl/storage_interface_impl.h"
 #include "mongo/db/session/session_catalog_mongod.h"
@@ -224,7 +226,13 @@ void OplogApplierImplTest::setUp() {
 
     repl::createOplog(_opCtx.get());
 
-    _consistencyMarkers = std::make_unique<ReplicationConsistencyMarkersMock>();
+    // Oplog application reads the consistency markers through the ReplicationProcess, as it does
+    // in production, so register the mock markers there.
+    ReplicationProcess::set(
+        serviceContext,
+        std::make_unique<ReplicationProcess>(StorageInterface::get(serviceContext),
+                                             std::make_unique<ReplicationConsistencyMarkersMock>(),
+                                             std::make_unique<ReplicationRecoveryMock>()));
 
     // Set up an OpObserver to track the documents OplogApplierImpl inserts.
     auto opObserver = std::make_unique<OplogApplierImplOpObserver>();
@@ -252,13 +260,13 @@ void OplogApplierImplTest::tearDown() {
     _disableChecks.reset();
     HealthLogInterface::get(serviceContext)->shutdown();
     _opCtx.reset();
-    _consistencyMarkers = {};
+    ReplicationProcess::set(serviceContext, {});
     StorageInterface::set(serviceContext, {});
     ServiceContextMongoDTest::tearDown();
 }
 
 ReplicationConsistencyMarkers* OplogApplierImplTest::getConsistencyMarkers() const {
-    return _consistencyMarkers.get();
+    return ReplicationProcess::get(serviceContext)->getConsistencyMarkers();
 }
 
 StorageInterface* OplogApplierImplTest::getStorageInterface() const {

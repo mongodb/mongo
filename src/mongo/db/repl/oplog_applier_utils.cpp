@@ -21,10 +21,13 @@
 #include "mongo/db/repl/oplog_entry_gen.h"
 #include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_process.h"
 #include "mongo/db/repl/split_prepare_session_manager.h"
 #include "mongo/db/replicated_fast_count/repair_replicated_metadata_gen.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_delta_utils.h"
+#include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/session/logical_session_id.h"
@@ -41,6 +44,7 @@
 #include "mongo/db/stats/counters.h"
 #include "mongo/db/storage/exceptions.h"
 #include "mongo/db/storage/record_store.h"
+#include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -779,6 +783,45 @@ Status OplogApplierUtils::applyOplogEntryOrGroupedInsertsCommon(
         if (o2 && replicated_fast_count::isRepairReplicatedMetadataO2(*o2)) {
             applyRepairReplicatedMetadataNoop(opCtx, *o2);
         }
+
+        // When the persistence provider mandates replicated RecordIds, membership is the fixed
+        // sentinel and no primaries never announce a group, so there is nothing to compare.
+        if (op->isNewPrimaryNoop() &&
+            !rss::ReplicatedStorageService::get(opCtx)
+                 .getPersistenceProvider()
+                 .shouldUseReplicatedRecordIds()) {
+            auto* consistencyMarkers = ReplicationProcess::get(opCtx)->getConsistencyMarkers();
+            const auto held = consistencyMarkers->getEffectiveRecordIdsGroupId(opCtx);
+            const auto announced = op->getNewPrimaryRecordIdsGroup();
+
+            // A groupless node never joins a group through oplog application. A no-op can only make
+            // a node leave one.
+            if (held && held != announced) {
+                // The clear is timestamped at the no-op's timestamp, so recover-to-stable to an
+                // earlier point reverts it together with the data it fences. The batcher applies
+                // the no-op in a batch of its own, so the clear commits before any entry of the new
+                // primary's term applies.
+                writeConflictRetry(opCtx,
+                                   "clearRecordIdsGroupIdOnNewPrimaryNoop",
+                                   NamespaceString::kDefaultRecordIdsGroupIdNamespace,
+                                   [&] {
+                                       WriteUnitOfWork wuow(opCtx);
+                                       uassertStatusOK(
+                                           shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(
+                                               op->getTimestamp()));
+                                       consistencyMarkers->clearRecordIdsGroupId(opCtx);
+                                       wuow.commit();
+                                   });
+                LOGV2(13811001,
+                      "Cleared the Replicated RecordIds groupId on applying a new-primary no-op "
+                      "that does not announce this node's group",
+                      "heldGroupId"_attr = held->groupId,
+                      "heldFoundingOpTime"_attr = held->foundingOpTime,
+                      "newPrimaryNoop"_attr = op->getObject(),
+                      "newPrimaryNoopOpTime"_attr = op->getOpTime());
+            }
+        }
+
         incrementOpsAppliedStats(1);
         return Status::OK();
     } else if (opType == OpTypeEnum::kKeyMaterial || opType == OpTypeEnum::kCMKRotation) {

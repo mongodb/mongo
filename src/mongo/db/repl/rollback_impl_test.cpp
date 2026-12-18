@@ -633,6 +633,32 @@ TEST_F(RollbackImplTest, RollbackReloadsEffectiveRecordIdsGroupId) {
     ASSERT_FALSE(consistencyMarkers->getEffectiveRecordIdsGroupId(_opCtx.get()));
 }
 
+TEST_F(RollbackImplTest, RollbackRecountsRecordIdsGroupIdCollection) {
+    // Recover-to-stable can restore the groupId document by reverting a fenced clear, which leaves
+    // the collection's fast count behind: the collection is unreplicated, so no rolled-back oplog
+    // entry accounts for it. Simulate that with a document and a stale count of zero.
+    const auto uuid = UUID::gen();
+    const auto& nss = NamespaceString::kDefaultRecordIdsGroupIdNamespace;
+    _initializeCollection(_opCtx.get(), uuid, nss);
+    ASSERT_OK(_storageInterface->insertDocument(_opCtx.get(),
+                                                {nss.dbName(), uuid},
+                                                {BSON("_id" << "recordIdsGroupId"), Timestamp()},
+                                                OpTime::kUninitializedTerm));
+    ASSERT_OK(_storageInterface->setCollectionCount(_opCtx.get(), {nss.dbName(), uuid}, 0));
+
+    auto commonPoint = makeOpAndRecordId(makeOpWithWallClockTime(1, 5 * 1000));
+    auto topOfOplog = makeOpAndRecordId(makeOpWithWallClockTime(2, 2 * 1000));
+    _remoteOplog->setOperations({commonPoint});
+    ASSERT_OK(_insertOplogEntry(commonPoint.first));
+    ASSERT_OK(_insertOplogEntry(topOfOplog.first));
+    _storageInterface->setStableTimestamp(nullptr, Timestamp(1, 1));
+
+    ASSERT_OK(_rollback->runRollback(_opCtx.get()));
+
+    // Rollback recounts the collection by scanning it.
+    ASSERT_EQ(_storageInterface->getFinalCollectionCount(uuid), 1);
+}
+
 TEST_F(RollbackImplTest, RollbackKillsNecessaryOperations) {
     auto op = makeOpAndRecordId(1);
     _remoteOplog->setOperations({op});

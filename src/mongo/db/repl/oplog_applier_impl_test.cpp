@@ -34,6 +34,7 @@
 #include "mongo/db/repl/idempotency_test_fixture.h"
 #include "mongo/db/repl/image_collection_entry_gen.h"
 #include "mongo/db/repl/member_state.h"
+#include "mongo/db/repl/new_primary_noop.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_applier.h"
 #include "mongo/db/repl/oplog_applier_batcher_test_fixture.h"
@@ -47,8 +48,12 @@
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/replication_consistency_markers.h"
+#include "mongo/db/repl/replication_consistency_markers_impl.h"
+#include "mongo/db/repl/replication_consistency_markers_mock.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
+#include "mongo/db/repl/replication_process.h"
+#include "mongo/db/repl/replication_recovery_mock.h"
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/rss/attached_storage/attached_persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
@@ -62,10 +67,14 @@
 #include "mongo/db/session/session_txn_record_gen.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_control.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/collection.h"
+#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_catalog/database_holder.h"
 #include "mongo/db/shard_role/shard_catalog/document_validation.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/stats/counters.h"
 #include "mongo/db/storage/ident.h"
@@ -8924,6 +8933,297 @@ DEATH_TEST_F(ContainerOpWriterVectorDeathTest,
                                   OpTypeEnum::kContainerInsert,
                                   BSON("k" << BSON_ARRAY(bytesKey("K1") << bytesKey("K2"))));
     std::ignore = hashOf(packed);
+}
+
+/**
+ * Applies new-primary no-ops as a secondary would, against the real consistency markers, so that
+ * the tests can read the groupId collection at a timestamp.
+ */
+class RecordIdsGroupClearOplogApplierTest : public OplogApplierImplTest {
+protected:
+    void setUp() override {
+        OplogApplierImplTest::setUp();
+        ASSERT_OK(
+            ReplicationCoordinator::get(_opCtx.get())->setFollowerMode(MemberState::RS_SECONDARY));
+
+        // Replace the fixture's mock markers with the real ones, which read and write the groupId
+        // collection.
+        ReplicationProcess::set(
+            serviceContext,
+            std::make_unique<ReplicationProcess>(
+                getStorageInterface(),
+                std::make_unique<ReplicationConsistencyMarkersImpl>(getStorageInterface()),
+                std::make_unique<ReplicationRecoveryMock>()));
+        // Initialize them as mongod does at startup, before replication starts: create the internal
+        // collections, including the groupId collection unless the persistence provider mandates
+        // replicated RecordIds, and load the membership cache.
+        ASSERT_OK(getConsistencyMarkers()->initInternalCollections(_opCtx.get()));
+        getConsistencyMarkers()->reloadEffectiveRecordIdsGroupId(_opCtx.get());
+    }
+
+    /**
+     * Makes this node a member of 'membership', as a mint at its foundingOpTime would have.
+     */
+    void holdGroup(const RecordIdsGroupMembership& membership) {
+        ASSERT_TRUE(recordIdsGroupIdCollectionExists());
+        UnreplicatedWritesBlock uwb(_opCtx.get());
+        WriteUnitOfWork wuow(_opCtx.get());
+        ASSERT_OK(shard_role_details::getRecoveryUnit(_opCtx.get())
+                      ->setTimestamp(membership.foundingOpTime.getTimestamp()));
+        getConsistencyMarkers()->setRecordIdsGroupId(
+            _opCtx.get(), membership.groupId, membership.foundingOpTime);
+        wuow.commit();
+    }
+
+    void applyNoopObject(const OpTime& opTime, const BSONObj& o) {
+        const auto op =
+            makeOplogEntry(opTime, OpTypeEnum::kNoop, NamespaceString(), boost::none, o);
+        ASSERT_TRUE(op.isNewPrimaryNoop());
+        ASSERT_OK(_applyOplogEntryOrGroupedInsertsWrapper(
+            _opCtx.get(), ApplierOperation{&op}, OplogApplication::Mode::kSecondary));
+    }
+
+    void applyNoop(const OpTime& opTime,
+                   const boost::optional<RecordIdsGroupMembership>& announced) {
+        applyNoopObject(opTime, makeNewPrimaryNoopObject(announced));
+    }
+
+    bool recordIdsGroupIdCollectionExists() {
+        return CollectionCatalog::get(_opCtx.get())
+                   ->lookupCollectionByNamespace(_opCtx.get(), kRecordIdsGroupIdNss) != nullptr;
+    }
+
+    /**
+     * Returns the first record of 'nss' as of 'ts', reading the record store directly so that the
+     * read honors the provided timestamp.
+     */
+    boost::optional<BSONObj> findFirstRecordAt(const NamespaceString& nss, Timestamp ts) {
+        ReadSourceScope readSourceScope(_opCtx.get(), RecoveryUnit::ReadSource::kProvided, ts);
+        auto coll = acquireCollection(_opCtx.get(),
+                                      CollectionAcquisitionRequest::fromOpCtx(
+                                          _opCtx.get(), nss, AcquisitionPrerequisites::kRead),
+                                      MODE_IS);
+        ASSERT_TRUE(coll.exists());
+        auto cursor = coll.getCollectionPtr()->getRecordStore()->getCursor(
+            _opCtx.get(), *shard_role_details::getRecoveryUnit(_opCtx.get()));
+        auto record = cursor->next();
+        if (!record) {
+            return boost::none;
+        }
+        return record->data.toBson().getOwned();
+    }
+
+    void assertHolds(const RecordIdsGroupMembership& membership) {
+        ASSERT_EQ(getConsistencyMarkers()->getEffectiveRecordIdsGroupId(_opCtx.get()), membership);
+        auto doc = getConsistencyMarkers()->getRecordIdsGroupId(_opCtx.get());
+        ASSERT_TRUE(doc);
+        ASSERT_EQ(doc->getGroupId(), membership.groupId);
+        ASSERT_EQ(doc->getFoundingOpTime(), membership.foundingOpTime);
+    }
+
+    /**
+     * Asserts that the node is groupless and that the clear was a fenced one: the groupId document
+     * for 'clearedGroupId' still exists just before 'clearTs' and is deleted at 'clearTs', with the
+     * collection left in place. That is what lets recover-to-stable to a point before the clear,
+     * such as rolling back a flapped term, restore the membership together with the data.
+     */
+    void assertClearedAt(Timestamp clearTs, const UUID& clearedGroupId) {
+        ASSERT_FALSE(getConsistencyMarkers()->getEffectiveRecordIdsGroupId(_opCtx.get()));
+        ASSERT_FALSE(getConsistencyMarkers()->getRecordIdsGroupId(_opCtx.get()));
+        ASSERT_TRUE(recordIdsGroupIdCollectionExists());
+
+        ASSERT_FALSE(findFirstRecordAt(kRecordIdsGroupIdNss, clearTs));
+        auto docBeforeClear =
+            findFirstRecordAt(kRecordIdsGroupIdNss, Timestamp(clearTs.asULL() - 1));
+        ASSERT_TRUE(docBeforeClear);
+        ASSERT_EQ(UUID::parse((*docBeforeClear)["groupId"]).getValue(), clearedGroupId);
+    }
+
+    const NamespaceString kRecordIdsGroupIdNss = NamespaceString::kDefaultRecordIdsGroupIdNamespace;
+    unittest::ServerParameterGuard _featureFlag{"featureFlagRecordIdsReplicated", true};
+};
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, MismatchedGroupIdClears) {
+    // This node belongs to a group founded at timestamp 100, in term 1.
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // The new primary of term 2 announces another groupId with the same foundingOpTime.
+    applyNoop(OpTime(Timestamp(200, 1), 2),
+              RecordIdsGroupMembership{UUID::gen(), held.foundingOpTime});
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, MismatchedFoundingOpTimeClears) {
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // Membership is the (groupId, foundingOpTime) pair, so the same groupId founded at another
+    // OpTime is another group.
+    applyNoop(OpTime(Timestamp(200, 1), 2),
+              RecordIdsGroupMembership{held.groupId, OpTime(Timestamp(150, 1), 1)});
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, AbsentGroupClears) {
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // A groupless primary, which includes a primary running a binary that predates the
+    // announcement.
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, MalformedGroupClears) {
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // A malformed announcement is not a usable one, so it is treated as a groupless primary's.
+    applyNoopObject(
+        OpTime(Timestamp(200, 1), 2),
+        BSON("msg" << "new primary" << "recordIdsGroup" << BSON("groupId" << "not a UUID")));
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, MatchingGroupIsANoop) {
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // A re-election within this node's group: the new primary re-announces it.
+    applyNoop(OpTime(Timestamp(200, 1), 2), held);
+    assertHolds(held);
+    ASSERT_TRUE(findFirstRecordAt(kRecordIdsGroupIdNss, Timestamp(200, 1)));
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, GrouplessNodeWritesNothing) {
+    // A groupless node never joins a group from the oplog, and has nothing to clear: not on a
+    // primary that minted a group at its own no-op, and not on a groupless primary.
+    applyNoop(OpTime(Timestamp(200, 1), 2),
+              RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(200, 1), 2)});
+    applyNoop(OpTime(Timestamp(300, 1), 3), boost::none);
+    ASSERT_FALSE(getConsistencyMarkers()->getEffectiveRecordIdsGroupId(_opCtx.get()));
+    ASSERT_FALSE(getConsistencyMarkers()->getRecordIdsGroupId(_opCtx.get()));
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, ClearIsIdempotent) {
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+
+    // Re-applying the same no-op, as replication recovery replays it, leaves the node groupless.
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, FlapBackToTheOldGroupDoesNotRejoin) {
+    // A node never rejoins a group from the oplog, even if a later no-op re-announces it. This node
+    // starts in the group primary A founded in term 1.
+    const RecordIdsGroupMembership groupA{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(groupA);
+
+    // Term 2: primary B mints its own group, so this node leaves A's group.
+    applyNoop(OpTime(Timestamp(200, 1), 2),
+              RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(200, 1), 2)});
+
+    // Term 3: primary A re-announces its group, and this node stays groupless.
+    applyNoop(OpTime(Timestamp(300, 1), 3), groupA);
+    assertClearedAt(Timestamp(200, 1), groupA.groupId);
+}
+
+TEST_F(RecordIdsGroupClearOplogApplierTest, RecoverToStableBeforeTheClearRestoresTheGroup) {
+    // Rolling back a term whose no-op cleared the group, as rollback does with recover-to-stable,
+    // restores the membership: the clear is timestamped at the no-op's timestamp, so it is reverted
+    // together with the rest of that term.
+    serviceContext->getStorageEngine()->setInitialDataTimestamp(Timestamp(1, 1));
+    const RecordIdsGroupMembership held{UUID::gen(), OpTime(Timestamp(100, 1), 1)};
+    holdGroup(held);
+
+    // The stable timestamp is after the group was founded and before term 2's no-op.
+    serviceContext->getStorageEngine()->setStableTimestamp(Timestamp(150, 1));
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    assertClearedAt(Timestamp(200, 1), held.groupId);
+
+    {
+        Lock::GlobalLock globalLock(_opCtx.get(), MODE_X);
+        auto catalogState = catalog::closeCatalog(_opCtx.get());
+        auto stableTimestamp =
+            serviceContext->getStorageEngine()->recoverToStableTimestamp(_opCtx.get());
+        ASSERT_OK(stableTimestamp);
+        ASSERT_EQ(stableTimestamp.getValue(), Timestamp(150, 1));
+        catalog::openCatalogAfterRollbackToStable(
+            _opCtx.get(), catalogState, stableTimestamp.getValue());
+    }
+
+    // Recover-to-stable bypasses the consistency markers, so rollback reloads the membership cache
+    // afterwards.
+    getConsistencyMarkers()->reloadEffectiveRecordIdsGroupId(_opCtx.get());
+    assertHolds(held);
+}
+
+/**
+ * Attached storage in every respect except that it mandates replicated RecordIds.
+ */
+class ReplicatedRecordIdsMandatedPersistenceProvider : public rss::AttachedPersistenceProvider {
+public:
+    bool shouldUseReplicatedRecordIds() const override {
+        return true;
+    }
+};
+
+class RecordIdsGroupClearReplicatedRecordIdsMandatedOplogApplierTest
+    : public RecordIdsGroupClearOplogApplierTest {
+protected:
+    Options makeServiceContextOptions() override {
+        return RecordIdsGroupClearOplogApplierTest::makeServiceContextOptions()
+            .setPersistenceProvider(
+                std::make_unique<ReplicatedRecordIdsMandatedPersistenceProvider>());
+    }
+};
+
+/**
+ * Consistency markers that fail the test on any Replicated RecordIds membership access. When the
+ * persistence provider mandates replicated RecordIds, applying a new-primary no-op must not
+ * consult membership at all.
+ */
+class NoMembershipAccessConsistencyMarkers : public ReplicationConsistencyMarkersMock {
+public:
+    boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupId(
+        OperationContext*) const override {
+        FAIL("Unexpected getEffectiveRecordIdsGroupId");
+        return boost::none;
+    }
+    void clearRecordIdsGroupId(OperationContext*) override {
+        FAIL("Unexpected clearRecordIdsGroupId");
+    }
+};
+
+TEST_F(RecordIdsGroupClearReplicatedRecordIdsMandatedOplogApplierTest, NeverConsultsMembership) {
+    ReplicationProcess::set(serviceContext,
+                            std::make_unique<ReplicationProcess>(
+                                getStorageInterface(),
+                                std::make_unique<NoMembershipAccessConsistencyMarkers>(),
+                                std::make_unique<ReplicationRecoveryMock>()));
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    applyNoop(OpTime(Timestamp(300, 1), 3),
+              RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(300, 1), 3)});
+}
+
+TEST_F(RecordIdsGroupClearReplicatedRecordIdsMandatedOplogApplierTest,
+       AbsentOrMismatchedGroupLeavesRidHonoringOn) {
+    // The effective membership stays the provider sentinel, so rid honoring stays on, and the
+    // groupId collection is never created.
+    const auto sentinel = getConsistencyMarkers()->getEffectiveRecordIdsGroupId(_opCtx.get());
+    ASSERT_TRUE(sentinel);
+
+    applyNoop(OpTime(Timestamp(200, 1), 2), boost::none);
+    applyNoop(OpTime(Timestamp(300, 1), 3),
+              RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(300, 1), 3)});
+
+    ASSERT_EQ(getConsistencyMarkers()->getEffectiveRecordIdsGroupId(_opCtx.get()), sentinel);
+    ASSERT_FALSE(recordIdsGroupIdCollectionExists());
 }
 
 }  // namespace
