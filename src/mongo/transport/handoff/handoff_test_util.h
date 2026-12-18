@@ -44,31 +44,6 @@
 namespace mongo::transport {
 
 /**
- * Alternative to `unittest::TempDir` that creates shorter temporary file names. Unix domain
- * sockets have a rather small path length limit.
- */
-class TemporaryDirectory {
-    std::filesystem::path _path;
-
-public:
-    const std::filesystem::path& path() const {
-        return _path;
-    }
-
-    explicit TemporaryDirectory(std::string pathPattern = "/tmp/HandoffTest-XXXXXX") {
-        if (::mkdtemp(pathPattern.data()) == nullptr) {
-            throw std::system_error(errno, std::system_category());
-        }
-        // `mkdtemp` modified `pathPattern` in place.
-        _path = std::move(pathPattern);
-    }
-
-    ~TemporaryDirectory() {
-        std::filesystem::remove_all(_path);
-    }
-};
-
-/**
  * Overrides some of `POSIXInterface`'s member functions (e.g. `chmod`) with callbacks that can be
  * installed in unit tests to simulate failures.
  */

@@ -28,6 +28,9 @@
 #include "mongo/transport/transport_layer_manager_impl.h"
 #include "mongo/transport/transport_options.h"
 #include "mongo/transport/transport_options_gen.h"
+#ifndef _WIN32
+#include "mongo/transport/unix_domain_socket_test_util.h"
+#endif
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/temp_dir.h"
@@ -46,7 +49,9 @@
 #include "mongo/util/waitable.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <queue>
@@ -499,11 +504,11 @@ TEST(AsioTransportLayer, StopAcceptingSessionsDuringListenerStartup) {
  * getProxyDomainSocketAddrs is used and the listener binds to the expected path).
  */
 TEST(AsioTransportLayer, ProxyUnixDomainSockets) {
-    unittest::TempDir tempDir("proxy_socket");
+    UnixDomainSocketTempDir tempDir;
     auto opts = defaultTLAOptions();
     // Use a non-privileged port (>= 1024) so binding succeeds without root.
     opts.priorityPort = 1042;
-    opts.unixProxySocketPrefix = tempDir.path();
+    opts.unixProxySocketPrefix = tempDir.path().string();
 
     TestFixture tf(opts);
     const std::string expectedStandardPath =
@@ -632,10 +637,10 @@ std::vector<uint8_t> makeProxyHeaderWithIpv6SocketAddrs() {
  * from a client. Returns the restriction environment of the session once it is started.
  */
 RestrictionEnvironment sendProxyHeaderAndGetAuthEnvironment(const std::vector<uint8_t>& header) {
-    unittest::TempDir tempDir("proxy_socket_env");
+    UnixDomainSocketTempDir tempDir;
     auto opts = defaultTLAOptions();
     opts.priorityPort = 1043;
-    opts.unixProxySocketPrefix = tempDir.path();
+    opts.unixProxySocketPrefix = tempDir.path().string();
 
     TestFixture tf(opts);
     Notification<RestrictionEnvironment> received;
@@ -655,10 +660,10 @@ RestrictionEnvironment sendProxyHeaderAndGetAuthEnvironment(const std::vector<ui
  * the connection.
  */
 void expectProxyHeaderRejected(const std::vector<uint8_t>& header) {
-    unittest::TempDir tempDir("proxy_rejected");
+    UnixDomainSocketTempDir tempDir;
     auto opts = defaultTLAOptions();
     opts.priorityPort = 1044;
-    opts.unixProxySocketPrefix = tempDir.path();
+    opts.unixProxySocketPrefix = tempDir.path().string();
 
     TestFixture tf(opts);
     asio::io_context io;
@@ -1157,7 +1162,7 @@ public:
     asio::local::stream_protocol::socket connectToProxyUnixSocket(asio::io_context& ioContext) {
         asio::local::stream_protocol::socket socket(ioContext);
         socket.connect(asio::local::stream_protocol::endpoint(
-            makeProxyUnixSockPath(defaultTLAOptions().port, _proxySocketDir.path())));
+            makeProxyUnixSockPath(defaultTLAOptions().port, _proxySocketDir.path().string())));
         return socket;
     }
 #endif
@@ -1170,7 +1175,7 @@ private:
         auto options = defaultTLAOptions();
         options.loadBalancerPort = _reservedPort.port();
 #ifndef _WIN32
-        options.unixProxySocketPrefix = _proxySocketDir.path();
+        options.unixProxySocketPrefix = _proxySocketDir.path().string();
 #endif
         return options;
     }
@@ -1179,7 +1184,9 @@ private:
                                                 true};
     ScopedValueGuard<bool> _secl{gSessionEstablishmentConcurrencyLimiterEnabled, true};
     ReservedPort _reservedPort;
-    unittest::TempDir _proxySocketDir{"proxy_socket"};
+#ifndef _WIN32
+    UnixDomainSocketTempDir _proxySocketDir;
+#endif
     TestFixture _fixture;
 };
 

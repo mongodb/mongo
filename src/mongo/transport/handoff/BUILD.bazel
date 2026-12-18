@@ -178,6 +178,7 @@ mongo_cc_unit_test(
         ":handoff_test_util",
         "//src/mongo/db/commands/server_status:server_status_metric",
         "//src/mongo/otel/metrics:metrics_test_util",
+        "//src/mongo/transport:unix_domain_socket_test_util",
         "//src/mongo/util:processinfo",
     ],
 )
@@ -190,6 +191,7 @@ mongo_cc_unit_test(
     deps = [
         ":handoff_test_util",
         ":handoff_transport_layer",
+        "//src/mongo/transport:unix_domain_socket_test_util",
     ],
 )
 

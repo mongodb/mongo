@@ -10,6 +10,7 @@
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/transport/handoff/handoff_test_util.h"
+#include "mongo/transport/unix_domain_socket_test_util.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/processinfo.h"
@@ -55,7 +56,7 @@ HandoffListenerThread::Params singleSocketParams(const std::filesystem::path& pa
 // -------------
 
 TEST(HandoffListenerThreadTest, SocketFileCreated) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -66,7 +67,7 @@ TEST(HandoffListenerThreadTest, SocketFileCreated) {
 }
 
 TEST(HandoffListenerThreadTest, SocketFilePermissions) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -81,7 +82,7 @@ TEST(HandoffListenerThreadTest, SocketFilePermissions) {
 
 // setup() calls unlink() before binding, so a stale file at the socket path must not block it.
 TEST(HandoffListenerThreadTest, StaleSocketUnlinked) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -98,7 +99,7 @@ TEST(HandoffListenerThreadTest, StaleSocketUnlinked) {
 // setup() fails when the path length is >= sizeof(sun_path), because in order to bind() a unix
 // domain socket its path must fit in sun_path, including a null terminator.
 TEST(HandoffListenerThreadTest, PathTooLong) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     constexpr std::size_t kSunPathSize = sizeof(::sockaddr_un::sun_path);
@@ -116,7 +117,7 @@ TEST(HandoffListenerThreadTest, PathTooLong) {
 TEST(HandoffListenerThreadTest, NoFdLeakOnSetupAndShutdown) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
     {
-        TemporaryDirectory dir;
+        UnixDomainSocketTempDir dir;
         POSIXInterface posix;
         TestSessionManager sessionManager;
         const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -130,7 +131,7 @@ TEST(HandoffListenerThreadTest, NoFdLeakOnSetupAndShutdown) {
 // bind() failure must close the socket fd and leave no socket file.
 TEST(HandoffListenerThreadTest, BindFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onBind = [](int, const struct sockaddr*, socklen_t) {
         return -1;
@@ -146,7 +147,7 @@ TEST(HandoffListenerThreadTest, BindFailureCleansUp) {
 // chmod() failure must close the fd and unlink the socket file.
 TEST(HandoffListenerThreadTest, ChmodFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onChmod = [](const char*, mode_t) {
         return -1;
@@ -162,7 +163,7 @@ TEST(HandoffListenerThreadTest, ChmodFailureCleansUp) {
 // chown() failure must close the fd and unlink the socket file.
 TEST(HandoffListenerThreadTest, ChownFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onChown = [](const char*, uid_t, gid_t) {
         return -1;
@@ -186,7 +187,7 @@ TEST(HandoffListenerThreadTest, ChownFailureCleansUp) {
 // pipe() failure must close the socket fd and unlink the socket file.
 TEST(HandoffListenerThreadTest, PipeFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onPipe = [](int*) {
         return -1;
@@ -202,7 +203,7 @@ TEST(HandoffListenerThreadTest, PipeFailureCleansUp) {
 // fcntl(F_GETFL) failure on the socket must clean up and leave no fd leak.
 TEST(HandoffListenerThreadTest, FcntlGetFlagsFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onFcntl = [](int, int) {
         return -1;
@@ -217,7 +218,7 @@ TEST(HandoffListenerThreadTest, FcntlGetFlagsFailureCleansUp) {
 // fcntl(F_SETFL, ...) failure on the socket must clean up and leave no fd leak.
 TEST(HandoffListenerThreadTest, FcntlSetFlagsFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onFcntl = [](int fd, int cmd) {
         return ::fcntl(fd, cmd);
@@ -236,7 +237,7 @@ TEST(HandoffListenerThreadTest, FcntlSetFlagsFailureCleansUp) {
 // must clean up all fds.
 TEST(HandoffListenerThreadTest, PipeFcntlGetFlagsFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     std::atomic<int> count{0};
     posix.onFcntl = [&count](int fd, int cmd) -> int {
@@ -256,7 +257,7 @@ TEST(HandoffListenerThreadTest, PipeFcntlGetFlagsFailureCleansUp) {
 // socket) must clean up all fds.
 TEST(HandoffListenerThreadTest, PipeFcntlSetFlagsFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     std::atomic<int> count{0};
     posix.onFcntlArg = [&count](int fd, int cmd, int arg) -> int {
@@ -275,7 +276,7 @@ TEST(HandoffListenerThreadTest, PipeFcntlSetFlagsFailureCleansUp) {
 // socket() failure on the second call: the first already-bound socket must be closed and unlinked.
 TEST(HandoffListenerThreadTest, SocketCreationFailureCleansUp) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     std::atomic<int> socketCallCount{0};
     posix.onSocket = [&socketCallCount](int domain, int type, int protocol) -> int {
@@ -306,7 +307,7 @@ TEST(HandoffListenerThreadTest, SocketCreationFailureCleansUp) {
 
 // After setup() but before start(), the socket is bound but not listening.
 TEST(HandoffListenerThreadTest, CannotConnectBeforeStart) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -318,7 +319,7 @@ TEST(HandoffListenerThreadTest, CannotConnectBeforeStart) {
 
 // After start(), we can connect.
 TEST(HandoffListenerThreadTest, CanConnectAfterStart) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -337,7 +338,7 @@ TEST(HandoffListenerThreadTest, CanConnectAfterStart) {
 // files.
 TEST(HandoffListenerThreadTest, ListenFailureNoThread) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     posix.onListen = [](int, int) {
@@ -357,7 +358,7 @@ TEST(HandoffListenerThreadTest, ListenFailureNoThread) {
 
 // poll() returning EINTR must cause a silent retry; a subsequent connection must be accepted.
 TEST(HandoffListenerThreadTest, PollInterruptedBySignalContinuesListening) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     std::atomic<int> pollCount{0};
@@ -383,7 +384,7 @@ TEST(HandoffListenerThreadTest, PollInterruptedBySignalContinuesListening) {
 
 // poll() returning a non-EINTR error must cause a logged retry; connections must still be accepted.
 TEST(HandoffListenerThreadTest, PollTransientFailureContinuesListening) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     std::atomic<int> pollCount{0};
@@ -415,7 +416,7 @@ TEST(HandoffListenerThreadTest, AcceptTransientFailureContinuesListening) {
     // EAGAIN and EWOULDBLOCK might be the same value on some platforms. Use a set so that we
     // consider distinct values only.
     for (const int error : std::set<int>{EINTR, EAGAIN, EWOULDBLOCK, ECONNABORTED}) {
-        TemporaryDirectory dir;
+        UnixDomainSocketTempDir dir;
         MockPOSIXInterface posix;
         TestSessionManager sessionManager;
         std::atomic<int> acceptCount{0};
@@ -444,7 +445,7 @@ TEST(HandoffListenerThreadTest, AcceptTransientFailureContinuesListening) {
 // accept() returning a non-retryable error (EMFILE) must log and continue; the connection stays
 // queued and is accepted on the next poll/accept cycle.
 TEST(HandoffListenerThreadTest, AcceptNonRetryableFailureContinuesListening) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     std::atomic<int> acceptCount{0};
@@ -473,7 +474,7 @@ TEST(HandoffListenerThreadTest, AcceptNonRetryableFailureContinuesListening) {
 
 // Sessions created on each socket have the correct load-balancer/priority/proxy flags.
 TEST(HandoffListenerThreadTest, SessionFlagsPerSocket) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path standardPath = dir.path() / "handoff-mongodb.sock";
@@ -521,7 +522,7 @@ TEST(HandoffListenerThreadTest, SessionFlagsPerSocket) {
 
 // session->local() reflects the path of the socket the connection arrived on.
 TEST(HandoffListenerThreadTest, SessionLocalAddress) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path standardPath = dir.path() / "handoff-mongodb.sock";
@@ -553,7 +554,7 @@ TEST(HandoffListenerThreadTest, SessionLocalAddress) {
 
 // session->remote() reports the placeholder "host" for unix domain clients.
 TEST(HandoffListenerThreadTest, SessionRemoteAddress) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -595,7 +596,7 @@ TEST(HandoffListenerThreadTest, ProcessingTimeRecordedForAcceptedConnections) {
     otel::metrics::OtelMetricsCapturer capturer;
     const long long countBefore = listenerProcessingTimeCount();
     const long long microsBefore = listenerProcessingTimeMicros();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     // A handoff can take under 1us, which would let a never-incremented counter pass. Delay peer
     // validation (which is timed) so a working counter must exceed a known minimum.
     constexpr Milliseconds kMinProcessingTime{1};
@@ -636,7 +637,7 @@ TEST(HandoffListenerThreadTest, ProcessingTimeRecordedForAcceptedConnections) {
 // because they are already owned by the group ID of the current process, which is what
 // `.socketGroupID == nullopt` indicates. process.
 TEST(HandoffListenerThreadTest, ImplicitGroupOwnershipOfListenerSockets) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
     std::atomic<int> chownCallCount = 0;
@@ -666,7 +667,7 @@ TEST(HandoffListenerThreadTest, ImplicitGroupOwnershipOfListenerSockets) {
 // .socketGroupID, when specified, is passed to chown to set the owner group of the created unix
 // domain socket(s).
 TEST(HandoffListenerThreadTest, ExplicitGroupOwnershipOfListenerSockets) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
     std::atomic<gid_t> resultingGID = -1;
@@ -700,7 +701,7 @@ TEST(HandoffListenerThreadTest, ExplicitGroupOwnershipOfListenerSockets) {
 TEST(HandoffListenerThreadTest, WrongGidImplicitConnectionClosed) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
     const long long processingCountBefore = listenerProcessingTimeCount();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onGetpeereid = [](int, uid_t*, gid_t* gid) {
         *gid = ::getegid() + 1;
@@ -734,7 +735,7 @@ TEST(HandoffListenerThreadTest, WrongGidImplicitConnectionClosed) {
 // When getpeereid() returns a mismatched GID, the connection is closed and no session is created.
 TEST(HandoffListenerThreadTest, WrongGidExplicitConnectionClosed) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     const gid_t groupID = 1337;
     posix.onGetpeereid = [&](int, uid_t*, gid_t* gid) {
@@ -775,7 +776,7 @@ TEST(HandoffListenerThreadTest, WrongGidExplicitConnectionClosed) {
 // When getpeereid() fails, the connection is closed and no session is created.
 TEST(HandoffListenerThreadTest, GetpeereidFailureConnectionClosed) {
     const std::size_t fdsBefore = numberOfOpenFileDescriptors();
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     posix.onGetpeereid = [](int, uid_t*, gid_t*) {
         errno = ENOTSUP;
@@ -808,7 +809,7 @@ TEST(HandoffListenerThreadTest, GetpeereidFailureConnectionClosed) {
 // argument.
 // The test then verifies that we are unable to establish new connections afterward.
 void verifyCannotConnectAfter(const std::function<void(HandoffListenerThread&)>& afterWhat) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     POSIXInterface posix;
     TestSessionManager sessionManager;
     const std::filesystem::path socketPath = dir.path() / "handoff-mongodb.sock";
@@ -844,7 +845,7 @@ TEST(HandoffListenerThreadTest, ShutdownStopsAcceptingSessions) {
 
 // If write() to the wake pipe is interrupted by EINTR, it must be retried so the listener wakes up.
 TEST(HandoffListenerThreadTest, ShutdownWriteInterruptedBySignalWakesListener) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     std::atomic<int> writeCount{0};
@@ -877,7 +878,7 @@ protected:
 
     void setupBackoff();
 
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     MockPOSIXInterface posix;
     TestSessionManager sessionManager;
     std::function<int(pollfd* fds, nfds_t count, int timeoutMillis)> onPoll;

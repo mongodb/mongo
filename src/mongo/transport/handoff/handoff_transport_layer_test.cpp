@@ -6,6 +6,7 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/transport/handoff/handoff_test_util.h"
 #include "mongo/transport/session.h"
+#include "mongo/transport/unix_domain_socket_test_util.h"
 #include "mongo/unittest/join_thread.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/processinfo.h"
@@ -47,7 +48,7 @@ struct SocketPaths {
  * Additionally verifies that on shutdown, those same socket files are removed.
  */
 TEST(HandoffTransportLayerTest, SocketFilenamesIncludePort) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     constexpr int port = 12345;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
@@ -92,7 +93,7 @@ TEST(HandoffTransportLayerTest, SocketFilenamesIncludePort) {
 TEST(HandoffTransportLayerTest, SetupSucceedsCompletelyOrFailsCompletely) {
     const size_t numListeningSockets = SocketPaths("dummy").paths().size();
     for (size_t i = 0; i < numListeningSockets; ++i) {
-        TemporaryDirectory dir;
+        UnixDomainSocketTempDir dir;
         auto posix = std::make_unique<MockPOSIXInterface>();
         // setup() does a few things: socket(), bind(), etc.
         // Let's make it fail with socket(). Any of its system dependencies would do.
@@ -127,7 +128,7 @@ TEST(HandoffTransportLayerTest, SetupSucceedsCompletelyOrFailsCompletely) {
 
 /** Verifies that clients can connect to the unix domain sockets after start() succeeds. */
 TEST(HandoffTransportLayerTest, CanConnectAfterStart) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -149,7 +150,7 @@ TEST(HandoffTransportLayerTest, CanConnectAfterStart) {
 
 /** Verifies that, after start() succeeds, an incoming connection results in a new session. */
 TEST(HandoffTransportLayerTest, AfterStartConnectionsCreateSessions) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     auto sessionManagerOwned = std::make_unique<TestSessionManager>();
     auto& sessionManager = *sessionManagerOwned;
     HandoffTransportLayer transportLayer({
@@ -180,7 +181,7 @@ TEST(HandoffTransportLayerTest, AfterStartConnectionsCreateSessions) {
  * sessions can be created without an exception being thrown.
  */
 TEST(HandoffTransportLayerTest, PrefixPathNotInterpretedAsAHostName) {
-    TemporaryDirectory dir("/tmp/[weird:path]XXXXXX");
+    UnixDomainSocketTempDir dir("/tmp/[weird:path]XXXXXX");
     auto sessionManagerOwned = std::make_unique<TestSessionManager>();
     auto& sessionManager = *sessionManagerOwned;
     HandoffTransportLayer transportLayer({
@@ -206,7 +207,7 @@ TEST(HandoffTransportLayerTest, PrefixPathNotInterpretedAsAHostName) {
  * with respect to priority status. and load balancer support.
  */
 TEST(HandoffTransportLayerTest, DifferentSocketsProduceDifferentSessionProperties) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     auto sessionManagerOwned = std::make_unique<TestSessionManager>();
     auto& sessionManager = *sessionManagerOwned;
     HandoffTransportLayer transportLayer({
@@ -262,7 +263,7 @@ TEST(HandoffTransportLayerTest, DifferentSocketsProduceDifferentSessionPropertie
 TEST(HandoffTransportLayerTest, StartSucceedsCompletelyOrFailsCompletely) {
     const int numListeningSockets = SocketPaths("dummy").paths().size();
     for (int i = 0; i < numListeningSockets; ++i) {
-        TemporaryDirectory dir;
+        UnixDomainSocketTempDir dir;
         auto posix = std::make_unique<MockPOSIXInterface>();
         // setup() does a few things: socket(), bind(), etc.
         // Let's make it fail with socket(). Any of its system dependencies would do.
@@ -302,7 +303,7 @@ TEST(HandoffTransportLayerTest, StartSucceedsCompletelyOrFailsCompletely) {
  * ShutdownStopsAcceptingSessions.
  */
 void verifyCannotConnectAfter(const std::function<void(HandoffTransportLayer&)>& afterWhat) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     const SocketPaths paths(dir.path());
     HandoffTransportLayer transportLayer(
         {.socketPrefix = dir.path(),
@@ -343,7 +344,7 @@ TEST(HandoffTransportLayerTest, ShutdownStopsAcceptingSessions) {
 }
 
 TEST(HandoffTransportLayerTest, SessionManagerShutdownTimeout) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     auto sessionManagerOwned =
         std::make_unique<TestSessionManager>(TestSessionManager::Params{.shutdownResult = false});
     HandoffTransportLayer transportLayer({
@@ -358,7 +359,7 @@ TEST(HandoffTransportLayerTest, SessionManagerShutdownTimeout) {
 }
 
 TEST(HandoffTransportLayerTest, ShutdownIsIdempotent) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -376,7 +377,7 @@ TEST(HandoffTransportLayerTest, ShutdownIsIdempotent) {
 // ----------------------------------------------------
 
 TEST(HandoffTransportLayerTest, GetNameForLogging) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -387,7 +388,7 @@ TEST(HandoffTransportLayerTest, GetNameForLogging) {
 }
 
 TEST(HandoffTransportLayerTest, GetReactorReturnsNull) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -398,7 +399,7 @@ TEST(HandoffTransportLayerTest, GetReactorReturnsNull) {
 }
 
 TEST(HandoffTransportLayerTest, GetTransportProtocol) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -409,7 +410,7 @@ TEST(HandoffTransportLayerTest, GetTransportProtocol) {
 }
 
 TEST(HandoffTransportLayerTest, GetSessionManager) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     auto sessionManagerOwned = std::make_unique<TestSessionManager>();
     auto* sessionManagerPtr = sessionManagerOwned.get();
     HandoffTransportLayer transportLayer({
@@ -423,7 +424,7 @@ TEST(HandoffTransportLayerTest, GetSessionManager) {
 }
 
 TEST(HandoffTransportLayerTest, IsIngressNotEgress) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -435,7 +436,7 @@ TEST(HandoffTransportLayerTest, IsIngressNotEgress) {
 }
 
 TEST(HandoffTransportLayerTest, ConnectReturnsIllegalOperation) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -447,7 +448,7 @@ TEST(HandoffTransportLayerTest, ConnectReturnsIllegalOperation) {
 }
 
 TEST(HandoffTransportLayerTest, AsyncConnectReturnsIllegalOperation) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -464,7 +465,7 @@ TEST(HandoffTransportLayerTest, AsyncConnectReturnsIllegalOperation) {
 
 #ifdef MONGO_CONFIG_SSL
 TEST(HandoffTransportLayerTest, RotateCertificatesReturnsOK) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -475,7 +476,7 @@ TEST(HandoffTransportLayerTest, RotateCertificatesReturnsOK) {
 }
 
 TEST(HandoffTransportLayerTest, CreateTransientSSLContextReturnsIllegalOperation) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     HandoffTransportLayer transportLayer({
         .socketPrefix = dir.path(),
         .port = kTestPort,
@@ -494,7 +495,7 @@ TEST(HandoffTransportLayerTest, CreateTransientSSLContextReturnsIllegalOperation
 
 /** Verifies that multiple threads can establish and close sessions concurrently. */
 TEST(HandoffTransportLayerTest, MultithreadedConnections) {
-    TemporaryDirectory dir;
+    UnixDomainSocketTempDir dir;
     auto sessionManagerOwned = std::make_unique<TestSessionManager>();
     auto& sessionManager = *sessionManagerOwned;
     HandoffTransportLayer transportLayer({

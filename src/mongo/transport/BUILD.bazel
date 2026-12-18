@@ -421,6 +421,17 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "unix_domain_socket_test_util",
+    srcs = ["unix_domain_socket_test_util.cpp"],
+    hdrs = ["unix_domain_socket_test_util.h"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = ["//src/mongo:base"],
+)
+
+mongo_cc_library(
     name = "proxy_protocol_test_util",
     srcs = ["proxy_protocol_test_util.cpp"],
     hdrs = ["proxy_protocol_test_util.h"],
@@ -488,7 +499,10 @@ mongo_cc_unit_test(
         "//src/mongo/util/concurrency:thread_pool",
         "//src/mongo/util/net:ssl_manager",
         "//src/third_party/asio",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["//src/mongo/transport:unix_domain_socket_test_util"],
+    }),
 )
 
 mongo_cc_integration_test(
