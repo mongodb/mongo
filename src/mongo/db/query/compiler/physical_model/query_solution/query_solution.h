@@ -1019,10 +1019,9 @@ struct [[MONGO_MOD_NEEDS_REPLACEMENT]] IndexScanNode : public QuerySolutionNodeW
 
     int direction;
 
-    // Planning metadata only; execution stages do not consume this yet. Future execution stages
-    // will read multiple index keys and eventually the underlying WiredTiger index scan will
-    // support returning many entries at once.
-    // TODO SERVER-136309: Consume this flag to create batched index scan + fetch SBE plans.
+    // Indicates that this index scan may produce index keys in batches for its parent fetch. The
+    // SBE stage builder consumes this flag to create batched index scan + fetch plans when the
+    // plan shape supports it.
     // TODO SERVER-136310: Consume this flag to create batched index scan + fetch Classic plans.
     bool allowBatching = false;
 
