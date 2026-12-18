@@ -25,6 +25,7 @@
 #include "mongo/db/query/parsed_find_command.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/db/query/query_planner_params.h"
 #include "mongo/db/query/query_request_helper.h"
@@ -663,9 +664,9 @@ TEST_F(QueryStageSubplanTest, WholeQuerySortCandidatesReceiveYieldPolicy) {
         insert(BSON("a" << BSON_ARRAY(0 << 0) << "d" << kDocuments - i));
     }
 
-    unittest::ServerParameterGuard maxWorks("internalQueryPlanEvaluationWorks", 100000);
-    unittest::ServerParameterGuard maxResults("internalQueryPlanEvaluationMaxResults",
-                                              kDocuments + 1);
+    QueryKnobGuardForTest maxWorks(opCtx(), "internalQueryPlanEvaluationWorks", 100000);
+    QueryKnobGuardForTest maxResults(
+        opCtx(), "internalQueryPlanEvaluationMaxResults", kDocuments + 1);
     auto findCommand = std::make_unique<FindCommandRequest>(nss);
     // The 2d solutions cannot be cached for per-branch planning, forcing whole-query fallback.
     findCommand->setFilter(
