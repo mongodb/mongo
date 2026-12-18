@@ -968,6 +968,7 @@ mongo_cc_library(
         "//src/mongo/db/query/compiler/ce/sampling:persistent_sample_loader.cpp",
         "//src/mongo/db/query/compiler/ce/sampling:sample_loader.cpp",
         "//src/mongo/db/query/compiler/ce/sampling:sample_manager.cpp",
+        "//src/mongo/db/query/compiler/ce/sampling:sample_memory_util.cpp",
         "//src/mongo/db/query/compiler/ce/sampling:sample_spec.cpp",
         "//src/mongo/db/query/compiler/ce/sampling:sampling_estimator_impl.cpp",
         "//src/mongo/db/query/compiler/optimizer/join:agg_join_model.cpp",

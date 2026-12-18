@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/db/memory_tracking/memory_usage_tracker.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/util/modules.h"
@@ -11,6 +12,8 @@
 #include "mongo/util/time_support.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -22,6 +25,7 @@ namespace mongo::ce {
  * A loaded sample: contains the sampled documents plus metadata describing how the sample was
  * obtained, the projected fields, and sample-dependent cached metadata.
  * Read-only after construction, except for memoized fields.
+ * Charges its memory to the operation that loaded it, so it must not outlive that operation.
  */
 class Sample {
 public:
@@ -29,29 +33,33 @@ public:
     static Sample makeOnTheFly(std::vector<BSONObj> docs,
                                SamplingTechniqueEnum technique,
                                boost::optional<int> numChunks = boost::none,
-                               StringSet topLevelFieldNames = {}) {
+                               StringSet topLevelFieldNames = {},
+                               SimpleMemoryUsageToken memoryToken = {}) {
         return Sample(std::move(docs),
                       technique,
                       /*isPersisted=*/false,
                       /*createdAt=*/Date_t::now(),
                       /*numPagesInFullSample=*/boost::none,
-                      std::move(topLevelFieldNames),
-                      numChunks);
+                      numChunks,
+                      std::move(memoryToken),
+                      std::move(topLevelFieldNames));
     }
 
     // Factory for persistent sample
     static Sample makePersisted(std::vector<BSONObj> docs,
                                 SamplingTechniqueEnum technique,
                                 Date_t createdAt,
-                                size_t numPagesInFullSample) {
+                                size_t numPagesInFullSample,
+                                SimpleMemoryUsageToken memoryToken = {}) {
+        // Persisted samples include all fields, so they leave topLevelFieldNames empty.
+        // See SampleSpec::topLevelSampleFieldNames.
         return Sample(std::move(docs),
                       technique,
                       /*isPersisted=*/true,
                       createdAt,
                       numPagesInFullSample,
-                      // Persisted samples include all fields, so we pass an empty set.
-                      // See SampleSpec::topLevelSampleFieldNames.
-                      /*topLevelFieldNames=*/{});
+                      /*numChunks=*/boost::none,
+                      std::move(memoryToken));
     }
 
     const std::vector<BSONObj>& docs() const {
@@ -115,21 +123,35 @@ public:
         return _numChunks;
     }
 
+    /**
+     * Approximately how many bytes the sample's docs use.
+     */
+    int64_t memoryBytes() const {
+        return std::accumulate(
+            _docs.begin(), _docs.end(), int64_t{0}, [](int64_t bytes, const BSONObj& doc) {
+                return bytes + doc.objsize();
+            });
+    }
+
 private:
     Sample(std::vector<BSONObj> docs,
            SamplingTechniqueEnum technique,
            bool isPersisted,
            Date_t createdAt,
            boost::optional<size_t> numPagesInFullSample,
-           StringSet topLevelFieldNames,
-           boost::optional<int> numChunks = boost::none)
+           boost::optional<int> numChunks,
+           SimpleMemoryUsageToken memoryToken,
+           StringSet topLevelFieldNames = {})
         : _docs(std::move(docs)),
           _topLevelFieldNames(std::move(topLevelFieldNames)),
           _techniqueUsed(technique),
           _isPersisted(isPersisted),
           _createdAt(createdAt),
           _numPagesInFullSample(numPagesInFullSample),
-          _numChunks(numChunks) {}
+          _numChunks(numChunks),
+          _memoryToken(std::move(memoryToken)) {
+        _memoryToken.set(memoryBytes());
+    }
 
     std::vector<BSONObj> _docs;
     StringSet _topLevelFieldNames;
@@ -145,6 +167,8 @@ private:
     Date_t _createdAt;
     boost::optional<size_t> _numPagesInFullSample;
     boost::optional<int> _numChunks;
+    // Keeps the memory the sample holds charged to the operation for as long as the sample lives.
+    SimpleMemoryUsageToken _memoryToken;
 };
 
 }  // namespace mongo::ce

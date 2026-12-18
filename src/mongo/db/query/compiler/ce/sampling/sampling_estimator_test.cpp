@@ -10,6 +10,7 @@
 #include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/matcher/expression_leaf.h"
 #include "mongo/db/matcher/expression_tree.h"
+#include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
@@ -30,6 +31,7 @@
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
@@ -3281,6 +3283,68 @@ TEST_F(SamplingEstimatorTest, KeystringFailuresSkipSubsequentExtraction) {
     estimator.setSampleForTesting({BSON("_id" << 0 << "a" << 1)});
     ASSERT_THROWS(estimator.estimateNDV({{"a"}}, boost::none, &hashedIndex),
                   KeystringExtractionException);
+}
+
+namespace {
+// Total size of about 10KB.
+constexpr int kNumMemoryLimitDocs = 10;
+
+SamplingEstimatorImpl makeOnTheFlyEstimator(OperationContext* opCtx,
+                                            const MultipleCollectionAccessor& colls,
+                                            const NamespaceString& nss) {
+    return SamplingEstimatorImpl(opCtx,
+                                 colls,
+                                 nss,
+                                 PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                                 kNumMemoryLimitDocs,
+                                 SamplingCEMethodEnum::kRandom,
+                                 /*numChunks=*/boost::none,
+                                 /*numRecords=*/kNumMemoryLimitDocs,
+                                 nullptr /*customerQueryExpCtx*/,
+                                 SamplingSourceEnum::kOnTheFlySample);
+}
+}  // namespace
+
+TEST_F(SamplingEstimatorTest, ChargesItsSampleUntilItIsDestroyed) {
+    insertDocuments(_kTestNss, makeMemoryLimitDocs(kNumMemoryLimitDocs));
+    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    OperationMemoryUsageTracker* opTracker =
+        OperationMemoryUsageTracker::getOperationMemoryUsageTracker(operationContext());
+    const int64_t before = opTracker->inUseTrackedMemoryBytes();
+    {
+        SamplingEstimatorImpl estimator =
+            makeOnTheFlyEstimator(operationContext(), colls, _kTestNss);
+        estimator.generateSample(NoProjection{});
+        const Sample sample =
+            Sample::makeOnTheFly(estimator.getSample(), SamplingTechniqueEnum::kRandom);
+        ASSERT_GREATER_THAN(sample.memoryBytes(), 0);
+        ASSERT_EQUALS(opTracker->inUseTrackedMemoryBytes() - before, sample.memoryBytes());
+    }
+    ASSERT_EQUALS(opTracker->inUseTrackedMemoryBytes(), before);
+}
+
+TEST_F(SamplingEstimatorTest, EstimatorsLogWhenTheirSamplesExceedTheMemoryLimitTogether) {
+    // Lower the memory usage limit such that one ~10KB sample fits, but not two.
+    unittest::ServerParameterGuard limit{"internalQueryMaxMemoryUsageBytesPerOperation", 15000};
+    insertDocuments(_kTestNss, makeMemoryLimitDocs(kNumMemoryLimitDocs));
+    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    unittest::LogCaptureGuard logs;
+    {
+        SamplingEstimatorImpl first = makeOnTheFlyEstimator(operationContext(), colls, _kTestNss);
+        first.generateSample(NoProjection{});
+        ASSERT_EQUALS(logs.countBSONContainingSubset(BSON("id" << 13839302)), 0);
+        SamplingEstimatorImpl second = makeOnTheFlyEstimator(operationContext(), colls, _kTestNss);
+        second.generateSample(NoProjection{});
+        ASSERT_EQUALS(second.getSampleSize(), static_cast<size_t>(kNumMemoryLimitDocs));
+        ASSERT_EQUALS(logs.countBSONContainingSubset(BSON("id" << 13839302)), 1);
+    }
+    // Destroying the estimators released their samples' charges, so another sample fits.
+    SamplingEstimatorImpl third = makeOnTheFlyEstimator(operationContext(), colls, _kTestNss);
+    third.generateSample(NoProjection{});
+    ASSERT_EQUALS(third.getSampleSize(), static_cast<size_t>(kNumMemoryLimitDocs));
+    ASSERT_EQUALS(logs.countBSONContainingSubset(BSON("id" << 13839302)), 1);
 }
 
 }  // namespace mongo::ce

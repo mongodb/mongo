@@ -119,6 +119,7 @@ mongo_cc_library(
     name = "sampling_estimator_interface",
     deps = [
         "//src/mongo/db:query_expressions",
+        "//src/mongo/db/memory_tracking",
     ],
 )
 
@@ -127,6 +128,7 @@ mongo_cc_unit_test(
     srcs = [
         "fetch_and_persist_sample_task_test.cpp",
         "sample_manager_test.cpp",
+        "sample_memory_util_test.cpp",
         "sampling_estimator_persistent_ndv_test.cpp",
         "sampling_estimator_test.cpp",
         "stats_catalog_field_stats_test.cpp",

@@ -426,6 +426,11 @@ std::vector<int> idsOf(const std::vector<BSONObj>& docs);
 void assertIsPersistedPrefix(const Sample& sample, size_t expectedSize);
 
 /**
+ * Returns 'numDocs' docs of about 1KB each.
+ */
+std::vector<BSONObj> makeMemoryLimitDocs(int numDocs);
+
+/**
  * Enables PSAME while in scope.
  */
 class ScopedEnablePSAME {

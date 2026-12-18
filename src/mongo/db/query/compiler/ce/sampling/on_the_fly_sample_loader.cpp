@@ -17,6 +17,7 @@
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/canonical_query.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_loader.h"
+#include "mongo/db/query/compiler/ce/sampling/sample_memory_util.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/plan_executor_factory.h"
@@ -172,7 +173,8 @@ std::vector<BSONObj> executeSamplingQueryAndSample(
     const NamespaceString& nss,
     std::pair<std::unique_ptr<sbe::PlanStage>, mongo::stage_builder::PlanStageData>& plan,
     std::unique_ptr<CanonicalQuery> cq,
-    std::unique_ptr<PlanYieldPolicySBE> sbeYieldPolicy) {
+    std::unique_ptr<PlanYieldPolicySBE> sbeYieldPolicy,
+    SimpleMemoryUsageToken& memoryToken) {
     if (logv2::shouldLog(MONGO_LOGV2_DEFAULT_COMPONENT, logv2::LogSeverity::Debug(5))) {
         sbe::DebugPrintInfo debugPrintInfo{};
         LOGV2_DEBUG(10670302,
@@ -206,6 +208,7 @@ std::vector<BSONObj> executeSamplingQueryAndSample(
     BSONObj obj;
     // Execute the plan, exhaust results and cache the sample.
     while (PlanExecutor::ADVANCED == exec->getNext(&obj, nullptr)) {
+        chargeSampleMemory(opCtx, memoryToken, obj.objsize());
         docs.push_back(obj.getOwned());
     }
     return docs;
@@ -445,13 +448,20 @@ StatusWith<Sample> OnTheFlySampleLoader::tryLoad(const SampleSpec& spec) {
     auto plan = makeSamplingPlan(
         spec, _collections.lookupCollection(spec.nss), _opCtx, _technique, sbeYieldPolicy.get());
 
-    std::vector<BSONObj> docs = executeSamplingQueryAndSample(
-        _opCtx, _collections, spec.nss, plan, std::move(cq), std::move(sbeYieldPolicy));
+    SimpleMemoryUsageToken memoryToken = chargeSampleMemory(_opCtx, 0);
+    std::vector<BSONObj> docs = executeSamplingQueryAndSample(_opCtx,
+                                                              _collections,
+                                                              spec.nss,
+                                                              plan,
+                                                              std::move(cq),
+                                                              std::move(sbeYieldPolicy),
+                                                              memoryToken);
     return Sample::makeOnTheFly(std::move(docs),
                                 _technique,
                                 _technique == SamplingTechniqueEnum::kChunk ? spec.numChunks
                                                                             : boost::none,
-                                spec.topLevelSampleFieldNames);
+                                spec.topLevelSampleFieldNames,
+                                std::move(memoryToken));
 }
 
 }  // namespace mongo::ce

@@ -1482,6 +1482,13 @@ protected:
         _samplingEstimator.emplace(createSamplingEstimatorForTesting(100, 50, ce::NoProjection{}));
     }
 
+    void tearDown() override {
+        // The sample's memory is charged to the operation, so it must be freed before the
+        // operation is.
+        _samplingEstimator.reset();
+        ce::SamplingEstimatorTest::tearDown();
+    }
+
     void assertSkipScan(IndexBounds bounds) {
         assertEstimable(std::move(bounds));
     }
@@ -2319,6 +2326,14 @@ protected:
                            _estimates,
                            QueryCBRCEModeEnum::kSamplingCE,
                            *IncrementalFeatureRolloutContext::get(operationContext()));
+    }
+
+    void tearDown() override {
+        // The sample's memory is charged to the operation, so it must be freed before the
+        // operation is.
+        _estimator.reset();
+        _samplingEstimator.reset();
+        ce::SamplingEstimatorTest::tearDown();
     }
 
     // No document has 'a' equal to 5000.

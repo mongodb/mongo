@@ -779,6 +779,14 @@ void assertIsPersistedPrefix(const Sample& sample, size_t expectedSize) {
     }
 }
 
+std::vector<BSONObj> makeMemoryLimitDocs(int numDocs) {
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < numDocs; ++i) {
+        docs.push_back(BSON("_id" << i << "pad" << std::string(1000, 'x')));
+    }
+    return docs;
+}
+
 namespace {
 ClusterParameterWithStorage<PSAMEConfiguration>& psameConfigurationParameter() {
     return *ServerParameterSet::getClusterParameterSet()

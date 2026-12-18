@@ -13,6 +13,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
+#include "mongo/db/query/compiler/ce/sampling/sample_memory_util.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/internal_plans.h"
 #include "mongo/db/query/plan_executor.h"
@@ -99,7 +100,8 @@ bool isCanonicalDecimal(std::string_view digits) {
 StatusWith<std::vector<BSONObj>> findPersistentSamplePages(OperationContext* opCtx,
                                                            const NamespaceString& samplesNss,
                                                            std::string_view minId,
-                                                           std::string_view maxId) {
+                                                           std::string_view maxId,
+                                                           SimpleMemoryUsageToken& memoryToken) {
     std::vector<BSONObj> pages;
     try {
         const auto collection = acquireCollectionMaybeLockFree(
@@ -138,6 +140,7 @@ StatusWith<std::vector<BSONObj>> findPersistentSamplePages(OperationContext* opC
 
         BSONObj pageDoc;
         while (exec->getNext(&pageDoc, nullptr) == PlanExecutor::ADVANCED) {
+            chargeSampleMemory(opCtx, memoryToken, pageDoc.objsize());
             pages.push_back(pageDoc.getOwned());
         }
     } catch (const DBException& ex) {
@@ -202,7 +205,8 @@ StatusWith<std::vector<BSONObj>> PersistentSampleLoader::loadRawPersistentSample
     const auto sampleNss =
         NamespaceStringUtil::deserialize(sourceNss.dbName(), kSamplesCollectionName);
     const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(*collectionUuid);
-    auto pages = findPersistentSamplePages(opCtx, sampleNss, minId, maxId);
+    SimpleMemoryUsageToken memoryToken = chargeSampleMemory(opCtx, 0);
+    auto pages = findPersistentSamplePages(opCtx, sampleNss, minId, maxId, memoryToken);
     if (!pages.isOK() && pages.getStatus().code() == ErrorCodes::NoSuchKey) {
         return std::vector<BSONObj>{};
     }
@@ -550,7 +554,8 @@ StatusWith<Sample> PersistentSampleLoader::tryLoad(const SampleSpec& spec) {
     // every generation of the sample.
     const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(collectionUuid);
 
-    auto scanStatus = findPersistentSamplePages(_opCtx, samplesNss, minId, maxId);
+    SimpleMemoryUsageToken memoryToken = chargeSampleMemory(_opCtx, 0);
+    auto scanStatus = findPersistentSamplePages(_opCtx, samplesNss, minId, maxId, memoryToken);
 
     if (!scanStatus.isOK()) {
         recordPersistentSampleFailure(scanStatus.getStatus());
@@ -594,7 +599,8 @@ StatusWith<Sample> PersistentSampleLoader::tryLoad(const SampleSpec& spec) {
     auto sample = Sample::makePersisted(std::move(docs),
                                         persisted.getSamplingMethod(),
                                         persisted.getCreatedAt(),
-                                        numPagesInFullSample);
+                                        numPagesInFullSample,
+                                        std::move(memoryToken));
 
     recordPersistentSampleSuccess(tickSource, startTicks, sample, totalPagesRead);
 
