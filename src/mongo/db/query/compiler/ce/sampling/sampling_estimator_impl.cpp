@@ -167,18 +167,6 @@ const StringSet& TopLevelSampleFields::fieldNames() const {
     return _fieldNames.value();
 }
 
-void TopLevelSampleFields::merge(TopLevelSampleFields other) {
-    if (needsAllFields() || other.needsAllFields()) {
-        _fieldNames = kAllFields;
-    } else {
-        _fieldNames->merge(other._fieldNames.value());
-    }
-}
-
-boost::optional<StringSet&> TopLevelSampleFields::relevantIndexOutput() {
-    return !needsAllFields() ? boost::optional<StringSet&>(_fieldNames.value()) : boost::none;
-}
-
 bool TopLevelSampleFields::isProjectedWithoutId() const {
     return !needsAllFields() && !_fieldNames->empty() && !_fieldNames->contains("_id");
 }

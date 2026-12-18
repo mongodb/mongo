@@ -1560,15 +1560,6 @@ TEST(TopLevelSampleFieldsTest, IsProjectedWithoutId) {
     ASSERT_FALSE(ce::TopLevelSampleFields::allFields().isProjectedWithoutId());
 }
 
-TEST(TopLevelSampleFieldsTest, RelevantIndexOutputWritesThroughToFieldNames) {
-    ce::TopLevelSampleFields fields{StringSet{"a"}};
-    auto out = fields.relevantIndexOutput();
-    ASSERT_TRUE(out.has_value());
-    out->insert("b");
-    ASSERT_EQ(fields.fieldNames(), (StringSet{"a", "b"}));
-    ASSERT_FALSE(ce::TopLevelSampleFields::allFields().relevantIndexOutput().has_value());
-}
-
 TEST(TopLevelSampleFieldsTest, ToProjectionParamsProjectsOnlyNonEmptyFieldNames) {
     auto projection = ce::TopLevelSampleFields{StringSet{"a", "b"}}.toProjectionParams();
     ASSERT_EQ(std::get<ce::TopLevelFieldsProjection>(projection), (StringSet{"a", "b"}));

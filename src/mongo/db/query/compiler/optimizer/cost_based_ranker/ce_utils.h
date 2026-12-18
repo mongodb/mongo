@@ -11,6 +11,10 @@
 
 #include <span>
 
+namespace mongo::ce {
+class TopLevelSampleFields;
+}  // namespace mongo::ce
+
 namespace mongo::cost_based_ranker {
 
 /**
@@ -31,7 +35,12 @@ SelectivityEstimate conjExponentialBackoff(std::span<SelectivityEstimate> conjSe
  */
 SelectivityEstimate disjExponentialBackoff(std::span<SelectivityEstimate> disjSelectivities);
 
-void addFieldsToRelevantIndexOutput(const IndexEntry& index, StringSet& relevantIndexOutput);
+/**
+ * Adds index keys and partial-filter dependencies to the sampled fields.
+ * Requests all fields for whole-document dependencies.
+ */
+void addFieldsToRelevantIndexOutput(const IndexEntry& index,
+                                    ce::TopLevelSampleFields& relevantIndexOutput);
 
 /**
  * Returns true if the CE/costing of the given StageType is not yet supported by CBR.

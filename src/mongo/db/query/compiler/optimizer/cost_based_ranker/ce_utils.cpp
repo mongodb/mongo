@@ -3,9 +3,11 @@
 
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_utils.h"
 
+#include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/compiler/dependency_analysis/match_expression_dependencies.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace mongo::cost_based_ranker {
 
@@ -69,21 +71,28 @@ SelectivityEstimate disjExponentialBackoff(std::span<SelectivityEstimate> disjSe
     return expBackoffInternal<false /*isConjunction*/>(disjSelectivities);
 }
 
-void addFieldsToRelevantIndexOutput(const IndexEntry& index, StringSet& relevantIndexOutput) {
+void addFieldsToRelevantIndexOutput(const IndexEntry& index,
+                                    ce::TopLevelSampleFields& relevantIndexOutput) {
+    if (relevantIndexOutput.needsAllFields()) {
+        return;
+    }
+    StringSet fields;
     const auto& keyNames = index.keyPattern.getFieldNames<StringSet>();
     for (const auto& keyName : keyNames) {
-        relevantIndexOutput.insert(keyName.substr(0, keyName.find('.')));
+        fields.insert(keyName.substr(0, keyName.find('.')));
     }
     if (index.filterExpr) {
         DepsTracker deps;
         dependency_analysis::addDependencies(index.filterExpr, &deps);
-        tassert(13463300,
-                "Partial index filter must not require the whole document",
-                !deps.needWholeDocument);
+        if (deps.needWholeDocument) {
+            relevantIndexOutput = ce::TopLevelSampleFields::allFields();
+            return;
+        }
         for (const auto& path : deps.fields) {
-            relevantIndexOutput.insert(path.substr(0, path.find('.')));
+            fields.insert(path.substr(0, path.find('.')));
         }
     }
+    relevantIndexOutput.merge(ce::TopLevelSampleFields{std::move(fields)});
 }
 
 bool isNodeUnsupportedByCBR(StageType type) {

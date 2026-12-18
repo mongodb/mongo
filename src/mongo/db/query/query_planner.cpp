@@ -1025,7 +1025,7 @@ void extendCandidatePlans(const CanonicalQuery& query,
                           const std::vector<IndexEntry>& relevantIndices,
                           bool hasHint,
                           QueryPlannerIXSelect::QueryContext queryContext,
-                          boost::optional<StringSet&> relevantIndexOutput,
+                          ce::TopLevelSampleFields* relevantIndexOutput,
                           boost::optional<bool&> hasRelevantMultikeyIndex,
                           std::vector<std::unique_ptr<QuerySolution>>& out) {
     const bool isDistinctMultiplanningEnabled =
@@ -1111,8 +1111,8 @@ void extendCandidatePlans(const CanonicalQuery& query,
                             // predicates in the query and thus not in the list of relevantIndices.
                             // As a result, we need to add the fields of this index to the
                             // relevantIndexOutput set.
-                            cost_based_ranker::addFieldsToRelevantIndexOutput(
-                                index, relevantIndexOutput.get());
+                            cost_based_ranker::addFieldsToRelevantIndexOutput(index,
+                                                                              *relevantIndexOutput);
                         }
                         if (hasRelevantMultikeyIndex) {
                             *hasRelevantMultikeyIndex |= index.multikey;
@@ -1166,8 +1166,7 @@ void extendCandidatePlans(const CanonicalQuery& query,
                     // predicates in the query and thus not in the list of relevantIndices used.
                     // As a result, we need to add the fields of this index to the
                     // relevantIndexOutput set.
-                    cost_based_ranker::addFieldsToRelevantIndexOutput(index,
-                                                                      relevantIndexOutput.get());
+                    cost_based_ranker::addFieldsToRelevantIndexOutput(index, *relevantIndexOutput);
                 }
                 if (hasRelevantMultikeyIndex) {
                     *hasRelevantMultikeyIndex |= index.multikey;
@@ -1204,7 +1203,7 @@ void extendCandidatePlans(const CanonicalQuery& query,
 StatusWith<std::vector<std::unique_ptr<QuerySolution>>> QueryPlanner::plan(
     const CanonicalQuery& query,
     const QueryPlannerParams& params,
-    boost::optional<StringSet&> relevantIndexOutput,
+    ce::TopLevelSampleFields* relevantIndexOutput,
     boost::optional<bool&> hasRelevantMultikeyIndex) {
     LOGV2_DEBUG(20967,
                 5,
@@ -1404,7 +1403,7 @@ StatusWith<std::vector<std::unique_ptr<QuerySolution>>> QueryPlanner::plan(
         // field names of all the keys in the set of relevantIndices.
         if (relevantIndexOutput) {
             cost_based_ranker::addFieldsToRelevantIndexOutput(relevantIndices[i],
-                                                              relevantIndexOutput.get());
+                                                              *relevantIndexOutput);
         }
         if (hasRelevantMultikeyIndex) {
             *hasRelevantMultikeyIndex |= relevantIndices[i].multikey;
@@ -2502,7 +2501,7 @@ StatusWith<QueryPlanner::SubqueriesPlanningResult> QueryPlanner::planSubqueries(
     const QueryPlannerParams& params,
     ce::SamplingEstimator* samplingEstimator,
     const ce::ExactCardinalityEstimator* exactCardinality,
-    boost::optional<StringSet&> topLevelSampleFieldNames) {
+    ce::TopLevelSampleFields* topLevelSampleFieldNames) {
     tassert(11321042,
             fmt::format("Expected the primary match expression to be an OR, but found type {}",
                         static_cast<int>(query.getPrimaryMatchExpression()->matchType())),

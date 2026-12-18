@@ -136,7 +136,7 @@ std::vector<std::unique_ptr<QuerySolution>> cbrRankPlans(
     auto topLevelSampleFieldNames =
         ce::extractTopLevelFieldsFromMatchExpression(cq->getPrimaryMatchExpression());
     auto statusWithMultiPlanSolns =
-        QueryPlanner::plan(*cq, plannerParams, topLevelSampleFieldNames.relevantIndexOutput());
+        QueryPlanner::plan(*cq, plannerParams, &topLevelSampleFieldNames);
 
     if (statusWithMultiPlanSolns.isOK()) {
         ce::ensureIdForUniqueDocumentCount(topLevelSampleFieldNames,

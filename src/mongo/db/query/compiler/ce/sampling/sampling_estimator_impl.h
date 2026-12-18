@@ -52,12 +52,13 @@ public:
      * Adds the fields of 'other' to 'this'. If either side needs all fields, marks 'this' as
      * needing all fields.
      */
-    void merge(TopLevelSampleFields other);
-
-    /**
-     * Helper to construct relevant indexes for the query planner.
-     */
-    boost::optional<StringSet&> relevantIndexOutput();
+    void merge(TopLevelSampleFields other) {
+        if (needsAllFields() || other.needsAllFields()) {
+            _fieldNames = kAllFields;
+        } else {
+            _fieldNames->merge(other._fieldNames.value());
+        }
+    }
 
     /**
      * Returns true if the sample is projected and does not already contain '_id'.

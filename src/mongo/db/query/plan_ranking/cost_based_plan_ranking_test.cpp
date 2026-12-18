@@ -45,7 +45,7 @@ StatusWith<PlanRankingResult> planAndRank(plan_ranking::PlanRankingStrategy& str
     auto statusWithMultiPlanSolns =
         QueryPlanner::plan(query,
                            *plannerData.plannerParams,
-                           topLevelSampleFieldNames.relevantIndexOutput(),
+                           &topLevelSampleFieldNames,
                            boost::optional<bool&>(hasRelevantMultikeyIndex));
     if (!statusWithMultiPlanSolns.isOK()) {
         return statusWithMultiPlanSolns.getStatus();

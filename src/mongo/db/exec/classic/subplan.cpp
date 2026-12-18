@@ -189,15 +189,14 @@ Status SubplanStage::pickBestPlan(const QueryPlannerParams& plannerParams,
 
     // Run the plan enumerator for each of the $or branches thus enumerating all plans for each
     // $or branch.
-    auto subplanningStatus =
-        QueryPlanner::planSubqueries(expCtx()->getOperationContext(),
-                                     getSolutionCachedData,
-                                     collection(),
-                                     *_query,
-                                     plannerParams,
-                                     samplingEstimator.get(),
-                                     exactCardinality.get(),
-                                     topLevelSampleFieldNames.relevantIndexOutput());
+    auto subplanningStatus = QueryPlanner::planSubqueries(expCtx()->getOperationContext(),
+                                                          getSolutionCachedData,
+                                                          collection(),
+                                                          *_query,
+                                                          plannerParams,
+                                                          samplingEstimator.get(),
+                                                          exactCardinality.get(),
+                                                          &topLevelSampleFieldNames);
 
 
     // If the plan ranker is cost-based, plan each branch of the $or using the respective

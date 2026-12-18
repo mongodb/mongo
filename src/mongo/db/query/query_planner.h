@@ -29,6 +29,7 @@ namespace mongo {
 
 namespace ce {
 class FieldStatsEstimator;
+class TopLevelSampleFields;
 }  // namespace ce
 
 class Collection;
@@ -91,15 +92,15 @@ public:
     /**
      * Returns the list of possible query solutions for the provided 'query' for multi-planning.
      * Uses the indices and other data in 'params' to determine the set of available plans.
-     * If relevantIndexOutput is set, the referenced set is populated with the names of the
-     * top-level fields in the relevant indices.
+     * If relevantIndexOutput is non-null, it is augmented with relevant index keys and partial
+     * filter dependencies. See addFieldsToRelevantIndexOutput.
      * If hasRelevantMultikeyIndex is set, the referenced bool is set to true if there are
      * relevant multikey indices.
      */
     static StatusWith<std::vector<std::unique_ptr<QuerySolution>>> plan(
         const CanonicalQuery& query,
         const QueryPlannerParams& params,
-        boost::optional<StringSet&> relevantIndexOutput = boost::none,
+        ce::TopLevelSampleFields* relevantIndexOutput = nullptr,
         boost::optional<bool&> hasRelevantMultikeyIndex = boost::none);
 
     /**
@@ -154,7 +155,7 @@ public:
         const QueryPlannerParams& params,
         ce::SamplingEstimator* samplingEstimator,
         const ce::ExactCardinalityEstimator* exactCardinality,
-        boost::optional<StringSet&> topLevelSampleFieldNames = boost::none);
+        ce::TopLevelSampleFields* topLevelSampleFieldNames = nullptr);
 
     /**
      * Generates and returns the index tag tree that will be inserted into the plan cache. This data
