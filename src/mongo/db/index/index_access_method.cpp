@@ -22,6 +22,7 @@
 #include "mongo/db/index/preallocated_container_pool.h"
 #include "mongo/db/index/wildcard_access_method.h"
 #include "mongo/db/index_builds/index_build_interceptor.h"
+#include "mongo/db/index_builds/loader.h"
 #include "mongo/db/index_builds/primary_driven/enabled.h"
 #include "mongo/db/index_names.h"
 #include "mongo/db/matcher/expression.h"
@@ -74,8 +75,6 @@ using std::pair;
 
 using IndexVersion = IndexDescriptor::IndexVersion;
 
-MONGO_FAIL_POINT_DEFINE(hangIndexBuildDuringBulkLoadPhase);
-MONGO_FAIL_POINT_DEFINE(hangIndexBuildDuringBulkLoadPhaseSecond);
 
 /**
  * Static factory method that constructs and returns an appropriate IndexAccessMethod depending on
@@ -1171,34 +1170,6 @@ private:
         const SortOptions& opts,
         const boost::optional<std::vector<SorterRange>>& ranges = boost::none) const;
 
-    /**
-     * Inserts key into the index. Returns true if successfully inserted, or false on a KeyExists
-     * error.
-     */
-    bool _addKeyForCommit(
-        OperationContext* opCtx,
-        RecoveryUnit& ru,
-        const CollectionPtr& coll,
-        const key_string::View& key,
-        boost::optional<container_write::CanAcceptContainerWritesGuarantee> wg = boost::none);
-
-    /**
-     * Inserts a range of keys into the index. Returns the number of keys inserted, which is less
-     * than 'keys.size()' if any of them was already present in the container.
-     */
-    int64_t _addKeysForCommit(OperationContext* opCtx,
-                              RecoveryUnit& ru,
-                              const CollectionPtr& coll,
-                              std::span<const key_string::Value> keys);
-
-    void _debugEnsureSorted(const Data& data);
-
-    bool _duplicateCheck(OperationContext* opCtx,
-                         const IndexCatalogEntry* entry,
-                         const Data& data,
-                         bool dupsAllowed,
-                         const RecordIdHandlerFn& onDuplicateRecord);
-
     Sorter::Settings _makeSorterSettings() const;
 
     std::unique_ptr<SortedDataBuilderInterface> _builder;
@@ -1225,12 +1196,6 @@ private:
     // Once we're past any keys that already exist in the table, we can set this as a performance
     // optimization.
     boost::optional<container_write::NonexistentKeyGuarantee> _nonexistentKeyGuarantee;
-
-    // Scratch space for the batched container insert in _addKeysForCommit(), which needs the keys
-    // and their type bits as two parallel arrays of spans. Held as members purely so the storage is
-    // reused across batches rather than reallocated for every one.
-    std::vector<std::span<const char>> _batchedKeyViews;
-    std::vector<std::span<const char>> _batchedTypeBitsViews;
 };
 
 BulkBuilderImpl::BulkBuilderImpl(const IndexCatalogEntry* entry,
@@ -1300,58 +1265,6 @@ void BulkBuilderImpl::setIsMultikey(size_t numberOfKeys,
         _iam->shouldMarkIndexAsMultikey(numberOfKeys, multikeyMetadataKeys, multikeyPaths);
     if (!multikeyMetadataKeys.empty()) {
         _hasMultiKeyMetadataKeys = true;
-    }
-}
-
-bool BulkBuilderImpl::_duplicateCheck(OperationContext* opCtx,
-                                      const IndexCatalogEntry* entry,
-                                      const Data& data,
-                                      bool dupsAllowed,
-                                      const RecordIdHandlerFn& onDuplicateRecord) {
-
-    // Duplicate checking is only applicable to unique (including id) indexes
-    if (!entry->descriptor()->unique()) {
-        return false;
-    }
-
-    auto keyFormat = _iam->getSortedDataInterface()->rsKeyFormat();
-    auto& key = data.first;
-    int cmpData = key.compareWithoutRecordId(_previousKey, keyFormat);
-    if (cmpData != 0) {
-        invariant(cmpData > 0);
-        return false;
-    }
-
-    if (dupsAllowed) {
-        return true;
-    }
-
-    RecordId recordId = key_string::decodeRecordIdAtEnd(key.getView(), keyFormat);
-
-    // If supplied, onDuplicateRecord may be able to clean up the state, such as by moving the
-    // duplicate to a different collection
-    if (onDuplicateRecord) {
-        uassertStatusOK(onDuplicateRecord(recordId));
-        return true;
-    }
-
-    // Otherwise we just report the duplicate error
-    BSONObj dupKey = key_string::toBson(key, _iam->getSortedDataInterface()->getOrdering());
-    uassertStatusOK(buildDupKeyErrorStatus(dupKey.getOwned(),
-                                           entry->getNSSFromCatalog(opCtx),
-                                           entry->descriptor()->indexName(),
-                                           entry->descriptor()->keyPattern(),
-                                           entry->descriptor()->collation()));
-    MONGO_COMPILER_UNREACHABLE;  // The status will never be OK
-}
-
-void BulkBuilderImpl::_debugEnsureSorted(const Data& data) {
-    if (data.first.compare(_previousKey) < 0) {
-        LOGV2_FATAL_NOTRACE(31171,
-                            "Expected the next key to be greater than or equal to the previous key",
-                            "nextKey"_attr = data.first.toString(),
-                            "previousKey"_attr = _previousKey.toString(),
-                            "index"_attr = _indexName);
     }
 }
 
@@ -1463,174 +1376,67 @@ Status BulkBuilderImpl::commit(OperationContext* opCtx,
     uassert(
         ErrorCodes::BadValue, "onNKeysLoadedFnInterval must be >= 1", onNKeysLoadedFnInterval >= 1);
     tassert(12723201, "BulkBuilder::done must be called before commit", _done);
-    Timer timer;
-    const auto phase = IndexBuildPhaseEnum::kBulkLoad;
 
-    _ns = entry->getNSSFromCatalog(opCtx);
+    Timer timer;
     auto it = _sorter->done();
 
-    ProgressMeterHolder pm;
-    {
-        std::unique_lock<Client> lk(*opCtx->getClient());
-        pm.set(lk,
-               CurOp::get(opCtx)->setProgress(
-                   lk, _progressMessage, _keysInserted, /*secondsBetween=*/3),
-               opCtx);
-    }
-
-    auto keyFormat = _iam->getSortedDataInterface()->rsKeyFormat();
-    RecordId wildcardMultikeyMetadataRecordId = record_id_helpers::reservedIdFor(
-        record_id_helpers::ReservationId::kWildcardMultikeyMetadataId, keyFormat);
-
-    int64_t iterations = 0;
-
-    std::vector<key_string::Value> batch;
-    size_t bytesInBatch = 0;
-    int64_t nKeys = 0;
-    int64_t keysCounted = 0;
-    int64_t bytesCounted = 0;
-    Microseconds durationLastUpdated{0};
-
-    auto commitBatch = [&]() {
-        if (batch.empty()) {
-            return;
-        }
-        auto keysInserted = writeConflictRetry(opCtx, "addingKey", _ns, [&] {
-            WriteUnitOfWork wunit(opCtx);
-            int64_t keysAdded = _addKeysForCommit(opCtx, ru, *collection, batch);
-            wunit.commit();
-            return keysAdded;
-        });
-        nKeys += keysInserted;
-        keysCounted += batch.size();
-        bytesCounted += bytesInBatch;
-        onBatchCommitted(static_cast<int64_t>(batch.size()), static_cast<int64_t>(bytesInBatch));
-        batch.clear();
-        bytesInBatch = 0;
-        updateProcessedMetrics(phase, timer, &keysCounted, &bytesCounted, &durationLastUpdated);
-        if (nKeys >= onNKeysLoadedFnInterval) {
-            onNKeysLoaded();
-            nKeys = 0;
-        }
+    index_builds::loader::IndexState state{
+        .ns = _ns,
+        .previousKey = _previousKey,
+        .builder = _builder,
+        .progressMessage = _progressMessage,
+        .indexName = _indexName,
+        .keysInserted = _keysInserted,
+        .hasMultiKeyMetadataKeys = _hasMultiKeyMetadataKeys,
+        .keyFormat = _iam->getSortedDataInterface()->rsKeyFormat(),
+        .sortedDataInterface = *_iam->getSortedDataInterface(),
+        .replicateContainerWrites = _containerWriteBehavior == ContainerWriteBehavior::kReplicate,
+        .nonexistentKeyGuarantee = _nonexistentKeyGuarantee,
     };
 
-    ON_BLOCK_EXIT([&] {
-        updateProcessedMetrics(
-            phase, timer, &keysCounted, &bytesCounted, &durationLastUpdated, true);
-    });
+    index_builds::loader::Callbacks callbacks{
+        .onDuplicateRecord = onDuplicateRecord
+            ? std::function<Status(const RecordId&)>(
+                  [&](const RecordId& recordId) { return onDuplicateRecord(recordId); })
+            : nullptr,
+        .updateMetrics =
+            [](const Timer& timer,
+               int64_t* keysCounted,
+               int64_t* bytesCounted,
+               Microseconds* durationLastUpdated,
+               bool force) {
+                updateProcessedMetrics(IndexBuildPhaseEnum::kBulkLoad,
+                                       timer,
+                                       keysCounted,
+                                       bytesCounted,
+                                       durationLastUpdated,
+                                       force);
+            },
+        .onDuplicateKeyInserted =
+            [&](const CollectionPtr& coll, const key_string::View& key) {
+                return onDuplicateKeyInserted(coll, key);
+            },
+        .yieldIterations = yieldIterations,
+        .yield = [&](OperationContext* opCtx) { return yieldFn(opCtx); },
+        .onNKeysLoadedFnInterval = onNKeysLoadedFnInterval,
+        .onNKeysLoaded = [&] { onNKeysLoaded(); },
+        .onBatchCommitted =
+            [&](int64_t keysWritten, int64_t bytesWritten) {
+                onBatchCommitted(keysWritten, bytesWritten);
+            },
+    };
 
-    while (it && it->more()) {
-        opCtx->checkForInterrupt();
-
-        auto failPointHang = [opCtx, iterations, &indexName = _indexName](FailPoint& fp) {
-            fp.executeIf(
-                [&fp, opCtx, iterations, &indexName](const BSONObj& data) {
-                    LOGV2(4924400,
-                          "Hanging index build during bulk load phase",
-                          "iteration"_attr = iterations,
-                          "index"_attr = indexName);
-
-                    fp.pauseWhileSet(opCtx);
-                },
-                [iterations, &indexName](const BSONObj& data) {
-                    auto indexNames = data.getObjectField("indexNames");
-                    return iterations == data["iteration"].numberLong() &&
-                        std::any_of(indexNames.begin(),
-                                    indexNames.end(),
-                                    [&indexName](const auto& elem) {
-                                        return indexName == elem.String();
-                                    });
-                });
-        };
-        failPointHang(hangIndexBuildDuringBulkLoadPhase);
-        failPointHang(hangIndexBuildDuringBulkLoadPhaseSecond);
-
-        auto data = it->next();
-        if (kDebugBuild) {
-            _debugEnsureSorted(data);
-        }
-
-        // If any multikey metadata keys were created, there could be duplicates if two documents
-        // have the same shapes resulting in identical multikey paths. Compare the full KeyString
-        // because all these keys share the same dummy RecordId.
-        if (_hasMultiKeyMetadataKeys && data.first.compare(_previousKey) == 0) {
-            RecordId recordId = key_string::decodeRecordIdAtEnd(data.first.getView(), keyFormat);
-            tassert(11480600,
-                    str::stream() << "Duplicate key " << data.first.toString()
-                                  << " with unexpected RecordId " << recordId.toString(),
-                    recordId == wildcardMultikeyMetadataRecordId);
-            continue;
-        }
-
-        // Before attempting to insert, check if this key is a duplicate of the previous one
-        // inserted. onDuplicateRecord may attempt to perform a write to repair the state, which can
-        // potentially fail.
-        bool isDup;
-        try {
-            isDup = _duplicateCheck(opCtx, entry, data, dupsAllowed, onDuplicateRecord);
-        } catch (DBException& e) {
-            return e.toStatus();
-        }
-
-        if (isDup && !dupsAllowed) {
-            // onDuplicateRecord took care of processing this duplicate key, so we don't need to do
-            // anything.
-            continue;
-        }
-
-        _previousKey = data.first;
-
-        if (isDup) {
-            if (auto status = onDuplicateKeyInserted(*collection, data.first); !status.isOK())
-                return status;
-        }
-
-        try {
-            bytesInBatch += data.first.getSize();
-            batch.push_back(std::move(data.first));
-            if (batch.size() >= keyBatchSize || bytesInBatch >= keyBatchBytes || !it->more()) {
-                commitBatch();
-            }
-        } catch (DBException& e) {
-            batch.clear();
-            bytesInBatch = 0;
-            Status status = e.toStatus();
-            // Duplicates are checked before inserting.
-            invariant(status.code() != ErrorCodes::DuplicateKey);
-            return status;
-        }
-
-        // Yield locks every 'yieldIterations' key insertions.
-        if (yieldIterations > 0 && (++iterations % yieldIterations == 0)) {
-            commitBatch();
-            std::tie(collection, entry) = yieldFn(opCtx);
-        }
-
-        {
-            std::unique_lock<Client> lk(*opCtx->getClient());
-            // If we're here either it's a dup and we're cool with it or the addKey went
-            // just fine.
-            pm.get(lk)->hit();
-        }
-    }
-
-    // Final flush of any remaining batched keys.
-    commitBatch();
-
-    {
-        std::unique_lock<Client> lk(*opCtx->getClient());
-        pm.get(lk)->finished();
-    }
-
-    _builder.reset();
-
-    LOGV2(20685,
-          "Index build: inserted keys from external sorter into index",
-          logAttrs(_ns),
-          "index"_attr = _indexName,
-          "keysInserted"_attr = _keysInserted,
-          "duration"_attr = duration_cast<Milliseconds>(timer.elapsed()));
-    return Status::OK();
+    return index_builds::loader::loadSortedKeys(opCtx,
+                                                ru,
+                                                collection,
+                                                entry,
+                                                state,
+                                                *it,
+                                                callbacks,
+                                                timer,
+                                                dupsAllowed,
+                                                keyBatchSize,
+                                                keyBatchBytes);
 }
 
 IndexStateInfo makeIndexStateInfo(BulkBuilderImpl::Sorter::PersistedState state,
@@ -1665,88 +1471,6 @@ void BulkBuilderImpl::releaseSorter() {
     _sorter.reset();
 }
 
-bool BulkBuilderImpl::_addKeyForCommit(
-    OperationContext* opCtx,
-    RecoveryUnit& ru,
-    const CollectionPtr& coll,
-    const key_string::View& key,
-    boost::optional<container_write::CanAcceptContainerWritesGuarantee> wg) {
-    if (_containerWriteBehavior == ContainerWriteBehavior::kReplicate) {
-        auto status = container_write::insert(opCtx,
-                                              ru,
-                                              _iam->getSortedDataInterface()->getContainer(),
-                                              key.getKeyAndRecordIdView(),
-                                              key.getTypeBitsView(),
-                                              wg,
-                                              _nonexistentKeyGuarantee);
-        if (status == ErrorCodes::KeyExists) {
-            // The key was already inserted by a previous bulk builder on this same container.
-            return false;
-        } else if (!_nonexistentKeyGuarantee && status.isOK()) {
-            // We've reached the end of any keys previously inserted. From this point forward, we
-            // can assume that the keys we're inserting do not already exist in the container.
-            _nonexistentKeyGuarantee.emplace();
-        }
-        uassertStatusOK(status);
-        return true;
-    }
-
-    if (!_builder) {
-        _builder = _iam->getSortedDataInterface()->makeBulkBuilder(opCtx, ru);
-    }
-    _builder->addKey(ru, key);
-    return true;
-}
-
-int64_t BulkBuilderImpl::_addKeysForCommit(OperationContext* opCtx,
-                                           RecoveryUnit& ru,
-                                           const CollectionPtr& coll,
-                                           std::span<const key_string::Value> keys) {
-    int64_t keysAdded = 0;
-    size_t i = 0;
-    const auto writeGuarantee = _containerWriteBehavior == ContainerWriteBehavior::kReplicate
-        ? boost::make_optional(
-              container_write::CanAcceptContainerWritesGuarantee::assertCanAcceptContainerWrites(
-                  opCtx))
-        : boost::none;
-    // Until the NonexistentKeyGuarantee is established the keys have to go in one at a time, via
-    // the single-key path.
-    for (; !_nonexistentKeyGuarantee && i < keys.size(); ++i) {
-        if (_addKeyForCommit(opCtx, ru, coll, keys[i], writeGuarantee)) {
-            ++keysAdded;
-        }
-    }
-
-    // Early exit if this inserted all keys.
-    if (i == keys.size()) {
-        return keysAdded;
-    }
-
-    // Past that point the writes are blind, so the whole remaining range can go in as one batched
-    // insert sharing a single cursor.
-    _batchedKeyViews.clear();
-    _batchedTypeBitsViews.clear();
-    _batchedKeyViews.reserve(keys.size() - i);
-    _batchedTypeBitsViews.reserve(keys.size() - i);
-
-    for (const auto& key : keys.subspan(i)) {
-        // The View borrows from the Value, which lives in the caller's batch for the duration of
-        // this call, so the spans collected here stay valid through the insert below.
-        key_string::View view{key};
-        _batchedKeyViews.push_back(view.getKeyAndRecordIdView());
-        _batchedTypeBitsViews.push_back(view.getTypeBitsView());
-    }
-
-    uassertStatusOK(container_write::insert(opCtx,
-                                            ru,
-                                            _iam->getSortedDataInterface()->getContainer(),
-                                            _batchedKeyViews,
-                                            _batchedTypeBitsViews,
-                                            writeGuarantee,
-                                            _nonexistentKeyGuarantee));
-
-    return keysAdded + static_cast<int64_t>(_batchedKeyViews.size());
-}
 
 std::unique_ptr<BulkBuilderImpl::Sorter> BulkBuilderImpl::_makeSorter(
     std::shared_ptr<Spiller> spiller,

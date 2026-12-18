@@ -100,6 +100,7 @@ mongo_cc_library(
         "//src/mongo/db/geo:geoparser",
         "//src/mongo/db/index:preallocated_container_pool",
         "//src/mongo/db/index_builds:index_build_interceptor",
+        "//src/mongo/db/index_builds:loader",
         "//src/mongo/db/index_builds:resumable_index_builds_idl",
         "//src/mongo/db/index_builds/primary_driven:enabled",
         "//src/mongo/db/pipeline:document_path_support",

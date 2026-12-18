@@ -419,6 +419,47 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_library(
+    name = "loader",
+    srcs = [
+        "loader.cpp",
+    ],
+    deps = [
+        "//src/mongo/db:record_id_helpers",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db:service_context",
+        "//src/mongo/db:shard_role_api",
+        "//src/mongo/db/collection_crud:container_write",
+        "//src/mongo/db/shard_role/lock_manager:exception_util",
+        "//src/mongo/db/shard_role/shard_catalog:index_catalog",
+        "//src/mongo/db/sorter:sorter_base",
+        "//src/mongo/db/storage:index_entry_comparison",
+        "//src/mongo/db/storage:record_store_base",
+        "//src/mongo/db/storage:write_unit_of_work",
+        "//src/mongo/db/storage/key_string",
+        "//src/mongo/util:progress_meter",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "loader_test",
+    srcs = [
+        "loader_test.cpp",
+    ],
+    tags = [
+        "mongo_unittest_eighth_group",
+        "server-index-builds",
+    ],
+    deps = [
+        ":index_build_test_helpers",
+        ":loader",
+        "//src/mongo/db:record_id_helpers",
+        "//src/mongo/db:service_context_d_test_fixture",
+        "//src/mongo/db/index:index_access_method",
+        "//src/mongo/db/shard_role",
+    ],
+)
+
+mongo_cc_library(
     name = "index_build_test_helpers",
     srcs = [
         "index_build_test_helpers.cpp",
