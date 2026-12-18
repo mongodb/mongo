@@ -71,6 +71,15 @@ describe("view-of-view subpipeline resolution", function () {
             ]),
         );
 
+        // viewSkipTaggedUnionOuter: coll unioned with viewSkip, tagging only the union side.
+        // Without a filter after the $skip, dropping viewSkip's pipeline or applying it twice
+        // changes which tagged docs come back.
+        assert.commandWorked(
+            testDB.createView("viewSkipTaggedUnionOuter", "coll", [
+                {$unionWith: {coll: "viewSkip", pipeline: [{$set: {tag: "sub"}}]}},
+            ]),
+        );
+
         // viewSkipLookupOuter: $lookup against viewSkip with a user pipeline that filters and
         // tags. Single-apply on the subpipe is [$skip 1, $match a:true, $set tag:"sub"] over
         // coll.
@@ -266,6 +275,89 @@ describe("view-of-view subpipeline resolution", function () {
                         "joined doc should carry tag from user pipeline: " + tojson(j),
                     );
                 }
+            }
+        });
+
+        // The cases below $lookup from different kinds of views whose definitions contain a
+        // $unionWith on a second view, with the view-of-view on the foreign side.
+        it("applies the nested view's pipeline in a pipeline $lookup on a view-of-view", function () {
+            // coll's four docs, plus viewSkip's [2, 3, 4] tagged by the union pipeline.
+            const expected = [
+                {_id: 1, a: true, b: false},
+                {_id: 2, a: false, b: true},
+                {_id: 3, a: true, b: true},
+                {_id: 4, a: false, b: false},
+                {_id: 2, a: false, b: true, tag: "sub"},
+                {_id: 3, a: true, b: true, tag: "sub"},
+                {_id: 4, a: false, b: false, tag: "sub"},
+            ];
+
+            const result = this.testDB.coll
+                .aggregate([
+                    {$lookup: {from: "viewSkipTaggedUnionOuter", as: "joined", pipeline: []}},
+                ])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                assertArrayEq({actual: doc.joined, expected, extraErrorMsg: tojson(doc)});
+            }
+        });
+
+        it("applies the nested view's pipeline in a localField/foreignField $lookup on a view-of-view", function () {
+            const expectedByA = {
+                true: [
+                    {_id: 1, a: true, b: false},
+                    {_id: 3, a: true, b: true},
+                    {_id: 3, a: true, b: true, tag: "sub"},
+                ],
+                false: [
+                    {_id: 2, a: false, b: true},
+                    {_id: 4, a: false, b: false},
+                    {_id: 2, a: false, b: true, tag: "sub"},
+                    {_id: 4, a: false, b: false, tag: "sub"},
+                ],
+            };
+
+            const result = this.testDB.coll
+                .aggregate([
+                    {
+                        $lookup: {
+                            from: "viewSkipTaggedUnionOuter",
+                            localField: "a",
+                            foreignField: "a",
+                            as: "joined",
+                        },
+                    },
+                ])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                assertArrayEq({
+                    actual: doc.joined,
+                    expected: expectedByA[doc.a],
+                    extraErrorMsg: tojson(doc),
+                });
+            }
+        });
+
+        it("does not double-apply or drop $count for a $lookup on a view-of-view", function () {
+            // With viewCount's [$match b:true, $count n] intact the union branch reports n: 2.
+            const result = this.testDB.coll
+                .aggregate([{$lookup: {from: "viewCountUnionOuter", as: "joined", pipeline: []}}])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                const fromCountSide = doc.joined.filter((d) => d.n !== undefined);
+                assert.eq(fromCountSide.length, 1, "expected exactly one doc from viewCount side", {
+                    doc,
+                });
+                assert.eq(fromCountSide[0].n, 2, "viewCount should report n: 2", {doc});
+                assert.eq(fromCountSide[0].y, 2, "user-pipeline $set y=$n should produce y: 2", {
+                    doc,
+                });
             }
         });
     });
