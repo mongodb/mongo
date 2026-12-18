@@ -255,7 +255,7 @@ describe("write command slow query logs", function () {
             type: "command",
             expectedNs: fullNs,
             expectedNReturned: 1,
-            // TODO(SERVER-137429): drop the gating once the feature flag is removed.
+            // TODO(SERVER-137448): drop the gating once the feature flag is removed.
             expectQueryShapeHash: FeatureFlagUtil.isPresentAndEnabled(
                 this.db,
                 "QueryStatsAdditionalWriteCommands",
@@ -286,7 +286,7 @@ describe("write command slow query logs", function () {
             type: "command",
             expectedNs: fullNs,
             expectedNReturned: 1,
-            // TODO(SERVER-137429): drop the gating once the feature flag is removed.
+            // TODO(SERVER-137448): drop the gating once the feature flag is removed.
             expectQueryShapeHash: FeatureFlagUtil.isPresentAndEnabled(
                 this.db,
                 "QueryStatsAdditionalWriteCommands",

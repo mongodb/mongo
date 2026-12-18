@@ -122,7 +122,7 @@ function runFindAndModify(shouldMatch, upsert, newParam) {
         upsert: upsert,
         new: newParam,
     });
-    // TODO(SERVER-137429): Remove QueryStatsFailedToRecord once query stats no longer interferes.
+    // TODO(SERVER-136490): Remove QueryStatsFailedToRecord once query stats no longer interferes.
     const expectedCodes = FeatureFlagUtil.isPresentAndEnabled(
         db,
         "QueryStatsAdditionalWriteCommands",
