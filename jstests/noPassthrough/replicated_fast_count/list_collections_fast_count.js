@@ -23,7 +23,8 @@ import {ReplSetTest} from "jstests/libs/replsettest.js";
  * writes themselves. An fsync only *requests* an asynchronous flush and does not wait for it, and
  * the flusher skips the request entirely when the oplog tailer has not yet buffered the writes. So
  * a fixed number of fsyncs cannot guarantee the metadata is persisted. Poll instead, issuing an
- * fsync each iteration to request a flush, until the requested collections' fastCount fields appear.
+ * fsync each iteration to request a flush, until the requested collections' fastCount size and count
+ * appear. A bare fastCount carrying only timestampStoreTs does not count as persisted.
  */
 function flushFastCount(db, collNames) {
     assert.soon(
@@ -32,7 +33,14 @@ function flushFastCount(db, collNames) {
             const entries = assert.commandWorked(db.runCommand({listCollections: 1, rawData: true}))
                 .cursor.firstBatch;
             return collNames.every((name) =>
-                entries.some((entry) => entry.name === name && entry.info?.fastCount),
+                entries.some((entry) => {
+                    const fastCount = entry.info?.fastCount;
+                    return (
+                        entry.name === name &&
+                        fastCount?.hasOwnProperty("size") &&
+                        fastCount?.hasOwnProperty("count")
+                    );
+                }),
             );
         },
         "fastCount metadata was not persisted after flushing",
