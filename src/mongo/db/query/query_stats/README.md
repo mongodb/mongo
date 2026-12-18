@@ -726,6 +726,8 @@ following way:
 
 - `internalQueryStatsRateLimit`:
 
+  - This parameter is deprecated. The sampling-based `queryStatsSampleRate` knob is the preferred
+    way to rate-limit query stats collection.
   - The rate limit is an integer which imposes a maximum number of recordings per second. Default
     is 0. While `queryStatsSampleRate` is positive, sampling-based rate limiting takes precedence
     and this parameter has no effect; once `queryStatsSampleRate` is set to `0`, a rate limit of 0

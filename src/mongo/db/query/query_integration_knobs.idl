@@ -63,7 +63,7 @@ server_parameters:
             expr: false
         redact: false
 
-    # TODO(SERVER-141620): Remove this parameter.
+    # TODO(SERVER-142091): Remove this parameter.
     internalQueryStatsRateLimit:
         mod_visibility: needs_replacement
         description: >-
@@ -75,6 +75,8 @@ server_parameters:
             query stats collection for reads, set both internalQueryStatsRateLimit and queryStatsSampleRate to 0.
             This parameter does not affect how we collect query stats for writes. Use
             queryStatsWriteCmdSampleRate to rate-limit query stats collection for write commands.
+            This parameter is deprecated; use queryStatsSampleRate to rate-limit query stats
+            collection instead.
         set_at: [startup, runtime]
         cpp_varname: "internalQueryStatsRateLimit"
         cpp_vartype: Atomic<int>
@@ -83,6 +85,7 @@ server_parameters:
             gte: -1
         on_update: query_stats_util::onQueryStatsRateLimitUpdate
         redact: false
+        is_deprecated: true
 
     queryStatsSampleRate:
         mod_visibility: private

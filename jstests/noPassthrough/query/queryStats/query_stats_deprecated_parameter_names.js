@@ -75,4 +75,10 @@ describe("Query stats deprecated parameter names", function () {
             });
         }
     });
+
+    it("logs a deprecation warning when the window-based rate limiter is used", function () {
+        const admin = mongod.getDB("admin");
+        assert.commandWorked(admin.runCommand({setParameter: 1, internalQueryStatsRateLimit: -1}));
+        checkLog.containsJson(mongod, 9260800, {parameter: "internalQueryStatsRateLimit"});
+    });
 });
