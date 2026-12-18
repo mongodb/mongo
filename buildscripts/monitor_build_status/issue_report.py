@@ -9,19 +9,31 @@ from buildscripts.monitor_build_status.jira_service import IssueTuple
 class IssueCategory(str, Enum):
     HOT = "hot"
     COLD = "cold"
+    SECBUG = "secbug"
+
+
+# A SECBUG's grace period counts only time waiting for triage, added up over every visit.
+COUNTED_STATUSES = {IssueCategory.SECBUG: frozenset({"Needs Triage", "App Team Review"})}
 
 
 class CategorizedIssues(NamedTuple):
     hot: set[IssueTuple]
     cold: set[IssueTuple]
+    secbug: set[IssueTuple]
 
     @classmethod
     def empty(cls) -> CategorizedIssues:
-        return cls(hot=set(), cold=set())
+        return cls(hot=set(), cold=set(), secbug=set())
 
-    def add_issues(self, hot: Iterable[IssueTuple], cold: Iterable[IssueTuple]) -> None:
+    def add_issues(
+        self,
+        hot: Iterable[IssueTuple],
+        cold: Iterable[IssueTuple],
+        secbug: Iterable[IssueTuple] = (),
+    ) -> None:
         self.hot.update(hot)
         self.cold.update(cold)
+        self.secbug.update(secbug)
 
     def add_issue(self, category: IssueCategory, issue: IssueTuple) -> None:
         """
@@ -30,12 +42,9 @@ class CategorizedIssues(NamedTuple):
         :param category: Issue category.
         :param issue: IssueTuple representing issue.
         """
-        if category == IssueCategory.HOT:
-            self.hot.add(issue)
-        elif category == IssueCategory.COLD:
-            self.cold.add(issue)
-        else:
+        if not isinstance(category, IssueCategory):
             raise ValueError(f"Invalid category: {category}")
+        getattr(self, category.value).add(issue)
 
     def add(self, more_issues: CategorizedIssues) -> None:
         """
@@ -45,6 +54,7 @@ class CategorizedIssues(NamedTuple):
         """
         self.hot.update(more_issues.hot)
         self.cold.update(more_issues.cold)
+        self.secbug.update(more_issues.secbug)
 
 
 class IssueReport(NamedTuple):
@@ -54,11 +64,18 @@ class IssueReport(NamedTuple):
     def empty(cls) -> IssueReport:
         return cls(team_reports={})
 
-    def add_issues(self, hot: Iterable[IssueTuple], cold: Iterable[IssueTuple]) -> None:
+    def add_issues(
+        self,
+        hot: Iterable[IssueTuple],
+        cold: Iterable[IssueTuple],
+        secbug: Iterable[IssueTuple] = (),
+    ) -> None:
         for item in hot:
             self.add_issue(IssueCategory.HOT, item)
         for item in cold:
             self.add_issue(IssueCategory.COLD, item)
+        for item in secbug:
+            self.add_issue(IssueCategory.SECBUG, item)
 
     def add_issue(self, category: IssueCategory, item: IssueTuple) -> None:
         """
@@ -71,24 +88,22 @@ class IssueReport(NamedTuple):
             self.team_reports[item.assigned_team] = CategorizedIssues.empty()
         self.team_reports[item.assigned_team].add_issue(category, item)
 
-    def get_issue_count(
+    def get_issues(
         self,
         category: IssueCategory,
         min_team_assignment_duration_hours: Optional[int] = None,
         assigned_teams: Optional[list[str]] = None,
-    ) -> int:
+    ) -> list[IssueTuple]:
         """
-        Calculate Issue count for a given criteria.
+        Issues for a given criteria.
 
         :param category: Issue category.
-        :param min_team_assignment_duration_hours: Only count issues where the team assignment
+        :param min_team_assignment_duration_hours: Only issues where the team assignment
             duration (customfield_28250) is at least this many hours. Issues below this
             threshold are still within the grace period and are excluded.
         :param assigned_teams: List of Assigned teams criterion, all teams if None.
-        :return: Item count.
+        :return: Matching issues.
         """
-        total_issue_count = 0
-
         if min_team_assignment_duration_hours is None:
             min_team_assignment_duration_hours = 0
 
@@ -98,18 +113,21 @@ class IssueReport(NamedTuple):
                 self.team_reports.get(team, CategorizedIssues.empty()) for team in assigned_teams
             ]
 
+        matching = []
         for team_report in team_reports:
-            issues = set()
-            if category == IssueCategory.HOT:
-                issues = team_report.hot
-            if category == IssueCategory.COLD:
-                issues = team_report.cold
-            total_issue_count += len(
-                [
-                    item
-                    for item in issues
-                    if item.team_assignment_duration_hours >= min_team_assignment_duration_hours
-                ]
+            issues = getattr(team_report, category.value)
+            matching.extend(
+                item
+                for item in issues
+                if item.team_assignment_duration_hours >= min_team_assignment_duration_hours
             )
+        return matching
 
-        return total_issue_count
+    def get_issue_count(
+        self,
+        category: IssueCategory,
+        min_team_assignment_duration_hours: Optional[int] = None,
+        assigned_teams: Optional[list[str]] = None,
+    ) -> int:
+        """Count of the issues `get_issues` returns for the same criteria."""
+        return len(self.get_issues(category, min_team_assignment_duration_hours, assigned_teams))

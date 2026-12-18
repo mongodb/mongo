@@ -21,7 +21,11 @@ from buildscripts.monitor_build_status.code_lockdown_config import (
     NotificationsConfig,
     ScopesConfig,
 )
-from buildscripts.monitor_build_status.issue_report import IssueCategory, IssueReport
+from buildscripts.monitor_build_status.issue_report import (
+    COUNTED_STATUSES,
+    IssueCategory,
+    IssueReport,
+)
 from buildscripts.monitor_build_status.jira_service import JiraService
 from buildscripts.util.cmdutils import enable_logging
 from buildscripts.util.expansions import get_expansion
@@ -127,10 +131,23 @@ class MonitorBuildStatusOrchestrator:
         LOGGER.info("Getting cold issues from Jira", query=cold_query)
         cold_issues = self.jira_service.fetch_issues(cold_query)
 
-        LOGGER.info("Got active Issues", count_hot=len(hot_issues), count_cold=len(cold_issues))
+        secbug_issues = []
+        secbug_query = scopes_config.jira_queries.secbug
+        if secbug_query:
+            LOGGER.info("Getting secbug issues from Jira", query=secbug_query)
+            secbug_issues = self.jira_service.fetch_issues(
+                secbug_query, COUNTED_STATUSES[IssueCategory.SECBUG]
+            )
+
+        LOGGER.info(
+            "Got active Issues",
+            count_hot=len(hot_issues),
+            count_cold=len(cold_issues),
+            count_secbug=len(secbug_issues),
+        )
 
         report = IssueReport.empty()
-        report.add_issues(hot=hot_issues, cold=cold_issues)
+        report.add_issues(hot=hot_issues, cold=cold_issues, secbug=secbug_issues)
 
         return report
 
@@ -140,7 +157,10 @@ class MonitorBuildStatusOrchestrator:
         percentages: dict[str, list[float]] = {}
         zero_quota_labels: set[str] = set()
 
+        show_secbug = notification_config.thresholds.team.secbug is not None
         headers = [scope_name, "Hot Issues", "Cold Issues"]
+        if show_secbug:
+            headers.append("SECBUG Issues")
         table_data = []
 
         def _process_thresholds(
@@ -149,8 +169,9 @@ class MonitorBuildStatusOrchestrator:
             cold_issue_count: int,
             thresholds: IssueThresholds,
             slack_tags: list[str],
+            secbug_issue_count: int = 0,
         ) -> None:
-            if all(count == 0 for count in [hot_issue_count, cold_issue_count]):
+            if all(count == 0 for count in [hot_issue_count, cold_issue_count, secbug_issue_count]):
                 return
 
             try:
@@ -175,30 +196,51 @@ class MonitorBuildStatusOrchestrator:
                     cold_bf_percentage = 0
                     cold_bf_percentage_str = "0"
 
+            # SECBUG limits exist only at the team level; org and group rows show "-".
+            secbug_percentage = 0
+            secbug_cell = "-"
+            if thresholds.secbug is not None:
+                if thresholds.secbug.count == 0:
+                    secbug_percentage = 9999 if secbug_issue_count > 0 else 0
+                    secbug_percentage_str = "∞" if secbug_issue_count > 0 else "0"
+                else:
+                    secbug_percentage = secbug_issue_count / thresholds.secbug.count * 100
+                    secbug_percentage_str = f"{secbug_percentage:.0f}"
+                secbug_cell = (
+                    f"{secbug_percentage_str}% ({secbug_issue_count} / {thresholds.secbug.count})"
+                )
+
             label = f"{sub_scope_name} {' '.join(slack_tags)}"
-            if (thresholds.hot.count == 0 and hot_issue_count > 0) or (
-                thresholds.cold.count == 0 and cold_issue_count > 0
+            if (
+                (thresholds.hot.count == 0 and hot_issue_count > 0)
+                or (thresholds.cold.count == 0 and cold_issue_count > 0)
+                or (
+                    thresholds.secbug is not None
+                    and thresholds.secbug.count == 0
+                    and secbug_issue_count > 0
+                )
             ):
                 zero_quota_labels.add(label)
             percentages[label] = [hot_bf_percentage, cold_bf_percentage]
+            if show_secbug:
+                percentages[label].append(secbug_percentage)
 
             if (
                 sub_scope_name != ORG_OVERALL
                 and notification_config.slack.short_issue_data_table
-                and CodeMergeStatus.from_threshold_percentages(
-                    [hot_bf_percentage, cold_bf_percentage]
-                )
+                and CodeMergeStatus.from_threshold_percentages(percentages[label])
                 == CodeMergeStatus.GREEN
             ):
                 return
 
-            table_data.append(
-                [
-                    sub_scope_name,
-                    f"{hot_bf_percentage_str}% ({hot_issue_count} / {thresholds.hot.count})",
-                    f"{cold_bf_percentage_str}% ({cold_issue_count} / {thresholds.cold.count})",
-                ]
-            )
+            row = [
+                sub_scope_name,
+                f"{hot_bf_percentage_str}% ({hot_issue_count} / {thresholds.hot.count})",
+                f"{cold_bf_percentage_str}% ({cold_issue_count} / {thresholds.cold.count})",
+            ]
+            if show_secbug:
+                row.append(secbug_cell)
+            table_data.append(row)
 
         overall_thresholds = notification_config.thresholds.overall
         overall_slack_tags = notification_config.slack.overall_scope_tags
@@ -257,11 +299,18 @@ class MonitorBuildStatusOrchestrator:
                 ),
                 team_thresholds,
                 team_slack_tags,
+                issue_report.get_issue_count(
+                    IssueCategory.SECBUG,
+                    team_thresholds.secbug.grace_period_days * 24,
+                    [assigned_team],
+                )
+                if team_thresholds.secbug is not None
+                else 0,
             )
 
-        table_str = tabulate(
-            table_data, headers, tablefmt="outline", colalign=("left", "right", "right")
-        )
+        # tabulate 0.9 cannot align the columns of a table with no rows.
+        colalign = ["left"] + ["right"] * (len(headers) - 1) if table_data else None
+        table_str = tabulate(table_data, headers, tablefmt="outline", colalign=colalign)
         message = f"```\n{table_str}\n```"
 
         return message, percentages, zero_quota_labels

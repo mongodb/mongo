@@ -116,5 +116,79 @@ class TestWeekdayHours(unittest.TestCase):
         self.assertEqual(under_test.weekday_hours(utc(1, 12), utc(6, 6)), 47)
 
 
+class TestTimeInTriage(unittest.TestCase):
+    """Only weekday time spent in the counted statuses counts, added up over every visit."""
+
+    TRIAGE = frozenset({"Needs Triage", "App Team Review"})
+    NOW = datetime(2024, 8, 9, 12, 0, 0, tzinfo=timezone.utc)  # a Friday
+
+    @staticmethod
+    def move(when, from_status, to_status):
+        item = MagicMock(field="status", fromString=from_status, toString=to_status)
+        return MagicMock(created=when, items=[item])
+
+    def issue(self, *histories, status="Needs Triage", created="2024-08-01T12:00:00+0000"):
+        return MagicMock(
+            fields=MagicMock(
+                customfield_12751=[MagicMock(value="Team A")],
+                customfield_28352=None,
+                created=created,  # Thursday the week before
+                status=MagicMock(),
+            ),
+            changelog=MagicMock(histories=list(histories)),
+            **{"fields.status.name": status},
+        )
+
+    def hours(self, issue, counted):
+        with patch("buildscripts.monitor_build_status.jira_service.datetime") as mock_dt:
+            mock_dt.now.return_value = self.NOW
+            return under_test.IssueTuple.from_jira_issue(
+                issue, counted
+            ).team_assignment_duration_hours
+
+    def test_never_moved_counts_its_whole_age(self):
+        self.assertEqual(self.hours(self.issue(), self.TRIAGE), 125)  # Thu to next Fri
+
+    def test_reopened_ticket_keeps_its_earlier_triage_time(self):
+        issue = self.issue(
+            self.move("2024-08-02T12:00:00+0000", "Needs Triage", "Closed"),  # 24h in triage
+            self.move("2024-08-08T12:00:00+0000", "Closed", "Needs Triage"),  # 24h more
+        )
+        self.assertEqual(self.hours(issue, self.TRIAGE), 48)
+
+    def test_time_parked_outside_triage_does_not_count(self):
+        issue = self.issue(
+            self.move("2024-08-01T13:00:00+0000", "Needs Triage", "App Team Review"),
+            self.move("2024-08-01T14:00:00+0000", "App Team Review", "Waiting for Fix"),
+            self.move("2024-08-09T11:00:00+0000", "Waiting for Fix", "App Team Review"),
+        )
+        self.assertEqual(self.hours(issue, self.TRIAGE), 3)  # 1h + 1h + 1h
+
+    def test_moving_between_triage_statuses_keeps_counting(self):
+        issue = self.issue(self.move("2024-08-08T12:00:00+0000", "Needs Triage", "App Team Review"))
+        self.assertEqual(self.hours(issue, self.TRIAGE), 125)
+
+    def test_weekends_are_left_out_of_each_stretch(self):
+        # Fri 10:00 to Mon 10:00 UTC is 72h; the weekend window (Fri 13:00 to Mon 08:00) is 67h.
+        issue = self.issue(
+            self.move("2024-08-05T10:00:00+0000", "Needs Triage", "Closed"),
+            status="Closed",
+            created="2024-08-02T10:00:00+0000",
+        )
+        self.assertEqual(self.hours(issue, self.TRIAGE), 5)
+
+    def test_without_counted_statuses_history_is_ignored(self):
+        issue = self.issue(self.move("2024-08-02T12:00:00+0000", "Needs Triage", "Closed"))
+        self.assertEqual(self.hours(issue, frozenset()), 125)
+
+    def test_fetch_asks_for_history_only_when_needed(self):
+        client = MagicMock()
+        client.get_issues.return_value = []
+        under_test.JiraService(client).fetch_issues("q")
+        client.get_issues.assert_called_with("q", expand=None)
+        under_test.JiraService(client).fetch_issues("q", self.TRIAGE)
+        client.get_issues.assert_called_with("q", expand="changelog")
+
+
 if __name__ == "__main__":
     unittest.main()

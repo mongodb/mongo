@@ -1,4 +1,5 @@
 import unittest
+import unittest.mock
 
 import buildscripts.monitor_build_status.cli as under_test
 from buildscripts.monitor_build_status.code_lockdown_config import (
@@ -214,6 +215,71 @@ class TestGetIssueCountsStatusGroupThreshold(unittest.TestCase):
         group_key = next(k for k in percentages if "[Group] Query" in k)
         hot_pct, _ = percentages[group_key]
         self.assertEqual(hot_pct, 250.0)  # 25/10 * 100
+
+
+class TestSecbugColumn(unittest.TestCase):
+    """SECBUGs are a third column in the same table, with the zero-limit handling hot and cold use."""
+
+    @staticmethod
+    def notification_config(secbug=True):
+        config = _make_notification_config()
+        config.scopes[0].jira_queries.secbug = "SECBUG QUERY" if secbug else None
+        if secbug:
+            config.thresholds.team.secbug = ThresholdConfig(count=0, grace_period_days=3)
+        return config
+
+    @staticmethod
+    def config():
+        return CodeLockdownConfig(
+            notifications=[],
+            teams=[TeamConfig(name="Query", slack_tags=["<@U1>"])],
+            groups=[GroupConfig(name="QO", teams=["Query"])],
+        )
+
+    @staticmethod
+    def issue(key, team, hours):
+        return IssueTuple(key=key, assigned_team=team, team_assignment_duration_hours=hours)
+
+    def status(self, report, notification_config):
+        orchestrator = under_test.MonitorBuildStatusOrchestrator(None, self.config())
+        return orchestrator._get_issue_counts_status("test", report, notification_config)
+
+    def test_an_overdue_secbug_is_a_zero_quota_breach(self):
+        report = IssueReport.empty()
+        report.add_issues(hot=[], cold=[], secbug=[self.issue("SECBUG-1", "Query", 72)])
+        message, percentages, zero_quota = self.status(report, self.notification_config())
+        self.assertIn("SECBUG Issues", message)
+        self.assertIn("∞% (1 / 0)", message)
+        self.assertEqual(percentages["[Team] Query <@U1>"], [0, 0, 9999])
+        self.assertIn("[Team] Query <@U1>", zero_quota)
+        self.assertEqual(
+            under_test.MonitorBuildStatusOrchestrator._summarize("test", percentages, zero_quota),
+            "`SUMMARY [test]`\n"
+            + under_test.SummaryMsg.ZERO_QUOTA_EXCEEDED.value
+            + "\n\t- [Team] Query <@U1>",
+        )
+
+    def test_a_secbug_inside_the_grace_period_is_not_counted(self):
+        report = IssueReport.empty()
+        report.add_issues(hot=[], cold=[], secbug=[self.issue("SECBUG-1", "Query", 71)])
+        _, percentages, zero_quota = self.status(report, self.notification_config())
+        self.assertEqual(percentages, {})
+        self.assertEqual(zero_quota, set())
+
+    def test_org_and_group_rows_have_no_secbug_limit(self):
+        report = IssueReport.empty()
+        report.add_issues(hot=[self.issue("BF-1", "Query", 100)], cold=[])
+        message, percentages, _ = self.status(report, self.notification_config())
+        self.assertEqual(percentages["[Group] QO "], [10.0, 0.0, 0])
+        group_row = next(line for line in message.splitlines() if "[Group] QO" in line)
+        self.assertIn("-", group_row.split("|")[-2])
+
+    def test_no_secbug_column_without_a_secbug_limit(self):
+        report = IssueReport.empty()
+        report.add_issues(hot=[self.issue("BF-1", "Query", 100)], cold=[])
+        message, percentages, _ = self.status(report, self.notification_config(secbug=False))
+        self.assertNotIn("SECBUG", message)
+        self.assertEqual(len(percentages["[Team] Query <@U1>"]), 2)
 
 
 if __name__ == "__main__":

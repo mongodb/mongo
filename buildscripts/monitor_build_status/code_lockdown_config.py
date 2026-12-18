@@ -15,11 +15,13 @@ class ThresholdConfig(BaseModel):
 class ThresholdOverride(BaseModel):
     hot: int
     cold: int
+    secbug: Optional[int] = None
 
 
 class IssueThresholds(BaseModel):
     hot: ThresholdConfig
     cold: ThresholdConfig
+    secbug: Optional[ThresholdConfig] = None
 
 
 class ThresholdsConfig(BaseModel):
@@ -31,6 +33,7 @@ class ThresholdsConfig(BaseModel):
 class JiraQueriesConfig(BaseModel):
     hot: str
     cold: str
+    secbug: Optional[str] = None
 
 
 class ScopesConfig(BaseModel):
@@ -137,6 +140,8 @@ class CodeLockdownConfig(BaseModel):
                     thresholds.hot.count = group.thresholds.hot
                 if group.thresholds.cold is not None:
                     thresholds.cold.count = group.thresholds.cold
+                if group.thresholds.secbug is not None and thresholds.secbug is not None:
+                    thresholds.secbug.count = group.thresholds.secbug
                 return thresholds
 
         return defaults
@@ -153,6 +158,8 @@ class CodeLockdownConfig(BaseModel):
                     thresholds.hot.count = team.thresholds.hot
                 if team.thresholds.cold is not None:
                     thresholds.cold.count = team.thresholds.cold
+                if team.thresholds.secbug is not None and thresholds.secbug is not None:
+                    thresholds.secbug.count = team.thresholds.secbug
                 return thresholds
 
         return defaults

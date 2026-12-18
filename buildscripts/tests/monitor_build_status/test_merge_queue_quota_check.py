@@ -900,6 +900,158 @@ class TestBreakGlassDecision(unittest.TestCase):
         self.assertIs(under_test.decide(self.over_quota()).verdict, under_test.Verdict.BLOCK)
 
 
+class TestSecbugQuota(unittest.TestCase):
+    """A team is blocked by any SECBUG past its grace period, counted apart from hot BFs."""
+
+    @staticmethod
+    def issue(key, team, hours):
+        return under_test.IssueTuple(
+            key=key, assigned_team=team, team_assignment_duration_hours=hours
+        )
+
+    @staticmethod
+    def config(secbug_query="SECBUG QUERY", secbug_threshold=True):
+        from buildscripts.monitor_build_status.code_lockdown_config import (
+            CodeLockdownConfig,
+        )
+
+        thresholds = {
+            "hot": {"count": 1, "grace_period_days": 2},
+            "cold": {"count": 3, "grace_period_days": 2},
+        }
+        team = dict(thresholds)
+        if secbug_threshold:
+            team["secbug"] = {"count": 0, "grace_period_days": 3}
+        queries = {"hot": "HOT QUERY", "cold": "COLD QUERY"}
+        if secbug_query:
+            queries["secbug"] = secbug_query
+        return CodeLockdownConfig(
+            notifications=[
+                {
+                    "scopes": [{"name": "master", "jira_queries": queries}],
+                    "thresholds": {"overall": thresholds, "group": thresholds, "team": team},
+                    "slack": {"overall_scope_tags": [], "message_footer": ""},
+                }
+            ],
+            teams=[{"name": "Query"}],
+            groups=[],
+        )
+
+    def gather(self, hot, secbugs, config=None):
+        def fetch(query, *_):
+            return {"HOT QUERY": hot, "SECBUG QUERY": secbugs}[query]
+
+        ticket = _jira_issue()
+        ticket.fields.customfield_12751 = "Query"
+        jira_client = MagicMock()
+        jira_client.get_issues.return_value = [ticket]
+        with patch.object(under_test.JiraService, "fetch_issues", side_effect=fetch):
+            return under_test.gather(
+                "SERVER-1", jira_client, config or self.config(), exceptions=frozenset()
+            )
+
+    def test_one_secbug_past_three_days_blocks(self):
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Query", 72)])
+        self.assertEqual((facts.secbug_count, facts.secbug_limit), (1, 0))
+        self.assertTrue(facts.over_quota)
+        self.assertIs(under_test.decide(facts).verdict, under_test.Verdict.BLOCK)
+
+    def test_a_secbug_inside_three_days_does_not_count(self):
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Query", 71)])
+        self.assertEqual(facts.secbug_count, 0)
+        self.assertFalse(facts.over_quota)
+
+    def test_another_teams_secbug_does_not_count(self):
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Sharding", 500)])
+        self.assertEqual(facts.secbug_count, 0)
+        self.assertFalse(facts.over_quota)
+
+    def test_secbugs_do_not_change_the_hot_count(self):
+        facts = self.gather(
+            hot=[self.issue("BF-1", "Query", 100)],
+            secbugs=[self.issue("SECBUG-1", "Query", 100)],
+        )
+        self.assertEqual(facts.hot_count, 1)
+
+    def test_hot_quota_still_blocks_on_its_own(self):
+        hot = [self.issue("BF-1", "Query", 100), self.issue("BF-2", "Query", 100)]
+        facts = self.gather(hot=hot, secbugs=[])
+        self.assertEqual(facts.secbug_count, 0)
+        self.assertTrue(facts.over_quota)
+
+    def test_no_secbug_query_leaves_the_gate_as_before(self):
+        facts = self.gather(
+            hot=[self.issue("BF-1", "Query", 100)],
+            secbugs=[],
+            config=self.config(secbug_query=None),
+        )
+        self.assertIsNone(facts.secbug_count)
+        self.assertFalse(facts.over_quota)
+
+    def test_no_secbug_threshold_leaves_the_gate_as_before(self):
+        facts = self.gather(hot=[], secbugs=[], config=self.config(secbug_threshold=False))
+        self.assertIsNone(facts.secbug_count)
+
+    def test_a_team_override_changes_the_secbug_limit(self):
+        from buildscripts.monitor_build_status.code_lockdown_config import TeamConfig
+
+        config = self.config()
+        config.teams = [TeamConfig(name="Query", thresholds={"hot": 1, "cold": 3, "secbug": 1})]
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Query", 100)], config=config)
+        self.assertEqual((facts.secbug_count, facts.secbug_limit), (1, 1))
+        self.assertFalse(facts.over_quota)
+
+    def test_the_audit_line_shows_the_secbug_count(self):
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Query", 100)])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            under_test.print_audit(under_test.decide(facts), facts)
+        self.assertIn("secbug=1/0", output.getvalue())
+        self.assertIn("SECBUG count to 0 or below", output.getvalue())
+
+    def test_a_team_outside_the_config_is_counted_like_hot(self):
+        config = self.config()
+        config.teams = []
+        facts = self.gather(hot=[], secbugs=[self.issue("SECBUG-1", "Query", 100)], config=config)
+        self.assertEqual(facts.secbug_count, 1)
+        self.assertTrue(facts.over_quota)
+
+    def test_hot_issues_from_every_scope_are_counted(self):
+        config = self.config()
+        notification = config.notifications[0]
+        second = notification.scopes[0].model_copy(deep=True)
+        second.jira_queries.hot = "SECOND HOT QUERY"
+        notification.scopes.append(second)
+        hot_by_query = {
+            "HOT QUERY": [self.issue("BF-1", "Query", 100)],
+            "SECOND HOT QUERY": [self.issue("BF-2", "Query", 100)],
+            "SECBUG QUERY": [],
+        }
+        ticket = _jira_issue()
+        ticket.fields.customfield_12751 = "Query"
+        jira_client = MagicMock()
+        jira_client.get_issues.return_value = [ticket]
+        with patch.object(
+            under_test.JiraService,
+            "fetch_issues",
+            side_effect=lambda query, *_: hot_by_query[query],
+        ):
+            facts = under_test.gather("SERVER-1", jira_client, config, exceptions=frozenset())
+        self.assertEqual(facts.hot_count, 2)
+        self.assertTrue(facts.over_quota)
+
+    def test_the_shipped_config_loads_with_a_secbug_quota(self):
+        from buildscripts.monitor_build_status.code_lockdown_config import (
+            CodeLockdownConfig,
+        )
+
+        config = CodeLockdownConfig.from_yaml_config(under_test.CODE_LOCKDOWN_CONFIG)
+        notification = config.notifications[0]
+        self.assertTrue(notification.scopes[0].jira_queries.secbug)
+        self.assertEqual(notification.thresholds.team.secbug.count, 0)
+        self.assertEqual(notification.thresholds.team.secbug.grace_period_days, 3)
+
+
 class TestEvaluateBreakGlass(unittest.TestCase):
     """The GitHub lookup only runs when the gate would otherwise block."""
 

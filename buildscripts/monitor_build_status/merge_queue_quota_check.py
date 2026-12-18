@@ -1,7 +1,7 @@
 """Merge-queue quota gate (SERVER-138460).
 
 Blocks a merge when the team owning its ticket is over its Block-on-Red hot
-quota, unless the change is exempt, fixes a failure, or carries a break-glass
+quota or its SECBUG quota, unless the change is exempt, fixes a failure, or carries a break-glass
 override approval from the approve bot.
 
 `decide()` is pure and table-driven; all I/O lives in `gather()`. That split is
@@ -28,8 +28,12 @@ import structlog
 import yaml
 
 from buildscripts.client.jiraclient import JiraAuth, JiraClient
-from buildscripts.monitor_build_status.code_lockdown_config import CodeLockdownConfig
-from buildscripts.monitor_build_status.issue_report import IssueCategory, IssueReport
+from buildscripts.monitor_build_status.code_lockdown_config import CodeLockdownConfig, ScopesConfig
+from buildscripts.monitor_build_status.issue_report import (
+    COUNTED_STATUSES,
+    IssueCategory,
+    IssueReport,
+)
 from buildscripts.monitor_build_status.jira_service import (
     UNASSIGNED_LABEL,
     IssueTuple,
@@ -85,6 +89,8 @@ class Facts:
     links: tuple[Link, ...] = ()  # every link seen, counted or not
     hot_count: int | None = None  # informational, for the audit line
     hot_limit: int | None = None
+    secbug_count: int | None = None  # None when no SECBUG quota is configured
+    secbug_limit: int | None = None
     break_glass: bool = False  # the approve bot's override approval is current
     break_glass_by: str | None = None  # the break-glass member who commented
 
@@ -110,7 +116,7 @@ RULES: tuple[tuple[str, object, Verdict, str], ...] = (
         "pull request author matches an exempt automation",
     ),
     ("no-quota", lambda f: f.over_quota is None, Verdict.UNRESOLVED, "quota state unavailable"),
-    ("under-quota", lambda f: not f.over_quota, Verdict.PASS, "team under hot quota"),
+    ("under-quota", lambda f: not f.over_quota, Verdict.PASS, "team under quota"),
     ("exempt", lambda f: f.exempt, Verdict.PASS, "VP-approved exception"),
     (
         "fix-work",
@@ -126,7 +132,7 @@ RULES: tuple[tuple[str, object, Verdict, str], ...] = (
     ),
 )
 
-BLOCKED = Finding(Verdict.BLOCK, "over-quota", "team over hot quota, no exemption")
+BLOCKED = Finding(Verdict.BLOCK, "over-quota", "team over quota, no exemption")
 FAILED = Finding(Verdict.UNRESOLVED, "lookup-failed", "could not evaluate the commit")
 
 
@@ -393,21 +399,23 @@ def linked_projects(issue) -> frozenset[str]:
     return frozenset(link.key.split("-")[0] for link in links_seen(issue) if link.counted)
 
 
-def hot_quota(team: str, jira_service: JiraService, config: CodeLockdownConfig) -> tuple[int, int]:
-    """(count, limit) for `team`'s hot quota, on the same basis Block-on-Red reports.
-
-    Only the hot issues are fetched — the cold ones are never counted here, and
-    fetching them would double the Jira work on every merge.
-    """
-    notification = config.notifications[0]
-    thresholds = config.get_team_thresholds(team, notification.thresholds.team)
-
+def team_count(
+    team: str,
+    jira_service: JiraService,
+    scopes: list[ScopesConfig],
+    category: IssueCategory,
+    grace_period_days: int,
+) -> int:
+    """`team`'s `category` issues past the grace period across every scope, as the daily post counts."""
     report = IssueReport.empty()
-    for scope in notification.scopes:
-        report.add_issues(hot=jira_service.fetch_issues(scope.jira_queries.hot), cold=[])
-
-    count = report.get_issue_count(IssueCategory.HOT, thresholds.hot.grace_period_days * 24, [team])
-    return count, thresholds.hot.count
+    for scope in scopes:
+        query = getattr(scope.jira_queries, category.value)
+        if query:
+            for issue in jira_service.fetch_issues(
+                query, COUNTED_STATUSES.get(category, frozenset())
+            ):
+                report.add_issue(category, issue)
+    return report.get_issue_count(category, grace_period_days * 24, [team])
 
 
 def gather(
@@ -470,17 +478,34 @@ def gather(
             links=links,
         )
 
-    count, limit = hot_quota(team, JiraService(jira_client), config)
+    jira_service = JiraService(jira_client)
+    notification = config.notifications[0]
+    scopes = notification.scopes
+    thresholds = config.get_team_thresholds(team, notification.thresholds.team)
+
+    count = team_count(
+        team, jira_service, scopes, IssueCategory.HOT, thresholds.hot.grace_period_days
+    )
+    limit = thresholds.hot.count
+    secbug_count = secbug_limit = None
+    if thresholds.secbug and any(scope.jira_queries.secbug for scope in scopes):
+        secbug_count = team_count(
+            team, jira_service, scopes, IssueCategory.SECBUG, thresholds.secbug.grace_period_days
+        )
+        secbug_limit = thresholds.secbug.count
+    secbug_over = secbug_count is not None and secbug_count > secbug_limit
     return Facts(
         ticket=ticket,
         team=team,
         assignee=assignee,
-        over_quota=count > limit,
+        over_quota=count > limit or secbug_over,
         exempt=exempt,
         linked_projects=fix_projects,
         links=links,
         hot_count=count,
         hot_limit=limit,
+        secbug_count=secbug_count,
+        secbug_limit=secbug_limit,
     )
 
 
@@ -542,6 +567,8 @@ def print_audit(finding: Finding, facts: Facts | None) -> None:
     print(f"  ticket    {facts.ticket or '-'}")
     # An exempt team is never counted, so there is no quota to show.
     quota = f"  hot={facts.hot_count}/{facts.hot_limit}" if facts.hot_count is not None else ""
+    if facts.secbug_count is not None:
+        quota += f"  secbug={facts.secbug_count}/{facts.secbug_limit}"
     print(f"  team      {facts.team or '-'}{quota}")
     print(
         f"  assignee  {facts.assignee or '(unassigned)'}  exempt={facts.exempt}"
@@ -551,9 +578,12 @@ def print_audit(finding: Finding, facts: Facts | None) -> None:
         print(f"  override  break-glass approved on behalf of {facts.break_glass_by}")
     print_links(facts.links)
     if finding.verdict is Verdict.BLOCK:
+        counts = f"the hot count to {facts.hot_limit} or below"
+        if facts.secbug_count is not None:
+            counts += f" and the SECBUG count to {facts.secbug_limit} or below"
         print(
-            f'  to merge: on the BF or AF, link "depends on" to {facts.ticket},'
-            f" or get the count to {facts.hot_limit} or below,"
+            f'  to merge: on the BF, AF or SECBUG, link "depends on" to {facts.ticket},'
+            f" or get {counts},"
             " or have a mongo-break-glass member comment the override on the PR"
         )
 

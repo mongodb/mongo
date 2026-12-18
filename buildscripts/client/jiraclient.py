@@ -81,12 +81,12 @@ class JiraClient:
             return SecurityLevel(security_level.name)
         return SecurityLevel.NONE
 
-    def get_issues(self, query: str) -> Iterable[Issue]:
+    def get_issues(self, query: str, expand: Optional[str] = None) -> Iterable[Issue]:
         start_at = 0
         max_results = 50
         while True:
             results: ResultList[Issue] = self._jira.search_issues(
-                jql_str=query, startAt=start_at, maxResults=max_results
+                jql_str=query, startAt=start_at, maxResults=max_results, expand=expand
             )
             for item in results:
                 yield item

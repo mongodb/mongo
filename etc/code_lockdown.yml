@@ -4,6 +4,7 @@ notifications:
         jira_queries:
           hot: "filter = 53085 AND filter = 53200"
           cold: "filter = 53085 AND filter != 53200"
+          secbug: "filter = 65329"
     thresholds:
       overall:
         hot:
@@ -26,6 +27,9 @@ notifications:
         cold:
           count: 3
           grace_period_days: 2
+        secbug:
+          count: 0
+          grace_period_days: 3
     slack:
       overall_scope_tags:
         - "<!subteam^S0ANBEJA4TH>" # database-leads+
