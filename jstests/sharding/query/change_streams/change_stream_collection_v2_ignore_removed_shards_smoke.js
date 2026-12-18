@@ -38,6 +38,7 @@ import {
     cursorCommentFilter,
     distributeCollectionDataOverShards,
     getClusterTime,
+    waitForClusterTime,
     withBalancerEnabled,
 } from "jstests/libs/query/change_stream_util.js";
 import {removeShard} from "jstests/sharding/libs/remove_shard_util.js";
@@ -84,6 +85,14 @@ describe("$changeStream v2, ignoreRemovedShards mode", function () {
             },
             other: {
                 enableBalancer: false,
+                // Match the shards' no-op cadence so waitForClusterTime() converges without relying
+                // on a config write from a preceding test case.
+                configOptions: {
+                    setParameter: {
+                        writePeriodicNoops: true,
+                        periodicNoopIntervalSecs: 1,
+                    },
+                },
             },
         });
     });
@@ -793,8 +802,10 @@ describe("$changeStream v2, ignoreRemovedShards mode", function () {
     });
 
     it("does not return events in ignoreRemovedShards mode for a non-existing collection", () => {
-        // Record high-watermark time marking the start point of the test.
-        const startAtOperationTime = getClusterTime(db);
+        // Pick a start point the config server can serve historical placement for, so the v2
+        // topology handler installs the db-absent targeter instead of parking in 'waiting'. Waiting
+        // for the config server to catch up also keeps this case independent of the others' order.
+        const startAtOperationTime = waitForClusterTime(db, st);
 
         // Open a change stream on a non-existing collection in ignoreRemovedShards mode from the
         // original start point, and assume that there are no events. The never-existing
