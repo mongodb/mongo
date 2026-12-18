@@ -7,6 +7,7 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/record_id.h"
+#include "mongo/db/repl/apply_ops_gen.h"
 #include "mongo/db/repl/oplog_entry_gen.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/stdx/unordered_map.h"
@@ -21,7 +22,6 @@
 #include <fmt/format.h>
 
 namespace mongo {
-using namespace std::literals::string_view_literals;
 namespace {
 
 /**
@@ -130,7 +130,8 @@ void TransactionOperations::packTransactionStatementsForApplyOps(
             operations.size() == static_cast<size_t>(stmtEnd - stmtBegin));
 
     auto operationsIter = operations.begin();
-    BSONArrayBuilder opsArray(applyOpsBuilder->subarrayStart("applyOps"sv));
+    BSONArrayBuilder opsArray(
+        applyOpsBuilder->subarrayStart(repl::ApplyOpsCommandInfoBase::kOperationsFieldName));
     for (auto stmtIter = stmtBegin; stmtIter != stmtEnd; stmtIter++) {
         const auto& stmt = *stmtIter;
         opsArray.append(*operationsIter++);
@@ -299,6 +300,14 @@ TransactionOperations::CollectionUUIDs TransactionOperations::getCollectionUUIDs
     return uuids;
 }
 
+const OplogSlot& TransactionOperations::ApplyOpsInfo::getFirstApplyOpsEntrySlot(
+    const std::vector<OplogSlot>& oplogSlots) const {
+    invariant(!applyOpsEntries.empty());
+    invariant(oplogSlots.size() == numberOfOplogSlotsRequired,
+              "Wrong number of oplogSlots reserved");
+    return oplogSlots[applyOpsEntries.front().oplogSlotIndex];
+}
+
 TransactionOperations::ApplyOpsInfo TransactionOperations::getApplyOpsInfo(
     std::size_t oplogEntryCountLimit,
     std::size_t oplogEntrySizeLimitBytes,
@@ -433,10 +442,10 @@ std::size_t TransactionOperations::logOplogEntries(
                   str::stream() << "isPartialTxn: " << isPartialTxn
                                 << ", implicitPrepare: " << implicitPrepare);
         if (implicitPrepare) {
-            applyOpsBuilder.append("prepare", true);
+            applyOpsBuilder.append(repl::ApplyOpsCommandInfoBase::kPrepareFieldName, true);
         }
         if (isPartialTxn) {
-            applyOpsBuilder.append("partialTxn", true);
+            applyOpsBuilder.append(repl::ApplyOpsCommandInfoBase::kPartialTxnFieldName, true);
         }
 
         // The 'count' field gives the total number of individual operations in the
@@ -449,7 +458,17 @@ std::size_t TransactionOperations::logOplogEntries(
         // 'applyOps' field.
         // See SERVER-40676 and SERVER-40678.
         if (lastOp && !firstOp && !applyOpsAppliedSeparately) {
-            applyOpsBuilder.append("count", static_cast<long long>(_transactionOperations.size()));
+            applyOpsBuilder.append(repl::ApplyOpsCommandInfoBase::kCountFieldName,
+                                   static_cast<long long>(_transactionOperations.size()));
+        }
+
+        // When the transaction has more than one applyOps entry, the prepare entry (the last
+        // applyOps entry in the transaction) carries the optime of the first entry of the
+        // transaction. That way, we can rebuild the full transaction record using just the prepare
+        // entry.
+        if (implicitPrepare && !firstOp) {
+            applyOpsOperationAssignment.getFirstApplyOpsEntrySlot(oplogSlots)
+                .append(repl::ApplyOpsCommandInfoBase::kStartOpTimeFieldName, &applyOpsBuilder);
         }
 
         // Mark the final applyOps entry of an unprepared transaction committed while
@@ -457,7 +476,8 @@ std::size_t TransactionOperations::logOplogEntries(
         // to distinguish transactions committed while the feature was enabled from those committed
         // while it was disabled.
         if (allowEndOfTransaction && lastOp && !prepare) {
-            applyOpsBuilder.append("allowEndOfTransaction", true);
+            applyOpsBuilder.append(repl::ApplyOpsCommandInfoBase::kAllowEndOfTransactionFieldName,
+                                   true);
         }
 
         repl::MutableOplogEntry oplogEntry;

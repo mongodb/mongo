@@ -1014,6 +1014,16 @@ bool OplogEntry::shouldPrepare() const {
     return _entry.shouldPrepare();
 }
 
+boost::optional<OpTime> OplogEntry::getPrepareStartOpTime() const {
+    tassert(14133700, "Expected a prepare oplog entry", shouldPrepare());
+    // Like shouldPrepare(), read the field directly instead of parsing the whole applyOps object.
+    const auto elem = getObject()[ApplyOpsCommandInfoBase::kStartOpTimeFieldName];
+    if (elem.eoo()) {
+        return boost::none;
+    }
+    return OpTime::parse(elem);
+}
+
 BSONElement OplogEntry::getIdElement() const {
     return _entry.getIdElement();
 }

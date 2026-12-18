@@ -2421,8 +2421,11 @@ void OpObserverImpl::onUnpreparedTransactionCommit(
         shard_role_details::getRecoveryUnit(opCtx)->ignoreAllMultiTimestampConstraints();
     }
 
+    const auto startOpTime =
+        applyOpsOplogSlotAndOperationAssignment.getFirstApplyOpsEntrySlot(oplogSlots);
+
     auto logApplyOpsForUnpreparedTransaction =
-        [opCtx, &oplogSlots, operationLogger = _operationLogger.get()](
+        [opCtx, startOpTime, operationLogger = _operationLogger.get()](
             repl::MutableOplogEntry* oplogEntry,
             bool firstOp,
             bool lastOp,
@@ -2433,7 +2436,7 @@ void OpObserverImpl::onUnpreparedTransactionCommit(
                 oplogEntry,
                 /*txnState=*/
                 (lastOp ? DurableTxnStateEnum::kCommitted : DurableTxnStateEnum::kInProgress),
-                /*startOpTime=*/boost::make_optional(!lastOp, oplogSlots.front()),
+                /*startOpTime=*/boost::make_optional(!lastOp, startOpTime),
                 std::move(stmtIdsWritten),
                 /*updateTxnTable=*/(firstOp || lastOp),
                 oplogGroupingFormat,
@@ -2821,15 +2824,10 @@ void OpObserverImpl::onTransactionPrepare(
             shard_role_details::getRecoveryUnit(opCtx)->ignoreAllMultiTimestampConstraints();
         }
 
-        // This is set for every oplog entry, except for the last one, in the applyOps
-        // chain of an unprepared multi-doc transaction.
-        // For a single prepare oplog entry, choose the last oplog slot for the first
-        // optime of the transaction. The first optime corresponds to the 'startOpTime'
-        // field in SessionTxnRecord that is persisted in config.transactions.
-        // See SERVER-40678.
-        auto startOpTime = applyOpsOperationAssignment.applyOpsEntries.size() == 1U
-            ? reservedSlots.back()
-            : reservedSlots.front();
+        // The 'startOpTime' field in SessionTxnRecord that is persisted in config.transactions is
+        // the optime of the transaction's first applyOps entry. For a single prepare oplog entry,
+        // that is also the last reserved slot. (See SERVER-40678.)
+        auto startOpTime = applyOpsOperationAssignment.getFirstApplyOpsEntrySlot(reservedSlots);
 
         auto logApplyOpsForPreparedTransaction =
             [opCtx, operationLogger = _operationLogger.get(), startOpTime](
@@ -2851,11 +2849,9 @@ void OpObserverImpl::onTransactionPrepare(
                     operationLogger);
             };
 
-        // We had reserved enough oplog slots for the worst case where each operation
-        // produced one oplog entry.  When operations are smaller and can be packed, we
-        // will waste the extra slots.  The implicit prepare oplog entry will still use
-        // the last reserved slot, because the transaction participant has already used
-        // that as the prepare time.
+        // The transaction participant reserved exactly the slots these entries need, and has
+        // already used the last reserved slot as the prepare time. The implicit prepare oplog
+        // entry is the last entry, so it is written at that slot.
         boost::optional<repl::ReplOperation::ImageBundle> imageToWrite;
         invariant(applyOpsOperationAssignment.prepare);
         (void)transactionOperations.logOplogEntries(reservedSlots,

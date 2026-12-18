@@ -4493,6 +4493,97 @@ INSTANTIATE_TEST_SUITE_P(AllowEndOfTransaction,
                          MultiDocumentTransactionEndOfTransactionTest,
                          testing::Bool());
 
+// A retryable findAndModify that stores its image reserves an oplog slot directly before its
+// applyOps entry, and nothing is written at that slot. When the findAndModify is in the first
+// applyOps entry of an unprepared transaction, the 'inProgress' session record starts at that
+// entry, not at the slot.
+TEST_F(StorageTimestampTest, UnpreparedTransactionStartOpTimeSkipsImageSlot) {
+    MultiOplogScopedSettings multiOplogSettings;
+
+    const auto nss =
+        NamespaceString::createNamespaceString_forTest("unittest", "unpreparedImageSlot");
+    SessionCatalog::get(_opCtx->getServiceContext())->reset_forTest();
+    auto mongoDSessionCatalog = MongoDSessionCatalog::get(_opCtx);
+    mongoDSessionCatalog->onStepUp(_opCtx);
+    create(nss);
+
+    const auto oldObj = BSON("_id" << 0 << "a" << 1);
+    {
+        auto collAcq = acquireCollection(
+            _opCtx,
+            CollectionAcquisitionRequest::fromOpCtx(_opCtx, nss, AcquisitionPrerequisites::kWrite),
+            MODE_IX);
+        WriteUnitOfWork wunit(_opCtx);
+        insertDocument(collAcq.getCollectionPtr(), InsertStatement(oldObj));
+        wunit.commit();
+    }
+
+    // Only a retryable internal transaction stores a findAndModify image from inside a transaction.
+    const auto lsid = makeLogicalSessionIdWithTxnNumberAndUUIDForTest();
+    _opCtx->setLogicalSessionId(lsid);
+    _opCtx->setTxnNumber(0);
+    _opCtx->setInMultiDocumentTransaction();
+    auto ocs = mongoDSessionCatalog->checkOutSession(_opCtx);
+    auto txnParticipant = TransactionParticipant::get(_opCtx);
+    txnParticipant.beginOrContinue(_opCtx,
+                                   {*_opCtx->getTxnNumber()},
+                                   /*autocommit=*/false,
+                                   TransactionParticipant::TransactionActions::kStart);
+
+    // With one operation per entry, the findAndModify is the first applyOps entry and the insert
+    // is the second.
+    txnParticipant.unstashTransactionResources(_opCtx, "findAndModify");
+    {
+        auto collAcq = acquireCollection(
+            _opCtx,
+            CollectionAcquisitionRequest::fromOpCtx(_opCtx, nss, AcquisitionPrerequisites::kWrite),
+            MODE_IX);
+        const auto& coll = collAcq.getCollectionPtr();
+        const auto newObj = BSON("_id" << 0 << "a" << 2);
+        CollectionUpdateArgs args{oldObj};
+        args.criteria = BSON("_id" << 0);
+        args.stmtIds = {0};
+        args.updatedDoc = newObj;
+        args.update = BSON("$set" << BSON("a" << 2));
+        args.storeDocOption = CollectionUpdateArgs::StoreDocOption::PreImage;
+        args.retryableWrite = true;
+        auto record = coll->getCursor(_opCtx)->next();
+        invariant(record);
+        collection_internal::updateDocument(
+            _opCtx,
+            coll,
+            record->id,
+            Snapshotted<BSONObj>(shard_role_details::getRecoveryUnit(_opCtx)->getSnapshotId(),
+                                 oldObj),
+            newObj,
+            collection_internal::kUpdateNoIndexes,
+            /*indexesAffected=*/nullptr,
+            /*opDebug=*/nullptr,
+            &args);
+        insertDocument(coll, InsertStatement(1, BSON("_id" << 1)));
+    }
+    txnParticipant.commitUnpreparedTransaction(_opCtx);
+    txnParticipant.stashTransactionResources(_opCtx);
+
+    const auto firstEntryTs =
+        queryOplog(BSON("lsid.id" << lsid.getId() << "o.partialTxn" << true))["ts"].timestamp();
+    const auto imageSlotTs = Timestamp(firstEntryTs.getSecs(), firstEntryTs.getInc() - 1);
+    assertOplogDocumentExistsAtTimestamp(BSON("ts" << imageSlotTs), _nullTs, false);
+
+    // The committed record replaces the 'inProgress' record, so read at the first entry.
+    BSONObj txnRecord;
+    {
+        OneOffRead oor(_opCtx, firstEntryTs);
+        ASSERT_TRUE(Helpers::findOne(
+            _opCtx,
+            acquireCollForRead(_opCtx, NamespaceString::kSessionTransactionsTableNamespace),
+            BSON("_id" << lsid.toBSON()),
+            txnRecord));
+    }
+    ASSERT_EQ(txnRecord["state"].String(), "inProgress");
+    ASSERT_EQ(txnRecord["startOpTime"]["ts"].timestamp(), firstEntryTs);
+}
+
 TEST_F(MultiDocumentTransactionTest, CommitPreparedMultiOplogEntryTransaction) {
     MultiOplogScopedSettings multiOplogSettings;
 
@@ -4652,13 +4743,15 @@ TEST_F(MultiDocumentTransactionTest, CommitPreparedMultiOplogEntryTransaction) {
         assertOplogDocumentExistsAtTimestamp(firstOplogEntryFilter, commitEntryTs, true);
         assertOplogDocumentExistsAtTimestamp(firstOplogEntryFilter, _nullTs, true);
         // The prepare oplog entry should exist at prepareEntryTs and onwards.
-        const auto prepareOplogEntryFilter =
-            BSON("ts" << prepareEntryTs << "o"
-                      << BSON("applyOps" << BSON_ARRAY(BSON("op" << "i"
-                                                                 << "ns" << nss.ns_forTest() << "ui"
-                                                                 << collAcq.uuid() << "o" << doc2
-                                                                 << "o2" << doc2Key))
-                                         << "prepare" << true << "count" << 2));
+        const auto prepareOplogEntryFilter = BSON(
+            "ts" << prepareEntryTs << "o"
+                 << BSON("applyOps"
+                         << BSON_ARRAY(BSON("op" << "i"
+                                                 << "ns" << nss.ns_forTest() << "ui"
+                                                 << collAcq.uuid() << "o" << doc2 << "o2"
+                                                 << doc2Key))
+                         << "prepare" << true << "count" << 2 << "startOpTime"
+                         << repl::OpTime(firstOplogEntryTs, _coordinatorMock->getTerm()).toBSON()));
         assertOplogDocumentExistsAtTimestamp(prepareOplogEntryFilter, presentTs, false);
         assertOplogDocumentExistsAtTimestamp(prepareOplogEntryFilter, beforeTxnTs, false);
         assertOplogDocumentExistsAtTimestamp(prepareOplogEntryFilter, firstOplogEntryTs, false);

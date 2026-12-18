@@ -1003,6 +1003,13 @@ public:
     bool isUpdateOrDelete() const;
     bool isIndexCommandType() const;
     bool shouldPrepare() const;
+
+    /**
+     * Returns the 'startOpTime' carried by a prepare entry that follows earlier applyOps entries of
+     * its transaction, or none if the entry doesn't carry one. Must only be called on a prepare
+     * entry.
+     */
+    boost::optional<OpTime> getPrepareStartOpTime() const;
     BSONElement getIdElement() const;
     BSONObj getOperationToApply() const;
     BSONObj getObjectContainingDocumentKey() const;

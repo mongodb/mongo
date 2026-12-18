@@ -1188,12 +1188,13 @@ TEST(TransactionOperationsTest, LogOplogEntriesMultipleOperationsPreparedTransac
         ASSERT_EQ(*tid, *op.getTid());
 
         // Last operation in applyOps chain is formatted slightly differently from
-        // preceding entries.
+        // preceding entries. The prepare entry carries the optime of the first entry.
         if (numEntriesLogged == (ops.numOperations() - 1U)) {
             ASSERT_BSONOBJ_EQ(entry->getObject(),
-                              BSON("applyOps" << BSON_ARRAY(op.toBSON()) << "prepare" << true
-                                              << "count"
-                                              << static_cast<long long>(ops.numOperations())));
+                              BSON("applyOps"
+                                   << BSON_ARRAY(op.toBSON()) << "prepare" << true << "count"
+                                   << static_cast<long long>(ops.numOperations()) << "startOpTime"
+                                   << oplogSlots[0].toBSON()));
         } else {
             ASSERT_BSONOBJ_EQ(entry->getObject(),
                               BSON("applyOps" << BSON_ARRAY(op.toBSON()) << "partialTxn" << true));
@@ -1222,6 +1223,95 @@ TEST(TransactionOperationsTest, LogOplogEntriesMultipleOperationsPreparedTransac
     auto numEntries = ops.logOplogEntries(
         oplogSlots, info, kWallClockTime, WriteUnitOfWork::noGroup, logApplyOpsFn, &imageToWrite);
     ASSERT_EQ(numEntries, 3U);
+}
+
+TEST(TransactionOperationsTest, LogOplogEntriesSingleEntryPreparedTransactionOmitsStartOpTime) {
+    TransactionOperations ops;
+
+    for (int i = 1; i <= 2; ++i) {
+        TransactionOperations::TransactionOperation op;
+        op.setOpType(repl::OpTypeEnum::kInsert);
+        op.setNss(NamespaceString::createNamespaceString_forTest("test.t"));
+        op.setObject(BSON("_id" << i << "x" << i));
+        ASSERT_OK(ops.addOperation(op));
+    }
+
+    auto info = ops.getApplyOpsInfo(kOplogEntryCountLimit,
+                                    kOplogEntrySizeLimitBytes,
+                                    /*prepare=*/true);
+    ASSERT_EQ(info.applyOpsEntries.size(), 1U);
+
+    std::vector oplogSlots{OplogSlot{Timestamp(1, 0), /*term=*/1LL}};
+
+    std::size_t numEntriesLogged = 0;
+    auto logApplyOpsFn =
+        [&numEntriesLogged](repl::MutableOplogEntry* entry, bool firstOp, bool lastOp, auto, auto) {
+            ASSERT_TRUE(firstOp);
+            ASSERT_TRUE(lastOp);
+            const auto obj = entry->getObject();
+            ASSERT_TRUE(obj.getBoolField("prepare")) << obj;
+            ASSERT_FALSE(obj.hasField("startOpTime")) << obj;
+            ++numEntriesLogged;
+            return entry->getOpTime();
+        };
+
+    ops.logOplogEntries(
+        oplogSlots, info, kWallClockTime, WriteUnitOfWork::noGroup, logApplyOpsFn, nullptr);
+    ASSERT_EQ(numEntriesLogged, 1U);
+}
+
+// When a retryable findAndModify needs to store a pre-image or post-image, it first reserves an
+// oplog slot immediately before the applyOps entry that holds it. Nothing is written to that slot.
+// Ensure that if this happens at the start of the transaction, the `startOpTime` of the prepare
+// entry is the first applyOps entry's optime, not the reserved slot's.
+TEST(TransactionOperationsTest, LogOplogEntriesPreparedTransactionStartOpTimeSkipsImageSlot) {
+    TransactionOperations ops;
+
+    TransactionOperations::TransactionOperation op1;
+    op1.setOpType(repl::OpTypeEnum::kInsert);
+    op1.setNss(NamespaceString::createNamespaceString_forTest("test.t"));
+    op1.setObject(BSON("_id" << 1 << "x" << 1));
+    op1.setNeedsRetryImage(repl::RetryImageEnum::kPreImage);
+    op1.setPreImage(BSON("_id" << 1));
+    ASSERT_OK(ops.addOperation(op1));
+
+    TransactionOperations::TransactionOperation op2;
+    op2.setOpType(repl::OpTypeEnum::kInsert);
+    op2.setNss(NamespaceString::createNamespaceString_forTest("test.t"));
+    op2.setObject(BSON("_id" << 2 << "x" << 2));
+    ASSERT_OK(ops.addOperation(op2));
+
+    auto info = ops.getApplyOpsInfo(1U,  // one operation per applyOps entry
+                                    kOplogEntrySizeLimitBytes,
+                                    /*prepare=*/true);
+    ASSERT_EQ(info.numberOfOplogSlotsRequired, 3U);
+    ASSERT_EQ(info.applyOpsEntries.size(), 2U);
+    ASSERT_EQ(info.applyOpsEntries[0].oplogSlotIndex, 1U);
+    ASSERT_EQ(info.applyOpsEntries[1].oplogSlotIndex, 2U);
+
+    std::vector<OplogSlot> oplogSlots{// the image slot
+                                      {Timestamp(10, 0), /*term=*/1LL},
+                                      // the first applyOps entry
+                                      {Timestamp(11, 0), /*term=*/1LL},
+                                      // the prepare entry
+                                      {Timestamp(12, 0), /*term=*/1LL}};
+
+    std::vector<BSONObj> loggedObjects;
+    auto logApplyOpsFn = [&loggedObjects](repl::MutableOplogEntry* entry, auto, auto, auto, auto) {
+        loggedObjects.push_back(entry->getObject().getOwned());
+        return entry->getOpTime();
+    };
+
+    boost::optional<TransactionOperations::TransactionOperation::ImageBundle> imageToWrite;
+    ops.logOplogEntries(
+        oplogSlots, info, kWallClockTime, WriteUnitOfWork::noGroup, logApplyOpsFn, &imageToWrite);
+
+    ASSERT_EQ(loggedObjects.size(), 2U);
+    ASSERT_FALSE(loggedObjects[0].hasField("startOpTime")) << loggedObjects[0];
+    ASSERT_TRUE(loggedObjects[1].getBoolField("prepare")) << loggedObjects[1];
+    ASSERT_TRUE(loggedObjects[1].hasField("startOpTime")) << loggedObjects[1];
+    auto firstApplyOpsEntry = oplogSlots[1];
+    ASSERT_BSONOBJ_EQ(loggedObjects[1]["startOpTime"].Obj(), firstApplyOpsEntry.toBSON());
 }
 
 TEST(TransactionOperationsTest, LogOplogEntriesMultipleOperationsRetryableWrite) {

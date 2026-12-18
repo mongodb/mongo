@@ -103,6 +103,15 @@ public:
               numOperationsWithNeedsRetryImage(0),
               prepare(prepare) {}
 
+        /**
+         * Returns the slot of the first applyOps entry, which is the transaction's 'startOpTime'.
+         * This is not necessarily 'oplogSlots.front()'. A retryable findAndModify that stores its
+         * image reserves an extra slot directly before its applyOps entry, and nothing is ever
+         * written to the oplog at that slot. 'oplogSlots' must be the slots reserved for these
+         * entries.
+         */
+        const OplogSlot& getFirstApplyOpsEntrySlot(const std::vector<OplogSlot>& oplogSlots) const;
+
         // Representation of "applyOps" oplog entries.
         std::vector<ApplyOpsEntry> applyOpsEntries;
 

@@ -554,6 +554,7 @@ idl_generator(
     name = "apply_ops_gen",
     src = "apply_ops.idl",
     deps = [
+        ":replication_types_gen",
         "//src/mongo/db:basic_types_gen",
     ],
 )

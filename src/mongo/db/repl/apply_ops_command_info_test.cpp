@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/document_value/value.h"
+#include "mongo/db/repl/optime.h"
 #include "mongo/unittest/unittest.h"
 
 namespace mongo::repl::apply_ops_command_info_details {
@@ -88,6 +89,18 @@ TEST(ApplyOpsCommandInfoTest, ParsesAllowEndOfTransactionMarker) {
     const auto withoutMarker =
         ApplyOpsCommandInfo::parse(BSON("applyOps" << BSON_ARRAY(BSON("op" << "i"))));
     ASSERT_FALSE(withoutMarker.getAllowEndOfTransaction().has_value());
+}
+
+TEST(ApplyOpsCommandInfoTest, ParsesStartOpTime) {
+    const OpTime startOpTime(Timestamp(10, 1), 2);
+    const auto withStartOpTime = ApplyOpsCommandInfo::parse(
+        BSON("applyOps" << BSON_ARRAY(BSON("op" << "i")) << "prepare" << true << "startOpTime"
+                        << startOpTime.toBSON()));
+    ASSERT_EQ(withStartOpTime.getStartOpTime(), boost::optional<OpTime>{startOpTime});
+
+    const auto withoutStartOpTime = ApplyOpsCommandInfo::parse(
+        BSON("applyOps" << BSON_ARRAY(BSON("op" << "i")) << "prepare" << true));
+    ASSERT_FALSE(withoutStartOpTime.getStartOpTime().has_value());
 }
 
 }  // namespace

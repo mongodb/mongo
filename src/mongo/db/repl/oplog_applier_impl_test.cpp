@@ -3662,6 +3662,18 @@ protected:
             _txnNum,
             {StmtId(2)},
             _insertOp2->getOpTime());
+        _prepareWithPrevOpAndStartOpTime = makeCommandOplogEntryWithSessionInfoAndStmtIds(
+            {Timestamp(Seconds(1), 3), 1LL},
+            _nss1,
+            BSON("applyOps" << BSON_ARRAY(BSON("op" << "i"
+                                                    << "ns" << _nss2.ns_forTest() << "ui" << *_uuid2
+                                                    << "o" << BSON("_id" << 3)))
+                            << "prepare" << true << "startOpTime"
+                            << _insertOp1->getOpTime().toBSON()),
+            _lsid,
+            _txnNum,
+            {StmtId(2)},
+            _insertOp2->getOpTime());
         _singlePrepareApplyOp = makeCommandOplogEntryWithSessionInfoAndStmtIds(
             {Timestamp(Seconds(1), 3), 1LL},
             _nss1,
@@ -3709,8 +3721,8 @@ protected:
 
 protected:
     boost::optional<OplogEntry> _commitPrepareWithPrevOp, _abortPrepareWithPrevOp,
-        _singlePrepareApplyOp, _prepareWithPrevOp, _commitSinglePrepareApplyOp,
-        _abortSinglePrepareApplyOp;
+        _singlePrepareApplyOp, _prepareWithPrevOp, _prepareWithPrevOpAndStartOpTime,
+        _commitSinglePrepareApplyOp, _abortSinglePrepareApplyOp;
 
 private:
     std::mutex _insertMutex;
@@ -3980,6 +3992,101 @@ TEST_F(MultiOplogEntryPreparedTransactionTest, MultiApplyPreparedTransactionInit
                   _commitPrepareWithPrevOp->getWallClockTime(),
                   boost::none,
                   DurableTxnStateEnum::kCommitted);
+}
+
+// The prepare entry carries the optime of the transaction's first applyOps entry, so the
+// 'config.transactions' entry gets its 'startOpTime' even when the earlier entries are never
+// applied, e.g. when initial sync starts applying after them.
+TEST_F(MultiOplogEntryPreparedTransactionTest,
+       MultiApplyPreparedTransactionInitialSyncWithoutEarlierEntries) {
+    NoopOplogApplierObserver observer;
+    OplogApplierImpl oplogApplier(
+        nullptr,  // executor
+        nullptr,  // oplogBuffer
+        &observer,
+        ReplicationCoordinator::get(_opCtx.get()),
+        getConsistencyMarkers(),
+        getStorageInterface(),
+        repl::OplogApplier::Options(repl::OplogApplication::Mode::kInitialSync),
+        _workerPool.get());
+
+    // Apply a batch with only the prepare. No entry for the transaction exists beforehand.
+    getStorageInterface()->oplogDiskLocRegister(
+        _opCtx.get(), _prepareWithPrevOpAndStartOpTime->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {*_prepareWithPrevOpAndStartOpTime}));
+    checkTxnTable(_lsid,
+                  _txnNum,
+                  _prepareWithPrevOpAndStartOpTime->getOpTime(),
+                  _prepareWithPrevOpAndStartOpTime->getWallClockTime(),
+                  _insertOp1->getOpTime(),
+                  DurableTxnStateEnum::kPrepared);
+}
+
+// When the earlier entries are applied, the 'config.transactions' entry is the same whether or not
+// the prepare entry carries 'startOpTime'.
+TEST_F(MultiOplogEntryPreparedTransactionTest,
+       MultiApplyPreparedTransactionWithStartOpTimeMatchesWithout) {
+    NoopOplogApplierObserver observer;
+    OplogApplierImpl oplogApplier(
+        nullptr,  // executor
+        nullptr,  // oplogBuffer
+        &observer,
+        ReplicationCoordinator::get(_opCtx.get()),
+        getConsistencyMarkers(),
+        getStorageInterface(),
+        repl::OplogApplier::Options(repl::OplogApplication::Mode::kSecondary, false),
+        _workerPool.get());
+
+    getStorageInterface()->oplogDiskLocRegister(_opCtx.get(), _insertOp2->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {*_insertOp1, *_insertOp2}));
+    getStorageInterface()->oplogDiskLocRegister(
+        _opCtx.get(), _prepareWithPrevOpAndStartOpTime->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {*_prepareWithPrevOpAndStartOpTime}));
+
+    // Same expectations as for '_prepareWithPrevOp' in MultiApplyPreparedTransactionSteadyState.
+    checkTxnTable(_lsid,
+                  _txnNum,
+                  _prepareWithPrevOpAndStartOpTime->getOpTime(),
+                  _prepareWithPrevOpAndStartOpTime->getWallClockTime(),
+                  _insertOp1->getOpTime(),
+                  DurableTxnStateEnum::kPrepared);
+
+    // Commit, so the prepared transaction doesn't outlive the test.
+    getStorageInterface()->oplogDiskLocRegister(
+        _opCtx.get(), _commitPrepareWithPrevOp->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {*_commitPrepareWithPrevOp}));
+}
+
+TEST_F(MultiOplogEntryPreparedTransactionTest,
+       MultiApplyPreparedTransactionWithStartOpTimeInSameBatch) {
+    NoopOplogApplierObserver observer;
+    OplogApplierImpl oplogApplier(
+        nullptr,  // executor
+        nullptr,  // oplogBuffer
+        &observer,
+        ReplicationCoordinator::get(_opCtx.get()),
+        getConsistencyMarkers(),
+        getStorageInterface(),
+        repl::OplogApplier::Options(repl::OplogApplication::Mode::kSecondary, false),
+        _workerPool.get());
+
+    // The first entry of the transaction is in the same batch as the prepare.
+    getStorageInterface()->oplogDiskLocRegister(
+        _opCtx.get(), _prepareWithPrevOpAndStartOpTime->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(
+        _opCtx.get(), {*_insertOp1, *_insertOp2, *_prepareWithPrevOpAndStartOpTime}));
+
+    checkTxnTable(_lsid,
+                  _txnNum,
+                  _prepareWithPrevOpAndStartOpTime->getOpTime(),
+                  _prepareWithPrevOpAndStartOpTime->getWallClockTime(),
+                  _insertOp1->getOpTime(),
+                  DurableTxnStateEnum::kPrepared);
+
+    // Commit, so the prepared transaction doesn't outlive the test.
+    getStorageInterface()->oplogDiskLocRegister(
+        _opCtx.get(), _commitPrepareWithPrevOp->getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {*_commitPrepareWithPrevOp}));
 }
 
 TEST_F(MultiOplogEntryPreparedTransactionTest, MultiApplyPreparedTransactionRecovery) {

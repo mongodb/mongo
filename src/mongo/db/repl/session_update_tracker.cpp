@@ -328,9 +328,14 @@ boost::optional<OplogEntry> SessionUpdateTracker::_createTransactionTableUpdateF
                     if (entry.getPrevWriteOpTimeInTransaction()->isNull()) {
                         // The prepare oplog entry is the first operation of the transaction.
                         newTxnRecord.setStartOpTime(entry.getOpTime());
+                    } else if (auto startOpTime = entry.getPrepareStartOpTime()) {
+                        // The prepare oplog entry carries the optime of the transaction's first
+                        // entry, so the whole record can be built without the earlier entries.
+                        newTxnRecord.setStartOpTime(*startOpTime);
                     } else {
-                        // Update the transaction record using a delta oplog entry to avoid
-                        // overwriting the startOpTime.
+                        // A prepare entry written by a binary without SERVER-141337 doesn't carry
+                        // 'startOpTime'. Update the transaction record using a delta oplog entry to
+                        // avoid overwriting the startOpTime.
                         return update_oplog_entry::makeDeltaOplogEntry(
                             BSON(doc_diff::kUpdateSectionFieldName << newTxnRecord.toBSON()));
                     }

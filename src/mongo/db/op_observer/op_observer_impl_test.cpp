@@ -94,6 +94,7 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/decorable.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/scopeguard.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -3990,6 +3991,42 @@ TEST_F(OpObserverRetryableFindAndModifyInsidePreparedRetryableInternalTransactio
     testRetryableFindAndModifyDeleteHasNeedsRetryImage();
 }
 
+TEST_F(OpObserverRetryableFindAndModifyInsidePreparedRetryableInternalTransactionTest,
+       StartOpTimeIsFirstApplyOpsEntryWhenImageSlotComesFirst) {
+    unittest::ServerParameterGuard maxOps("maxNumberOfTransactionOperationsInSingleOplogEntry", 1);
+    TransactionParticipant::get(opCtx()).unstashTransactionResources(opCtx(), "update");
+    {
+        AutoGetCollection autoColl(opCtx(), nss, MODE_IX);
+        // A findAndModify that stores its pre-image, so an image slot is reserved before its entry.
+        CollectionUpdateArgs updateArgs{BSON("_id" << 0)};
+        updateArgs.criteria = BSON("_id" << 0);
+        updateArgs.stmtIds = {0};
+        updateArgs.update = BSON("$set" << BSON("data" << "x"));
+        updateArgs.storeDocOption = CollectionUpdateArgs::StoreDocOption::PreImage;
+        OplogUpdateEntryArgs update(&updateArgs, *autoColl);
+        update.retryableFindAndModifyLocation = RetryableFindAndModifyLocation::kSideCollection;
+        opObserver().onUpdate(opCtx(), update);
+        // With one operation per entry, the insert goes in a second applyOps entry.
+        std::vector<InsertStatement> inserts{InsertStatement(1, BSON("_id" << 1))};
+        opObserver().onInserts(
+            opCtx(), *autoColl, inserts.begin(), inserts.end(), {}, {false}, false);
+    }
+    auto reservedSlots =
+        prepareTransaction(txnParticipant().getNumberOfPrePostImagesToWriteForTest());
+    TransactionParticipant::get(opCtx()).stashTransactionResources(opCtx());
+    // Abort the prepared transaction even if an assertion below fails.
+    ON_BLOCK_EXIT([&] { finish(); });
+
+    // Slots: 0 is the image slot, 1 the first applyOps entry, 2 the prepare entry.
+    const auto firstEntry = assertGet(OplogEntry::parse(getNOplogEntries(opCtx(), 2)[0]));
+    ASSERT_EQ(firstEntry.getOpTime(), reservedSlots[1]);
+    // The primary's 'config.transactions' entry starts at the first applyOps entry, not slot 0.
+    const auto txnRecord =
+        DBDirectClient(opCtx()).findOne(NamespaceString::kSessionTransactionsTableNamespace,
+                                        BSON("_id" << session()->getSessionId().toBSON()));
+    ASSERT_BSONOBJ_EQ(txnRecord["startOpTime"].Obj(), firstEntry.getOpTime().toBSON());
+}
+
 boost::optional<OplogEntry> findByTimestamp(const std::vector<BSONObj>& oplogs, Timestamp ts) {
     for (auto& oplog : oplogs) {
         const auto& entry = assertGet(OplogEntry::parse(oplog));
@@ -7570,7 +7607,8 @@ TEST_F(OpObserverMultiEntryTransactionTest, TransactionalInsertPrepareTest) {
         "applyOps" << BSON_ARRAY(BSON("op" << "i"
                                            << "ns" << nss2.toString_forTest() << "ui" << uuid2
                                            << "o" << BSON("_id" << 3) << "o2" << BSON("_id" << 3)))
-                   << "prepare" << true << "count" << 4);
+                   << "prepare" << true << "count" << 4 << "startOpTime"
+                   << oplogEntries[0].getOpTime().toBSON());
     ASSERT_BSONOBJ_EQ(oExpected, oplogEntries[3].getObject());
 
     assertTxnRecord(txnNum(), prepareOpTime, DurableTxnStateEnum::kPrepared);
@@ -7641,7 +7679,8 @@ TEST_F(OpObserverMultiEntryTransactionTest, TransactionalUpdatePrepareTest) {
                                                 << "ns" << nss2.toString_forTest() << "ui" << uuid2
                                                 << "o" << BSON("$set" << BSON("data" << "y"))
                                                 << "o2" << BSON("_id" << 1)))
-                        << "prepare" << true << "count" << 2);
+                        << "prepare" << true << "count" << 2 << "startOpTime"
+                        << oplogEntries[0].getOpTime().toBSON());
     ASSERT_BSONOBJ_EQ(oExpected, oplogEntries[1].getObject());
 
     assertTxnRecord(txnNum(), prepareOpTime, DurableTxnStateEnum::kPrepared);
@@ -7697,7 +7736,8 @@ TEST_F(OpObserverMultiEntryTransactionTest, TransactionalDeletePrepareTest) {
     oExpected = BSON("applyOps" << BSON_ARRAY(BSON("op" << "d"
                                                         << "ns" << nss2.toString_forTest() << "ui"
                                                         << uuid2 << "o" << BSON("_id" << 1)))
-                                << "prepare" << true << "count" << 2);
+                                << "prepare" << true << "count" << 2 << "startOpTime"
+                                << oplogEntries[0].getOpTime().toBSON());
     ASSERT_BSONOBJ_EQ(oExpected, oplogEntries[1].getObject());
 
     assertTxnRecord(txnNum(), prepareOpTime, DurableTxnStateEnum::kPrepared);

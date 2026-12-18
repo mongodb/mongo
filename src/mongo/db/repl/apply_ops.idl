@@ -9,6 +9,7 @@ global:
 
 imports:
     - "mongo/db/basic_types.idl"
+    - "mongo/db/repl/replication_types.idl"
 
 structs:
     ApplyOpsCommandInfoBase:
@@ -62,3 +63,12 @@ structs:
                     "Set on the final applyOps entry of an unprepared transaction (replica set
                     or single shard) committed while end-of-transaction change stream support
                     was enabled."
+            startOpTime:
+                type: optime
+                optional: true
+                description:
+                    "Set on the prepare entry of a transaction with more than one applyOps
+                    entry. This value is the optime of the transaction's first applyOps entry.
+                    Its purpose is to allow the transaction's 'config.transactions' entry to
+                    be built from the prepare entry alone. It is written regardless of FCV:
+                    binaries that predate it ignore it, because this struct is not strict."
