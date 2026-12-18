@@ -177,6 +177,8 @@ last-patch:
       ticket: SERVER-130823
     - test_file: jstests/sharding/query/change_streams/express_id_lookup_missing_index_race.js
       ticket: SERVER-135788
+    - test_file: jstests/sharding/query/change_streams/oplog_rewrite/change_stream_match_pushdown_wallTime_rewrite.js
+      ticket: SERVER-141326
     - test_file: jstests/sharding/query/graph_lookup/graph_lookup_spill_on_merging_shard.js
       ticket: SERVER-130431
     - test_file: jstests/sharding/resharding_require_explicit_commit.js
@@ -424,6 +426,8 @@ last-continuous:
       ticket: SERVER-130823
     - test_file: jstests/sharding/query/change_streams/express_id_lookup_missing_index_race.js
       ticket: SERVER-135788
+    - test_file: jstests/sharding/query/change_streams/oplog_rewrite/change_stream_match_pushdown_wallTime_rewrite.js
+      ticket: SERVER-141326
     - test_file: jstests/sharding/query/graph_lookup/graph_lookup_spill_on_merging_shard.js
       ticket: SERVER-130431
     - test_file: jstests/sharding/query/search/internal_search_id_lookup_ddl_concurrency.js
@@ -689,6 +693,8 @@ last-lts:
       ticket: SERVER-130823
     - test_file: jstests/sharding/query/change_streams/express_id_lookup_missing_index_race.js
       ticket: SERVER-135788
+    - test_file: jstests/sharding/query/change_streams/oplog_rewrite/change_stream_match_pushdown_wallTime_rewrite.js
+      ticket: SERVER-141326
     - test_file: jstests/sharding/query/graph_lookup/graph_lookup_spill_on_merging_shard.js
       ticket: SERVER-130431
     - test_file: jstests/sharding/query/search/internal_search_id_lookup_ddl_concurrency.js

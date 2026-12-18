@@ -1,8 +1,7 @@
 /**
  * Tests that a change stream sees the correct events for cross-shard transactions, including the
- * endOfTransaction event when the end-of-transaction feature is usable. The test also runs where the
- * feature is unavailable (v1 change stream suites, multiversion): the streams then return the
- * transaction's DML events only, without an endOfTransaction event.
+ * endOfTransaction event. The test is excluded from multiversion suites, where the v1 reader cannot
+ * reliably surface events from transaction participants on older binaries through a session filter.
  * @tags: [
  *   uses_transactions,
  *   requires_fcv_90,
@@ -11,6 +10,7 @@
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   uses_end_of_transaction_events,
  *   assumes_stable_shard_list,
+ *   multiversion_incompatible,
  * ]
  */
 
