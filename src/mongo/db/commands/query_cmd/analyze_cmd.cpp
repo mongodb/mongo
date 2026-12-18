@@ -195,7 +195,7 @@ boost::optional<FieldPath> parseFieldStatsIndexPath(std::string_view path) {
     return boost::none;
 }
 
-/** Returns the distinct key paths of the collection's eligible single-field indexes. */
+/** Returns the distinct index key paths used to collect single-field statistics. */
 std::vector<FieldPath> getSingleFieldIndexPaths(const CollectionPtr& coll) {
     const auto entries =
         coll->getIndexCatalog()->getEntriesShared(IndexCatalog::InclusionPolicy::kAll);
@@ -209,15 +209,17 @@ std::vector<FieldPath> getSingleFieldIndexPaths(const CollectionPtr& coll) {
     }
     for (const auto& entry : entries) {
         const auto* descriptor = entry->descriptor();
-        if (descriptor->getNumFields() != 1 || !isEligibleFieldStatsIndex(*entry, collator)) {
+        if (!isEligibleFieldStatsIndex(*entry, collator)) {
             continue;
         }
-        const auto path = descriptor->keyPattern().firstElement().fieldNameStringData();
-        if (const auto [_, isNewPath] = fieldNames.emplace(path); !isNewPath) {
-            continue;
-        }
-        if (auto parsed = parseFieldStatsIndexPath(path)) {
-            paths.push_back(std::move(*parsed));
+        for (const auto& key : descriptor->keyPattern()) {
+            const auto path = key.fieldNameStringData();
+            if (const auto [_, isNewPath] = fieldNames.emplace(path); !isNewPath) {
+                continue;
+            }
+            if (auto parsed = parseFieldStatsIndexPath(path)) {
+                paths.push_back(std::move(*parsed));
+            }
         }
     }
     return paths;

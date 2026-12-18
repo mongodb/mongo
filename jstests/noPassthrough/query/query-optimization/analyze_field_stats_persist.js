@@ -74,8 +74,7 @@ describe("analyze field statistics", function () {
 
     it("skips an index path that exceeds the field path depth limit", function () {
         const deepPath = Array(251).fill("a").join(".");
-        assert.commandWorked(this.coll.createIndex({[deepPath]: 1}, {name: "deepPath"}));
-        assert.commandWorked(this.coll.createIndex({b: 1}));
+        assert.commandWorked(this.coll.createIndex({[deepPath]: 1, b: 1}, {name: "deepPath"}));
 
         assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
         assert.sameMembers(
@@ -85,36 +84,49 @@ describe("analyze field statistics", function () {
     });
 
     it("counts indexed paths toward the server parameter limit", function () {
+        const deepPath = Array(251).fill("a").join(".");
         assert.commandWorked(
-            this.analyze({statType: "fieldStats"}, {internalQueryAnalyzeMaxFieldPaths: 1}),
+            this.coll.createIndex({"a.0": 1, [deepPath]: 1, b: 1, c: 1}, {name: "compoundPaths"}),
         );
-        assert.sameMembers(
-            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
-            ["_id"],
-        );
+
+        for (const limit of [1, 2, 4]) {
+            assert.commandWorked(
+                this.analyze({statType: "fieldStats"}, {internalQueryAnalyzeMaxFieldPaths: limit}),
+            );
+            // Indexed paths remain required. Ineligible index paths do not consume the discovery budget.
+            // At limit 4, the remaining budget allows discovery of the unindexed "a" field.
+            assert.sameMembers(
+                this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+                limit === 4 ? ["_id", "b", "c", "a"] : ["_id", "b", "c"],
+            );
+            dropStatsColl(this.db, kFieldStatsCollName);
+        }
     });
 
     it("uses only eligible index paths", function () {
         assert.commandWorked(this.coll.createIndex({"a.b": 1}));
         assert.commandWorked(this.coll.createIndex({hashedOnly: "hashed"}));
         assert.commandWorked(this.coll.createIndex({a: 1, compoundOnly: 1}));
+        assert.commandWorked(this.coll.createIndex({"a.0": 1, "a.b": -1, a: 1, compoundTail: 1}));
+        assert.commandWorked(this.coll.createIndex({a: -1, hashedCompoundOnly: "hashed"}));
         assert.commandWorked(this.coll.createIndex({"$**": 1}));
-        assert.commandWorked(this.coll.createIndex({hiddenOnly: 1}, {hidden: true}));
+        assert.commandWorked(this.coll.createIndex({"wildcardOnly.$**": 1, wildcardTail: 1}));
+        assert.commandWorked(this.coll.createIndex({hiddenOnly: 1, hiddenTail: 1}, {hidden: true}));
         assert.commandWorked(this.coll.createIndex({"a.0": 1}));
-        assert.commandWorked(this.coll.createIndex({other: 1}, {sparse: true}));
+        assert.commandWorked(this.coll.createIndex({other: 1, sparseTail: 1}, {sparse: true}));
         assert.commandWorked(
             this.coll.createIndex(
-                {partialOnly: 1},
+                {partialOnly: 1, partialTail: 1},
                 {partialFilterExpression: {a: {$exists: true}}},
             ),
         );
-        assert.commandWorked(this.coll.createIndex({planarOnly: "2d"}));
-        assert.commandWorked(this.coll.createIndex({textOnly: "text"}));
+        assert.commandWorked(this.coll.createIndex({planarOnly: "2d", planarTail: 1}));
+        assert.commandWorked(this.coll.createIndex({textOnly: "text", textTail: 1}));
 
         assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
         assert.sameMembers(
             this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
-            ["_id", "a.b", "hashedOnly"],
+            ["_id", "a", "a.b", "compoundOnly", "compoundTail", "hashedCompoundOnly", "hashedOnly"],
         );
     });
 
@@ -124,6 +136,18 @@ describe("analyze field statistics", function () {
             this.db.createCollection(this.coll.getName(), {collation: {locale: "en"}}),
         );
         assert.commandWorked(this.coll.createIndex({matching: 1}, {collation: {locale: "en"}}));
+        assert.commandWorked(
+            this.coll.createIndex(
+                {matching: 1, matchingCompoundField: 1},
+                {collation: {locale: "en"}},
+            ),
+        );
+        assert.commandWorked(
+            this.coll.createIndex(
+                {matching: 1, mismatchedCompoundField: 1},
+                {collation: {locale: "simple"}},
+            ),
+        );
         assert.commandWorked(this.coll.createIndex({simple: 1}, {collation: {locale: "simple"}}));
         assert.commandWorked(
             this.coll.createIndex({differentStrength: 1}, {collation: {locale: "en", strength: 2}}),
@@ -132,7 +156,23 @@ describe("analyze field statistics", function () {
         assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
         assert.sameMembers(
             this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
-            ["_id", "matching"],
+            ["_id", "matching", "matchingCompoundField"],
+        );
+    });
+
+    it("collects paths from unique compound indexes", function () {
+        assert.commandWorked(this.coll.deleteMany({}));
+        assert.commandWorked(
+            this.coll.insert([{uniqueField: 1, indexedDate: new Date()}, {uniqueField: 2}]),
+        );
+        assert.commandWorked(
+            this.coll.createIndex({uniqueField: 1, indexedDate: 1}, {unique: true}),
+        );
+
+        assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id", "uniqueField", "indexedDate"],
         );
     });
 
