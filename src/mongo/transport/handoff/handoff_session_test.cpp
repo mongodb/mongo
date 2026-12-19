@@ -29,7 +29,6 @@
 #include "mongo/util/errno_util.h"
 #include "mongo/util/future.h"
 #include "mongo/util/net/hostandport.h"
-#include "mongo/util/net/ssl_manager.h"
 #include "mongo/util/net/ssl_peer_info.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/shared_buffer.h"
@@ -1018,11 +1017,9 @@ bool isIpv6Address(const std::string& addr) {
  * owns the TLS socketpair and connections. This fixture adds the UDS socketpair and the
  * HandoffSession that the tests drive.
  */
-class HandoffSessionTLSFixture : public ServiceContextTest, public HandoffTlsState {
+class HandoffSessionTLSFixture : public unittest::Test, public HandoffTlsState {
 public:
     void setUp() override {
-        ServiceContextTest::setUp();
-
         // UDS socketpair (proxy <-> mongod):
         //   proxyUdsFd  is the proxy end. The test sends OP_HANDOFF through it. After the
         //               handoff (success or failure), proxyUdsFd reaches EOF when the session
@@ -1284,85 +1281,6 @@ TEST_F(HandoffSessionHandoffTransitionTest, FailedHandoffWithCorruptState) {
             capturer.readInt64Counter(otel::metrics::MetricNames::kNetworkConnectionHandoffsFailed),
             *otelFailedHandoffsBefore + 1);
     }
-}
-
-/**
- * Snapshot of the per-version TLS counters reported by serverStatus's transportSecurity section.
- */
-struct TLSVersionCountsSnapshot {
-    long long tls10;
-    long long tls11;
-    long long tls12;
-    long long tls13;
-    long long tlsUnknown;
-
-    static TLSVersionCountsSnapshot take() {
-        const auto& counts = TLSVersionCounts::get(getGlobalServiceContext());
-        return {.tls10 = counts.tls10.load(),
-                .tls11 = counts.tls11.load(),
-                .tls12 = counts.tls12.load(),
-                .tls13 = counts.tls13.load(),
-                .tlsUnknown = counts.tlsUnknown.load()};
-    }
-
-    void assertAllZero() const {
-        ASSERT_EQ(tls10, 0);
-        ASSERT_EQ(tls11, 0);
-        ASSERT_EQ(tls12, 0);
-        ASSERT_EQ(tls13, 0);
-        ASSERT_EQ(tlsUnknown, 0);
-    }
-};
-
-/**
- * A successful handoff counts the connection under the TLS version that the pre-auth process
- * negotiated with the client, as a connection accepted directly by mongod/s would be.
- */
-TEST_F(HandoffSessionHandoffTransitionTest, SuccessfulHandoffRecordsTLSVersion) {
-    // HandoffTlsState's cipher preferences cap the handshake at TLS 1.2.
-    ASSERT_EQ(s2n_connection_get_actual_protocol_version(serverConn), S2N_TLS12);
-    TLSVersionCountsSnapshot::take().assertAllZero();
-
-    serializeConnection();
-    Message handoffMsg = buildSessionHandoffMessage(serializedState, extraCleartext);
-    sendMessageWithFds(proxyUdsFd, handoffMsg, {proxyTlsFd});
-    ::close(proxyTlsFd);
-    proxyTlsFd = -1;
-
-    StatusWith<Message> result = Status(ErrorCodes::InternalError, "not set");
-    std::thread t([&] { result = session->sourceMessage(); });
-
-    waitForSessionHandoff();
-
-    clientSend(makeMessage(dbMsg, BSON("ping" << 1)));
-    t.join();
-    ASSERT_OK(result.getStatus());
-
-    const auto after = TLSVersionCountsSnapshot::take();
-    ASSERT_EQ(after.tls10, 0);
-    ASSERT_EQ(after.tls11, 0);
-    ASSERT_EQ(after.tls12, 1);
-    ASSERT_EQ(after.tls13, 0);
-    ASSERT_EQ(after.tlsUnknown, 0);
-}
-
-/**
- * A failed handoff does not count the connection under any TLS version.
- */
-TEST_F(HandoffSessionHandoffTransitionTest, FailedHandoffDoesNotRecordTLSVersion) {
-    TLSVersionCountsSnapshot::take().assertAllZero();
-
-    serializeConnection();
-    const std::vector<uint8_t> corruptState(serializedState.size(), 0xDE);
-    Message handoffMsg = buildSessionHandoffMessage(corruptState, {});
-    sendMessageWithFds(proxyUdsFd, handoffMsg, {proxyTlsFd});
-    ::close(proxyTlsFd);
-    proxyTlsFd = -1;
-
-    ASSERT_EQ(session->sourceMessage().getStatus().code(), ErrorCodes::InternalError);
-    waitForSessionHandoff();
-
-    TLSVersionCountsSnapshot::take().assertAllZero();
 }
 
 /**

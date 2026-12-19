@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: SSPL-1.0
 
 #include "mongo/base/initializer.h"
-#include "mongo/db/service_context.h"
 #include "mongo/rpc/message.h"
 #include "mongo/transport/handoff/handoff_session.h"
 #include "mongo/transport/handoff/handoff_test_util.h"
@@ -28,16 +27,14 @@ namespace mongo::transport {
 namespace {
 
 /**
- * FuzzTest's gtest main does not set up the process the way mongod/s do. This gtest Environment
- * runs MongoDB's MONGO_INITIALIZERs, ignores SIGPIPE and installs a global ServiceContext before
- * any test body.
+ * FuzzTest's gtest main does not run MongoDB's MONGO_INITIALIZERs, and does not ignore SIGPIPE (as
+ * mongod/s do). Register a gtest Environment so both are set up before any test body.
  */
 class MongoInfrastructureEnv : public ::testing::Environment {
 public:
     void SetUp() override {
         runGlobalInitializersOrDie({});
         signal(SIGPIPE, SIG_IGN);
-        setGlobalServiceContext(ServiceContext::make());
     }
 };
 
