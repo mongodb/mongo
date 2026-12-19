@@ -147,13 +147,15 @@ using Scenario = std::vector<Step>;
 PreparedTxnDerivedFields affectedNamespacesAndSizeMetadata() {
     PreparedTxnDerivedFields fields;
     fields.affectedNamespaces = NamespaceHashSet{kNss, kOtherNss};
-    fields.sizeMetadata = std::vector<MultiOpSizeMetadata>{MultiOpSizeMetadata(kCollUUID, 10, 1)};
+    fields.sizeMetadata = std::make_shared<const std::vector<MultiOpSizeMetadata>>(
+        std::vector<MultiOpSizeMetadata>{MultiOpSizeMetadata(kCollUUID, 10, 1)});
     return fields;
 }
 
 PreparedTxnDerivedFields sizeMetadataOnly() {
     PreparedTxnDerivedFields fields;
-    fields.sizeMetadata = std::vector<MultiOpSizeMetadata>{MultiOpSizeMetadata(kCollUUID, 20, 2)};
+    fields.sizeMetadata = std::make_shared<const std::vector<MultiOpSizeMetadata>>(
+        std::vector<MultiOpSizeMetadata>{MultiOpSizeMetadata(kCollUUID, 20, 2)});
     return fields;
 }
 

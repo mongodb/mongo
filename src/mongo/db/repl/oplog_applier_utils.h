@@ -11,10 +11,12 @@
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_or_grouped_inserts.h"
+#include "mongo/db/replicated_fast_count/durable_size_metadata_gen.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/modules.h"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <boost/none.hpp>
@@ -180,12 +182,14 @@ public:
      *     },
      * ]
      */
-    static void addDerivedPrepares(OperationContext* opCtx,
-                                   OplogEntry* prepareOp,
-                                   std::vector<OplogEntry>* derivedOps,
-                                   std::vector<std::vector<ApplierOperation>>* writerVectors,
-                                   CachedCollectionProperties* collPropertiesCache,
-                                   bool shouldSerialize);
+    static void addDerivedPrepares(
+        OperationContext* opCtx,
+        OplogEntry* prepareOp,
+        std::vector<OplogEntry>* derivedOps,
+        std::vector<std::vector<ApplierOperation>>* writerVectors,
+        CachedCollectionProperties* collPropertiesCache,
+        bool shouldSerialize,
+        std::shared_ptr<const std::vector<MultiOpSizeMetadata>> preparedSizeMetadata);
 
     /**
      * Adds commit or abort transaction operations to the writerVectors.

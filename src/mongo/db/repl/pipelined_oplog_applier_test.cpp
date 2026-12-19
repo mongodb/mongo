@@ -30,10 +30,12 @@
 #include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/split_prepare_session_manager.h"
 #include "mongo/db/repl/storage_interface_impl.h"
+#include "mongo/db/replicated_fast_count/durable_size_metadata_gen.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_id_helpers.h"
 #include "mongo/db/session/session_catalog.h"
+#include "mongo/db/session/session_catalog_mongod.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog_entry.h"
@@ -45,6 +47,7 @@
 #include "mongo/db/storage/kv/kv_engine.h"
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/storage_engine.h"
+#include "mongo/db/transaction/transaction_participant.h"
 #include "mongo/db/update/document_diff_serialization.h"
 #include "mongo/db/update/update_oplog_entry_serialization.h"
 #include "mongo/executor/network_interface_mock.h"
@@ -74,6 +77,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <boost/optional.hpp>
@@ -4092,6 +4096,78 @@ TEST_F(PipelinedOplogApplierRunTest, AppliesSingleEntryPreparedTransactionAndCom
     assertCollectionContainsExactly(kNss, {BSON("_id" << 0)});
     assertTxnTable(sessionInfo, commit, DurableTxnStateEnum::kCommitted);
     assertPublished(commit);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, PreparedTransactionAppliesSizeMetadataToTopLevelParticipant) {
+    unittest::ServerParameterGuard fastCountFlag{"featureFlagReplicatedFastCount", true};
+    auto uuid1 = createTxnCollections();
+    auto uuid2 = createCollectionWithUuid(_opCtx.get(), kOtherNss);
+
+    constexpr int32_t kSz1 = 16;
+    constexpr int32_t kSz2 = 24;
+    constexpr int32_t kSz3 = 32;
+    constexpr CollectionHash kHash1{0x1111222233334444ULL};
+    constexpr CollectionHash kHash2{0x0102030405060708ULL};
+
+    SingleOpSizeMetadata meta1;
+    meta1.setSz(kSz1);
+    meta1.setH(kHash1);
+    SingleOpSizeMetadata meta2;
+    meta2.setSz(kSz2);
+    meta2.setH(kHash2);
+    SingleOpSizeMetadata meta3;
+    meta3.setSz(kSz3);
+
+    auto op1 = innerInsertOp(kNss, uuid1, 0);
+    op1.setSizeMetadata(OplogEntrySizeMetadata{meta1});
+    auto op2 = innerInsertOp(kNss, uuid1, 1);
+    op2.setSizeMetadata(OplogEntrySizeMetadata{meta2});
+    auto op3 = innerInsertOp(kOtherNss, uuid2, 2);
+    op3.setSizeMetadata(OplogEntrySizeMetadata{meta3});
+
+    auto sessionInfo = makeSessionInfo(1);
+    auto prepare = txnApplyOpsOp({std::move(op1), std::move(op2), std::move(op3)},
+                                 sessionInfo,
+                                 OpTime(),
+                                 ApplyOpsType::kPrepare);
+
+    applyThroughBuffer({prepare});
+    assertPublished(prepare);
+
+    {
+        auto newClient = serviceContext->getService()->makeClient("verifyPreparedSizeMetadata");
+        AlternativeClientRegion acr(newClient);
+        auto opCtxHolder = cc().makeOperationContext();
+        auto opCtx = opCtxHolder.get();
+
+        opCtx->setLogicalSessionId(*sessionInfo.getSessionId());
+        opCtx->setTxnNumber(*sessionInfo.getTxnNumber());
+        opCtx->setInMultiDocumentTransaction();
+
+        auto ocs = MongoDSessionCatalog::get(opCtx)->checkOutSession(opCtx);
+        auto txnParticipant = TransactionParticipant::get(opCtx);
+        txnParticipant.beginOrContinue(opCtx,
+                                       {*sessionInfo.getTxnNumber()},
+                                       /*autocommit=*/false,
+                                       TransactionParticipant::TransactionActions::kContinue);
+        const auto preparedSizeMetadata = txnParticipant.getPreparedSizeMetadata();
+        ASSERT_TRUE(preparedSizeMetadata.has_value());
+        ASSERT_EQ(2U, preparedSizeMetadata->size());
+
+        std::unordered_map<UUID, const MultiOpSizeMetadata*, UUID::Hash> byUuid;
+        for (const auto& entry : *preparedSizeMetadata) {
+            byUuid[entry.getUuid()] = &entry;
+        }
+        ASSERT_EQ(1U, byUuid.count(uuid1));
+        EXPECT_EQ(kSz1 + kSz2, byUuid[uuid1]->getSz());
+        EXPECT_EQ(2, byUuid[uuid1]->getCt());
+        EXPECT_EQ(kHash1 ^ kHash2, byUuid[uuid1]->getH());
+
+        ASSERT_EQ(1U, byUuid.count(uuid2));
+        EXPECT_EQ(kSz3, byUuid[uuid2]->getSz());
+        EXPECT_EQ(1, byUuid[uuid2]->getCt());
+        EXPECT_FALSE(byUuid[uuid2]->getH().has_value());
+    }
 }
 
 // A large prepared transaction with partial oplog entries forming an oplog chain: the prepare

@@ -209,14 +209,16 @@ private:
 };
 
 // Common point for routing `txnOps` to writer vectors.
-void _dispatchTxnOpsToWriterVectors(OperationContext* opCtx,
-                                    OplogEntry* op,
-                                    std::vector<OplogEntry> txnOps,
-                                    bool shouldSerialize,
-                                    std::vector<std::vector<OplogEntry>>* derivedOps,
-                                    std::vector<std::vector<ApplierOperation>>* writerVectors,
-                                    CachedCollectionProperties* collPropertiesCache,
-                                    RetryImageRectifier* retryImageRectifier) {
+void _dispatchTxnOpsToWriterVectors(
+    OperationContext* opCtx,
+    OplogEntry* op,
+    std::vector<OplogEntry> txnOps,
+    bool shouldSerialize,
+    std::vector<std::vector<OplogEntry>>* derivedOps,
+    std::vector<std::vector<ApplierOperation>>* writerVectors,
+    CachedCollectionProperties* collPropertiesCache,
+    RetryImageRectifier* retryImageRectifier,
+    std::shared_ptr<const std::vector<MultiOpSizeMetadata>> preparedSizeMetadata = nullptr) {
     // Split multi-key container ops so that each key is hashed to a writer thread on its own. This
     // must happen after any aggregation over 'txnOps' (affected namespaces, size metadata), which
     // counts packed entries once.
@@ -226,8 +228,13 @@ void _dispatchTxnOpsToWriterVectors(OperationContext* opCtx,
         std::move(txnOps), derivedOps, op->shouldPrepare());
 
     if (op->shouldPrepare()) {
-        OplogApplierUtils::addDerivedPrepares(
-            opCtx, op, &extractedOps, writerVectors, collPropertiesCache, shouldSerialize);
+        OplogApplierUtils::addDerivedPrepares(opCtx,
+                                              op,
+                                              &extractedOps,
+                                              writerVectors,
+                                              collPropertiesCache,
+                                              shouldSerialize,
+                                              std::move(preparedSizeMetadata));
         return;
     }
 
@@ -266,7 +273,8 @@ boost::optional<repl::PreparedTxnDerivedFields> _dispatchOpsFromPreparedTransact
         }
         if (persistSizeMetadata) {
             preparedDerivedFields->sizeMetadata =
-                replicated_fast_count::aggregateMultiOpSizeMetadata(txnOps);
+                std::make_shared<const std::vector<MultiOpSizeMetadata>>(
+                    replicated_fast_count::aggregateMultiOpSizeMetadata(txnOps));
         }
     }
 
@@ -277,7 +285,9 @@ boost::optional<repl::PreparedTxnDerivedFields> _dispatchOpsFromPreparedTransact
                                    derivedOps,
                                    writerVectors,
                                    collPropertiesCache,
-                                   retryImageRectifier);
+                                   retryImageRectifier,
+                                   preparedDerivedFields ? preparedDerivedFields->sizeMetadata
+                                                         : nullptr);
     return preparedDerivedFields;
 }
 

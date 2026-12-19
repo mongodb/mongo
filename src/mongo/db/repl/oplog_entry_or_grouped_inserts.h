@@ -7,12 +7,14 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_gen.h"
+#include "mongo/db/replicated_fast_count/durable_size_metadata_gen.h"
 #include "mongo/db/session/internal_session_pool.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
 #include <algorithm>
 #include <iterator>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -33,32 +35,60 @@ enum class ApplicationInstruction {
     applyTopLevelPreparedTxnOp,
 };
 
+struct [[MONGO_MOD_PUBLIC]] PreparedTxnOpData {
+    std::vector<const OplogEntry*> ops;
+    std::shared_ptr<const std::vector<MultiOpSizeMetadata>> sizeMetadata;
+};
+
 struct [[MONGO_MOD_PUBLIC]] ApplierOperation {
     const OplogEntry* op;
     ApplicationInstruction instruction;
     boost::optional<const InternalSessionPool::Session&> subSession;
-    boost::optional<std::vector<const OplogEntry*>> preparedTxnOps;
+    std::shared_ptr<const PreparedTxnOpData> preparedTxnData;
 
     ApplierOperation(const OplogEntry* op,
                      ApplicationInstruction instruction = ApplicationInstruction::applyOplogEntry,
                      boost::optional<const InternalSessionPool::Session&> subSession = boost::none,
                      boost::optional<std::vector<const OplogEntry*>> preparedTxnOps = boost::none)
-        : op(op),
-          instruction(instruction),
-          subSession(subSession),
-          preparedTxnOps(preparedTxnOps) {}
+        : op(op), instruction(instruction), subSession(subSession) {
+        if (preparedTxnOps) {
+            preparedTxnData = std::make_shared<const PreparedTxnOpData>(PreparedTxnOpData{
+                .ops = std::move(*preparedTxnOps),
+                .sizeMetadata = nullptr,
+            });
+        }
+    }
 
-    ApplierOperation(const OplogEntry* op,
-                     ApplicationInstruction instruction,
-                     const std::vector<OplogEntry>& preparedTxnOps)
+    ApplierOperation(
+        const OplogEntry* op,
+        ApplicationInstruction instruction,
+        const std::vector<OplogEntry>& preparedTxnOps,
+        std::shared_ptr<const std::vector<MultiOpSizeMetadata>> preparedSizeMetadata = nullptr)
         : op(op), instruction(instruction) {
-
-        this->preparedTxnOps.emplace();
-        this->preparedTxnOps->reserve(preparedTxnOps.size());
+        std::vector<const OplogEntry*> ops;
+        ops.reserve(preparedTxnOps.size());
         std::transform(preparedTxnOps.begin(),
                        preparedTxnOps.end(),
-                       std::back_inserter(*this->preparedTxnOps),
-                       [](const auto& op) -> const OplogEntry* { return &op; });
+                       std::back_inserter(ops),
+                       [](const auto& entry) -> const OplogEntry* { return &entry; });
+        preparedTxnData = std::make_shared<const PreparedTxnOpData>(PreparedTxnOpData{
+            .ops = std::move(ops),
+            .sizeMetadata = std::move(preparedSizeMetadata),
+        });
+    }
+
+    bool hasPreparedTxnOps() const {
+        return preparedTxnData != nullptr;
+    }
+
+    const std::vector<const OplogEntry*>& preparedTxnOps() const {
+        invariant(preparedTxnData);
+        return preparedTxnData->ops;
+    }
+
+    const std::shared_ptr<const std::vector<MultiOpSizeMetadata>>& preparedSizeMetadata() const {
+        static const std::shared_ptr<const std::vector<MultiOpSizeMetadata>> kEmpty;
+        return preparedTxnData ? preparedTxnData->sizeMetadata : kEmpty;
     }
 
     const OplogEntry* operator->() const {

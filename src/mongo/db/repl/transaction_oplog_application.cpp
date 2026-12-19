@@ -20,6 +20,8 @@
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/repl/timestamp_block.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_delta_utils.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_enabled.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_validator.h"
 #include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
@@ -440,7 +442,7 @@ Status applyCommitTransaction(OperationContext* opCtx,
                 case repl::ApplicationInstruction::applyTopLevelPreparedTxnOp: {
                     // Checkout the session and apply non-split or top-level commit op.
                     invariant(!op.subSession);
-                    invariant(!op.preparedTxnOps);
+                    invariant(!op.hasPreparedTxnOps());
                     Status status = _applyCommitTransaction(
                         opCtx, *op, *op->getSessionId(), *op->getTxnNumber(), commitTimestamp);
                     if (status.isOK()) {
@@ -453,7 +455,7 @@ Status applyCommitTransaction(OperationContext* opCtx,
                 case repl::ApplicationInstruction::applySplitPreparedTxnOp: {
                     // Checkout the session and apply split commit op.
                     invariant(op.subSession);
-                    invariant(!op.preparedTxnOps);
+                    invariant(!op.hasPreparedTxnOps());
                     return _applyCommitTransaction(opCtx,
                                                    *op,
                                                    (*op.subSession).getSessionId(),
@@ -491,14 +493,14 @@ Status applyAbortTransaction(OperationContext* opCtx,
                 case repl::ApplicationInstruction::applyTopLevelPreparedTxnOp: {
                     // Checkout the session and apply non-split or top-level abort op.
                     invariant(!op.subSession);
-                    invariant(!op.preparedTxnOps);
+                    invariant(!op.hasPreparedTxnOps());
                     return _applyAbortTransaction(
                         opCtx, *op, *op->getSessionId(), *op->getTxnNumber());
                 }
                 case repl::ApplicationInstruction::applySplitPreparedTxnOp: {
                     // Checkout the session and apply split abort op.
                     invariant(op.subSession);
-                    invariant(!op.preparedTxnOps);
+                    invariant(!op.hasPreparedTxnOps());
                     return _applyAbortTransaction(opCtx,
                                                   *op,
                                                   (*op.subSession).getSessionId(),
@@ -662,7 +664,8 @@ Status _applyPrepareTransaction(OperationContext* opCtx,
                                 TxnNumber txnNumber,
                                 const std::vector<OplogEntry>& txnOps,
                                 repl::OplogApplication::Mode mode,
-                                boost::optional<std::vector<StmtId>> stmtIds = boost::none) {
+                                boost::optional<std::vector<StmtId>> stmtIds = boost::none,
+                                const std::vector<MultiOpSizeMetadata>* sizeMetadata = nullptr) {
     ScopedSetTxnInfoOnOperationContext scopedTxnInfo(
         opCtx, lsid, txnNumber, prepareOp.getOperationSessionInfo().getTxnRetryCounter());
 
@@ -781,6 +784,10 @@ Status _applyPrepareTransaction(OperationContext* opCtx,
 
             txnParticipant.prepareTransaction(opCtx, prepareOp.getOpTime());
 
+            if (sizeMetadata) {
+                txnParticipant.setPreparedSizeMetadata(*sizeMetadata);
+            }
+
             auto opObserver = opCtx->getServiceContext()->getOpObserver();
             auto prepareOpTime = prepareOp.getOpTime();
             invariant(opObserver);
@@ -799,9 +806,11 @@ Status _applyPrepareTransaction(OperationContext* opCtx,
 /**
  * Apply a prepared transaction when we are reconstructing prepared transactions.
  */
-void _reconstructPreparedTransaction(OperationContext* opCtx,
-                                     const OplogEntry& prepareOp,
-                                     repl::OplogApplication::Mode mode) {
+void _reconstructPreparedTransaction(
+    OperationContext* opCtx,
+    const OplogEntry& prepareOp,
+    repl::OplogApplication::Mode mode,
+    const boost::optional<std::vector<MultiOpSizeMetadata>>& persistedSizeMetadata) {
     repl::UnreplicatedWritesBlock uwb(opCtx);
     // The transaction may have been prepared originally with document validation bypassed.
     DisableDocumentValidationForInternalOp validationDisabler(opCtx);
@@ -811,9 +820,26 @@ void _reconstructPreparedTransaction(OperationContext* opCtx,
     // application. The prepare time of the transaction is set explicitly below.
     auto ops = readTransactionOperationsFromOplogChain(opCtx, prepareOp, {});
 
+    boost::optional<std::vector<MultiOpSizeMetadata>> fallbackSizeMetadata;
+    const std::vector<MultiOpSizeMetadata>* sizeMetadataPtr = nullptr;
+    if (persistedSizeMetadata) {
+        // Restore durable sizeMetadata unconditionally (matching precise-checkpoint recovery) so
+        // it is not lost if fast count is temporarily disabled during recovery.
+        sizeMetadataPtr = &*persistedSizeMetadata;
+    } else if (isReplicatedFastCountEnabled(opCtx)) {
+        fallbackSizeMetadata = replicated_fast_count::aggregateMultiOpSizeMetadata(ops);
+        sizeMetadataPtr = &*fallbackSizeMetadata;
+    }
+
     // Checks out the session, applies the operations and prepares the transaction.
-    uassertStatusOK(_applyPrepareTransaction(
-        opCtx, prepareOp, *prepareOp.getSessionId(), *prepareOp.getTxnNumber(), ops, mode));
+    uassertStatusOK(_applyPrepareTransaction(opCtx,
+                                             prepareOp,
+                                             *prepareOp.getSessionId(),
+                                             *prepareOp.getTxnNumber(),
+                                             ops,
+                                             mode,
+                                             /*stmtIds=*/boost::none,
+                                             sizeMetadataPtr));
 }
 }  // namespace
 
@@ -854,19 +880,19 @@ Status applyPrepareTransaction(OperationContext* opCtx,
                 case repl::ApplicationInstruction::applySplitPreparedTxnOp: {
                     // Checkout the session and apply split prepare op.
                     invariant(op.subSession);
-                    invariant(op.preparedTxnOps);
+                    invariant(op.hasPreparedTxnOps());
                     return _applyPrepareTransaction(opCtx,
                                                     *op,
                                                     (*op.subSession).getSessionId(),
                                                     (*op.subSession).getTxnNumber(),
-                                                    _copyOps(*op.preparedTxnOps),
+                                                    _copyOps(op.preparedTxnOps()),
                                                     repl::OplogApplication::Mode::kSecondary);
                 }
                 case repl::ApplicationInstruction::applyTopLevelPreparedTxnOp: {
                     // Checkout the session and apply top-level prepare op.
                     invariant(!op.subSession);
-                    invariant(op.preparedTxnOps);
-                    const auto& txnOps = *op.preparedTxnOps;
+                    invariant(op.hasPreparedTxnOps());
+                    const auto& txnOps = op.preparedTxnOps();
                     // For a top-level transaction, the actual transaction operations should've
                     // already been applied by its split transactions. So here we just pass it
                     // an empty array of transaction operations. However if this is a retryable
@@ -878,7 +904,8 @@ Status applyPrepareTransaction(OperationContext* opCtx,
                                                     *op->getTxnNumber(),
                                                     {},
                                                     mode,
-                                                    std::move(stmtIds));
+                                                    std::move(stmtIds),
+                                                    op.preparedSizeMetadata().get());
                 }
             }
         }
@@ -941,7 +968,8 @@ void reconstructPreparedTransactions(OperationContext* opCtx, repl::OplogApplica
                 // Ignore interruptions while reconstructing prepared transactions, so that we do
                 // not fassert and crash due to interruptions inside this call.
                 newOpCtx->runWithoutInterruptionExceptAtGlobalShutdown([&] {
-                    _reconstructPreparedTransaction(newOpCtx.get(), prepareOplogEntry, mode);
+                    _reconstructPreparedTransaction(
+                        newOpCtx.get(), prepareOplogEntry, mode, txnRecord.getSizeMetadata());
                 });
             }
         });

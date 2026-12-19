@@ -12,8 +12,10 @@
 #include "mongo/db/repl/internode_validation_hash_utils.h"
 #include "mongo/db/repl/mock_repl_coord_server_fixture.h"
 #include "mongo/db/repl/oplog_entry.h"
+#include "mongo/db/repl/oplog_entry_or_grouped_inserts.h"
 #include "mongo/db/repl/oplog_interface_local.h"
 #include "mongo/db/repl/storage_interface_impl.h"
+#include "mongo/db/repl/transaction_oplog_application.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_manager.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
@@ -501,6 +503,7 @@ protected:
 
     void tearDown() override {
         setGlobalFailPoint("skipCommitTxnCheckPrepareMajorityCommitted", BSON("mode" << "off"));
+        SessionCatalog::get(getServiceContext())->reset_forTest();
         ReplicatedFastCountTxnFixture::tearDown();
     }
 
@@ -696,6 +699,15 @@ protected:
         return session;
     }
 
+    struct ScopedHashFlags {
+        unittest::ServerParameterGuard flagReplicatedFastCount{"featureFlagReplicatedFastCount",
+                                                               true};
+        unittest::ServerParameterGuard flagPerDocValidation{
+            "featureFlagContinuousInternodeValidationPerDocument", true};
+        unittest::ServerParameterGuard flagRecordIdsReplicated{"featureFlagRecordIdsReplicated",
+                                                               true};
+    };
+
     std::pair<NamespaceString, UUID> createHashCollection(std::string_view collName) {
         const auto nss =
             NamespaceString::createNamespaceString_forTest("replicated_fast_count_test", collName);
@@ -706,6 +718,104 @@ protected:
                                             LockMode::MODE_IS)
                               .uuid();
         return {nss, uuid};
+    }
+
+    std::vector<ExpectedSizeEntry> runTwoCollHashTxn(std::string_view prefix,
+                                                     const LogicalSessionId& sessionId,
+                                                     TxnNumber txnNumber) {
+        const auto [hashNss1, hashUuid1] = createHashCollection(fmt::format("{}_coll1", prefix));
+        const auto [hashNss2, hashUuid2] = createHashCollection(fmt::format("{}_coll2", prefix));
+        BSONObj docAUpdated;
+
+        beginTxn(sessionId, txnNumber, [&](OperationContext* opCtx) {
+            {
+                auto coll1 =
+                    acquireCollection(opCtx,
+                                      CollectionAcquisitionRequest::fromOpCtx(
+                                          opCtx, hashNss1, AcquisitionPrerequisites::kWrite),
+                                      MODE_IX);
+                {
+                    WriteUnitOfWork wuow{opCtx};
+                    ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docA));
+                    ASSERT_OK(Helpers::insert(opCtx, coll1.getCollectionPtr(), docB));
+                    wuow.commit();
+                }
+                {
+                    WriteUnitOfWork wuow{opCtx};
+                    Helpers::update(
+                        opCtx, coll1, BSON("_id" << 0), BSON("$set" << BSON("data" << "updated")));
+                    wuow.commit();
+                }
+                docAUpdated = Helpers::findOneForTesting(opCtx, coll1, BSON("_id" << 0)).getOwned();
+                ASSERT_EQ(docAUpdated["data"].String(), "updated");
+            }
+            {
+                auto coll2 =
+                    acquireCollection(opCtx,
+                                      CollectionAcquisitionRequest::fromOpCtx(
+                                          opCtx, hashNss2, AcquisitionPrerequisites::kWrite),
+                                      MODE_IX);
+                WriteUnitOfWork wuow{opCtx};
+                ASSERT_OK(Helpers::insert(opCtx, coll2.getCollectionPtr(), docC));
+                wuow.commit();
+            }
+        });
+
+        const CollectionHash expectedHash1 =
+            repl::computeDocValidationHash(docAUpdated) ^ repl::computeDocValidationHash(docB);
+        const CollectionHash expectedHash2 = repl::computeDocValidationHash(docC);
+        return {
+            {hashUuid1, docAUpdated.objsize() + docB.objsize(), 2, expectedHash1},
+            {hashUuid2, docC.objsize(), 1, expectedHash2},
+        };
+    }
+
+    void unsetTxnRecordSizeMetadata(const LogicalSessionId& sessionId) {
+        auto txnColl = acquireCollection(_opCtx,
+                                         CollectionAcquisitionRequest::fromOpCtx(
+                                             _opCtx,
+                                             NamespaceString::kSessionTransactionsTableNamespace,
+                                             AcquisitionPrerequisites::kWrite),
+                                         MODE_IX);
+        WriteUnitOfWork wuow{_opCtx};
+        Helpers::update(
+            _opCtx, txnColl, BSON("_id" << sessionId.toBSON()), BSON("$unset" << BSON("m" << "")));
+        wuow.commit();
+        ASSERT_FALSE(getTxnRecord(sessionId).getSizeMetadata().has_value());
+    }
+
+    void assertPreparedSizeMetadata(const LogicalSessionId& sessionId,
+                                    TxnNumber txnNumber,
+                                    const std::vector<ExpectedSizeEntry>& expected) {
+        auto newClientOwned = getServiceContext()->getService()->makeClient("verifyClient");
+        AlternativeClientRegion acr(newClientOwned);
+        auto opCtxHolder = cc().makeOperationContext();
+        auto opCtx = opCtxHolder.get();
+
+        opCtx->setLogicalSessionId(sessionId);
+        opCtx->setTxnNumber(txnNumber);
+        opCtx->setInMultiDocumentTransaction();
+
+        auto ocs = MongoDSessionCatalog::get(opCtx)->checkOutSession(opCtx);
+        auto txnParticipant = TransactionParticipant::get(opCtx);
+        txnParticipant.beginOrContinue(opCtx,
+                                       {txnNumber},
+                                       /*autocommit=*/false,
+                                       TransactionParticipant::TransactionActions::kContinue);
+        const auto preparedSizeMetadata = txnParticipant.getPreparedSizeMetadata();
+        ASSERT_TRUE(preparedSizeMetadata.has_value());
+        assertSizeMetadata(*preparedSizeMetadata, expected);
+    }
+
+    void reconstructAndVerifyCommit(const LogicalSessionId& sessionId,
+                                    TxnNumber txnNumber,
+                                    Timestamp prepareTs,
+                                    const std::vector<ExpectedSizeEntry>& expected) {
+        SessionCatalog::get(getServiceContext())->reset_forTest();
+        reconstructPreparedTransactions(_opCtx, repl::OplogApplication::Mode::kStableRecovering);
+        assertPreparedSizeMetadata(sessionId, txnNumber, expected);
+        commitPreparedTxn(sessionId, txnNumber, prepareTs);
+        assertLatestCommitOplogSizeMetadata(expected);
     }
 
     void assertLatestCommitOplogSizeMetadata(const std::vector<ExpectedSizeEntry>& expected) {
@@ -1065,6 +1175,157 @@ TEST_F(PreparedSizeMetadataTest,
 
     commitPreparedTxn(sessionId, txnNumber, prepareTs);
     assertLatestCommitOplogSizeMetadata(expectedEntries);
+}
+
+TEST_F(PreparedSizeMetadataTest,
+       ReconstructPreparedTransactionsPreservesPersistedSizeMetadataAndHash) {
+    ScopedHashFlags flags;
+    const auto sessionId = makeLogicalSessionIdForTest();
+    const TxnNumber txnNumber(0);
+    auto expectedEntries = runTwoCollHashTxn("reconstruct", sessionId, txnNumber);
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+    const auto txnRecordBeforeReset = getTxnRecord(sessionId);
+    ASSERT_TRUE(txnRecordBeforeReset.getSizeMetadata().has_value());
+    assertSizeMetadata(*txnRecordBeforeReset.getSizeMetadata(), expectedEntries);
+
+    // Replace m[0].h in config.transactions with a sentinel hash without touching the prepare
+    // oplog entry, proving reconstruction reads persisted sizeMetadata rather than recomputing
+    // from the oplog.
+    const CollectionHash sentinelHash{0xdeadbeefcafebabeULL};
+    const auto sentinelUuid = (*txnRecordBeforeReset.getSizeMetadata())[0].getUuid();
+    {
+        auto txnColl = acquireCollection(_opCtx,
+                                         CollectionAcquisitionRequest::fromOpCtx(
+                                             _opCtx,
+                                             NamespaceString::kSessionTransactionsTableNamespace,
+                                             AcquisitionPrerequisites::kWrite),
+                                         MODE_IX);
+        WriteUnitOfWork wuow{_opCtx};
+        Helpers::update(_opCtx,
+                        txnColl,
+                        BSON("_id" << sessionId.toBSON()),
+                        BSON("$set" << BSON("m.0.h" << sentinelHash)));
+        wuow.commit();
+    }
+    for (auto& entry : expectedEntries) {
+        if (entry.uuid == sentinelUuid) {
+            entry.h = sentinelHash;
+        }
+    }
+
+    // Disable replicated fast count during reconstruction and the in-memory check to prove durable
+    // sizeMetadata is restored unconditionally (not gated on fast count being enabled during
+    // recovery), then re-enable before commit.
+    {
+        FailPointEnableBlock disableFastCount("disableReplicatedFastCount");
+        SessionCatalog::get(getServiceContext())->reset_forTest();
+        reconstructPreparedTransactions(_opCtx, repl::OplogApplication::Mode::kStableRecovering);
+        assertPreparedSizeMetadata(sessionId, txnNumber, expectedEntries);
+    }
+
+    commitPreparedTxn(sessionId, txnNumber, prepareTs);
+    assertLatestCommitOplogSizeMetadata(expectedEntries);
+}
+
+// ASC / classic oplog reconstruction replays the prepare oplog chain, so when 'm' is absent from
+// config.transactions it falls back to aggregating sizeMetadata from the oplog entries.
+TEST_F(PreparedSizeMetadataTest, OplogReconstructionFallsBackToOplogWhenSizeMetadataAbsent) {
+    ScopedHashFlags flags;
+    const auto sessionId = makeLogicalSessionIdForTest();
+    const TxnNumber txnNumber(0);
+    const auto expectedEntries = runTwoCollHashTxn("reconstruct_fallback", sessionId, txnNumber);
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+    unsetTxnRecordSizeMetadata(sessionId);
+
+    reconstructAndVerifyCommit(sessionId, txnNumber, prepareTs, expectedEntries);
+}
+
+TEST_F(PreparedSizeMetadataTest, PreparedTxnDeletePreservesHashAcrossRecovery) {
+    ScopedHashFlags flags;
+    const auto [hashNss, hashUuid] = createHashCollection("delete_recovery_coll");
+
+    const BSONObj deletedDoc = BSON("_id" << 2 << "data" << "to_delete");
+    {
+        auto coll = acquireCollection(_opCtx,
+                                      CollectionAcquisitionRequest::fromOpCtx(
+                                          _opCtx, hashNss, AcquisitionPrerequisites::kWrite),
+                                      MODE_IX);
+        WriteUnitOfWork wuow{_opCtx};
+        ASSERT_OK(Helpers::insert(_opCtx, coll.getCollectionPtr(), deletedDoc));
+        wuow.commit();
+    }
+
+    const auto sessionId = makeLogicalSessionIdForTest();
+    const TxnNumber txnNumber(0);
+    beginTxn(sessionId, txnNumber, [&](OperationContext* opCtx) {
+        auto coll = acquireCollection(opCtx,
+                                      CollectionAcquisitionRequest::fromOpCtx(
+                                          opCtx, hashNss, AcquisitionPrerequisites::kWrite),
+                                      MODE_IX);
+        const auto deletedRid = Helpers::findOne(opCtx, coll, BSON("_id" << 2));
+        ASSERT_FALSE(deletedRid.isNull());
+        WriteUnitOfWork wuow{opCtx};
+        Helpers::deleteByRid(opCtx, coll, deletedRid);
+        wuow.commit();
+    });
+
+    const std::vector<ExpectedSizeEntry> expectedEntries{
+        {hashUuid, -deletedDoc.objsize(), -1, repl::computeDocValidationHash(deletedDoc)},
+    };
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+    const auto txnRecordBeforeReset = getTxnRecord(sessionId);
+    ASSERT_TRUE(txnRecordBeforeReset.getSizeMetadata().has_value());
+    assertSizeMetadata(*txnRecordBeforeReset.getSizeMetadata(), expectedEntries);
+
+    reconstructAndVerifyCommit(sessionId, txnNumber, prepareTs, expectedEntries);
+}
+
+TEST_F(PreparedSizeMetadataTest,
+       ReconstructPreparedTransactionsFallbackAggregatesLinkedApplyOpsChain) {
+    ScopedHashFlags flags;
+    // Force a split after every 2 ops, so 4 total ops yields 2 linked applyOps entries.
+    unittest::ServerParameterGuard maxOps("maxNumberOfTransactionOperationsInSingleOplogEntry", 2);
+
+    const auto sessionId = makeLogicalSessionIdForTest();
+    const TxnNumber txnNumber(0);
+    const auto expectedEntries = runTwoCollHashTxn("reconstruct_chain", sessionId, txnNumber);
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+
+    // Verify the prepare oplog entry links to a prior partial applyOps entry via prevOpTime.
+    {
+        repl::OplogInterfaceLocal oplogInterface(_opCtx);
+        auto oplogIter = oplogInterface.makeIterator();
+        auto prepareObj = unittest::assertGet(oplogIter->next()).first;
+        auto prepareEntry = unittest::assertGet(repl::OplogEntry::parse(prepareObj));
+        ASSERT_TRUE(prepareEntry.getPrevWriteOpTimeInTransaction().has_value());
+
+        auto prevObj = unittest::assertGet(oplogIter->next()).first;
+        auto prevEntry = unittest::assertGet(repl::OplogEntry::parse(prevObj));
+        EXPECT_EQ(prevEntry.getOpTime(), *prepareEntry.getPrevWriteOpTimeInTransaction());
+        ASSERT_TRUE(prevEntry.isPartialTransaction());
+    }
+
+    unsetTxnRecordSizeMetadata(sessionId);
+    reconstructAndVerifyCommit(sessionId, txnNumber, prepareTs, expectedEntries);
+}
+
+TEST_F(PreparedSizeMetadataTest,
+       ReconstructPreparedTransactionsWriteConflictRetryPreservesSizeMetadataAndHash) {
+    ScopedHashFlags flags;
+    const auto sessionId = makeLogicalSessionIdForTest();
+    const TxnNumber txnNumber(0);
+    const auto expectedEntries = runTwoCollHashTxn("reconstruct_wce", sessionId, txnNumber);
+
+    const auto prepareTs = prepareTxn(sessionId, txnNumber);
+    FailPointEnableBlock wceFailPoint("applyPrepareTxnOpsFailsWithWriteConflict",
+                                      FailPoint::ModeOptions{FailPoint::nTimes, 1});
+    reconstructAndVerifyCommit(sessionId, txnNumber, prepareTs, expectedEntries);
+    // wait(0) reads the entry count non-blockingly so a missed failpoint fails instead of hanging.
+    EXPECT_EQ(wceFailPoint.wait(0), 1);
 }
 
 }  // namespace

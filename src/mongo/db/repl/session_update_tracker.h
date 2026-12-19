@@ -10,6 +10,7 @@
 #include "mongo/db/transaction/session_record_update.h"
 #include "mongo/util/modules.h"
 
+#include <memory>
 #include <vector>
 
 #include <boost/optional.hpp>
@@ -25,7 +26,7 @@ namespace repl {
  */
 struct PreparedTxnDerivedFields {
     boost::optional<NamespaceHashSet> affectedNamespaces;
-    boost::optional<std::vector<MultiOpSizeMetadata>> sizeMetadata;
+    std::shared_ptr<const std::vector<MultiOpSizeMetadata>> sizeMetadata;
 };
 
 /**

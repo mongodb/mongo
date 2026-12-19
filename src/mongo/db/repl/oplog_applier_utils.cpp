@@ -285,16 +285,19 @@ uint32_t addToWriterVectorImpl(uint32_t writerId,
 /**
  * Adds the top-level prepareTransaction op to the writerVectors.
  */
-void addTopLevelPrepare(OperationContext* opCtx,
-                        OplogEntry* prepareOp,
-                        std::vector<OplogEntry>* derivedOps,
-                        std::vector<std::vector<ApplierOperation>>* writerVectors) {
+void addTopLevelPrepare(
+    OperationContext* opCtx,
+    OplogEntry* prepareOp,
+    std::vector<OplogEntry>* derivedOps,
+    std::vector<std::vector<ApplierOperation>>* writerVectors,
+    std::shared_ptr<const std::vector<MultiOpSizeMetadata>> preparedSizeMetadata) {
     auto writerId = getWriterIdBySessionId(prepareOp, writerVectors->size());
     addToWriterVectorImpl(writerId,
                           writerVectors,
                           prepareOp,
                           ApplicationInstruction::applyTopLevelPreparedTxnOp,
-                          *derivedOps);
+                          *derivedOps,
+                          std::move(preparedSizeMetadata));
 }
 
 /**
@@ -589,7 +592,8 @@ void OplogApplierUtils::addDerivedPrepares(
     std::vector<OplogEntry>* derivedOps,
     std::vector<std::vector<ApplierOperation>>* writerVectors,
     CachedCollectionProperties* collPropertiesCache,
-    bool serial) {
+    bool serial,
+    std::shared_ptr<const std::vector<MultiOpSizeMetadata>> preparedSizeMetadata) {
 
     // Get the SplitPrepareSessionManager to be used to create split sessions.
     auto splitSessManager = ReplicationCoordinator::get(opCtx)->getSplitPrepareSessionManager();
@@ -656,7 +660,8 @@ void OplogApplierUtils::addDerivedPrepares(
     // update the TransactionParticipant states of the split sessions, however we must also
     // update the TransactionParticipant states of the original (i.e. top-level) session in
     // case later this node becomes a primary.
-    addTopLevelPrepare(opCtx, prepareOp, derivedOps, writerVectors);
+    addTopLevelPrepare(
+        opCtx, prepareOp, derivedOps, writerVectors, std::move(preparedSizeMetadata));
 }
 
 void OplogApplierUtils::addDerivedCommitsOrAborts(

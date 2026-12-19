@@ -84,6 +84,7 @@
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/transaction/session_table.h"
 #include "mongo/db/transaction/session_table_manager.h"
+#include "mongo/db/transaction/transaction_participant.h"
 #include "mongo/db/update/document_diff_serialization.h"
 #include "mongo/db/update/update_oplog_entry_serialization.h"
 #include "mongo/executor/network_interface_mock.h"
@@ -8226,14 +8227,14 @@ TEST_F(PreparedTxnSplitTest, MultiplePrepareTxnsInSameBatch) {
         ASSERT_EQ(ApplicationInstruction::applySplitPreparedTxnOp, writer[0].instruction);
         ASSERT_TRUE(writer[0]->shouldPrepare());
         ASSERT_NE(boost::none, writer[0].subSession);
-        ASSERT_NE(boost::none, writer[0].preparedTxnOps);
-        ASSERT_FALSE(writer[0].preparedTxnOps->empty());
+        ASSERT_TRUE(writer[0].hasPreparedTxnOps());
+        ASSERT_FALSE(writer[0].preparedTxnOps().empty());
 
         ASSERT_EQ(ApplicationInstruction::applySplitPreparedTxnOp, writer[1].instruction);
         ASSERT_TRUE(writer[1]->shouldPrepare());
         ASSERT_NE(boost::none, writer[1].subSession);
-        ASSERT_NE(boost::none, writer[1].preparedTxnOps);
-        ASSERT_FALSE(writer[1].preparedTxnOps->empty());
+        ASSERT_TRUE(writer[1].hasPreparedTxnOps());
+        ASSERT_FALSE(writer[1].preparedTxnOps().empty());
 
         ASSERT_NE(writer[0].subSession->getSessionId(), writer[1].subSession->getSessionId());
     }
@@ -8272,13 +8273,13 @@ TEST_F(PreparedTxnSplitTest, MultiplePrepareTxnsInSameBatch) {
         ASSERT_TRUE(commitWriter[0]->isPreparedCommit());
         ASSERT_EQ(prepareWriter[0].subSession->getSessionId(),
                   commitWriter[0].subSession->getSessionId());
-        ASSERT_EQ(boost::none, commitWriter[0].preparedTxnOps);
+        ASSERT_FALSE(commitWriter[0].hasPreparedTxnOps());
 
         ASSERT_EQ(ApplicationInstruction::applySplitPreparedTxnOp, commitWriter[1].instruction);
         ASSERT_EQ(prepareWriter[1].subSession->getSessionId(),
                   commitWriter[1].subSession->getSessionId());
         ASSERT_NE(boost::none, commitWriter[1].subSession);
-        ASSERT_EQ(boost::none, commitWriter[1].preparedTxnOps);
+        ASSERT_FALSE(commitWriter[1].hasPreparedTxnOps());
 
         ASSERT_NE(commitWriter[0].subSession->getSessionId(),
                   commitWriter[1].subSession->getSessionId());
@@ -8313,8 +8314,8 @@ TEST_F(PreparedTxnSplitTest, SingleEmptyPrepareTransaction) {
             ASSERT_EQ(ApplicationInstruction::applySplitPreparedTxnOp, writer[0].instruction);
             ASSERT_TRUE(writer[0]->shouldPrepare());
             ASSERT_NE(boost::none, writer[0].subSession);
-            ASSERT_NE(boost::none, writer[0].preparedTxnOps);
-            ASSERT_TRUE(writer[0].preparedTxnOps->empty());
+            ASSERT_TRUE(writer[0].hasPreparedTxnOps());
+            ASSERT_TRUE(writer[0].preparedTxnOps().empty());
         }
     }
 
@@ -8351,7 +8352,7 @@ TEST_F(PreparedTxnSplitTest, SingleEmptyPrepareTransaction) {
             ASSERT_TRUE(commitWriter[0]->isPreparedCommit());
             ASSERT_EQ(prepareWriter[0].subSession->getSessionId(),
                       commitWriter[0].subSession->getSessionId());
-            ASSERT_EQ(boost::none, commitWriter[0].preparedTxnOps);
+            ASSERT_FALSE(commitWriter[0].hasPreparedTxnOps());
         }
     }
 }
@@ -8465,11 +8466,11 @@ TEST_F(PreparedTxnSplitTest, SinglePreparedTxnMultipleOpsOnOneDoc) {
                       prepareWriter[0].instruction);
             ASSERT_TRUE(prepareWriter[0]->shouldPrepare());
             ASSERT_NE(boost::none, prepareWriter[0].subSession);
-            ASSERT_NE(boost::none, prepareWriter[0].preparedTxnOps);
-            ASSERT_EQ(kNumOpsPerDoc, prepareWriter[0].preparedTxnOps->size());
+            ASSERT_TRUE(prepareWriter[0].hasPreparedTxnOps());
+            ASSERT_EQ(kNumOpsPerDoc, prepareWriter[0].preparedTxnOps().size());
 
             // Check all ops in one split transaction are on the same document.
-            const auto& ops = *prepareWriter[0].preparedTxnOps;
+            const auto& ops = prepareWriter[0].preparedTxnOps();
             const int firstDocID = getDocumentIdFromOp(ops[0]);
             ASSERT_TRUE(std::all_of(ops.begin(), ops.end(), [=, this](const auto op) {
                 return getDocumentIdFromOp(op) == firstDocID;
@@ -8480,7 +8481,7 @@ TEST_F(PreparedTxnSplitTest, SinglePreparedTxnMultipleOpsOnOneDoc) {
             ASSERT_TRUE(commitWriter[0]->isPreparedCommit());
             ASSERT_EQ(prepareWriter[0].subSession->getSessionId(),
                       commitWriter[0].subSession->getSessionId());
-            ASSERT_EQ(boost::none, commitWriter[0].preparedTxnOps);
+            ASSERT_FALSE(commitWriter[0].hasPreparedTxnOps());
         }
     }
     ASSERT_EQ(kNumDocuments, splitTxnCount);
@@ -8488,6 +8489,13 @@ TEST_F(PreparedTxnSplitTest, SinglePreparedTxnMultipleOpsOnOneDoc) {
 }
 
 class PreparedTxnSplitSizeMetadataTest : public PreparedTxnSplitTest {
+protected:
+    void tearDown() override {
+        SessionCatalog::get(getServiceContext())->reset_forTest();
+        PreparedTxnSplitTest::tearDown();
+    }
+
+private:
     unittest::ServerParameterGuard _fastCountFlag{"featureFlagReplicatedFastCount", true};
 };
 
@@ -8501,11 +8509,15 @@ TEST_F(PreparedTxnSplitSizeMetadataTest, SizeMetadataIsSummedAcrossSplits) {
 
     const int32_t kSz1 = 16;
     const int32_t kSz2 = 24;
+    const CollectionHash kHash1{0x1111222233334444ULL};
+    const CollectionHash kHash2{0x0102030405060708ULL};
 
     SingleOpSizeMetadata meta1;
     meta1.setSz(kSz1);
+    meta1.setH(kHash1);
     SingleOpSizeMetadata meta2;
     meta2.setSz(kSz2);
+    meta2.setH(kHash2);
 
     // Two inserts into the same collection, on docs that hash to different writer threads.
     std::vector<BSONObj> innerOps = {
@@ -8523,29 +8535,43 @@ TEST_F(PreparedTxnSplitSizeMetadataTest, SizeMetadataIsSummedAcrossSplits) {
     _applier->fillWriterVectors_forTest(_opCtx.get(), &ops, &writerVectors, &derivedOps);
 
     int writersWithSplitPrepare = 0;
+    const ApplierOperation* topLevelPrepareOp = nullptr;
+    const OplogEntry* txnTableEntry = nullptr;
     for (const auto& writer : writerVectors) {
+        bool writerHasSplitPrepare = false;
         for (const auto& op : writer) {
             if (op.instruction == ApplicationInstruction::applySplitPreparedTxnOp &&
                 op->shouldPrepare()) {
-                ++writersWithSplitPrepare;
-                break;
-            }
-        }
-    }
-    // Confirm the two ops landed in different writers — this validates the test setup.
-    ASSERT_GT(writersWithSplitPrepare, 1);
-
-    // Find the config.transactions derived op (there must be exactly one).
-    const OplogEntry* txnTableEntry = nullptr;
-    for (const auto& writer : writerVectors) {
-        for (const auto& op : writer) {
-            if (op->getNss() == NamespaceString::kSessionTransactionsTableNamespace) {
+                writerHasSplitPrepare = true;
+                EXPECT_FALSE(op.preparedSizeMetadata());
+            } else if (op.instruction == ApplicationInstruction::applyTopLevelPreparedTxnOp &&
+                       op->shouldPrepare()) {
+                ASSERT_EQ(topLevelPrepareOp, nullptr)
+                    << "expected exactly one applyTopLevelPreparedTxnOp";
+                topLevelPrepareOp = &op;
+            } else if (op->getNss() == NamespaceString::kSessionTransactionsTableNamespace) {
                 ASSERT_EQ(txnTableEntry, nullptr) << "expected exactly one config.transactions op";
                 txnTableEntry = &(*op);
             }
         }
+        if (writerHasSplitPrepare) {
+            ++writersWithSplitPrepare;
+        }
     }
+    // Confirm the two ops landed in different writers — this validates the test setup.
+    ASSERT_GT(writersWithSplitPrepare, 1);
+    ASSERT_NE(topLevelPrepareOp, nullptr);
     ASSERT_NE(txnTableEntry, nullptr);
+
+    // Verify preparedSizeMetadata on the top-level prepare ApplierOperation.
+    const auto& preparedSizeMetadata = topLevelPrepareOp->preparedSizeMetadata();
+    ASSERT_TRUE(preparedSizeMetadata);
+    ASSERT_EQ(1, preparedSizeMetadata->size());
+    const auto& topLevelEntry = (*preparedSizeMetadata)[0];
+    EXPECT_EQ(topLevelEntry.getUuid(), *_uuid);
+    EXPECT_EQ(topLevelEntry.getSz(), kSz1 + kSz2);
+    EXPECT_EQ(topLevelEntry.getCt(), 2);
+    EXPECT_EQ(topLevelEntry.getH(), kHash1 ^ kHash2);
 
     // The "o" field of a single-entry prepare update is the full SessionTxnRecord BSON.
     auto txnRecord = SessionTxnRecord::parse(txnTableEntry->getObject(),
@@ -8559,6 +8585,94 @@ TEST_F(PreparedTxnSplitSizeMetadataTest, SizeMetadataIsSummedAcrossSplits) {
     EXPECT_EQ(entry.getUuid(), *_uuid);
     EXPECT_EQ(entry.getSz(), kSz1 + kSz2);
     EXPECT_EQ(entry.getCt(), 2);  // two inserts
+    EXPECT_EQ(entry.getH(), kHash1 ^ kHash2);
+}
+
+TEST_F(PreparedTxnSplitSizeMetadataTest, SecondaryPrepareAppliesSizeMetadataToTopLevelParticipant) {
+    createCollectionWithUuid(_opCtx.get(), NamespaceString::kSessionTransactionsTableNamespace);
+    const auto nss1 = NamespaceString::createNamespaceString_forTest("test.prepSizeMeta1");
+    const auto nss2 = NamespaceString::createNamespaceString_forTest("test.prepSizeMeta2");
+    const auto uuid1 = createCollectionWithUuid(_opCtx.get(), nss1);
+    const auto uuid2 = createCollectionWithUuid(_opCtx.get(), nss2);
+
+    const int kDocID1 = 1001;
+    const int kDocID2 = 1002;
+
+    const int32_t kSz1 = 16;
+    const int32_t kSz2 = 24;
+    const int32_t kSz3 = 32;
+    const CollectionHash kHash1{0x1111222233334444ULL};
+    const CollectionHash kHash2{0x0102030405060708ULL};
+
+    SingleOpSizeMetadata meta1;
+    meta1.setSz(kSz1);
+    meta1.setH(kHash1);
+    SingleOpSizeMetadata meta2;
+    meta2.setSz(kSz2);
+    meta2.setH(kHash2);
+    SingleOpSizeMetadata meta3;
+    meta3.setSz(kSz3);
+
+    std::vector<BSONObj> innerOps = {
+        BSON("op" << "i" << "ns" << nss1.ns_forTest() << "ui" << uuid1 << "o"
+                  << BSON("_id" << kDocID1) << "m" << meta1.toBSON()),
+        BSON("op" << "i" << "ns" << nss1.ns_forTest() << "ui" << uuid1 << "o"
+                  << BSON("_id" << kDocID2) << "m" << meta2.toBSON()),
+        BSON("op" << "i" << "ns" << nss2.ns_forTest() << "ui" << uuid2 << "o" << BSON("_id" << 1)
+                  << "m" << meta3.toBSON()),
+    };
+
+    const auto prepareOp = makePrepareOplogEntry(innerOps, {Timestamp(1, 1), 1}, _lsid1, _txnNum1);
+
+    NoopOplogApplierObserver observer;
+    OplogApplierImpl oplogApplier(
+        /*executor=*/nullptr,
+        /*oplogBuffer=*/nullptr,
+        &observer,
+        ReplicationCoordinator::get(_opCtx.get()),
+        getConsistencyMarkers(),
+        getStorageInterface(),
+        repl::OplogApplier::Options(repl::OplogApplication::Mode::kSecondary, false),
+        _workerPool.get());
+
+    getStorageInterface()->oplogDiskLocRegister(_opCtx.get(), prepareOp.getTimestamp(), true);
+    ASSERT_OK(oplogApplier.applyOplogBatch(_opCtx.get(), {prepareOp}));
+
+    {
+        auto newClient =
+            getServiceContext()->getService()->makeClient("verifyPreparedSizeMetadata");
+        AlternativeClientRegion acr(newClient);
+        auto opCtxHolder = cc().makeOperationContext();
+        auto opCtx = opCtxHolder.get();
+
+        opCtx->setLogicalSessionId(_lsid1);
+        opCtx->setTxnNumber(_txnNum1);
+        opCtx->setInMultiDocumentTransaction();
+
+        auto ocs = MongoDSessionCatalog::get(opCtx)->checkOutSession(opCtx);
+        auto txnParticipant = TransactionParticipant::get(opCtx);
+        txnParticipant.beginOrContinue(opCtx,
+                                       {_txnNum1},
+                                       /*autocommit=*/false,
+                                       TransactionParticipant::TransactionActions::kContinue);
+        const auto preparedSizeMetadata = txnParticipant.getPreparedSizeMetadata();
+        ASSERT_TRUE(preparedSizeMetadata.has_value());
+        ASSERT_EQ(2U, preparedSizeMetadata->size());
+
+        std::unordered_map<UUID, const MultiOpSizeMetadata*, UUID::Hash> byUuid;
+        for (const auto& entry : *preparedSizeMetadata) {
+            byUuid[entry.getUuid()] = &entry;
+        }
+        ASSERT_EQ(1U, byUuid.count(uuid1));
+        EXPECT_EQ(kSz1 + kSz2, byUuid[uuid1]->getSz());
+        EXPECT_EQ(2, byUuid[uuid1]->getCt());
+        EXPECT_EQ(kHash1 ^ kHash2, byUuid[uuid1]->getH());
+
+        ASSERT_EQ(1U, byUuid.count(uuid2));
+        EXPECT_EQ(kSz3, byUuid[uuid2]->getSz());
+        EXPECT_EQ(1, byUuid[uuid2]->getCt());
+        EXPECT_FALSE(byUuid[uuid2]->getH().has_value());
+    }
 }
 
 // Tests that container ops packing multiple keys are split apart before being distributed, so that
