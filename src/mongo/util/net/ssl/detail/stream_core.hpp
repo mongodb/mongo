@@ -67,6 +67,15 @@ struct stream_core {
 
     ~stream_core() {}
 
+    // Re-associates the timers with `executor`. No operation may be pending on the stream.
+    template <typename Executor>
+    void rebind_executor(const Executor& executor) {
+        pending_read_ = decltype(pending_read_)(executor);
+        pending_write_ = decltype(pending_write_)(executor);
+        pending_read_.expires_at(neg_infin());
+        pending_write_.expires_at(neg_infin());
+    }
+
     // The SSL engine.
     engine engine_;
 

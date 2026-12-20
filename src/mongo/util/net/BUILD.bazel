@@ -441,6 +441,7 @@ mongo_cc_unit_test(
         "//src/mongo/client:connection_string",
         "//src/mongo/db:server_options_servers",
         "//src/mongo/transport:transport_layer",
+        "//src/mongo/transport/asio:asio_socket_test_util",
         "//src/mongo/util/cmdline_utils",
     ],
 )

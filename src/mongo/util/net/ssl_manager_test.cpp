@@ -7,6 +7,7 @@
 #include "mongo/bson/json.h"
 #include "mongo/config.h"
 #include "mongo/logv2/log.h"
+#include "mongo/transport/asio/asio_socket_test_util.h"
 #include "mongo/transport/asio/asio_transport_layer.h"
 #include "mongo/transport/session_manager.h"
 #include "mongo/transport/transport_layer_manager.h"
@@ -1596,6 +1597,154 @@ SSLTestFixture::IngressEgressValidationResult SSLTestFixture::runIngressEgressVa
     }
 
     return result;
+}
+
+std::unique_ptr<SSLTestFixture> makeRebindExecutorTestFixture() {
+    SSLParams serverParams;
+    serverParams.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    serverParams.sslCAFile = caFile;
+    serverParams.sslPEMKeyFile = serverKeyFile;
+    serverParams.sslAllowInvalidHostnames = true;
+
+    SSLParams clientParams;
+    clientParams.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    clientParams.sslCAFile = caFile;
+    clientParams.sslPEMKeyFile = clientKeyFile;
+    clientParams.sslAllowInvalidHostnames = true;
+
+    return std::make_unique<SSLTestFixture>(serverParams, clientParams);
+}
+
+TEST(SSLManager, StreamCoreRebindExecutorResetsTimers) {
+    auto tf = makeRebindExecutorTestFixture();
+    asio::io_context originalIo;
+    asio::io_context newIo;
+    const asio::any_io_executor originalExecutor = originalIo.get_executor();
+    const asio::any_io_executor newExecutor = newIo.get_executor();
+    ASSERT_FALSE(originalExecutor == newExecutor);
+
+    asio::ssl::detail::stream_core core(
+        tf->serverSSLContext->native_handle(), "", originalIo.get_executor());
+    ASSERT_TRUE(core.pending_read_.get_executor() == originalExecutor);
+    ASSERT_TRUE(core.pending_write_.get_executor() == originalExecutor);
+
+    core.pending_read_.expires_at(core.pos_infin());
+    core.pending_write_.expires_at(core.pos_infin());
+    core.rebind_executor(newIo.get_executor());
+
+    ASSERT_TRUE(core.pending_read_.get_executor() == newExecutor);
+    ASSERT_TRUE(core.pending_write_.get_executor() == newExecutor);
+    ASSERT_TRUE(core.expiry(core.pending_read_) == core.neg_infin());
+    ASSERT_TRUE(core.expiry(core.pending_write_) == core.neg_infin());
+}
+
+using TCPSSLStream = asio::ssl::stream<asio::ip::tcp::socket>;
+
+asio::ip::tcp::socket moveSocketTo(asio::ip::tcp::socket& socket, asio::io_context& ioContext) {
+    const auto protocol = socket.local_endpoint().protocol();
+    return asio::ip::tcp::socket(ioContext, protocol, socket.release());
+}
+
+void moveNextLayerTo(TCPSSLStream& stream, asio::io_context& ioContext) {
+    stream.next_layer() = moveSocketTo(stream.next_layer(), ioContext);
+}
+
+// AI-SECL: Async server handshake on `serverIo`; blocking client handshake on another thread.
+void handshakeWithServerOn(asio::io_context& serverIo, TCPSSLStream& server, TCPSSLStream& client) {
+    std::error_code clientEc;
+    stdx::thread clientThread(
+        [&] { (void)client.handshake(asio::ssl::stream_base::client, clientEc); });
+
+    boost::optional<std::error_code> serverEc;
+    server.async_handshake(asio::ssl::stream_base::server,
+                           [&](const std::error_code& ec) { serverEc = ec; });
+    serverIo.restart();
+    serverIo.run_for(std::chrono::seconds(30));
+    if (!serverEc) {
+        std::error_code ignored;
+        (void)server.lowest_layer().shutdown(asio::socket_base::shutdown_both, ignored);
+    }
+    clientThread.join();
+
+    ASSERT_TRUE(serverEc) << "Server handshake did not complete";
+    ASSERT_FALSE(*serverEc) << serverEc->message();
+    ASSERT_FALSE(clientEc) << clientEc.message();
+}
+
+struct QueuedReadResult {
+    boost::optional<std::error_code> firstEc;
+    char first = 0;
+    bool secondCompleted = false;
+    bool secondRanOnServerIo = false;
+};
+
+// The second read queues on pending_read_ while the first reads the transport, and
+// resumes on that timer's executor. Its result is not checked.
+QueuedReadResult readWithQueuedSecondRead(asio::io_context& serverIo,
+                                          TCPSSLStream& server,
+                                          TCPSSLStream& client) {
+    QueuedReadResult result;
+    char second = 0;
+    server.async_read_some(asio::buffer(&result.first, 1),
+                           [&](const std::error_code& ec, size_t) { result.firstEc = ec; });
+    server.async_read_some(asio::buffer(&second, 1), [&](const std::error_code&, size_t) {
+        result.secondCompleted = true;
+        result.secondRanOnServerIo = serverIo.get_executor().running_in_this_thread();
+    });
+    asio::write(client, asio::buffer("a", 1));
+    serverIo.restart();
+    while (!result.firstEc && serverIo.run_one_for(std::chrono::seconds(30))) {
+    }
+    asio::write(client, asio::buffer("b", 1));
+    serverIo.restart();
+    serverIo.run_for(std::chrono::seconds(30));
+    return result;
+}
+
+void assertQueuedReadRanOnServerIo(const QueuedReadResult& result) {
+    ASSERT_TRUE(result.firstEc);
+    ASSERT_FALSE(*result.firstEc) << result.firstEc->message();
+    ASSERT_EQ(result.first, 'a');
+    ASSERT_TRUE(result.secondCompleted) << "Queued read did not resume on the new io_context";
+    ASSERT_TRUE(result.secondRanOnServerIo);
+}
+
+TEST(SSLManager, StreamRebindExecutorOutlivesOriginalIoContext) {
+    auto tf = makeRebindExecutorTestFixture();
+    asio::io_context clientIo;
+    asio::io_context serverIo;
+    auto originalIo = std::make_unique<asio::io_context>();
+
+    TCPSocketPair sockets;
+    TCPSSLStream server(
+        moveSocketTo(sockets.serverSocket(), *originalIo), *tf->serverSSLContext, "");
+    TCPSSLStream client(moveSocketTo(sockets.clientSocket(), clientIo), *tf->clientSSLContext, "");
+
+    moveNextLayerTo(server, serverIo);
+    server.rebind_executor(serverIo.get_executor());
+    originalIo.reset();
+
+    handshakeWithServerOn(serverIo, server, client);
+    assertQueuedReadRanOnServerIo(readWithQueuedSecondRead(serverIo, server, client));
+}
+
+TEST(SSLManager, StreamRebindExecutorDispatchesQueuedReadOnNewIoContext) {
+    auto tf = makeRebindExecutorTestFixture();
+    // AI-SECL: Never run, so work left on it stays pending.
+    asio::io_context originalIo;
+    asio::io_context clientIo;
+    asio::io_context serverIo;
+
+    TCPSocketPair sockets;
+    TCPSSLStream server(
+        moveSocketTo(sockets.serverSocket(), originalIo), *tf->serverSSLContext, "");
+    TCPSSLStream client(moveSocketTo(sockets.clientSocket(), clientIo), *tf->clientSSLContext, "");
+
+    moveNextLayerTo(server, serverIo);
+    server.rebind_executor(serverIo.get_executor());
+
+    handshakeWithServerOn(serverIo, server, client);
+    assertQueuedReadRanOnServerIo(readWithQueuedSecondRead(serverIo, server, client));
 }
 
 struct CertValidationTestCase {

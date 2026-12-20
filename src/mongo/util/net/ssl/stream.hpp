@@ -155,6 +155,15 @@ public:
         return core_.engine_.get_sni();
     }
 
+    /**
+     * Re-associates the stream with `executor`, after its next layer was moved there.
+     * No asynchronous operation may be pending on the stream.
+     */
+    template <typename Executor>
+    void rebind_executor(const Executor& executor) {
+        core_.rebind_executor(executor);
+    }
+
     /// Get a reference to the next layer.
     /**
      * This function returns a reference to the next layer in a stack of stream
