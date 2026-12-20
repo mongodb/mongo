@@ -610,13 +610,14 @@ class ChangeStreamReader {
      *
      * Plain FOAR reads with {blocking: true}: it needs an event to resume from, so
      * every iteration consumes one. With 'resumeFromPbrt' the read is non-blocking:
-     * an iteration may come up empty, and the empty batch's postBatchResumeToken —
-     * a token never attached to an event — becomes the next resume point, as drivers
-     * do on idle streams.
+     * an iteration may come up empty. A count-based reader keeps its resume point at
+     * the last delivered event token instead of adopting the empty batch's
+     * postBatchResumeToken, which could be a high-water mark past events it still
+     * owes. Drain readers have no expected count and still adopt the PBRT.
      *
      * @param {Object} st - Reader state (see _execute).
-     * @param {boolean} resumeFromPbrt - Resume from the batch-level postBatchResumeToken
-     *   captured on an empty poll, instead of always resuming from an event token.
+     * @param {boolean} resumeFromPbrt - Use non-blocking polls for a count-based reader,
+     *   keeping the resume point at the last event token across empty batches.
      * @private
      */
     static _readFetchOneAndResume(st, resumeFromPbrt = false) {
@@ -656,9 +657,13 @@ class ChangeStreamReader {
                     events.push(event);
                     st.useStartAfter = isInvalidated(event);
                 } else {
-                    // Empty batch (PBRT mode only): no event, but the stream advanced —
-                    // adopt the batch's postBatchResumeToken as the next resume point.
-                    st.resumeToken = st.cst.getResumeToken(st.cursor);
+                    // Empty batch (PBRT mode only). A count-based reader keeps resuming
+                    // from the last event token: adopting a high-water mark could move
+                    // it past events it still owes. Drain readers still adopt the PBRT
+                    // to decide when the stream is idle.
+                    if (isDrain || !resumeFromPbrt) {
+                        st.resumeToken = st.cst.getResumeToken(st.cursor);
+                    }
                     if (isDrain && ++emptyPolls >= kMaxConsecutiveEmptyPolls) {
                         jsTest.log.info(
                             "ChangeStreamReader PBRT drain: stream idle, stopping early",
