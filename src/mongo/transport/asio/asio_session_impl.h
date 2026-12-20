@@ -139,7 +139,8 @@ protected:
 
     GenericSocket& getSocket() override;
     ExecutorFuture<void> pollForProxyProtocolHeader(const ReactorHandle& reactor) override;
-    Future<void> sourceProxyProtocolHeader() override;
+    Future<void> sourceProxyProtocolHeader(
+        std::chrono::steady_clock::time_point establishmentDeadline) override;
     /**
      * Reads from the socket into `_readAheadBytes`, which holds all the bytes received so far,
      * until `_readAheadBytes` begins with a complete PROXY protocol header of at most
@@ -148,7 +149,12 @@ protected:
      */
     Future<ParserResults> readProxyProtocolHeader(size_t maxHeaderSize,
                                                   std::chrono::steady_clock::time_point deadline);
-    void moveSocketTo(asio::io_context& ioContext) override;
+    Future<void> doSessionEstablishment(
+        std::chrono::steady_clock::time_point establishmentDeadline) override;
+    void cancelEstablishment() override;
+    void moveSocketTo(const asio::any_io_executor& executor) override;
+    /** Sets `_establishmentFinished`. Must run on the socket's executor. */
+    void markEstablishmentFinished();
     /** Sets internal state according to the values in a successfully parsed PROXY header. */
     void applyProxyParseResults(const ParserResults& results);
     /** Largest proxy protocol header accepted on this session's port. */
@@ -211,6 +217,16 @@ protected:
 
     template <typename MutableBufferSequence>
     Future<void> read(const MutableBufferSequence& buffers, const BatonHandle& baton = nullptr);
+
+    /** Returns true if there is local data buffered that would preclude waiting on the socket. */
+    bool isDataBuffered() const {
+#ifdef MONGO_CONFIG_SSL
+        if (_sslMayHoldUnreadData) {
+            return true;
+        }
+#endif
+        return !_readAheadBytes.empty();
+    }
 
     /**
      * Fills `buffers` from `_readAheadBytes` first, if any, and then from `_socket`.
@@ -342,6 +358,9 @@ protected:
 #ifdef MONGO_CONFIG_SSL
     boost::optional<asio::ssl::stream<decltype(_socket)>> _sslSocket;
     bool _ranHandshake = false;
+    // SSL handshake may have read the first message into `_sslSocket`, where waiting for the socket
+    // to be readable cannot see it. Cleared by the first read through `_sslSocket`.
+    bool _sslMayHoldUnreadData = false;
     std::shared_ptr<const SSLConnectionContext> _sslContext;
 #endif
 
@@ -353,6 +372,9 @@ protected:
      * concurrent accesses can occur.
      */
     std::mutex _sslSocketLock{};
+    // Set under `_sslSocketLock` when doSessionEstablishment() completes, successfully or not.
+    // Afterward, cancelEstablishment() does nothing.
+    bool _establishmentFinished = false;
 
     AsioTransportLayer* const _tl;
 

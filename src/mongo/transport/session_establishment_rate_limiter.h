@@ -9,6 +9,7 @@
 #include "mongo/db/admission/rate_limiter.h"
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/transport/session.h"
 #include "mongo/transport/transport_layer.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/versioned_value.h"
@@ -55,6 +56,12 @@ public:
      * will be exempt. All other sessions will block until admitted by the rate limiter.
      */
     Status throttleIfNeeded(Client* client);
+
+    /**
+     * Whether `session` matches ingressConnectionEstablishmentRateLimiterBypass. May be called on
+     * any thread.
+     */
+    static bool isExemptedByBypassList(const Session& session);
 
     // Stats
 

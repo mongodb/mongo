@@ -112,6 +112,66 @@ server_parameters:
         # feature flag before proceeding. Later runtime-configurable parameters can be gated on the
         # feature flag being enabled.
 
+    ingressEstablishmentThreads:
+        description: >-
+            Number of threads that establish connections accepted on the main listener (PROXY
+            protocol header, first message classification, and TLS) before they are handed to the
+            session workflow. A value of 0 uses one thread per available core.
+            Only used when the Session Establishment Concurrency Limiter is enabled.
+        set_at: startup
+        cpp_varname: gIngressEstablishmentThreads
+        cpp_vartype: int
+        default: 0
+        validator:
+            gte: 0
+            lte: 255
+        redact: false
+
+    ingressEstablishmentPriorityThreads:
+        description: >-
+            Same as ingressEstablishmentThreads, for the priority port listener. These threads also
+            establish connections accepted on the main port from addresses in
+            ingressConnectionEstablishmentRateLimiterBypass. Only used when the Session
+            Establishment Concurrency Limiter is enabled.
+        set_at: startup
+        cpp_varname: gIngressEstablishmentPriorityThreads
+        cpp_vartype: int
+        default: 0
+        validator:
+            gte: 0
+            lte: 255
+        redact: false
+
+    ingressEstablishmentMaxPendingConnections:
+        description: >-
+            Maximum number of accepted connections on one listener that have not finished
+            establishment. Connections accepted beyond this limit are closed. Applies separately to
+            the main and priority listeners. Direct connections from addresses in
+            ingressConnectionEstablishmentRateLimiterBypass count toward the priority listener's
+            limit or, without a priority port, are admitted beyond the main listener's limit while
+            still counting toward it. Only used when the Session Establishment Concurrency Limiter
+            is enabled.
+        set_at: [startup, runtime]
+        cpp_varname: gIngressEstablishmentMaxPendingConnections
+        cpp_vartype: Atomic<int32_t>
+        default:
+            expr: std::numeric_limits<int32_t>::max()
+        validator:
+            gte: 1
+        redact: false
+
+    ingressEstablishmentTimeoutMillis:
+        description: >-
+            Timeout in milliseconds from admission to connection establishment, including time
+            reading any PROXY protocol header, reading the first message header and completing any
+            TLS handshake. Only used when the Session Establishment Concurrency Limiter is enabled.
+        set_at: [startup, runtime]
+        cpp_varname: gIngressEstablishmentTimeoutMillis
+        cpp_vartype: Atomic<int32_t>
+        default: 120000
+        validator: {gte: 1}
+        redact: false
+
     pessimisticConnectivityCheckForAcceptedConnections:
         description: >-
             Instructs the server to check connectivity of accepted connections before further
@@ -139,7 +199,9 @@ server_parameters:
             The maximum wait time (in seconds) before expiring accepted sockets from the proxy port,
             unless the proxy protocol header is presented to the server before that. A value of 0
             means expire immediately if the complete header is not already buffered in the socket
-            at the time of the first read attempt.
+            at the time of the first read attempt. ASIO connections established by the Session
+            Establishment Concurrency Limiter ignore this parameter and use the overall
+            ingressEstablishmentTimeoutMillis deadline instead.
         set_at: [startup, runtime]
         cpp_varname: gProxyProtocolTimeoutSecs
         cpp_vartype: Atomic<int32_t>
@@ -167,7 +229,9 @@ server_parameters:
         description: >-
             Decides the maximum number of connections accepted from the proxy port that are yet to
             provide the proxy protocol header. Once the server reaches this threshold, it will
-            reject new connections accepted from the proxy port.
+            reject new connections accepted from the proxy port. Not used when the Session
+            Establishment Concurrency Limiter is enabled; see
+            ingressEstablishmentMaxPendingConnections.
         set_at: [startup, runtime]
         cpp_varname: gProxyProtocolMaximumPendingConnections
         cpp_vartype: Atomic<int32_t>

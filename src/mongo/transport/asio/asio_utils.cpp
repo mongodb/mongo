@@ -12,6 +12,10 @@
 
 #include <string_view>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include <fmt/format.h>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kNetwork
@@ -131,6 +135,30 @@ asio::generic::stream_protocol::endpoint getRemoteEndpoint(
                     "error"_attr = errorDescription(ex));
         throw;
     }
+}
+
+asio::generic::stream_protocol::socket moveSocketToExecutor(
+    asio::generic::stream_protocol::socket& socket, const asio::any_io_executor& executor) {
+    const auto protocol = socket.local_endpoint().protocol();
+    asio::generic::stream_protocol::socket moved(executor);
+    const auto fd = socket.release();
+    std::error_code ec;
+    (void)moved.assign(protocol, fd, ec);
+    if (ec) {
+        // `assign` does not take ownership of `fd` when it fails. Give `fd` back to `socket`, so
+        // that closing `socket` closes the connection.
+        std::error_code restoreEc;
+        (void)socket.assign(protocol, fd, restoreEc);
+        if (restoreEc) {
+#ifdef _WIN32
+            ::closesocket(fd);
+#else
+            ::close(fd);
+#endif
+        }
+        throw asio::system_error(ec, "moveSocketToExecutor");
+    }
+    return moved;
 }
 
 StatusWith<unsigned> pollASIOSocket(asio::generic::stream_protocol::socket& socket,

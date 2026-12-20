@@ -85,6 +85,14 @@ bool quiet() {
     return serverGlobalParams.quiet.load();
 }
 
+bool isAtSessionLimit(std::size_t openSessions,
+                      std::size_t maxOpenSessions,
+                      bool isPrivilegedSession) {
+    return (openSessions >= maxOpenSessions ||
+            MONGO_unlikely(rejectNewNonPriorityConnections.shouldFail())) &&
+        !isPrivilegedSession;
+}
+
 boost::optional<std::size_t> calculateSafeConnectionLimit() {
     invariant(gMemoryCapPercentageForPreAuthBuffers > 0 &&
               gMemoryCapPercentageForPreAuthBuffers <= 100);
@@ -294,15 +302,23 @@ CancellationToken SessionManagerCommon::getShutdownToken() {
 }
 
 void SessionManagerCommon::startSession(std::shared_ptr<Session> session) {
+    _startSession(std::move(session), true);
+}
+
+void SessionManagerCommon::startAdmittedSession(std::shared_ptr<Session> session) {
+    _startSession(std::move(session), false);
+}
+
+void SessionManagerCommon::_startSession(std::shared_ptr<Session> session, bool enforceLimit) {
     invariant(session);
     invariant(session->isIngress());
 
     IngressHandshakeMetrics::get(*session).onSessionStarted(_svcCtx->getTickSource());
 
-    const bool isPrivilegedSession = isPrivileged(*session);
-    // Store on the session so that the connect/disconnect accounting never re-reads the
-    // runtime-settable maxIncomingConnectionsOverride.
-    session->setIsPrivileged(isPrivilegedSession);
+    if (enforceLimit) {
+        session->setIsPrivileged(isPrivileged(*session));
+    }
+    const bool isPrivilegedSession = session->isPrivileged();
     const bool verbose = !quiet();
 
     auto service = _svcCtx->getService();
@@ -313,9 +329,7 @@ void SessionManagerCommon::startSession(std::shared_ptr<Session> session) {
     std::shared_ptr<transport::SessionWorkflow> workflow;
     {
         auto sync = _sessions->sync();
-        if ((sync.size() >= _maxOpenSessions ||
-             MONGO_unlikely(rejectNewNonPriorityConnections.shouldFail())) &&
-            !isPrivilegedSession) {
+        if (enforceLimit && isAtSessionLimit(sync.size(), _maxOpenSessions, isPrivilegedSession)) {
             _sessions->incrementRejected();
             if (verbose) {
                 ClientSummary cs(client);
@@ -345,6 +359,27 @@ void SessionManagerCommon::startSession(std::shared_ptr<Session> session) {
     }
 
     workflow->start();
+}
+
+bool SessionManagerCommon::refuseIfAtSessionLimit(Session& session,
+                                                  std::size_t admittedNotStarted) {
+    const auto openSessions = _sessions->size() + admittedNotStarted;
+    const bool privileged = isPrivileged(session);
+    if (!isAtSessionLimit(openSessions, _maxOpenSessions, privileged)) {
+        session.setIsPrivileged(privileged);
+        return false;
+    }
+    _sessions->incrementRejected();
+    if (!quiet()) {
+        LOGV2(13921805,
+              "Connection refused before establishment because there are too many open "
+              "connections",
+              "remote"_attr = session.remote(),
+              "sourceClient"_attr = session.getSourceRemoteEndpoint(),
+              "connectionId"_attr = session.id(),
+              "connectionCount"_attr = openSessions);
+    }
+    return true;
 }
 
 void SessionManagerCommon::endAllSessions(Client::TagMask tags) {

@@ -26,8 +26,10 @@
 #include "mongo/logv2/log.h"
 #include "mongo/transport/asio/asio_tcp_fast_open.h"
 #include "mongo/transport/asio/asio_utils.h"
+#include "mongo/transport/message_filter_hooks.h"
 #include "mongo/transport/secl_feature_flag_gen.h"
 #include "mongo/transport/service_entry_point.h"
+#include "mongo/transport/session_establishment_rate_limiter.h"
 #include "mongo/transport/transport_options_gen.h"
 #include "mongo/util/active_exception_witness.h"
 #include "mongo/util/clock_source.h"
@@ -43,6 +45,7 @@
 #include "mongo/util/processinfo.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/strong_weak_finish_line.h"
+#include "mongo/util/timer.h"
 
 #include <chrono>
 #include <type_traits>
@@ -384,20 +387,21 @@ AsioTransportLayer::AsioTransportLayer(const AsioTransportLayer::Options& opts,
           pool->startup();
           return pool;
       }()),
-      _listenerInterfaceMainPort(
-          std::make_unique<ListenerInterface>(_mutex, std::make_shared<AsioReactor>(), this)),
-      _listenerInterfacePriorityPort(
-          opts.priorityPort
-              ? std::make_unique<ListenerInterface>(_mutex, std::make_shared<AsioReactor>(), this)
-              : nullptr),
       _sessionManager(std::move(sessionManager)),
       _listenerOptions(opts),
       _timerService(std::make_unique<TimerService>()),
       _listenerProcessingTimes(
           HistogramServerStatusMetric::computeBounds<Microseconds>(10, Microseconds{1}, 5)),
-      _useEventDrivenProxyParsing(
-          feature_flags::gFeatureFlagSessionEstablishmentConcurrencyLimiter.isEnabled() &&
-          gSessionEstablishmentConcurrencyLimiterEnabled) {
+      _seclEnabled(feature_flags::gFeatureFlagSessionEstablishmentConcurrencyLimiter.isEnabled() &&
+                   gSessionEstablishmentConcurrencyLimiterEnabled),
+      _establishmentTimes(
+          HistogramServerStatusMetric::computeBounds<Microseconds>(12, Microseconds{10}, 4)),
+      _listenerInterfaceMainPort(
+          std::make_unique<ListenerInterface>(_mutex, std::make_shared<AsioReactor>(), this)),
+      _listenerInterfacePriorityPort(
+          opts.priorityPort
+              ? std::make_unique<ListenerInterface>(_mutex, std::make_shared<AsioReactor>(), this)
+              : nullptr) {
     uassert(ErrorCodes::InvalidOptions,
             "Unable to start AsioTransportLayer for ingress without a SessionManager",
             _sessionManager || !_listenerOptions.isIngress());
@@ -414,6 +418,7 @@ struct AsioTransportLayer::AcceptorRecord {
     // Whether connections accepted here must begin with a PROXY protocol header, i.e. whether this
     // is the load balancer port or a proxy unix domain socket.
     bool expectsProxyHeader = false;
+    ListenerInterface* listener = nullptr;
     // Tracks the amount of incoming connections waiting to be accepted by the server on this
     // acceptor.
     Atomic<int> backlogQueueDepth{0};
@@ -616,8 +621,9 @@ AsioTransportLayer::ListenerInterface::ListenerInterface(std::mutex& sharedMutex
                                                          std::shared_ptr<AsioReactor> reactor,
                                                          AsioTransportLayer* asioTransportLayer)
     : _sharedMutex(sharedMutex),
-      _acceptorReactor(reactor),
-      _asioTransportLayer(asioTransportLayer) {};
+      _asioTransportLayer(asioTransportLayer),
+      _establishmentReactor(std::make_shared<AsioReactor>()),
+      _acceptorReactor(reactor) {};
 
 AsioTransportLayer::ListenerInterface::~ListenerInterface() = default;
 
@@ -727,6 +733,7 @@ AsioTransportLayer::ListenerInterface::_createAcceptorRecords(
         const auto lbPort = _asioTransportLayer->loadBalancerPort();
         record->expectsProxyHeader =
             isProxyUnixDomainSocket || (lbPort && hostAndPort.port() == *lbPort);
+        record->listener = this;
         acceptorRecords.push_back(std::move(record));
     }
     return std::move(acceptorRecords);
@@ -765,8 +772,13 @@ AsioTransportLayer::ListenerInterface::_retrieveAllAcceptorRecords(
 
 void AsioTransportLayer::ListenerInterface::stopListenerWithLock(std::unique_lock<std::mutex>& lk) {
     if (auto oldState = _listener.state; oldState != Listener::State::kShutdown) {
-        _listener.state = Listener::State::kShuttingDown;
+        _setListenerState(lk, Listener::State::kShuttingDown);
+        _stopping.store(true);
         if (oldState == Listener::State::kActive) {
+            lk.unlock();
+            // Takes potentially a long time to finish draining and holds its own lock
+            _endAndDrainEstablishingSessions(kSessionShutdownTimeout);
+            lk.lock();
             while (_listener.state != Listener::State::kShutdown) {
                 lk.unlock();
                 _acceptorReactor->stop();
@@ -776,18 +788,112 @@ void AsioTransportLayer::ListenerInterface::stopListenerWithLock(std::unique_loc
     }
 }
 
-void AsioTransportLayer::ListenerInterface::_runListener(std::string threadName) {
+AsioTransportLayer::ListenerInterface::AdmissionResult
+AsioTransportLayer::ListenerInterface::tryAdmitSession(const std::shared_ptr<AsioSession>& session,
+                                                       bool ignoreLimit) {
+    const auto limit = gIngressEstablishmentMaxPendingConnections.loadRelaxed();
+    std::lock_guard lk(_establishingMutex);
+    if (_stopping.loadRelaxed()) {
+        return AdmissionResult::kStopped;
+    }
+    if (!ignoreLimit && static_cast<int32_t>(_establishingSessions.size()) >= limit) {
+        return AdmissionResult::kReject;
+    }
+    _establishingSessions.insert(session);
+    _asioTransportLayer->_establishmentAdmitted.incrementRelaxed();
+    return AdmissionResult::kAdmit;
+}
+
+bool AsioTransportLayer::ListenerInterface::untrackSession(
+    const std::shared_ptr<AsioSession>& session) {
+    std::lock_guard lk(_establishingMutex);
+    const auto erased = _establishingSessions.erase(session);
+    invariant(erased == 1);
+    auto stopping = _stopping.loadRelaxed();
+    if (stopping && _establishingSessions.empty()) {
+        _establishingCv.notify_all();
+    }
+    return !stopping;
+}
+
+void AsioTransportLayer::ListenerInterface::recordEstablishment(
+    boost::optional<Microseconds> establishedAfter) {
+    if (establishedAfter) {
+        _asioTransportLayer->_establishmentSucceeded.incrementRelaxed();
+        _asioTransportLayer->_establishmentTimes.increment(*establishedAfter);
+    } else {
+        _asioTransportLayer->_establishmentFailed.incrementRelaxed();
+    }
+}
+
+size_t AsioTransportLayer::ListenerInterface::numEstablishingSessions() const {
+    std::lock_guard lk(_establishingMutex);
+    return _establishingSessions.size();
+}
+
+void AsioTransportLayer::ListenerInterface::_endAndDrainEstablishingSessions(Milliseconds timeout) {
+    std::vector<std::shared_ptr<AsioSession>> sessions;
+    {
+        std::lock_guard lk(_establishingMutex);
+        sessions.assign(_establishingSessions.begin(), _establishingSessions.end());
+    }
+
+    // Pending reads must be explicitly canceled on Windows
+    for (const auto& session : sessions) {
+        session->end();
+        session->cancelEstablishment();
+    }
+
+    std::unique_lock lk(_establishingMutex);
+    if (!_establishingCv.wait_for(
+            lk, timeout.toSystemDuration(), [&] { return _establishingSessions.empty(); })) {
+        LOGV2_WARNING(13921802,
+                      "Ingress connections were still establishing when the listener stopped",
+                      "remaining"_attr = _establishingSessions.size());
+    }
+}
+
+void AsioTransportLayer::ListenerInterface::_setListenerState(std::unique_lock<std::mutex>& lk,
+                                                              Listener::State newState) {
+    invariant(lk.owns_lock());
+    _listener.state = newState;
+    _listener.cv.notify_all();
+}
+
+void AsioTransportLayer::ListenerInterface::_runListener(std::string threadName,
+                                                         int nEstablishmentThreads) {
     setThreadName(threadName);
 
     asioTransportLayerHangAtListenerStart.pauseWhileSet();
     std::unique_lock lk(_sharedMutex);
+    std::vector<stdx::thread> establishmentWorkers;
     ON_BLOCK_EXIT([&] {
-        if (!lk.owns_lock()) {
-            lk.lock();
+        if (lk.owns_lock()) {
+            lk.unlock();
         }
-        _listener.state = Listener::State::kShutdown;
-        _listener.cv.notify_all();
+        _establishmentReactor->stop();
+        for (auto& worker : establishmentWorkers) {
+            worker.join();
+        }
+        _establishmentReactor->drain();
+        if (const auto remaining = numEstablishingSessions(); remaining != 0) {
+            LOGV2_WARNING(13921806,
+                          "Connections remain pending after draining the establishment reactor",
+                          "listener"_attr = threadName,
+                          "remaining"_attr = remaining);
+        }
+        lk.lock();
+        _setListenerState(lk, Listener::State::kShutdown);
     });
+
+    // If a priority port is configured, wait for the priority listener to become available before
+    // starting the regular listener, so that it can redirect exempt connections to the priority
+    // reactor immediately.
+    if (auto* priority = _asioTransportLayer->_listenerInterfacePriorityPort.get();
+        _asioTransportLayer->_seclEnabled && priority && this != priority) {
+        priority->waitUntilListenerStarted(lk);
+    }
+
     // Because multiple listener interfaces can be active at the same time (one thread per
     // interface), we must hold the lock when accessing the shared state in the following
     // operations.  Currently, listener threads run for _listenerInterfaceMainPort and
@@ -797,9 +903,15 @@ void AsioTransportLayer::ListenerInterface::_runListener(std::string threadName)
         LOGV2_DEBUG(9484000, 3, "Unable to start listening: transport layer in shutdown");
     } else {
         _startListening(lk);
-        _listener.state = Listener::State::kActive;
+        _setListenerState(lk, Listener::State::kActive);
+        for (int i = 1; i <= nEstablishmentThreads; ++i) {
+            establishmentWorkers.emplace_back([this, name = fmt::format("{}-{}", threadName, i)] {
+                setThreadName(name);
+                _establishmentReactor->run();
+            });
+        }
     }
-    _listener.cv.notify_all();
+
     while (!_asioTransportLayer->_isShutdown.load() &&
            (_listener.state == Listener::State::kActive)) {
         lk.unlock();
@@ -810,9 +922,13 @@ void AsioTransportLayer::ListenerInterface::_runListener(std::string threadName)
     _stopAcceptors(lk);
 }
 
-void AsioTransportLayer::ListenerInterface::startListener(std::string threadName) {
+void AsioTransportLayer::ListenerInterface::startListener(std::string threadName,
+                                                          int nEstablishmentThreads) {
+    invariant(nEstablishmentThreads >= 0);
     _listener.thread =
-        stdx::thread([this, threadName = std::move(threadName)] { _runListener(threadName); });
+        stdx::thread([this, threadName = std::move(threadName), nEstablishmentThreads] {
+            _runListener(threadName, nEstablishmentThreads);
+        });
 }
 
 bool AsioTransportLayer::ListenerInterface::isListenerStarted() const {
@@ -831,6 +947,11 @@ void AsioTransportLayer::ListenerInterface::waitUntilListenerStarted(
 
 std::shared_ptr<AsioReactor> AsioTransportLayer::ListenerInterface::getReactor() const {
     return _acceptorReactor;
+}
+
+std::shared_ptr<AsioReactor> AsioTransportLayer::ListenerInterface::getEstablishmentReactor()
+    const {
+    return _establishmentReactor;
 }
 
 AsioTransportLayer::Listener::State AsioTransportLayer::ListenerInterface::getListenerState()
@@ -1484,6 +1605,22 @@ void AsioTransportLayer::appendStatsForServerStatus(BSONObjBuilder* bob) const {
     bob->append("connsDiscardedDueToClientDisconnect", _discardedDueToClientDisconnect.get());
     bob->append("connsRejectedDueToMaxPendingProxyProtocolHeader",
                 _discardedDueToMaximumPendingOnProxyHeader.get());
+    if (_seclEnabled) {
+        bob->append("connsRejectedDueToMaxPendingEstablishment",
+                    _discardedDueToMaxPendingEstablishment.get());
+        bob->append("connsEstablishmentExempted", _establishmentExempted.get());
+        bob->append("connsEstablishmentAdmitted", _establishmentAdmitted.get());
+        bob->append("connsEstablishmentSucceeded", _establishmentSucceeded.get());
+        bob->append("connsEstablishmentFailed", _establishmentFailed.get());
+        static const auto establishmentBucketKeys = makeHistogramBucketKeys(_establishmentTimes);
+        appendHistogram(
+            *bob, _establishmentTimes, "establishmentTimeHistogram", establishmentBucketKeys);
+        auto establishing = _listenerInterfaceMainPort->numEstablishingSessions();
+        if (_listenerInterfacePriorityPort) {
+            establishing += _listenerInterfacePriorityPort->numEstablishingSessions();
+        }
+        bob->append("connsPendingEstablishment", static_cast<long long>(establishing));
+    }
     BSONObjBuilder dnsStatsBuilder(bob->subobjStart("dnsResolveStatsLastMin"));
     RollingStatsResult dnsResolveStatsMillis = _dnsResolveStatsMillis.getStats();
     dnsStatsBuilder.append("count", dnsResolveStatsMillis.count);
@@ -1512,9 +1649,19 @@ Status AsioTransportLayer::start() {
             (!_listenerInterfacePriorityPort ||
              _listenerInterfacePriorityPort->getListenerState() == Listener::State::kNew)) {
             invariant(_sessionManager);
-            _listenerInterfaceMainPort->startListener("listener");
+            const auto threadCount = [&](int configured) {
+                if (!_seclEnabled) {
+                    return 0;
+                }
+                return configured > 0
+                    ? configured
+                    : std::max(1, static_cast<int>(ProcessInfo::getNumAvailableCores()));
+            };
+            _listenerInterfaceMainPort->startListener("listener",
+                                                      threadCount(gIngressEstablishmentThreads));
             if (_listenerInterfacePriorityPort) {
-                _listenerInterfacePriorityPort->startListener("listenerForPriority");
+                _listenerInterfacePriorityPort->startListener(
+                    "listenerForPriority", threadCount(gIngressEstablishmentPriorityThreads));
             }
             _listenerInterfaceMainPort->waitUntilListenerStarted(lk);
             if (_listenerInterfacePriorityPort) {
@@ -1643,13 +1790,12 @@ void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
     asioTransportLayerHangBeforeAcceptCallback.pauseWhileSet();
     auto& acceptor = record.acceptor;
     _trySetListenerSocketBacklogQueueDepth(acceptor);
-    const bool parseProxyEventDriven = _useEventDrivenProxyParsing && record.expectsProxyHeader;
-    auto onAccept = [this, &record, &acceptor, parseProxyEventDriven](
-                        const std::error_code& ec, AsioSession::GenericSocket peerSocket) mutable {
+    auto onAccept = [this, &record, &acceptor](const std::error_code& ec,
+                                               AsioSession::GenericSocket peerSocket) mutable {
         Timer timer;
         asioTransportLayerHangDuringAcceptCallback.pauseWhileSet();
 
-        if (_isShutdown.load()) {
+        if (_isShutdown.load() || (_seclEnabled && record.listener->isStopping())) {
             LOGV2_DEBUG(9484001, 3, "Unable to accept connection: transport layer in shutdown");
             return;
         }
@@ -1687,8 +1833,8 @@ void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
         });
 
         try {
-            std::shared_ptr<AsioSession> session(
-                new SyncAsioSession(this, std::move(peerSocket), true));
+            std::shared_ptr<AsioSession> session =
+                std::make_shared<SyncAsioSession>(this, std::move(peerSocket), true);
             // Do not count UDS connections towards the number of self connections
             if ((session->remote().isLocalHost() ||
                  session->local().host() == session->remote().host()) &&
@@ -1699,30 +1845,9 @@ void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
                 session->isConnectedToLoadBalancerPort() || session->isConnectedToProxyUnixSocket();
             tassert(13929400,
                     "Acceptor and session disagree about whether to expect a PROXY header",
-                    !_useEventDrivenProxyParsing ||
-                        expectsProxyHeader == record.expectsProxyHeader);
+                    !_seclEnabled || expectsProxyHeader == record.expectsProxyHeader);
+
             if (expectsProxyHeader) {
-                // This session is not counted towards the number of accepted connections until
-                // the server receives the proxy header and moves the session to
-                // `SessionManager`. Therefore, the server may go above the ingress connection
-                // limits if it is waiting to receive the proxy header for many accepted
-                // connections. Thus, the server limits the number of connections received on
-                // the proxy port that are yet to provide the proxy header.
-                auto token = _makeParseProxyTokenIfPossible();
-                if (MONGO_unlikely(!token)) {
-                    static logv2::SeveritySuppressor severitySuppressor{
-                        Seconds(10), logv2::LogSeverity::Info(), logv2::LogSeverity::Debug(2)};
-                    _discardedDueToMaximumPendingOnProxyHeader.incrementRelaxed();
-                    LOGV2_DEBUG(
-                        11246701,
-                        severitySuppressor().toInt(),
-                        "Rejecting proxy connection due to reaching the limit on connections "
-                        "pending on proxy protocol header",
-                        "remote"_attr = session->remote(),
-                        "limit"_attr = gProxyProtocolMaximumPendingConnections.loadRelaxed(),
-                        "rejected"_attr = _discardedDueToMaximumPendingOnProxyHeader.get());
-                    return;
-                }
                 if (session->isConnectedToProxyUnixSocket()) {
                     Status status = session->validateProxyUnixSocketPeerPermissions();
                     if (status.code() == ErrorCodes::Unauthorized) {
@@ -1745,8 +1870,91 @@ void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
                         return;
                     }
                 }
-                if (parseProxyEventDriven) {
-                    _sourceProxyHeaderThenStartSession(std::move(session), std::move(token));
+            }
+
+            if (_seclEnabled) {
+                // If calling this message hook can be deferred until after admission, then this
+                // block can be removed and the hook can be called unconditionally in
+                // _establishThenStartSession().
+                if (!expectsProxyHeader) {
+                    MessageHooks::onConnectionEstablished(*session);
+                }
+                ScopeGuard unadmit([&] { _admittedNotStarted.fetchAndSubtract(1); });
+                if (_sessionManager->refuseIfAtSessionLimit(*session,
+                                                            _admittedNotStarted.fetchAndAdd(1))) {
+                    return;
+                }
+
+                ListenerInterface* establishingListener = record.listener;
+                bool exempt = false;
+
+                if (SessionEstablishmentRateLimiter::isExemptedByBypassList(*session)) {
+                    exempt = true;
+                    _establishmentExempted.incrementRelaxed();
+                    if (_listenerInterfacePriorityPort &&
+                        establishingListener != _listenerInterfacePriorityPort.get()) {
+                        establishingListener = _listenerInterfacePriorityPort.get();
+                        session->moveSocketTo(asio::make_strand(static_cast<asio::io_context&>(
+                            *establishingListener->getEstablishmentReactor())));
+                    }
+                }
+
+                ScopeGuard untrackEstablishing([&] {
+                    establishingListener->untrackSession(session);
+                    establishingListener->recordEstablishment(boost::none);
+                });
+
+                switch (establishingListener->tryAdmitSession(
+                    session, exempt && !_listenerInterfacePriorityPort)) {
+                    case AsioTransportLayer::ListenerInterface::AdmissionResult::kAdmit: {
+                        _establishThenStartSession(session, *establishingListener);
+                        untrackEstablishing.dismiss();
+                        unadmit.dismiss();
+                        break;
+                    }
+                    case AsioTransportLayer::ListenerInterface::AdmissionResult::kReject: {
+                        static logv2::SeveritySuppressor severitySuppressor{
+                            Seconds(10), logv2::LogSeverity::Info(), logv2::LogSeverity::Debug(2)};
+                        _discardedDueToMaxPendingEstablishment.incrementRelaxed();
+                        LOGV2_DEBUG(13921803,
+                                    severitySuppressor().toInt(),
+                                    "Rejecting connection due to reaching the limit on connections "
+                                    "pending establishment",
+                                    "remote"_attr = session->remote(),
+                                    "limit"_attr =
+                                        gIngressEstablishmentMaxPendingConnections.loadRelaxed(),
+                                    "rejected"_attr = _discardedDueToMaxPendingEstablishment.get());
+                        untrackEstablishing.dismiss();
+                        return;
+                    }
+                    case AsioTransportLayer::ListenerInterface::AdmissionResult::kStopped: {
+                        LOGV2_DEBUG(13921804,
+                                    3,
+                                    "Unable to establish connection: transport layer in shutdown");
+                        untrackEstablishing.dismiss();
+                        return;
+                    }
+                }
+            } else if (expectsProxyHeader) {
+                // This session is not counted towards the number of accepted connections until
+                // the server receives the proxy header and moves the session to
+                // `SessionManager`. Therefore, the server may go above the ingress connection
+                // limits if it is waiting to receive the proxy header for many accepted
+                // connections. Thus, the server limits the number of connections received on
+                // the proxy port that are yet to provide the proxy header.
+                auto token = _makeParseProxyTokenIfPossible();
+                if (MONGO_unlikely(!token)) {
+                    static logv2::SeveritySuppressor severitySuppressor{
+                        Seconds(10), logv2::LogSeverity::Info(), logv2::LogSeverity::Debug(2)};
+                    _discardedDueToMaximumPendingOnProxyHeader.incrementRelaxed();
+                    LOGV2_DEBUG(
+                        11246701,
+                        severitySuppressor().toInt(),
+                        "Rejecting proxy connection due to reaching the limit on connections "
+                        "pending on proxy protocol header",
+                        "remote"_attr = session->remote(),
+                        "limit"_attr = gProxyProtocolMaximumPendingConnections.loadRelaxed(),
+                        "rejected"_attr = _discardedDueToMaximumPendingOnProxyHeader.get());
                     return;
                 }
                 session->pollForProxyProtocolHeader(_listenerInterfaceMainPort->getReactor())
@@ -1770,44 +1978,87 @@ void AsioTransportLayer::_acceptConnection(AcceptorRecord& record) {
         }
     };
 
-    if (parseProxyEventDriven) {
-        // Accept into the acceptor's reactor, which is running, so that the PROXY header can be
-        // read asynchronously. The socket moves to the ingress reactor afterward.
-        acceptor.async_accept(std::move(onAccept));
+    if (_seclEnabled) {
+        // Accept into the listener's establishment reactor, so that establishment can proceed
+        // asynchronously. The socket moves to the inactive ingress reactor afterward.
+        acceptor.async_accept(asio::make_strand(static_cast<asio::io_context&>(
+                                  *record.listener->getEstablishmentReactor())),
+                              std::move(onAccept));
     } else {
         acceptor.async_accept(*_ingressReactor, std::move(onAccept));
     }
 }
 
-void AsioTransportLayer::_sourceProxyHeaderThenStartSession(std::shared_ptr<AsioSession> session,
-                                                            std::unique_ptr<TokenType> token) {
-    session->sourceProxyProtocolHeader().getAsync(
-        [this, session = std::move(session), token = std::move(token)](Status status) mutable {
-            if (!status.isOK()) {
-                // The session already logged the error and end()ed itself.
-                return;
-            }
-            try {
-                session->moveSocketTo(*_ingressReactor);
-            } catch (const asio::system_error& e) {
-                LOGV2_DEBUG(13929401,
-                            1,
-                            "Unable to move proxied connection to the ingress reactor",
-                            "remote"_attr = session->remote(),
-                            "error"_attr = e.code().message());
-                session->end();
-                return;
-            }
-            _tryStartSession(std::move(session));
+void AsioTransportLayer::_establishThenStartSession(std::shared_ptr<AsioSession> session,
+                                                    ListenerInterface& listener) {
+    const auto admittedAt = std::chrono::steady_clock::now();
+    const auto deadline =
+        admittedAt + std::chrono::milliseconds(gIngressEstablishmentTimeoutMillis.load());
+    asio::post(
+        session->getSocket().get_executor(), [this, session, &listener, admittedAt, deadline] {
+            const bool expectsProxyHeader =
+                session->isConnectedToLoadBalancerPort() || session->isConnectedToProxyUnixSocket();
+            auto proxyHeaderParsed = expectsProxyHeader
+                ? session->sourceProxyProtocolHeader(deadline)
+                : Future<void>::makeReady();
+            std::move(proxyHeaderParsed)
+                .then([session, expectsProxyHeader, deadline] {
+                    if (expectsProxyHeader) {
+                        MessageHooks::onConnectionEstablished(*session);
+                    }
+                    return session->doSessionEstablishment(deadline);
+                })
+                .getAsync([this, session, &listener, admittedAt](Status status) {
+                    boost::optional<Microseconds> establishedAfter;
+                    ON_BLOCK_EXIT([&] {
+                        _admittedNotStarted.fetchAndSubtract(1);
+                        listener.recordEstablishment(establishedAfter);
+                    });
+
+                    const bool mayStart = listener.untrackSession(session);
+                    if (!status.isOK()) {
+                        return;
+                    }
+
+                    if (_isShutdown.load() || !mayStart) {
+                        session->end();
+                        return;
+                    }
+
+                    try {
+                        session->moveSocketTo(
+                            static_cast<asio::io_context&>(*_ingressReactor).get_executor());
+                    } catch (const asio::system_error& e) {
+                        LOGV2_DEBUG(13929401,
+                                    1,
+                                    "Unable to move established connection to the ingress reactor",
+                                    "remote"_attr = session->remote(),
+                                    "error"_attr = e.code().message());
+                        session->end();
+                        return;
+                    }
+
+                    const auto elapsed =
+                        duration_cast<Microseconds>(std::chrono::steady_clock::now() - admittedAt);
+                    if (_tryStartSession(session)) {
+                        establishedAfter = elapsed;
+                    }
+                });
         });
 }
 
-void AsioTransportLayer::_tryStartSession(std::shared_ptr<AsioSession> session) {
+bool AsioTransportLayer::_tryStartSession(std::shared_ptr<AsioSession> session) {
     invariant(!!_sessionManager);
     try {
-        _sessionManager->startSession(std::move(session));
+        if (_seclEnabled) {
+            _sessionManager->startAdmittedSession(std::move(session));
+        } else {
+            _sessionManager->startSession(std::move(session));
+        }
+        return true;
     } catch (const DBException& e) {
         logAcceptError(e);
+        return false;
     }
 }
 

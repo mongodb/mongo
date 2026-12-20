@@ -175,6 +175,14 @@ asio::generic::stream_protocol::endpoint getRemoteEndpoint(
     logv2::LogSeverity sev);
 
 /**
+ * Moves the descriptor of `socket`, which must have no outstanding operations, to a new socket
+ * that uses `executor`. On failure, `socket` keeps the descriptor (or closes it, if it cannot take
+ * it back), and this throws asio::system_error.
+ */
+asio::generic::stream_protocol::socket moveSocketToExecutor(
+    asio::generic::stream_protocol::socket& socket, const asio::any_io_executor& executor);
+
+/**
  * The ASIO implementation of poll (i.e. socket.wait()) cannot poll for a mask of events, and
  * doesn't support timeouts.
  *

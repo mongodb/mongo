@@ -3,6 +3,7 @@
  */
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {isSessionEstablishmentConcurrencyLimiterEnabled} from "jstests/libs/network/session_establishment_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
@@ -111,26 +112,19 @@ export const failX509Auth = (ingressPort, egressPort, node, isRouter) => {
     conn.close();
 };
 
-export const timeoutEmptyConnection = (ingressPort, egressPort, isRouter) => {
-    // Use the connection to set a lower proxy header timeout and validate that empty connections
-    // timeout.
-    const conn = newTLSMongo(`127.0.0.1:${ingressPort}`, isRouter ? ["loadBalanced=true"] : []);
-    const previousParameter = runAsAdminUser(conn, (connection) => {
-        return connection.adminCommand({getParameter: 1, proxyProtocolTimeoutSecs: 1});
-    });
-    runAsAdminUser(conn, (connection) => {
-        connection.adminCommand({setParameter: 1, proxyProtocolTimeoutSecs: 1});
-    });
-
-    // runProgram blocks until the program is complete. nc should be finished when the server times
-    // out the connection that doesn't send data after 1 second, otherwise the test will hang.
-    assert.eq(0, runProgram("bash", "-c", `cat </dev/tcp/127.0.0.1/${egressPort}`));
-
-    runAsAdminUser(conn, (connection) => {
-        connection.adminCommand({
-            setParameter: 1,
-            proxyProtocolTimeoutSecs: previousParameter.proxyProtocolTimeoutSecs,
-        });
+const timeoutEmptyConnection = (node, egressPort) => {
+    runAsAdminUser(node, (connection) => {
+        const secl = isSessionEstablishmentConcurrencyLimiterEnabled(connection);
+        const name = secl ? "ingressEstablishmentTimeoutMillis" : "proxyProtocolTimeoutSecs";
+        const setConnectionTimeout = (value) =>
+            assert.commandWorked(connection.adminCommand({setParameter: 1, [name]: value}));
+        const previous = setConnectionTimeout(secl ? 1000 : 1).was;
+        try {
+            // cat blocks until the server closes the idle connection after one second.
+            assert.eq(0, runProgram("bash", "-c", `cat </dev/tcp/127.0.0.1/${egressPort}`));
+        } finally {
+            setConnectionTimeout(previous);
+        }
     });
 };
 
@@ -146,8 +140,8 @@ export const emptyMessageTest = (ingressPort, egressPort, node, isRouter) => {
 
     assert(checkProgram(pid).alive);
 
-    // A connection with no data will timeout.
-    timeoutEmptyConnection(ingressPort, egressPort, isRouter);
+    // A connection with no data will time out.
+    timeoutEmptyConnection(node, egressPort);
 
     stopMongoProgramByPid(pid);
 };

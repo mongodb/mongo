@@ -12,6 +12,7 @@ import {get_ipaddr} from "jstests/libs/network/host_ipaddr.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {ProxyProtocolServer} from "jstests/sharding/libs/proxy_protocol.js";
 import {MaxConnsOverrideHelpers} from "jstests/noPassthrough/libs/max_conns_override_helpers.js";
+import {isSessionEstablishmentConcurrencyLimiterEnabled} from "jstests/libs/network/session_establishment_util.js";
 
 const kConfiguredMaxConns = 5;
 const kConfiguredReadyAdminThreads = 3;
@@ -60,7 +61,6 @@ function runTest(useProxy, useMongos, useAdminThreads) {
             svr.ingress_address = servers[mode];
             svr.egress_address = servers[mode];
             svr.start();
-            host[mode] = svr.getIngressString();
             proxyServer[mode] = svr;
         });
 
@@ -81,11 +81,6 @@ function runTest(useProxy, useMongos, useAdminThreads) {
                 opts.setParameter = opts.setParameter || {};
                 opts.setParameter.loadBalancerPort = opts.proxyPort;
                 delete opts.proxyPort;
-
-                // Client must connect with "?loadBalanced=true" in URI when proxying to mongos.
-                Object.keys(host).forEach(function (key) {
-                    host[key] = `mongodb://${host[key]}/admin?loadBalanced=true`;
-                });
             }
             const s = new ShardingTest({mongos: [opts], config: 1, shards: 1, useHostname: false});
             return {conn: s.s0, shutdown: () => s.stop()};
@@ -102,6 +97,22 @@ function runTest(useProxy, useMongos, useAdminThreads) {
             conn,
             "MongodProxyProtocolSupport",
         );
+    }
+
+    if (useProxy) {
+        // Client must connect with "?loadBalanced=true" in URI when proxying to mongos.
+        const proxiedHost = (mode) => {
+            const ingress = proxyServer[mode].getIngressString();
+            return useMongos ? `mongodb://${ingress}/admin?loadBalanced=true` : ingress;
+        };
+        if (isSessionEstablishmentConcurrencyLimiterEnabled(conn)) {
+            // With SECL, proxied connections are never exempt, even when both the proxy and the
+            // sourceClient are on the exempt CIDR. So the exempt connections stay direct.
+            host.normal = proxiedHost("admin");
+        } else {
+            host.admin = proxiedHost("admin");
+            host.normal = proxiedHost("normal");
+        }
     }
 
     MaxConnsOverrideHelpers.runTest(

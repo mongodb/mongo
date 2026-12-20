@@ -1,6 +1,8 @@
 /**
- * Tests that the connection establishment rate-limiter exemptions are respected for exempt IPs if
- * the proxy protocol is in use and the sourceClient IP is different from the load balancer IP.
+ * Tests which IP decides whether the connection establishment rate-limiter bypass list exempts a
+ * proxied connection. Without the Session Establishment Concurrency Limiter (SECL), the
+ * sourceClient IP decides, and the load balancer IP does not. With SECL, neither does: proxied
+ * connections are never exempt.
  *
  * IP-based overrides are not implemented for gRPC.
  * @tags: [
@@ -14,12 +16,14 @@ if (_isWindows()) {
 
 import {get_ipaddr} from "jstests/libs/network/host_ipaddr.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {isSessionEstablishmentConcurrencyLimiterEnabled} from "jstests/libs/network/session_establishment_util.js";
 import {ProxyProtocolServer} from "jstests/sharding/libs/proxy_protocol.js";
 
-const getConnectionStats = (conn) => {
-    const connStats = assert.commandWorked(conn.adminCommand({serverStatus: 1}))["connections"];
-    jsTestLog(`Connection stats: ${tojson(connStats)}`);
-    return connStats;
+const getEstablishmentRateLimitStats = (conn) => {
+    const stats = assert.commandWorked(conn.adminCommand({serverStatus: 1})).connections
+        .establishmentRateLimit;
+    jsTest.log.info("Establishment rate limit stats", {stats});
+    return stats;
 };
 
 const ingressPort = allocatePort();
@@ -27,11 +31,10 @@ const egressPort = allocatePort();
 const nonExemptIP = get_ipaddr();
 const exemptIP = "127.0.0.1";
 
-let rs = new ReplSetTest({
+const rs = new ReplSetTest({
     nodes: 1,
     nodeOptions: {
         "proxyPort": egressPort,
-        config: "jstests/noPassthrough/libs/max_conns_override_config.yaml",
         setParameter: {
             ingressConnectionEstablishmentRateLimiterEnabled: true,
             ingressConnectionEstablishmentRatePerSec: 1,
@@ -43,58 +46,44 @@ let rs = new ReplSetTest({
 });
 rs.startSet();
 rs.initiate();
+const primary = rs.getPrimary();
 
-// Start up a proxy protocol server with a non-exempt IP as its egress address. Ensure that the
-// sourceClient (an exempted address in this case) is consulted for determining whether or not rate
-// limiting should be applied.
-{
-    let proxy_server = new ProxyProtocolServer(ingressPort, egressPort, 1);
-    proxy_server.egress_address = nonExemptIP;
-    proxy_server.start();
+const seclEnabled = isSessionEstablishmentConcurrencyLimiterEnabled(primary);
 
-    const numConnections = 10;
-    // Make sure multiple connections can get through past the rate limit.
-    for (let i = 0; i < numConnections; i++) {
-        const conn = new Mongo(`mongodb://${exemptIP}:${ingressPort}`);
-        assert.neq(null, conn, "Client was unable to connect");
+// The proxy server connects to the server from `proxyIP` and accepts clients on `sourceIP`, which
+// becomes the sourceClient.
+function runTest({proxyIP, sourceIP}) {
+    const expectExempt = !seclEnabled && sourceIP == exemptIP;
+    jsTest.log.info("Testing proxied connections", {proxyIP, sourceIP, expectExempt});
+    const proxyServer = new ProxyProtocolServer(ingressPort, egressPort, 1);
+    proxyServer.egress_address = proxyIP;
+    proxyServer.ingress_address = sourceIP;
+    proxyServer.start();
+
+    const before = getEstablishmentRateLimitStats(primary);
+
+    if (expectExempt) {
+        // Make sure multiple connections can get through past the rate limit.
+        const numConnections = 10;
+        for (let i = 0; i < numConnections; i++) {
+            const conn = new Mongo(`mongodb://${sourceIP}:${ingressPort}`);
+            assert.commandWorked(conn.getDB("admin").runCommand({hello: 1}));
+            conn.close();
+        }
+        assert.soon(
+            () =>
+                getEstablishmentRateLimitStats(primary).exempted >=
+                before.exempted + numConnections,
+        );
+        proxyServer.stop();
+        return;
     }
-
-    assert.soon(
-        () =>
-            getConnectionStats(rs.getPrimary())["establishmentRateLimit"]["exempted"] >=
-            numConnections,
-    );
-
-    proxy_server.stop();
-}
-
-// Let connections through again.
-rs.getPrimary().adminCommand({
-    setParameter: 1,
-    ingressConnectionEstablishmentRateLimiterEnabled: false,
-});
-
-// Start up a proxy protocol server with an exempt IP as its egress address. Ensure that non-exempt
-// sourceClient IPs are still subject to rate limiting.
-{
-    let proxy_server = new ProxyProtocolServer(ingressPort, egressPort, 1);
-    proxy_server.ingress_address = nonExemptIP;
-    proxy_server.start();
-
-    // Reset the rate limiter to use lower values again.
-    rs.getPrimary().adminCommand({
-        setParameter: 1,
-        ingressConnectionEstablishmentRateLimiterEnabled: true,
-    });
-
-    // One token will be consumed by a non-exempt IP.
-    assert(new Mongo(`mongodb://${nonExemptIP}:${ingressPort}`));
 
     // The connection attempts will outpace the refreshRate of 1 and fail due to queueing being
     // disabled.
     assert.soon(() => {
         try {
-            new Mongo(`mongodb://${nonExemptIP}:${ingressPort}`);
+            new Mongo(`mongodb://${sourceIP}:${ingressPort}`).close();
         } catch (e) {
             // The rejected establishment is normally a graceful FIN ("Connection closed by peer"),
             // but depending on socket timing/buffering the OS may deliver it as a reset or abort.
@@ -109,11 +98,14 @@ rs.getPrimary().adminCommand({
         return false;
     });
 
-    assert.soon(
-        () => 1 == getConnectionStats(rs.getPrimary())["establishmentRateLimit"]["rejected"],
-    );
+    assert.soon(() => getEstablishmentRateLimitStats(primary).rejected > before.rejected);
+    assert.eq(getEstablishmentRateLimitStats(primary).exempted, before.exempted);
 
-    proxy_server.stop();
+    proxyServer.stop();
 }
+
+runTest({proxyIP: nonExemptIP, sourceIP: exemptIP});
+runTest({proxyIP: exemptIP, sourceIP: nonExemptIP});
+runTest({proxyIP: exemptIP, sourceIP: exemptIP});
 
 rs.stopSet();

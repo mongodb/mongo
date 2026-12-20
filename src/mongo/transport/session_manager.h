@@ -88,6 +88,25 @@ public:
     }
 
     /**
+     * Returns true, after counting and logging the refusal, if `session` would be refused for
+     * exceeding the limit on open sessions were it started now, counting as open the
+     * `admittedNotStarted` other sessions that the transport layer admitted but has not yet
+     * started. Lets a transport layer refuse a session before spending work establishing it.
+     * On admission, the manager may record the session's privilege classification for startup.
+     */
+    virtual bool refuseIfAtSessionLimit(Session& session, std::size_t admittedNotStarted) {
+        return false;
+    }
+
+    /**
+     * Like startSession(), but without enforcing the limit on open sessions, because the
+     * transport layer already admitted `session` with refuseIfAtSessionLimit().
+     */
+    virtual void startAdmittedSession(std::shared_ptr<Session> session) {
+        startSession(std::move(session));
+    }
+
+    /**
      * Returns the rate limiter component used for session establishment. New sessions should call
      * into this component to ensure they are respecting the configured establishment rate limit.
      */

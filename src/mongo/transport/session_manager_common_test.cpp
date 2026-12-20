@@ -165,6 +165,69 @@ TEST_F(SessionManagerCommonTest, GetSessionStatsNumRejectedSessions) {
     ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 1);
 }
 
+TEST_F(SessionManagerCommonTest, RefuseIfAtSessionLimitBelowLimit) {
+    TransportLayerMock tl;
+    MockSessionManagerCommon sm(getServiceContext());
+
+    ASSERT_FALSE(sm.refuseIfAtSessionLimit(*MockSession::create(&tl), 0));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 0);
+}
+
+TEST_F(SessionManagerCommonTest, RefuseIfAtSessionLimitCountsRefusal) {
+    TransportLayerMock tl;
+    MockSessionManagerCommon sm(getServiceContext());
+
+    FailPointEnableBlock fp("rejectNewNonPriorityConnections");
+    ASSERT_TRUE(sm.refuseIfAtSessionLimit(*MockSession::create(&tl), 0));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 1);
+    ASSERT_EQ(sm.numOpenSessions(), 0);
+}
+
+TEST_F(SessionManagerCommonTest, RefuseIfAtSessionLimitExemptsPrivilegedSessions) {
+    TransportLayerMock tl;
+    MockSessionManagerCommon sm(getServiceContext());
+
+    FailPointEnableBlock fp("rejectNewNonPriorityConnections");
+    ASSERT_FALSE(sm.refuseIfAtSessionLimit(*std::make_shared<MockPrioritySession>(&tl), 0));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 0);
+}
+
+/** Lowers the limit on open sessions for the managers that a test constructs. */
+class SessionLimitTest : public SessionManagerCommonTest {
+public:
+    void setUp() override {
+        SessionManagerCommonTest::setUp();
+        _savedMaxConns = std::exchange(serverGlobalParams.maxConns, 2);
+    }
+
+    void tearDown() override {
+        serverGlobalParams.maxConns = _savedMaxConns;
+        SessionManagerCommonTest::tearDown();
+    }
+
+private:
+    size_t _savedMaxConns{};
+};
+
+TEST_F(SessionLimitTest, RefuseIfAtSessionLimitCountsAdmittedSessions) {
+    TransportLayerMock tl;
+    MockSessionManagerCommon sm(getServiceContext());
+    ASSERT_EQ(sm.maxOpenSessions(), 2);
+
+    ASSERT_FALSE(sm.refuseIfAtSessionLimit(*MockSession::create(&tl), 1));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 0);
+    ASSERT_TRUE(sm.refuseIfAtSessionLimit(*MockSession::create(&tl), 2));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 1);
+}
+
+TEST_F(SessionLimitTest, RefuseIfAtSessionLimitExemptsPrivilegedSessionsPastLimit) {
+    TransportLayerMock tl;
+    MockSessionManagerCommon sm(getServiceContext());
+
+    ASSERT_FALSE(sm.refuseIfAtSessionLimit(*std::make_shared<MockPrioritySession>(&tl), 2));
+    ASSERT_EQ(sm.getSessionStats().numRejectedSessions, 0);
+}
+
 TEST_F(SessionManagerCommonTest, DisconnectShutdownAwareInterruptibleWakesOnShutdown) {
     unittest::threadAssertionMonitoredTest([&](auto& monitor) {
         MockSessionManagerCommon sm(getServiceContext());
