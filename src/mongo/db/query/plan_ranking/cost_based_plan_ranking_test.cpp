@@ -8,6 +8,7 @@
 #include "mongo/db/query/compiler/stats/collection_statistics_impl.h"
 #include "mongo/db/query/plan_ranking/cbr_plan_ranking.h"
 #include "mongo/db/query/plan_ranking/plan_ranker.h"
+#include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
 #include "mongo/db/query/plan_ranking/plan_ranking_test_fixture.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/query_planner.h"
@@ -86,6 +87,92 @@ TEST_F(CostBasedPlanRankingTest, MaxResultsOfOneDoesNotTripFullBatchAssertion) {
     // CBR picked the winner; the strategy is recorded on the result and carried by the runtime
     // planner onto the PlanExecutor's PlanExplainer, which is what surfaces it in diagnostics.
     ASSERT_EQ(status.getValue().planSelectionStrategy, PlanSelectionStrategy::kCostBasedRanker);
+}
+
+// When the strategy chooses CBR, CBR also ranks CBR-only plans, which the estimation trial never
+// ran. A CBR-only winner is returned without the multi-planner's state and is never multiplanned to
+// measure its works: it is not written to the plan cache.
+TEST_F(CostBasedPlanRankingTest, ChoosesCBROnlyCollscanWithoutMultiplanningIt) {
+    unittest::ServerParameterGuard maxResults("internalQueryPlanEvaluationMaxResults", 1);
+
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(5001);  // {_id:i, a:i, b:i, c:i}
+    auto colls = getCollsAccessor();
+
+    // Same query as above: the strategy chooses CBR. Both index scans are unselective, so the
+    // collection scan is the cheapest plan.
+    auto [cq, plannerData] =
+        createCQAndPlannerData(colls, BSON("a" << GT << 0 << "b" << GT << 0 << "c" << GT << 4000));
+    plannerData.plannerParams = makePlannerParams(indices, 5001);
+    plannerData.plannerParams->enumerateCBROnlyPlans = true;
+
+    plan_ranking::CostBasedPlanRankingStrategy strategy;
+    auto status = planAndRank(strategy, plannerData);
+    ASSERT_OK(status.getStatus());
+    auto& result = status.getValue();
+    ASSERT_EQ(result.solutions.size(), 1);
+    ASSERT_EQ(result.planSelectionStrategy, PlanSelectionStrategy::kCostBasedRanker);
+    ASSERT_EQ(result.solutions[0]->root()->getType(), STAGE_COLLSCAN);
+    ASSERT_TRUE(result.solutions[0]->cbrOnly);
+    ASSERT_FALSE(result.needsWorksMeasuredForPlanCache);
+    ASSERT_FALSE(result.execState);
+    ASSERT_TRUE(result.maybeExplainData.has_value());
+    ASSERT_EQ(result.maybeExplainData->planRankerReason, PlanRankerReason::kCbrCheaperThanMp);
+}
+
+// Same setup, but one index is selective enough for its plan to beat the collection scan. CBR
+// picks the index plan, which keeps the usual CBR-chosen path: its works are measured by the caller
+// and it is cached.
+TEST_F(CostBasedPlanRankingTest, ChoosesIndexPlanOverCBROnlyCollscan) {
+    unittest::ServerParameterGuard maxResults("internalQueryPlanEvaluationMaxResults", 1);
+    // Keep the trials short so that the selective b_1 scan does not reach EOF (an early exit would
+    // let the multi-planner decide without CBR), and sample the whole (small) collection so that
+    // the estimates are exact.
+    unittest::ServerParameterGuard evaluationWorks("internalQueryPlanEvaluationWorks", 10);
+    unittest::ServerParameterGuard evaluationCollFraction("internalQueryPlanEvaluationCollFraction",
+                                                          0.0);
+    unittest::ServerParameterGuard sequentialSampling("internalQuerySamplingBySequentialScan",
+                                                      true);
+
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(300);  // {_id:i, a:i, b:i, c:i}
+    auto colls = getCollsAccessor();
+
+    // No document matches 'c', so neither index scan advances a result within the estimation trial
+    // and the strategy chooses CBR. The b_1 plan reads under a tenth of the index, far less than a
+    // collection scan.
+    auto [cq, plannerData] =
+        createCQAndPlannerData(colls, BSON("a" << GT << 0 << "b" << GT << 275 << "c" << -1));
+    plannerData.plannerParams = makePlannerParams(indices, 300);
+    plannerData.plannerParams->enumerateCBROnlyPlans = true;
+
+    plan_ranking::CostBasedPlanRankingStrategy strategy;
+    auto status = planAndRank(strategy, plannerData);
+    ASSERT_OK(status.getStatus());
+    auto& result = status.getValue();
+    ASSERT_EQ(result.solutions.size(), 1);
+    ASSERT_EQ(result.planSelectionStrategy, PlanSelectionStrategy::kCostBasedRanker);
+    ASSERT_TRUE(result.solutions[0]->hasNode(STAGE_IXSCAN));
+    ASSERT_FALSE(result.solutions[0]->cbrOnly);
+    ASSERT_TRUE(result.needsWorksMeasuredForPlanCache);
+    ASSERT_FALSE(result.execState);
+    ASSERT_TRUE(result.maybeExplainData.has_value());
+    ASSERT_EQ(result.maybeExplainData->planRankerReason, PlanRankerReason::kCbrCheaperThanMp);
+    // CBR rejected the other index plan and the collection scan.
+    const auto& rejected = result.maybeExplainData->rejectedPlansWithStages;
+    ASSERT_EQ(rejected.size(), 2);
+    size_t numCollscans = 0;
+    for (const auto& rejectedPlan : rejected) {
+        if (rejectedPlan.solution->root()->getType() == STAGE_COLLSCAN) {
+            ++numCollscans;
+            ASSERT_TRUE(rejectedPlan.solution->cbrOnly);
+        } else {
+            ASSERT_FALSE(rejectedPlan.solution->cbrOnly);
+        }
+    }
+    ASSERT_EQ(numCollscans, 1);
 }
 
 TEST_F(CostBasedPlanRankingTest, MaxResultsOfOneEarlyExitsWhenBatchFilled) {

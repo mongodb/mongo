@@ -38,6 +38,7 @@
 #include "mongo/util/modules.h"
 #include "mongo/util/str.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -651,6 +652,11 @@ public:
     // if the planning process for this solution was based on filtered indices.
     bool indexFilterApplied{false};
 
+    // True if this solution exists only because QueryPlanner::plan() was asked for CBR-only
+    // candidate plans ('includeCBROnlyPlans'). Only the cost-based ranker may rank such a plan:
+    // the multi-planner never runs it against other candidates. Not part of the solution hash.
+    bool cbrOnly{false};
+
     // Owned here. Used by the plan cache.
     std::unique_ptr<SolutionCacheData> cacheData;
 
@@ -678,6 +684,11 @@ private:
 };
 
 using QuerySolutionVector = std::vector<std::unique_ptr<QuerySolution>>;
+
+inline bool isCBROnlyCollscan(const QuerySolution& soln) {
+    return soln.cbrOnly && soln.cacheData &&
+        soln.cacheData->solnType == SolutionCacheData::COLLSCAN_SOLN;
+}
 
 struct CollectionScanNode : public QuerySolutionNodeWithSortSet {
     CollectionScanNode(NamespaceString nss = {});

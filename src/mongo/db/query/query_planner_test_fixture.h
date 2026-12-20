@@ -354,6 +354,8 @@ protected:
     bool forceRecordId = false;
     // Value used for the 'isCountLike' flag in the CanonicalQuery objects created by the test.
     bool isCountLike = false;
+    // Value passed as 'includeCBROnlyPlans' to QueryPlanner::plan() by the runQuery* helpers.
+    bool includeCBROnlyPlans = false;
 };
 
 }  // namespace mongo

@@ -502,11 +502,16 @@ void appendPlanRankerChoice(const PlanSelectionStrategy decidingPlanRanker,
         // No ranking took place (single candidate solution, count scan, cached plan, express
         // execution). singlePlan is the only valid reason for those strategies, so it is derived
         // here as a constant function of the recorded strategy - collapsing the plumbing for the
-        // several no-ranking paths to zero - rather than reconstructed from which statistics happen
-        // to be present.
+        // several no-ranking paths to zero - rather than reconstructed from which statistics
+        // happen to be present. The exception is a plan that runs alone because the cost-based
+        // ranker could not estimate it while its CBR-only competitors were rejected: the recorded
+        // cbrInestimableNode says why there was no ranking decision.
         // TODO SERVER-132012 SERVER-132079: make the caller pass kSinglePlan at the point of
         // decision.
-        planRankerBob.append("reason", getPlanRankerReasonName(PlanRankerReason::kSinglePlan));
+        const auto reported = reason == PlanRankerReason::kCBRInestimableNode
+            ? PlanRankerReason::kCBRInestimableNode
+            : PlanRankerReason::kSinglePlan;
+        planRankerBob.append("reason", getPlanRankerReasonName(reported));
     } else {
         // A strategy decided, so it must have recorded why (it populated the same explain data
         // this value comes from).

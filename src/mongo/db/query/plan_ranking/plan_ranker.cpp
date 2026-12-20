@@ -16,8 +16,12 @@
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/db/query/query_planner_params.h"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo {
 namespace plan_ranking {
@@ -104,11 +108,15 @@ StatusWith<PlanRankingResult> PlanRanker::rankPlans(OperationContext* opCtx,
     //  indices prevent us from switching to heuristicCE.
     //  2. Extract the set of top level fields from the filter, sort and project
     //  components of the CanonicalQuery. We do this only for CE methods which might use sampling.
+    //
+    // Whenever CBR can run, the enumeration also produces the CBR-only candidate plans.
+    const bool includeCBROnlyPlans = canUseCBR && plannerParams.enumerateCBROnlyPlans;
     auto statusWithMultiPlanSolns =
         QueryPlanner::plan(query,
                            plannerParams,
                            &rctx.topLevelSampleFieldNames,
-                           boost::optional<bool&>(rctx.hasRelevantMultikeyIndex));
+                           boost::optional<bool&>(rctx.hasRelevantMultikeyIndex),
+                           includeCBROnlyPlans);
     if (!statusWithMultiPlanSolns.isOK()) {
         return statusWithMultiPlanSolns.getStatus().withContext(
             str::stream() << "error enumerating plans for query: " << query.toStringForErrorMsg()
@@ -153,9 +161,31 @@ StatusWith<PlanRankingResult> PlanRanker::rankPlans(OperationContext* opCtx,
         }
     }
 
-    std::unique_ptr<PlanRankingStrategy> strategy = canUseCBR
-        ? makeStrategy(plannerParams.planRanker, mixedStrategy)
-        : std::make_unique<MPPlanRankingStrategy>();
+    // CBR-only plans are never multiplanned. When exactly one plan is eligible for multiplanning,
+    // only CBR can compare it with the CBR-only plans, whatever the configured strategy: a
+    // one-candidate trial cannot choose anything. Otherwise the mixed strategies multiplan the
+    // eligible plans first and enumerate the CBR-only plans again when they invoke CBR.
+    // Without CBR-only plans there is nothing to separate. Otherwise one pass moves them to the
+    // tail, so the eligible plans are the first 'numMPEligible'.
+    size_t numMPEligible = solutions.size();
+    if (includeCBROnlyPlans) {
+        numMPEligible = std::stable_partition(solutions.begin(),
+                                              solutions.end(),
+                                              [](const auto& soln) { return !soln->cbrOnly; }) -
+            solutions.begin();
+    }
+    const bool loneMPEligiblePlan = !isSingleSolution && numMPEligible == 1;
+    std::unique_ptr<PlanRankingStrategy> strategy;
+    if (!canUseCBR) {
+        strategy = std::make_unique<MPPlanRankingStrategy>();
+    } else if (loneMPEligiblePlan) {
+        strategy = std::make_unique<CBRPlanRankingStrategy>();
+    } else {
+        if (plannerParams.planRanker == QueryPlanRankerEnum::kMixed) {
+            solutions.resize(numMPEligible);
+        }
+        strategy = makeStrategy(plannerParams.planRanker, mixedStrategy);
+    }
 
     // From here on a ranking strategy runs, but a single-solution explain only costs the lone plan
     // for display: there is no ranking decision, so it is not counted.
@@ -163,6 +193,16 @@ StatusWith<PlanRankingResult> PlanRanker::rankPlans(OperationContext* opCtx,
         rankerCallCount.increment();
     }
     auto swRankingResult = strategy->rankPlans(plannerData, rctx);
+    if (swRankingResult.isOK() && loneMPEligiblePlan &&
+        plannerParams.planRanker == QueryPlanRankerEnum::kMixed) {
+        // The mixed strategy that would have recorded why CBR decided was bypassed. Under the
+        // strict cost-based ranker the configuration reason is recorded instead.
+        auto& result = swRankingResult.getValue();
+        if (result.maybeExplainData && !result.maybeExplainData->planRankerReason &&
+            result.planSelectionStrategy == PlanSelectionStrategy::kCostBasedRanker) {
+            result.maybeExplainData->planRankerReason = PlanRankerReason::kOnlyCbrCanRank;
+        }
+    }
     return swRankingResult;
 }
 }  // namespace plan_ranking

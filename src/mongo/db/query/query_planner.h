@@ -96,12 +96,15 @@ public:
      * filter dependencies. See addFieldsToRelevantIndexOutput.
      * If hasRelevantMultikeyIndex is set, the referenced bool is set to true if there are
      * relevant multikey indices.
+     * If 'includeCBROnlyPlans' is set, the output also contains the plans that only the cost-based
+     * ranker may consider, tagged 'QuerySolution::cbrOnly'.
      */
     static StatusWith<std::vector<std::unique_ptr<QuerySolution>>> plan(
         const CanonicalQuery& query,
         const QueryPlannerParams& params,
         ce::TopLevelSampleFields* relevantIndexOutput = nullptr,
-        boost::optional<bool&> hasRelevantMultikeyIndex = boost::none);
+        boost::optional<bool&> hasRelevantMultikeyIndex = boost::none,
+        bool includeCBROnlyPlans = false);
 
     /**
      * Given a set of possible plans, estimate the cost of each plan using the cardinality

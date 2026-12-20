@@ -99,10 +99,9 @@ StatusWith<PlanRankingResult> getBestMPPlan(
 
 /**
  * Re-enumerates all solutions and lets the CBR strategy rank them. 'reasonIfChoseWinner' is the
- * rankerChoice.reason recorded by the caller only when CBR chooses a single winner:
- * CBR may instead find plans uncostable and hand back multiple solutions for the multi-planner to
- * finish, in which case the inner strategy has already recorded kCBRInestimableNode and owns the
- * field - the calling branch names an intent, not the outcome.
+ * rankerChoice.reason recorded here only when CBR chose the winner. Otherwise CBR could not
+ * estimate every plan: the result already carries kCBRInestimableNode and hands back the plans the
+ * multi-planner must finish with, possibly a single one.
  */
 StatusWith<PlanRankingResult> getBestCBRPlan(OperationContext* opCtx,
                                              CanonicalQuery& query,
@@ -115,7 +114,9 @@ StatusWith<PlanRankingResult> getBestCBRPlan(OperationContext* opCtx,
     // Multiplanning has already consumed the solutions; re-enumerate them.
     // TODO SERVER-127982: Remove this repeated enumeration by making multiplanner operate on a
     // vector of solutions without taking ownership.
-    auto statusWithMultiPlanSolns = QueryPlanner::plan(query, plannerParams);
+    // Unlike the multi-planner's candidates, this enumeration includes the CBR-only plans.
+    auto statusWithMultiPlanSolns = QueryPlanner::plan(
+        query, plannerParams, nullptr, boost::none, plannerParams.enumerateCBROnlyPlans);
     if (!statusWithMultiPlanSolns.isOK()) {
         return statusWithMultiPlanSolns.getStatus().withContext(
             str::stream() << "error processing query: " << query.toStringForErrorMsg()
@@ -134,18 +135,18 @@ StatusWith<PlanRankingResult> getBestCBRPlan(OperationContext* opCtx,
                                         hasRelevantMultikeyIndex);
     if (result.isOK()) {
         auto& value = result.getValue();
-        if (value.needsWorksMeasuredForPlanCache) {
-            // needsWorksMeasuredForPlanCache is true if there was no complete multi-plan trial,
-            // which means that the winning plan was chosen by CBR.
-            if (value.maybeExplainData) {
-                value.maybeExplainData->planRankerReason = reasonIfChoseWinner;
+        if (value.maybeExplainData) {
+            auto& reason = value.maybeExplainData->planRankerReason;
+            if (value.planSelectionStrategy == PlanSelectionStrategy::kCostBasedRanker) {
+                reason = reasonIfChoseWinner;
+            } else {
+                // A sole candidate that CBR could not estimate records no reason: it reports
+                // singlePlan.
+                tassert(13999600,
+                        "expected kCBRInestimableNode when CBR did not choose a winner",
+                        reason == PlanRankerReason::kCBRInestimableNode ||
+                            value.planSelectionStrategy == PlanSelectionStrategy::kSinglePlan);
             }
-        } else if (value.maybeExplainData) {
-            tassert(13237705,
-                    "expected the inner CBR strategy to have recorded kCBRInestimableNode when it "
-                    "could not choose a single winner",
-                    value.maybeExplainData->planRankerReason ==
-                        PlanRankerReason::kCBRInestimableNode);
         }
     }
     return result;

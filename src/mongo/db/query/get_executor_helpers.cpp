@@ -162,6 +162,12 @@ bool shouldMultiPlanForSingleSolution(const PlanRankingResult& rankerResult,
                                       const CanonicalQuery* cq) {
     auto expCtx = cq->getExpCtxRaw();
 
+    // A CBR-only collection scan is never cached, so it is not run through the multiplanner to
+    // measure its works either, not even when caching is forced.
+    if (rankerResult.solutions.size() == 1 && isCBROnlyCollscan(*rankerResult.solutions[0])) {
+        return false;
+    }
+
     // Force multiplanning (and therefore caching) if forcePlanCache is set. We could
     // manually update the plan cache instead without multiplanning but this is simpler.
     bool forceMultiPlanForSingleSolution = expCtx->getForcePlanCache() ||

@@ -1058,5 +1058,136 @@ TEST_F(QueryPlannerTest, NoLargeCollscanRejectsUnboundedClusteredScan) {
     assertNoSolutions();
 }
 
+//
+// CBR-only planner options
+//
+
+const QuerySolution* findCollscanSolution(
+    const std::vector<std::unique_ptr<QuerySolution>>& solns) {
+    for (auto&& soln : solns) {
+        if (soln->root()->getType() == STAGE_COLLSCAN) {
+            return soln.get();
+        }
+    }
+    return nullptr;
+}
+
+TEST_F(QueryPlannerTest, CBROnlyCollscanIsNotEnumeratedByDefault) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(1U);
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+    ASSERT_FALSE(solns[0]->cbrOnly);
+}
+
+TEST_F(QueryPlannerTest, CBROnlyCollscanIsEnumeratedAndTagged) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(2U);
+    assertSolutionExists("{cscan: {dir: 1, filter: {a: 1}}}");
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+    for (auto&& soln : solns) {
+        ASSERT_EQ(soln->cbrOnly, soln->root()->getType() == STAGE_COLLSCAN);
+    }
+}
+
+TEST_F(QueryPlannerTest, CollscanFromRegularIncludeCollscanIsNotTaggedCBROnly) {
+    params.mainCollectionInfo.options = QueryPlannerParams::INCLUDE_COLLSCAN;
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(2U);
+    auto collscan = findCollscanSolution(solns);
+    ASSERT(collscan);
+    ASSERT_FALSE(collscan->cbrOnly);
+}
+
+TEST_F(QueryPlannerTest, RequiredCollscanIsNotTaggedCBROnly) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    includeCBROnlyPlans = true;
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(1U);
+    assertSolutionExists("{cscan: {dir: 1, filter: {a: 1}}}");
+    ASSERT_FALSE(solns[0]->cbrOnly);
+}
+
+TEST_F(QueryPlannerTest, BoundedClusteredCollscanIsNotTaggedCBROnly) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    params.clusteredInfo = clustered_util::makeDefaultClusteredIdIndex();
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{_id: {$gte: 5}, a: 1}"));
+    auto collscan = findCollscanSolution(solns);
+    ASSERT(collscan);
+    ASSERT_FALSE(collscan->cbrOnly);
+}
+
+// The CBR-only collection scan is subject to the same suppressions as a requested one.
+TEST_F(QueryPlannerTest, CBROnlyCollscanIsSuppressedWhenCollectionExceedsScanBytes) {
+    params.mainCollectionInfo.options = QueryPlannerParams::COLLECTION_EXCEEDS_SCAN_BYTES;
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    // Without a limit an unbounded collection scan is disallowed.
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(1U);
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+
+    // With a limit the scan is bounded and allowed, and it is still CBR-only.
+    runQuerySkipLimit(fromjson("{a: 1}"), 0, 5);
+    assertNumSolutions(2U);
+    size_t numCollscans = 0;
+    for (auto&& soln : solns) {
+        if (soln->hasNode(STAGE_COLLSCAN)) {
+            ++numCollscans;
+            ASSERT_TRUE(soln->cbrOnly);
+        } else {
+            ASSERT_FALSE(soln->cbrOnly);
+        }
+    }
+    ASSERT_EQ(numCollscans, 1U);
+}
+
+TEST_F(QueryPlannerTest, CBROnlyCollscanRespectsNoTableScan) {
+    params.mainCollectionInfo.options = QueryPlannerParams::NO_TABLE_SCAN;
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(1U);
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+}
+
+// The cost-based ranker cannot estimate a scan of a clustered collection, so no CBR-only
+// collection scan is enumerated there.
+TEST_F(QueryPlannerTest, CBROnlyCollscanIsNotEnumeratedOnClusteredCollection) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    params.clusteredInfo = clustered_util::makeDefaultClusteredIdIndex();
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQuery(fromjson("{a: 1}"));
+    assertNumSolutions(1U);
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+}
+
+TEST_F(QueryPlannerTest, CBROnlyCollscanIsNotEnumeratedWithHintedIndex) {
+    params.mainCollectionInfo.options = QueryPlannerParams::DEFAULT;
+    includeCBROnlyPlans = true;
+    addIndex(BSON("a" << 1));
+
+    runQueryHint(fromjson("{a: 1}"), BSON("a" << 1));
+    assertNumSolutions(1U);
+    assertSolutionExists("{fetch: {filter: null, node: {ixscan: {pattern: {a: 1}}}}}");
+}
+
 }  // namespace
 }  // namespace mongo

@@ -83,7 +83,6 @@ struct CollectionInfo {
     long long maxEstimatedScanBytesThreshold{0};
 };
 
-
 // This holds information about the internal traversal preference used for time series. If we choose
 // an index that involves fields we're interested in, we prefer a specific direction to avoid a
 // blocking sort.
@@ -458,6 +457,13 @@ struct [[MONGO_MOD_NEEDS_REPLACEMENT]] QueryPlannerParams {
     // is used for the SbeSingleDocumentLookupExecutor which invokes the QueryPlanner on an _id hack
     // eligible query but still expects the planner to construct a plan.
     bool alwaysFillOutCollectionInfo = false;
+
+    // Whether plan ranking asks QueryPlanner::plan() for CBR-only candidate plans. Read only by
+    // PlanRanker::rankPlans and getBestCBRPlan. Nothing sets it in production yet: it exists so
+    // unit tests can exercise the mechanism before the knob lands.
+    // TODO SERVER-140546: remove this field; the two readers will read the collection scan knob
+    // from the query's knob configuration instead.
+    bool enumerateCBROnlyPlans = false;
 
 private:
     bool requiresShardFiltering(const CanonicalQuery& canonicalQuery,

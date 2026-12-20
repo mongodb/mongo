@@ -149,6 +149,14 @@ StatusWith<PlanRankingResult> CBRForNoMPResultsStrategy::rankPlans(PlannerData& 
                    "NoMPResults plan ranker chooses CBR (2)",
                    "Reason"_attr = "MP found no results within the trial budget");
 
+        if (cbrWinningSolution->cbrOnly) {
+            // A CBR-only winner is not among the multi-planner's candidates, so no trial can be
+            // reused. The caller runs it directly, after the one-candidate works trial when
+            // 'needsWorksMeasuredForPlanCache' asks for one.
+            _multiPlanner->emitAccumulatedStatsForCBRChosenPlan();
+            return resultValue;
+        }
+
         // Notify the multi-planner that CBR has chosen a plan. The finishing-up trial's work/time
         // will be excluded from the multiplanning stats.
         _multiPlanner->markCBRChoseWinner();

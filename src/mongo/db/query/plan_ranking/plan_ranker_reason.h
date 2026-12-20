@@ -60,6 +60,9 @@ enum class PlanRankerReason {
     // Mixed/EstimateRankingEffort: CBR was estimated cheaper than finishing multi-planning
     // (including the very-low-productivity fast path).
     kCbrCheaperThanMp,
+    // Mixed (both strategies): exactly one candidate is eligible for multi-planning and the rest
+    // are CBR-only plans, which a one-candidate trial cannot compare, so CBR ranks them directly.
+    kOnlyCbrCanRank,
 };
 
 inline std::string_view getPlanRankerReasonName(PlanRankerReason reason) {
@@ -86,6 +89,8 @@ inline std::string_view getPlanRankerReasonName(PlanRankerReason reason) {
             return "mpCheaperThanCbr";
         case PlanRankerReason::kCbrCheaperThanMp:
             return "cbrCheaperThanMp";
+        case PlanRankerReason::kOnlyCbrCanRank:
+            return "onlyCbrCanRank";
         default:
             MONGO_UNREACHABLE;
     }

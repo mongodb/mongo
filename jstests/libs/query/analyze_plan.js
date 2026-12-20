@@ -228,6 +228,7 @@ export const PlanRankerReason = {
     kInestimableMP: "inestimableMP",
     kMpCheaperThanCbr: "mpCheaperThanCbr",
     kCbrCheaperThanMp: "cbrCheaperThanMp",
+    kOnlyCbrCanRank: "onlyCbrCanRank",
 };
 
 export function getRankerChoice(explain) {

@@ -5,6 +5,7 @@
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/compiler/stats/collection_statistics_impl.h"
 #include "mongo/db/query/plan_ranking/plan_ranker.h"
+#include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
 #include "mongo/db/query/plan_ranking/plan_ranking_test_fixture.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/query_planner.h"
@@ -35,6 +36,7 @@ public:
         std::vector<IndexEntry> indices = {};
         std::unique_ptr<stats::CollectionStatistics> collStats = nullptr;
         size_t options = 0;
+        bool enumerateCBROnlyPlans = false;
     };
 
     auto makePlannerParams(ParamsHelper params) {
@@ -42,6 +44,7 @@ public:
         res->mainCollectionInfo.indexes = params.indices;
         res->mainCollectionInfo.collStats = std::move(params.collStats);
         res->mainCollectionInfo.options = params.options;
+        res->enumerateCBROnlyPlans = params.enumerateCBROnlyPlans;
         return res;
     }
 };
@@ -287,6 +290,118 @@ TEST_F(CBRForNoMPResultsTest, NoResultsMultiPlannerUsesCBRWithoutExplain) {
     ASSERT_TRUE(mp);
 }
 
+// When the multi-planner finds no results and CBR picks the CBR-only collection scan, there is no
+// trial to reuse (the scan was not a multi-planner candidate) and the winner skips the
+// one-candidate works trial that would create its plan cache entry: a CBR-chosen collection scan is
+// not cached (see QueryPlanner::planWithCostBasedRanking).
+TEST_F(CBRForNoMPResultsTest, NoResultsMultiPlannerUsesCBRChoosingCBROnlyCollscan) {
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(5001);
+    auto colls = getCollsAccessor();
+
+    // Both index scans are unselective, so the collection scan is the cheapest plan.
+    auto [cq, plannerData] =
+        createCQAndPlannerData(colls, BSON("a" << GT << 0 << "b" << GT << 0 << "c" << -1));
+    cq->getExpCtx()->setExplain(ExplainOptions::Verbosity::kExecAllPlans);
+
+    plannerData.plannerParams =
+        makePlannerParams({.indices = indices,
+                           .collStats = std::make_unique<stats::CollectionStatisticsImpl>(
+                               static_cast<double>(5001), kNss),
+                           .enumerateCBROnlyPlans = true});
+
+    CBRForNoMPResultsStrategySpy strategy;
+    auto status = planAndRank(strategy, plannerData);
+    ASSERT_OK(status.getStatus());
+
+    // The multi-planner only ran the two index scans.
+    ASSERT_TRUE(strategy.getMultiPlanner());
+    auto stats = strategy.getMultiPlanner()->getSpecificStats();
+    ASSERT_EQ(stats->numResultsFound, 0);
+    ASSERT_EQ(stats->numCandidatePlans, 2);
+
+    // CBR chose the collection scan, which is not cached.
+    auto& result = status.getValue();
+    ASSERT_EQ(result.solutions.size(), 1);
+    ASSERT_TRUE(result.solutions[0]);
+    ASSERT_EQ(result.solutions[0]->root()->getType(), STAGE_COLLSCAN);
+    ASSERT_TRUE(result.solutions[0]->cbrOnly);
+    ASSERT_FALSE(result.needsWorksMeasuredForPlanCache);
+    ASSERT_FALSE(result.execState);
+    ASSERT_EQ(result.planSelectionStrategy, PlanSelectionStrategy::kCostBasedRanker);
+    ASSERT_TRUE(result.maybeExplainData.has_value());
+    ASSERT_EQ(result.maybeExplainData->planRankerReason, PlanRankerReason::kNoMultiplanningResults);
+    // The rejected index scans were rejected by CBR, not by the multi-planner.
+    ASSERT_EQ(result.maybeExplainData->rejectedPlansWithStages.size(), 2);
+    for (const auto& rejectedPlan : result.maybeExplainData->rejectedPlansWithStages) {
+        ASSERT_EQ(rejectedPlan.planStage, nullptr);
+        ASSERT_FALSE(rejectedPlan.solution->cbrOnly);
+    }
+}
+
+// When CBR instead picks an index plan over the CBR-only collection scan, the usual path applies:
+// the multi-planner's trial of that plan is resumed and the plan is cached by the multi-planner.
+TEST_F(CBRForNoMPResultsTest, NoResultsMultiPlannerUsesCBRChoosingIndexPlanOverCBROnlyCollscan) {
+    // Keep the capped trial short so that the selective b_1 scan does not reach EOF (an early exit
+    // would let the multi-planner decide without CBR), and sample the whole (small) collection so
+    // that the estimates are exact.
+    unittest::ServerParameterGuard evaluationWorks("internalQueryPlanEvaluationWorks", 10);
+    unittest::ServerParameterGuard evaluationCollFraction("internalQueryPlanEvaluationCollFraction",
+                                                          0.0);
+    unittest::ServerParameterGuard sequentialSampling("internalQuerySamplingBySequentialScan",
+                                                      true);
+
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(300);
+    auto colls = getCollsAccessor();
+
+    // No document matches 'c', so no plan produces a result. The b_1 plan reads under a tenth of
+    // the index, far less than a collection scan.
+    auto [cq, plannerData] =
+        createCQAndPlannerData(colls, BSON("a" << GT << 0 << "b" << GT << 275 << "c" << -1));
+    cq->getExpCtx()->setExplain(ExplainOptions::Verbosity::kExecAllPlans);
+
+    plannerData.plannerParams =
+        makePlannerParams({.indices = indices,
+                           .collStats = std::make_unique<stats::CollectionStatisticsImpl>(
+                               static_cast<double>(300), kNss),
+                           .enumerateCBROnlyPlans = true});
+
+    CBRForNoMPResultsStrategySpy strategy;
+    auto status = planAndRank(strategy, plannerData);
+    ASSERT_OK(status.getStatus());
+
+    ASSERT_TRUE(strategy.getMultiPlanner());
+    auto stats = strategy.getMultiPlanner()->getSpecificStats();
+    ASSERT_EQ(stats->numResultsFound, 0);
+    ASSERT_EQ(stats->numCandidatePlans, 2);
+
+    auto& result = status.getValue();
+    ASSERT_EQ(result.solutions.size(), 1);
+    ASSERT_TRUE(result.solutions[0]->hasNode(STAGE_IXSCAN));
+    ASSERT_FALSE(result.solutions[0]->cbrOnly);
+    // The multi-planner's trial was resumed and it cached the plan: the execution state is
+    // returned, which takes precedence over the cache flag downstream.
+    ASSERT_TRUE(result.needsWorksMeasuredForPlanCache);
+    ASSERT_TRUE(result.execState);
+    ASSERT_EQ(result.planSelectionStrategy, PlanSelectionStrategy::kCostBasedRanker);
+    ASSERT_TRUE(result.maybeExplainData.has_value());
+    ASSERT_EQ(result.maybeExplainData->planRankerReason, PlanRankerReason::kNoMultiplanningResults);
+    // CBR rejected the other index plan and the collection scan.
+    const auto& rejected = result.maybeExplainData->rejectedPlansWithStages;
+    ASSERT_EQ(rejected.size(), 2);
+    size_t numCollscans = 0;
+    for (const auto& rejectedPlan : rejected) {
+        if (rejectedPlan.solution->root()->getType() == STAGE_COLLSCAN) {
+            ++numCollscans;
+            ASSERT_TRUE(rejectedPlan.solution->cbrOnly);
+        }
+    }
+    ASSERT_EQ(numCollscans, 1);
+}
+
 TEST_F(CBRForNoMPResultsTest, CBRCannotDecideUsesMultiPlanner) {
     createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
     createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
@@ -365,6 +480,59 @@ TEST_F(CBRForNoMPResultsTest, CBRCannotDecideUsesMultiPlanner) {
     // CBR could not decide and the resumed multi-planner picked the winner, confirm that the
     // strategy was recorded.
     ASSERT_EQ(status.getValue().planSelectionStrategy, PlanSelectionStrategy::kMultiPlanner);
+}
+
+// When CBR cannot decide, the plans it hands back to the multi-planner must not include CBR-only
+// plans: they are not among the multi-planner's candidates, and must never be multiplanned.
+TEST_F(CBRForNoMPResultsTest, CBRCannotDecideDoesNotMultiplanCBROnlyCollscan) {
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("c" << 1), "c_1");
+    // Mark only the planner entry V1 so CBR cannot cost c_1, while MP can execute the real index.
+    indices.back().version = IndexDescriptor::IndexVersion::kV1;
+    {
+        std::vector<BSONObj> docs;
+        for (int i = 0; i < 1000; i++) {
+            docs.push_back(BSON("_id" << i << "b" << i));
+        }
+        for (int i = 0; i < 10001; i++) {
+            docs.push_back(BSON("_id" << i + 1000 << "a" << i << "b" << i << "c" << i));
+        }
+        insertDocuments(docs);
+    }
+    auto colls = getCollsAccessor();
+
+    // The c_1 plan is inestimable (V1 index), so CBR cannot decide.
+    auto [cq, plannerData] = createCQAndPlannerData(
+        colls, BSON("a" << GT << 0 << "b" << GT << 0 << "c" << GT << 0 << "d" << 0));
+
+    plannerData.plannerParams =
+        makePlannerParams({.indices = indices,
+                           .collStats = std::make_unique<stats::CollectionStatisticsImpl>(
+                               static_cast<double>(5001), kNss),
+                           .enumerateCBROnlyPlans = true});
+
+    CBRForNoMPResultsStrategySpy strategy;
+    auto status = planAndRank(strategy, plannerData);
+    ASSERT_OK(status.getStatus());
+    ASSERT_TRUE(status.getValue().execState);
+    ASSERT_EQ(status.getValue().planSelectionStrategy, PlanSelectionStrategy::kMultiPlanner);
+
+    // The multi-planner only ever had the three index scans.
+    ASSERT_TRUE(strategy.getMultiPlanner());
+    ASSERT_EQ(strategy.getMultiPlanner()->getSpecificStats()->numCandidatePlans, 3);
+
+    // The collection scan was considered by CBR and rejected by it.
+    auto& explainData = status.getValue().maybeExplainData.value();
+    size_t numCollscans = 0;
+    for (const auto& rejectedPlan : explainData.rejectedPlansWithStages) {
+        if (rejectedPlan.solution->root()->getType() == STAGE_COLLSCAN) {
+            ++numCollscans;
+            ASSERT_TRUE(rejectedPlan.solution->cbrOnly);
+            ASSERT_EQ(rejectedPlan.planStage, nullptr);
+        }
+    }
+    ASSERT_EQ(numCollscans, 1);
 }
 
 TEST_F(CBRForNoMPResultsTest, MPPicksBlockingSortAndEOFs) {

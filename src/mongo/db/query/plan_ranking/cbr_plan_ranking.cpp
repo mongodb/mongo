@@ -231,35 +231,16 @@ StatusWith<PlanRankingResult> CBRPlanRankingStrategy::rankPlans(
     microsHistogram.increment(durationCount<Microseconds>(durationMicros));
     microsTotal.increment(durationMicros);
 
-    // planWithCostBasedRanking() sets planSelectionStrategy from whether CBR chose a winner among
-    // competing candidates; a sole candidate is kSinglePlan, as there was nothing to rank. Only the
-    // rankerChoice.reason is recorded here.
+    // Record kQueryPlanRankerKnob when CBR chose the winner because the configuration asked for
+    // CBR (planRanker == kCostBased). Under planRanker == kMixed there is no such reason to record:
+    // the mixed strategy decided to use CBR and records its own reason for doing so.
     if (planRankingResult.isOK()) {
         auto& result = planRankingResult.getValue();
-        if (result.needsWorksMeasuredForPlanCache) {
-            // CBR chose a single winning plan.
-            // When CBR choice was prescribed by configuration (planRanker == kCostBased) record
-            // that fact as rankerChoice.reason = kQueryPlanRankerKnob.
-            // When running as the inner engine of a mixed strategy (planRanker == kMixed, called
-            // via getBestCBRPlan) the config reason resolves to none and the calling strategy
-            // records the reason for its own decision.
-            if (result.maybeExplainData) {
-                const auto reason = plannerParams.getPlanRankerReasonFromConfig();
-                if (reason.has_value()) {
-                    result.maybeExplainData->planRankerReason = reason;
-                }
-            }
-        } else if (result.solutions.size() > 1) {
-            // CBR could not estimate all plans (a node rejected with UnsupportedCbrNode or
-            // ZeroCEEstimate) and returned multiple solutions to be ranked by the multi-planner,
-            // so MP - not CBR - decides the winner.
-            // All three callers of this strategy - the strict costBased knob, and the two mixed
-            // strategies (NoMultiplanningResults, EstimateRankingEffort) calling via
-            // getBestCBRPlan - report the same reason for this outcome, so this inner site
-            // records it unconditionally; the callers leave it untouched when the multi-planner
-            // finishes ranking downstream.
-            if (result.maybeExplainData) {
-                result.maybeExplainData->planRankerReason = PlanRankerReason::kCBRInestimableNode;
+        if (result.planSelectionStrategy == PlanSelectionStrategy::kCostBasedRanker &&
+            result.maybeExplainData && !result.maybeExplainData->planRankerReason) {
+            const auto reason = plannerParams.getPlanRankerReasonFromConfig();
+            if (reason.has_value()) {
+                result.maybeExplainData->planRankerReason = reason;
             }
         }
     }

@@ -270,7 +270,8 @@ void QueryPlannerTest::runQueryFull(const BSONObj& query,
     cq->setSbeCompatible(markQueriesSbeCompatible);
     cq->setForceGenerateRecordId(forceRecordId);
 
-    auto statusWithMultiPlanSolns = QueryPlanner::plan(*cq, params);
+    auto statusWithMultiPlanSolns =
+        QueryPlanner::plan(*cq, params, nullptr, boost::none, includeCBROnlyPlans);
     ASSERT_OK(statusWithMultiPlanSolns.getStatus());
     solns = std::move(statusWithMultiPlanSolns.getValue());
 }
@@ -345,7 +346,8 @@ void QueryPlannerTest::runInvalidQueryFull(const BSONObj& query,
     cq->setSbeCompatible(markQueriesSbeCompatible);
     cq->setForceGenerateRecordId(forceRecordId);
 
-    auto statusWithMultiPlanSolns = QueryPlanner::plan(*cq, params);
+    auto statusWithMultiPlanSolns =
+        QueryPlanner::plan(*cq, params, nullptr, boost::none, includeCBROnlyPlans);
     plannerStatus = statusWithMultiPlanSolns.getStatus();
     ASSERT_NOT_OK(plannerStatus);
 }
@@ -370,7 +372,8 @@ void QueryPlannerTest::runQueryAsCommand(const BSONObj& cmdObj) {
     cq->setSbeCompatible(markQueriesSbeCompatible);
     cq->setForceGenerateRecordId(forceRecordId);
 
-    auto statusWithMultiPlanSolns = QueryPlanner::plan(*cq, params);
+    auto statusWithMultiPlanSolns =
+        QueryPlanner::plan(*cq, params, nullptr, boost::none, includeCBROnlyPlans);
     ASSERT_OK(statusWithMultiPlanSolns.getStatus());
     solns = std::move(statusWithMultiPlanSolns.getValue());
 }
@@ -396,7 +399,8 @@ void QueryPlannerTest::runInvalidQueryAsCommand(const BSONObj& cmdObj) {
     cq->setSbeCompatible(markQueriesSbeCompatible);
     cq->setForceGenerateRecordId(forceRecordId);
 
-    auto statusWithMultiPlanSolns = QueryPlanner::plan(*cq, params);
+    auto statusWithMultiPlanSolns =
+        QueryPlanner::plan(*cq, params, nullptr, boost::none, includeCBROnlyPlans);
     plannerStatus = statusWithMultiPlanSolns.getStatus();
     ASSERT_NOT_OK(plannerStatus);
 }
