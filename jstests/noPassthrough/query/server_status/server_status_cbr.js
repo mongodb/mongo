@@ -122,6 +122,16 @@ function assertCBRHistogramMetrics(cbrMetrics, expectedCount) {
     );
 }
 
+// The adjacent plan cost ratio histograms record one observation per CBR ranking invocation that
+// ranked at least two candidate plans all of which CBR could cost.
+function assertAdjacentPlanCostRatioObservationCount(cbrMetrics, expectedCount) {
+    for (const metric of ["averageAdjacentPlanCostRatio", "minimumAdjacentPlanCostRatio"]) {
+        const histogram = cbrMetrics.histograms[metric];
+        const actualCount = sumHistogramBucketCounts(histogram);
+        assert.eq(actualCount, expectedCount, `${metric} observation count mismatch`, {histogram});
+    }
+}
+
 function getMultiPlannerMetrics() {
     return db.serverStatus().metrics.query.multiPlanner;
 }
@@ -181,6 +191,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
         0,
         `cbr.numPlansTiedCostEstimation should start at 0. Expected value: 0 Current value: ${cbrMetrics.numPlansTiedCostEstimation}`,
     );
+    assertAdjacentPlanCostRatioObservationCount(cbrMetrics, 0);
 }
 
 // Run a query (via explain to avoid plan cache effects).
@@ -196,6 +207,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
     const cbrMetrics = getCBRMetrics();
     assertCBRCounterMetrics(cbrMetrics, 1);
     assertCBRHistogramMetrics(cbrMetrics, 1);
+    assertAdjacentPlanCostRatioObservationCount(cbrMetrics, 1);
 
     assert.eq(
         cbrMetrics.choseWinningPlan,
@@ -228,6 +240,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
     const cbrMetrics = getCBRMetrics();
     assertCBRCounterMetrics(cbrMetrics, 2);
     assertCBRHistogramMetrics(cbrMetrics, 2);
+    assertAdjacentPlanCostRatioObservationCount(cbrMetrics, 2);
 
     assert.eq(
         cbrMetrics.choseWinningPlan,
@@ -267,6 +280,8 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
         cbrAfterSecond.count,
         `cbr.count should increase by 1 after second execution. Previous value: ${cbrAfterFirst.count} Current value: ${cbrAfterSecond.count}`,
     );
+    // Both previous executions ranked multiple costed plans, so each recorded one observation.
+    assertAdjacentPlanCostRatioObservationCount(cbrAfterSecond, 4);
 
     // Third execution: uses the active cache entry. Neither CBR nor multiplanner should run.
     const mpAfterSecond = getMultiPlannerMetrics();
@@ -287,6 +302,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
         planningBeforeThird.invocationCount,
         `planning.invocationCount should not change on cached plan execution. Previous value: ${planningBeforeThird.invocationCount} Current value: ${planningAfterThird.invocationCount}`,
     );
+    assertAdjacentPlanCostRatioObservationCount(cbrAfterThird, 4);
 
     assertMultiPlannerMetricsUnchanged(mpAfterSecond, getMultiPlannerMetrics());
     assertNoRankerCall(rankerBeforeThird, rankerAfterThird);
@@ -310,6 +326,8 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
         cbrBefore.numPlansTiedCostEstimation,
         `cbr.numPlansTiedCostEstimation should not be incremented when no plans tied for cost. Expected value: ${cbrBefore.numPlansTiedCostEstimation}, Current value: ${cbrAfter.numPlansTiedCostEstimation}`,
     );
+    // A single-candidate invocation is not eligible for the ratio histogram.
+    assertAdjacentPlanCostRatioObservationCount(cbrAfter, 4);
 
     // Check that numPlansTiedCostEstimation is incremented when there is a tie.
     cbrBefore = getCBRMetrics();
@@ -326,11 +344,39 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
         cbrBefore.numPlansTiedCostEstimation + 1,
         `cbr.numPlansTiedCostEstimation should increment by 1 when plans tie. Previous value: ${cbrBefore.numPlansTiedCostEstimation} Current value: ${cbrAfter.numPlansTiedCostEstimation}`,
     );
+    // This invocation ranked multiple costed plans, so it contributed one observation, and the tied
+    // plans are the closest pair: their ratio is 1, which is the first bucket.
+    assertAdjacentPlanCostRatioObservationCount(cbrAfter, 5);
+    assert.eq(
+        cbrAfter.histograms.minimumAdjacentPlanCostRatio[0].count,
+        cbrBefore.histograms.minimumAdjacentPlanCostRatio[0].count + 1,
+        "the minimum ratio of tied costs should land in the first bucket",
+        {
+            before: cbrBefore.histograms.minimumAdjacentPlanCostRatio,
+            after: cbrAfter.histograms.minimumAdjacentPlanCostRatio,
+        },
+    );
+    // Both observations come from the same single ratio of 1, so the average lands in the
+    // same bucket as the minimum.
+    assert.eq(
+        cbrAfter.histograms.averageAdjacentPlanCostRatio[0].count,
+        cbrBefore.histograms.averageAdjacentPlanCostRatio[0].count + 1,
+        "the average ratio of tied costs should also land in the first bucket",
+        {
+            before: cbrBefore.histograms.averageAdjacentPlanCostRatio,
+            after: cbrAfter.histograms.averageAdjacentPlanCostRatio,
+        },
+    );
 }
 
 // Test: CBR metrics are available in FTDC
 {
     const expectedCount = Number(getCBRMetrics().count);
+    // The ratio histogram is not one-per-invocation: invocations with fewer than two costed
+    // candidates contribute nothing, so compare FTDC against what the server has reported.
+    const expectedRatioCount = sumHistogramBucketCounts(
+        getCBRMetrics().histograms.averageAdjacentPlanCostRatio,
+    );
 
     assert.soon(
         () => {
@@ -346,6 +392,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
             try {
                 assertCBRCounterMetrics(cbrMetricsFtdc, expectedCount);
                 assertCBRHistogramMetrics(cbrMetricsFtdc, expectedCount);
+                assertAdjacentPlanCostRatioObservationCount(cbrMetricsFtdc, expectedRatioCount);
             } catch (e) {
                 // All counters are updated individually, so it is possible that classicCount is updated, but histograms are not.
                 return false;

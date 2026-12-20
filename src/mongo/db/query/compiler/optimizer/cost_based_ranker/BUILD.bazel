@@ -141,6 +141,23 @@ mongo_cc_library(
     ],
 )
 
+mongo_cc_library(
+    name = "plan_cost_ratio",
+    hdrs = ["plan_cost_ratio.h"],
+    deps = [
+        ":estimates",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "plan_cost_ratio_test",
+    srcs = ["plan_cost_ratio_test.cpp"],
+    tags = ["mongo_unittest_fifth_group"],
+    deps = [
+        ":plan_cost_ratio",
+    ],
+)
+
 mongo_cc_benchmark(
     name = "plan_ranking_bm",
     srcs = [
