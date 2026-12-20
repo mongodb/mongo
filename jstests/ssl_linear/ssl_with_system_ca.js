@@ -12,6 +12,7 @@
 
 import {getPython3Binary} from "jstests/libs/python.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {getFirstMessageErrorLogId} from "jstests/libs/network/session_establishment_util.js";
 import {copyCertificateFile} from "jstests/ssl/libs/ssl_helpers.js";
 
 const HOST_TYPE = getBuildInfo().buildEnvironment.target_os;
@@ -94,7 +95,9 @@ function testServerIngress() {
         // lower-level socket error (SocketException).
     }, [ErrorCodes.SocketException, ErrorCodes.HostUnreachable, ErrorCodes.ConnectionClosedByPeer]);
     assert(error.reason.includes("handshake failed"), error.reason);
-    checkLog.containsRelaxedJson(conn, 22988, {error: {code: ErrorCodes.SSLHandshakeFailed}});
+    checkLog.containsRelaxedJson(conn, getFirstMessageErrorLogId(conn), {
+        error: {code: ErrorCodes.SSLHandshakeFailed},
+    });
 
     jsTestLog("Stopping mongod...");
     MongoRunner.stopMongod(conn);
