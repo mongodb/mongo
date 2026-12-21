@@ -2524,6 +2524,10 @@ void TransactionParticipant::Participant::commitPreparedTransaction(
         invariant(!o().lastWriteOpTime.isNull());
 
         auto commitOplogSlotOpTime = commitOplogEntryOpTime.value_or(commitOplogSlot);
+        invariant(commitOplogSlotOpTime.getTimestamp() > prepareTimestamp,
+                  str::stream() << "Durable timestamp " << commitOplogSlotOpTime.getTimestamp()
+                                << " must be strictly greater than the prepare timestamp "
+                                << prepareTimestamp);
 
         // If we are a primary committing a transaction that was split into smaller prepared
         // transactions, cascade the commit.
@@ -2854,8 +2858,12 @@ void TransactionParticipant::Participant::_abortActiveTransaction(
         if (gFeatureFlagPreparedTransactionsPreciseCheckpoints.isEnabled() &&
             o().txnState.isPrepared()) {
             // TODO SERVER-113735: Revisit this for split transactions aborting after step up.
-            shard_role_details::getRecoveryUnit(opCtx)->setRollbackTimestamp(
-                oplogSlotReserver.getLastSlot().getTimestamp());
+            const auto rollbackTimestamp = oplogSlotReserver.getLastSlot().getTimestamp();
+            invariant(rollbackTimestamp > o().prepareOpTime.getTimestamp(),
+                      str::stream() << "Rollback timestamp " << rollbackTimestamp
+                                    << " must be strictly greater than the prepare timestamp "
+                                    << o().prepareOpTime.getTimestamp());
+            shard_role_details::getRecoveryUnit(opCtx)->setRollbackTimestamp(rollbackTimestamp);
         }
 
         // If we are a primary aborting a transaction that was split into smaller prepared

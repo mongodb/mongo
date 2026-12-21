@@ -65,6 +65,7 @@
 #include "mongo/db/storage/storage_stats.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/topology/cluster_role.h"
+#include "mongo/db/topology/vector_clock/vector_clock.h"
 #include "mongo/db/transaction/server_transactions_metrics.h"
 #include "mongo/db/transaction/session_catalog_mongod_transaction_interface_impl.h"
 #include "mongo/db/transaction/session_table_manager.h"
@@ -5710,6 +5711,84 @@ DEATH_TEST_F(TxnParticipantTestDeathTest,
         Timestamp(prepareTimestamp.getSecs(), prepareTimestamp.getInc() + 1);
     const auto commitOplogEntryOpTime = repl::OpTime({10, 10}, 0);
     txnParticipant.commitPreparedTransaction(opCtx(), commitTimestamp, commitOplogEntryOpTime);
+}
+
+DEATH_TEST_F(TxnParticipantTestDeathTest,
+             CommitPreparedTransactionAsSecondaryWithDurableTimestampEqualToPrepareShouldFail,
+             "must be strictly greater") {
+    repl::ReplClientInfo::forClient(opCtx()->getClient()).clearLastOp();
+    const auto prepareOpTime = repl::OpTime({3, 2}, 0);
+    auto sessionCheckout = checkOutSession();
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+
+    repl::UnreplicatedWritesBlock uwb(opCtx());
+
+    txnParticipant.unstashTransactionResources(opCtx(), "commitTransaction");
+    const auto [prepareTimestamp, namespaces] =
+        txnParticipant.prepareTransaction(opCtx(), prepareOpTime);
+
+    txnParticipant.commitPreparedTransaction(opCtx(), prepareTimestamp, prepareOpTime);
+}
+
+DEATH_TEST_F(TxnParticipantTestDeathTest,
+             CommitPreparedTransactionAsSecondaryWithDurableTimestampBeforePrepareShouldFail,
+             "must be strictly greater") {
+    repl::ReplClientInfo::forClient(opCtx()->getClient()).clearLastOp();
+    const auto prepareOpTime = repl::OpTime({3, 2}, 0);
+    auto sessionCheckout = checkOutSession();
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+
+    repl::UnreplicatedWritesBlock uwb(opCtx());
+
+    txnParticipant.unstashTransactionResources(opCtx(), "commitTransaction");
+    const auto [prepareTimestamp, namespaces] =
+        txnParticipant.prepareTransaction(opCtx(), prepareOpTime);
+
+    const auto commitTimestamp =
+        Timestamp(prepareTimestamp.getSecs(), prepareTimestamp.getInc() + 1);
+    txnParticipant.commitPreparedTransaction(opCtx(), commitTimestamp, repl::OpTime({1, 1}, 0));
+}
+
+class TxnParticipantMockClockDeathTest : public TxnParticipantTest {
+public:
+    Options makeServiceContextOptions() override {
+        return TxnParticipantTest::makeServiceContextOptions().useMockClock(true);
+    }
+};
+
+DEATH_TEST_F(TxnParticipantMockClockDeathTest,
+             AbortPreparedTransactionAsPrimaryWithRollbackTimestampEqualToPrepareShouldFail,
+             "must be strictly greater") {
+    unittest::ServerParameterGuard featureFlag("featureFlagPreparedTransactionsPreciseCheckpoints",
+                                               true);
+    repl::ReplClientInfo::forClient(opCtx()->getClient()).clearLastOp();
+    ASSERT_OK(repl::ReplicationCoordinator::get(opCtx())->updateTerm(opCtx(), 1));
+    auto sessionCheckout = checkOutSession();
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+
+    txnParticipant.unstashTransactionResources(opCtx(), "abortTransaction");
+    const auto clockTime = VectorClock::get(opCtx())->getTime();
+    const auto now = clockTime.clusterTime().asTimestamp();
+    txnParticipant.prepareTransaction(opCtx(),
+                                      repl::OpTime(Timestamp(now.getSecs(), now.getInc() + 1), 1));
+
+    txnParticipant.abortTransaction(opCtx());
+}
+
+DEATH_TEST_F(TxnParticipantTestDeathTest,
+             AbortPreparedTransactionAsPrimaryWithRollbackTimestampBeforePrepareShouldFail,
+             "must be strictly greater") {
+    unittest::ServerParameterGuard featureFlag("featureFlagPreparedTransactionsPreciseCheckpoints",
+                                               true);
+    repl::ReplClientInfo::forClient(opCtx()->getClient()).clearLastOp();
+    auto sessionCheckout = checkOutSession();
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+
+    txnParticipant.unstashTransactionResources(opCtx(), "abortTransaction");
+    txnParticipant.prepareTransaction(opCtx(),
+                                      repl::OpTime({std::numeric_limits<int>::max(), 0}, 0));
+
+    txnParticipant.abortTransaction(opCtx());
 }
 
 TEST_F(TxnParticipantTest, AbortTransactionOnSessionCheckoutWithoutRefresh) {

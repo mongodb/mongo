@@ -378,8 +378,13 @@ Status _applyAbortTransaction(OperationContext* opCtx,
     txnParticipant.unstashTransactionResources(opCtx, "abortTransaction");
     if (gFeatureFlagPreparedTransactionsPreciseCheckpoints.isEnabled() &&
         txnParticipant.transactionIsPrepared()) {
-        shard_role_details::getRecoveryUnit(opCtx)->setRollbackTimestamp(
-            abortOp.getOpTime().getTimestamp());
+        const auto rollbackTimestamp = abortOp.getOpTime().getTimestamp();
+        const auto prepareTimestamp = txnParticipant.getPrepareOpTime().getTimestamp();
+        invariant(rollbackTimestamp > prepareTimestamp,
+                  str::stream() << "Rollback timestamp " << rollbackTimestamp
+                                << " must be strictly greater than the prepare timestamp "
+                                << prepareTimestamp);
+        shard_role_details::getRecoveryUnit(opCtx)->setRollbackTimestamp(rollbackTimestamp);
     }
     txnParticipant.abortTransaction(opCtx);
 
