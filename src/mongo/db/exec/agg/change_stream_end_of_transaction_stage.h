@@ -33,6 +33,7 @@
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo {
+class ClockSource;
 class Pipeline;
 }  // namespace mongo
 
@@ -298,6 +299,13 @@ using EndOfTransactionPbrtAdvancer = std::function<void(const Document&)>;
  * may replace it to drive eviction deterministically.
  */
 using EndOfTransactionMergePositionProvider = std::function<Timestamp()>;
+
+/**
+ * Test-only: resets the process-wide eviction-log severity suppressors to use 'cs' as their clock
+ * source, so tests can drive suppression and expiry deterministically. Pass nullptr to restore the
+ * system clock. Not thread-safe.
+ */
+void resetEvictionLogSeveritySuppressors_forTest(ClockSource* cs);
 
 /**
  * An internal router-side stage used as part of the V2 change streams infrastructure to synthesize

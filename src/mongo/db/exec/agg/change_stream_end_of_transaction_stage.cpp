@@ -19,6 +19,7 @@
 #include "mongo/db/query/query_knob_descriptors_execution.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
+#include "mongo/logv2/log_severity_suppressor.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
@@ -43,6 +44,13 @@
 
 namespace mongo {
 
+// Rate-limits the eviction/dropping of stale end-of-transaction log messages to once per
+// second.
+logv2::SeveritySuppressor evictedRequiredSeveritySuppressor{
+    Seconds{1}, logv2::LogSeverity::Warning(), logv2::LogSeverity::Debug(2)};
+logv2::SeveritySuppressor evictedWhenAvailableSeveritySuppressor{
+    Seconds{1}, logv2::LogSeverity::Info(), logv2::LogSeverity::Debug(2)};
+
 boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamEndOfTransactionToStageFn(
     const boost::intrusive_ptr<DocumentSource>& documentSource) {
     auto* endOfTransactionDS =
@@ -58,6 +66,11 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamEndOfTransactio
 }
 
 namespace exec::agg {
+
+void resetEvictionLogSeveritySuppressors_forTest(ClockSource* cs) {
+    evictedRequiredSeveritySuppressor.resetWithClockSource_forTest(cs);
+    evictedWhenAvailableSeveritySuppressor.resetWithClockSource_forTest(cs);
+}
 
 // Forces the backfill kickback on every accounting control event.
 MONGO_FAIL_POINT_DEFINE(changeStreamEndOfTransactionForceBackfill);
@@ -565,19 +578,21 @@ void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
     change_stream::endOfTransactionSynthesisTransactionsEvictedEntries().add(
         static_cast<int64_t>(evicted.size()));
 
+    const auto& first = evicted.front();
+
     if (_endOfTransactionRequired) {
         // Entries were already removed, so the stage stays consistent when the stream fails. Only
         // the oldest evicted entry is named; the rest are counted.
-        const auto& first = evicted.front();
-        LOGV2_WARNING(13963503,
-                      "Evicting stale end-of-transaction entry; failing change stream",
-                      "lsid"_attr = first.txnId.first.toBSON(),
-                      "txnNumber"_attr = first.txnId.second,
-                      "maxTs"_attr = first.maxTs,
-                      "mergePosition"_attr = mergePosition,
-                      "delaySeconds"_attr = durationCount<Seconds>(delay),
-                      "missingShards"_attr = first.missingShards,
-                      "evictedCount"_attr = evicted.size());
+        LOGV2_DEBUG(13963503,
+                    evictedRequiredSeveritySuppressor().toInt(),
+                    "Evicting stale end-of-transaction entry; failing change stream",
+                    "lsid"_attr = first.txnId.first.toBSON(),
+                    "txnNumber"_attr = first.txnId.second,
+                    "maxTs"_attr = first.maxTs,
+                    "mergePosition"_attr = mergePosition,
+                    "delaySeconds"_attr = durationCount<Seconds>(delay),
+                    "missingShards"_attr = first.missingShards,
+                    "evictedCount"_attr = evicted.size());
         std::string missingShardsText;
         for (const auto& shardId : first.missingShards) {
             missingShardsText += (missingShardsText.empty() ? "" : ", ") + shardId.toString();
@@ -593,17 +608,17 @@ void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
     // One line per sweep, naming the oldest entry and counting the rest, so that a persistent
     // shard problem cannot flood the log with one line per transaction. 'evictedCount' counts
     // entries: a transaction whose record arrived late after an earlier eviction can appear again.
-    const auto& first = evicted.front();
-    LOGV2_WARNING(13963504,
-                  "Dropping stale end-of-transaction entry; endOfTransaction event will not be "
-                  "emitted",
-                  "lsid"_attr = first.txnId.first.toBSON(),
-                  "txnNumber"_attr = first.txnId.second,
-                  "maxTs"_attr = first.maxTs,
-                  "mergePosition"_attr = mergePosition,
-                  "delaySeconds"_attr = durationCount<Seconds>(delay),
-                  "missingShards"_attr = first.missingShards,
-                  "evictedCount"_attr = evicted.size());
+    LOGV2_DEBUG(13963504,
+                evictedWhenAvailableSeveritySuppressor().toInt(),
+                "Dropping stale end-of-transaction entry; endOfTransaction event will not be "
+                "emitted",
+                "lsid"_attr = first.txnId.first.toBSON(),
+                "txnNumber"_attr = first.txnId.second,
+                "maxTs"_attr = first.maxTs,
+                "mergePosition"_attr = mergePosition,
+                "delaySeconds"_attr = durationCount<Seconds>(delay),
+                "missingShards"_attr = first.missingShards,
+                "evictedCount"_attr = evicted.size());
 }
 
 void ChangeStreamEndOfTransactionStage::_forwardPbrtToTopologyStage(const Document& event) {

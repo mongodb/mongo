@@ -42,6 +42,7 @@
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/clock_source_mock.h"
 
 #include <deque>
 #include <iterator>
@@ -64,6 +65,7 @@ using exec::agg::EndOfTransactionControlEvent;
 using exec::agg::EndOfTransactionScopes;
 using exec::agg::GetNextResult;
 using exec::agg::MockStage;
+using exec::agg::resetEvictionLogSeveritySuppressors_forTest;
 
 using ChangeStreamStageTestDeathTest = ChangeStreamStageTest;
 
@@ -2594,6 +2596,19 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionSurvivingEventIsForwardedToThePbrt
 //
 class EndOfTransactionStageEvictionTest : public ChangeStreamStageTest {
 protected:
+    void setUp() override {
+        ChangeStreamStageTest::setUp();
+        // The eviction-log suppressors are process-wide: without a reset, an eviction in a previous
+        // test could suppress this test's log to Debug(2), which is filtered out before capture.
+        _mockClock.reset();
+        resetEvictionLogSeveritySuppressors_forTest(&_mockClock);
+    }
+
+    void tearDown() override {
+        resetEvictionLogSeveritySuppressors_forTest(nullptr);
+        ChangeStreamStageTest::tearDown();
+    }
+
     boost::intrusive_ptr<ChangeStreamEndOfTransactionStage> makeEvictionStage(
         ShowEndOfTransactionModeEnum mode, Timestamp* mergePosition) {
         setShowEndOfTransaction(getExpCtx(), mode);
@@ -2608,6 +2623,8 @@ protected:
         return GetNextResult::makeAdvancedControlDocument(
             makeAccountingControlEvent(testLsid().toBSON(), "shardA", ts, txnNumber));
     }
+
+    ClockSourceMock _mockClock;
 };
 
 TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableDropsOverdueEntryAndStreamContinues) {
@@ -2888,6 +2905,57 @@ TEST_F(EndOfTransactionStageEvictionTest,
                           kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries),
                   *before + 2);
     }
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, EvictionLogSuppressorsSuppressAndExpire) {
+    // Pin the verbosity so a normal-severity eviction log is captured while a suppressed Debug(2)
+    // one is filtered out, independent of the verbosity the test binary was launched with.
+    unittest::MinimumLoggedSeverityGuard severityGuard(logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Info());
+    unittest::LogCaptureGuard logs;
+
+    // Each call tracks one partial record and evicts it in the same getNext() with a fixed merge
+    // position, producing exactly one eviction-log call (subject to suppression).
+    auto evictOne = [&](ShowEndOfTransactionModeEnum mode) {
+        Timestamp mergePosition(701, 0);
+        auto stage = makeEvictionStage(mode, &mergePosition);
+        std::deque<GetNextResult> inputs;
+        inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+        inputs.push_back(GetNextResult::makeEOF());
+        auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+        if (mode == ShowEndOfTransactionModeEnum::kRequired) {
+            ASSERT_THROWS_CODE(
+                stage->getNext(), DBException, ErrorCodes::ChangeStreamEndOfTransactionEvicted);
+        } else {
+            ASSERT_TRUE(stage->getNext().isEOF());
+        }
+        ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    };
+
+    const auto assertLogCount = [&](int id, size_t expected) {
+        ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << id)), expected);
+    };
+
+    // Required: the fresh suppressor logs at Warning; a second eviction within the period is
+    // suppressed to Debug(2); advancing past the period restores normal severity.
+    evictOne(ShowEndOfTransactionModeEnum::kRequired);
+    assertLogCount(13963503, 1);
+    evictOne(ShowEndOfTransactionModeEnum::kRequired);
+    assertLogCount(13963503, 1);
+    _mockClock.advance(Seconds(2));
+    evictOne(ShowEndOfTransactionModeEnum::kRequired);
+    assertLogCount(13963503, 2);
+
+    // whenAvailable: the same sequence exercises the other, independent suppressor.
+    evictOne(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    assertLogCount(13963504, 1);
+    evictOne(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    assertLogCount(13963504, 1);
+    _mockClock.advance(Seconds(2));
+    evictOne(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    assertLogCount(13963504, 2);
+
+    logs.stop();
 }
 
 TEST_F(EndOfTransactionStageEvictionTest, DelayKnobOverrideIsHonored) {

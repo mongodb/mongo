@@ -554,13 +554,13 @@ server_parameters:
             Maximum oplog timestamp distance, in seconds, between a change stream's resume point
             (T0) and the lookback floor (F, the commitFloor) that a single on-demand endOfTransaction
             lookback ("backfill") may cover. A lookback with T0 - F above this value is refused.
-            The default of one hour is well above the transaction lifetime limit (60 seconds by
-            default), so legitimate floors are not refused while a stuck resume point cannot
-            trigger an unbounded oplog scan.
+            The default is well above the transaction lifetime limit (60 seconds by default), so
+            legitimate floors are not refused while a stuck resume point cannot trigger an unbounded
+            oplog scan. This parameter only has an effect on the router.
         set_at: [startup, runtime]
         cpp_varname: "internalChangeStreamEndOfTransactionMaxLookbackSeconds"
         cpp_vartype: Atomic<int>
-        default: 3600
+        default: 600
         validator:
             gt: 0
         redact: false
@@ -578,10 +578,11 @@ server_parameters:
             total number of rebuilds; it does not bound an individual lookback (see
             internalChangeStreamEndOfTransactionMaxLookbackSeconds). A healthy stream needs only a
             handful of rebuilds, so the default leaves headroom while making a runaway fail fast.
+            This parameter only has an effect on the router.
         set_at: [startup, runtime]
         cpp_varname: "internalChangeStreamEndOfTransactionMaxRebuilds"
         cpp_vartype: Atomic<int>
-        default: 10
+        default: 30
         validator:
             gt: 0
             lte: 1000
@@ -604,6 +605,7 @@ server_parameters:
             endOfTransaction event is lost (a 'required' stream fails, a 'whenAvailable' stream
             omits the event). Too small a value loses events; too large a value only grows router
             memory. The default of 10 minutes is far above the normal commit span.
+            This parameter only has an effect on the router.
         set_at: [startup, runtime]
         cpp_varname: "internalChangeStreamEndOfTransactionEvictionDelaySeconds"
         cpp_vartype: Atomic<int>

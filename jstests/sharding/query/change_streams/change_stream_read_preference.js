@@ -3,6 +3,9 @@
 // @tags: [
 //   requires_majority_read_concern,
 //   requires_profiling,
+//   # The implicit v2 ignoreRemovedShards suite does a historical-placement scan that exceeds
+//   # its five-minute deadline under TSAN.
+//   tsan_incompatible,
 //   uses_change_streams,
 // ]
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
@@ -60,8 +63,16 @@ describe("change stream and update lookup read preference", function () {
                 comment,
                 fn: lookupFn,
             });
-            assert.eq(changes[0].fullDocument, {_id: -1, updated: true});
-            assert.eq(changes[1].fullDocument, {_id: 1, updated: true});
+            // Under the transactions passthrough both updates are wrapped into one transaction,
+            // so the stream may deliver their events in either order. The read-preference checks
+            // below do not depend on which update arrives first.
+            assert.sameMembers(
+                [
+                    {_id: -1, updated: true},
+                    {_id: 1, updated: true},
+                ],
+                changes.map((change) => change.fullDocument),
+            );
 
             for (const [node, observation] of nodeObservationMap) {
                 const nodeDB = node.getDB(dbName);
