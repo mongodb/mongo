@@ -25,7 +25,6 @@
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/backup_cursor_hooks.h"
-#include "mongo/db/storage/control/journal_flusher.h"
 #include "mongo/db/storage/storage_engine.h"
 #include "mongo/logv2/log.h"
 #include "mongo/stdx/condition_variable.h"
@@ -34,7 +33,6 @@
 #include "mongo/util/duration.h"
 #include "mongo/util/str.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -48,7 +46,9 @@ namespace {
  */
 class FSyncLockThread final : public BackgroundJob {
 public:
-    FSyncLockThread(ServiceContext* serviceContext, bool allowFsyncFailure, Date_t deadline)
+    FSyncLockThread(ServiceContext* serviceContext,
+                    bool allowFsyncFailure,
+                    const Milliseconds deadline)
         : BackgroundJob(false),
           _serviceContext(serviceContext),
           _allowFsyncFailure(allowFsyncFailure),
@@ -71,17 +71,10 @@ private:
      */
     void _waitUntilLastAppliedCatchupLastWritten();
 
-    /**
-     * Check under GlobalRead that lastDurable has caught up to lastWritten. If it's still behind,
-     * drop the lock for the journal flush and try again. Returns none on failure.
-     */
-    boost::optional<Lock::GlobalRead> _catchUpLastDurableAndAcquireGlobalReadLock(
-        OperationContext* opCtx);
-
 private:
     ServiceContext* const _serviceContext;
     bool _allowFsyncFailure;
-    const Date_t _deadline;
+    const Milliseconds _deadline;
 };
 
 // Ensures that only one command is operating on fsyncLock state at a time. As a 'ResourceMutex',
@@ -166,9 +159,11 @@ public:
                 std::unique_lock<std::mutex> lk(fsyncStateMutex);
                 threadStatus = Status::OK();
                 threadStarted = false;
-                // The worker has its own opCtx. Bound durability retries even without maxTimeMS.
-                const auto timeout = Milliseconds{request.getFsyncLockAcquisitionTimeoutMillis()};
-                const auto deadline = std::min(opCtx->getDeadline(), Date_t::now() + timeout);
+                Milliseconds deadline = Milliseconds::max();
+                if (forBackup) {
+                    // Defaults to 90s (90,000 ms), see fsync.idl.
+                    deadline = Milliseconds{request.getFsyncLockAcquisitionTimeoutMillis()};
+                }
                 globalFsyncLockThread = std::make_unique<FSyncLockThread>(
                     opCtx->getServiceContext(), allowFsyncFailure, deadline);
                 globalFsyncLockThread->go();
@@ -439,80 +434,6 @@ void FSyncLockThread::_waitUntilLastAppliedCatchupLastWritten() {
     }
 }
 
-boost::optional<Lock::GlobalRead> FSyncLockThread::_catchUpLastDurableAndAcquireGlobalReadLock(
-    OperationContext* opCtx) {
-    boost::optional<Lock::GlobalRead> global;
-    auto* replCoord = repl::ReplicationCoordinator::get(_serviceContext);
-
-    // Disaggregated storage and arbiters never advance durable this way, so take the lock.
-    const auto& provider = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
-    if (!provider.supportsFilesystemBackup() || replCoord->getMemberState().arbiter()) {
-        global.emplace(opCtx, _deadline, Lock::InterruptBehavior::kThrow);
-        return global;
-    }
-
-    global.emplace(opCtx, _deadline, Lock::InterruptBehavior::kThrow);
-    repl::OpTime durable = replCoord->getMyLastDurableOpTime();
-    repl::OpTime written = replCoord->getMyLastWrittenOpTime();
-    bool settled = durable >= written;
-    bool flushFailed = false;
-    while (!settled && Date_t::now() < _deadline) {
-        // The journal flusher needs Global IX to update the primary's oplog truncate point.
-        global.reset();
-        try {
-            JournalFlusher::get(opCtx)->waitForJournalFlush(opCtx);
-        } catch (const DBException& e) {
-            // Timeout and killOp fail acquisition through run()'s handlers below.
-            if (e.code() == ErrorCodes::ExceededTimeLimit || ErrorCodes::isInterruption(e.code())) {
-                throw;
-            }
-            if (_allowFsyncFailure) {
-                LOGV2_WARNING(13431302,
-                              "Locking despite journal flush failure before fsyncLock",
-                              "error"_attr = e.toStatus());
-                flushFailed = true;
-                break;
-            }
-            LOGV2_ERROR(
-                13431301, "Failed to flush journal before fsyncLock", "error"_attr = e.toStatus());
-            fsyncCore.threadStatus = e.toStatus();
-            fsyncCore.acquireFsyncLockSyncCV.notify_one();
-            return boost::none;
-        }
-
-        global.emplace(opCtx, _deadline, Lock::InterruptBehavior::kThrow);
-
-        // Read durable first. Both values only move forward.
-        durable = replCoord->getMyLastDurableOpTime();
-        written = replCoord->getMyLastWrittenOpTime();
-        settled = durable >= written;
-    }
-
-    if (!settled && !flushFailed) {
-        if (_allowFsyncFailure) {
-            LOGV2_WARNING(13431303,
-                          "Locking with durableOpTime behind writtenOpTime",
-                          "durableOpTime"_attr = durable,
-                          "writtenOpTime"_attr = written);
-        } else {
-            LOGV2_ERROR(13431300,
-                        "Failed to lock fsync with durableOpTime behind writtenOpTime",
-                        "durableOpTime"_attr = durable,
-                        "writtenOpTime"_attr = written);
-            fsyncCore.threadStatus = Status(ErrorCodes::CommandFailed,
-                                            str::stream() << "durableOpTime " << durable.toString()
-                                                          << " did not catch up with writtenOpTime "
-                                                          << written.toString());
-            fsyncCore.acquireFsyncLockSyncCV.notify_one();
-            return boost::none;
-        }
-    }
-    if (!global) {
-        global.emplace(opCtx, _deadline, Lock::InterruptBehavior::kThrow);
-    }
-    return global;
-}
-
 void FSyncLockThread::run() {
     ThreadClient tc("fsyncLockWorker", _serviceContext->getService());
     // We first lock to stop oplogWriter then wait oplogApplier to apply everything in its buffer.
@@ -529,12 +450,14 @@ void FSyncLockThread::run() {
         const ServiceContext::UniqueOperationContext opCtxPtr = cc().makeOperationContext();
         OperationContext& opCtx = *opCtxPtr;
 
-        opCtx.setDeadlineByDate(_deadline, ErrorCodes::ExceededTimeLimit);
-        auto global = _catchUpLastDurableAndAcquireGlobalReadLock(&opCtx);
-        if (!global) {
-            return;
+        // If the deadline exists, set it on the opCtx and GlobalRead lock.
+        Date_t lockDeadline = Date_t::max();
+        if (_deadline < Milliseconds::max()) {
+            lockDeadline = Date_t::now() + _deadline;
         }
 
+        opCtx.setDeadlineAfterNowBy(Milliseconds(_deadline), ErrorCodes::ExceededTimeLimit);
+        Lock::GlobalRead global(&opCtx, lockDeadline, Lock::InterruptBehavior::kThrow);
         StorageEngine* storageEngine = _serviceContext->getStorageEngine();
 
         try {
