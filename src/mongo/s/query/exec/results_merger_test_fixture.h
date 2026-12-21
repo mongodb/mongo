@@ -122,6 +122,33 @@ protected:
     }
 
     /**
+     * Builds a change stream AsyncResultsMerger whose remotes start with the given PBRTs.
+     */
+    std::shared_ptr<AsyncResultsMerger> buildARMWithInitialPromises(
+        const std::vector<BSONObj>& initialPromises, bool recognizeControlEvents = false) {
+        auto params = buildARMParamsForChangeStream();
+        std::vector<RemoteCursor> cursors;
+        for (std::size_t i = 0; i < initialPromises.size(); ++i) {
+            cursors.push_back(makeRemoteCursor(
+                kTestShardIds[i],
+                kTestShardHosts[i],
+                CursorResponse(kTestNss, i + 1, {}, boost::none, initialPromises[i])));
+        }
+        params.setRemotes(std::move(cursors));
+        return buildARM(std::move(params), recognizeControlEvents);
+    }
+
+    /**
+     * Schedules an empty getMore response carrying 'pbrt' for the first remote of 'arm'.
+     */
+    void advanceWithPbrt(const std::shared_ptr<AsyncResultsMerger>& arm, const BSONObj& pbrt) {
+        auto readyEvent = unittest::assertGet(arm->nextEvent());
+        scheduleNetworkResponse(
+            CursorResponse(kTestNss, CursorId(1), std::vector<BSONObj>{}, boost::none, pbrt));
+        ASSERT_TRUE(executor()->waitForEvent(operationContext(), readyEvent).isOK());
+    }
+
+    /**
      * Constructs an AsyncResultsMergerParams object with the given vector of existing cursors.
      *
      * If 'findCmd' is not set, the default AsyncResultsMergerParams are used. Otherwise, the

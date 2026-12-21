@@ -2374,6 +2374,14 @@ export function getBackfillFloorAfterPlacementHistoryInit(st, db, nss) {
 /**
  * Returns the current cluster time by issuing a 'hello' command to the server and extracting
  * the cluster time from it.
+ *
+ * WARNING: Do not use this as a change stream 'startAtOperationTime'. The value comes only from
+ * the router behind 'db', so with multiple routers it can differ from the clock of the router that
+ * later serves the stream. It can also be ahead of a shard's oplog, for example with a dedicated
+ * config server or when the periodic no-op writer is disabled. In those cases the stream can stall
+ * waiting for the lagging shard, or skip events written with an earlier cluster time. Use
+ * advanceClusterTime() instead: it moves every replica set primary past a common time, gossips that
+ * time to all routers, and returns a time that every oplog has reached.
  */
 export function getClusterTime(db) {
     return db.hello().$clusterTime.clusterTime;

@@ -203,12 +203,14 @@ public:
         virtual void setHighWaterMark(Timestamp highWaterMark) = 0;
 
         /**
-         * Enables or disables advancement of the client-visible high water mark based on the
-         * minimum promised sort key of the shards. Disabled while reading a bounded change stream
-         * segment in ignore-removed-shards mode, where a shard promise may point beyond the segment
-         * end and therefore must not be exposed to the client.
+         * Sets an exclusive upper bound on the cluster time of shard promises that may advance the
+         * client-visible high water mark. Used while reading a bounded change stream segment in
+         * ignore-removed-shards mode, where a shard promise may point beyond the segment end and
+         * therefore must not be exposed to the client. 'boost::none' allows all promises, and the
+         * null Timestamp blocks all adoption.
          */
-        virtual void setPromisedSortKeyHighWaterMarkAdvancement(bool enabled) = 0;
+        virtual void setPromisedSortKeyHighWaterMarkUpperBound(
+            boost::optional<Timestamp> upperBound) = 0;
     };
 
     /**

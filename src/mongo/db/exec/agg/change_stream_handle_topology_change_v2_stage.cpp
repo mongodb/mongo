@@ -89,10 +89,10 @@ public:
         _mergeCursors->recognizeControlEvents();
 
         // In ignore-removed-shards mode, promises made by a shard can be withdrawn when that shard
-        // is removed. Do not let the AsyncResultsMerger advance its high water mark from those
-        // promises; doing so would allow the client-visible post-batch resume token to regress.
+        // is removed. Do not let the AsyncResultsMerger expose such a promise until the first
+        // segment end is known and can be used as an upper bound.
         if (_changeStream.getReadMode() == ChangeStreamReadMode::kIgnoreRemovedShards) {
-            _mergeCursors->disablePromisedSortKeyHighWaterMarkAdvancement();
+            _mergeCursors->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
         }
 
         _initializationResumeToken = ResumeToken(resumeTokenData);
@@ -393,12 +393,8 @@ public:
                                             .toBson());
     }
 
-    void setPromisedSortKeyHighWaterMarkAdvancement(bool enabled) override {
-        if (enabled) {
-            _mergeCursors->enablePromisedSortKeyHighWaterMarkAdvancement();
-        } else {
-            _mergeCursors->disablePromisedSortKeyHighWaterMarkAdvancement();
-        }
+    void setPromisedSortKeyHighWaterMarkUpperBound(boost::optional<Timestamp> upperBound) override {
+        _mergeCursors->setPromisedSortKeyHighWaterMarkUpperBound(std::move(upperBound));
     }
 
     Timestamp getTimestampFromClientHighWaterMark() const override {
@@ -1414,9 +1410,10 @@ boost::optional<GetNextResult> ChangeStreamHandleTopologyChangeV2Stage::_handleP
                     _segmentEndTimestamp =
                         placementChangeTime ? *placementChangeTime : changeTime + 1;
 
-                    // This segment is now bounded, so shard promises may point beyond its end. Do
-                    // not let them advance the client-visible high water mark.
-                    _params->cursorManager->setPromisedSortKeyHighWaterMarkAdvancement(false);
+                    // This segment is now bounded, so shard promises may point beyond its end. Only
+                    // promises before the end may advance the client-visible high water mark.
+                    _params->cursorManager->setPromisedSortKeyHighWaterMarkUpperBound(
+                        *_segmentEndTimestamp);
 
                     LOGV2_DEBUG(10657543,
                                 3,
@@ -1788,15 +1785,16 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingStartingChangeStrea
                         !_params->cursorManager->isCursorOnConfigServerOpen());
 
                 // This is a bounded segment: a shard promise may point beyond the segment end, so
-                // do not let it advance the client-visible high water mark.
-                _params->cursorManager->setPromisedSortKeyHighWaterMarkAdvancement(false);
+                // only promises before the end may advance the client-visible high water mark.
+                _params->cursorManager->setPromisedSortKeyHighWaterMarkUpperBound(
+                    *segmentEndTimestamp);
 
                 _setState(State::kFetchingDegradedGettingChangeEvent);
             } else {
-                // Unbounded segment: promises from the current shard set are valid, so allow them
-                // to advance the client-visible high water mark again. This keeps the post-batch
-                // resume token moving forward while shards are idle.
-                _params->cursorManager->setPromisedSortKeyHighWaterMarkAdvancement(true);
+                // Unbounded segment: promises from the current shard set are valid, so allow all of
+                // them to advance the client-visible high water mark again. This keeps the
+                // post-batch resume token moving forward while shards are idle.
+                _params->cursorManager->setPromisedSortKeyHighWaterMarkUpperBound(boost::none);
 
                 _setState(State::kFetchingNormalGettingChangeEvent);
             }

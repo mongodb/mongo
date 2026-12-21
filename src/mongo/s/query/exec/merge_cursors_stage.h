@@ -113,16 +113,11 @@ public:
     void setHighWaterMark(const BSONObj& highWaterMark);
 
     /**
-     * Disables high-water-mark advancement based on promised sort keys in the underlying
-     * results merger.
+     * Sets an upper bound on the cluster time of promised sort keys that may advance the
+     * client-visible high water mark in the underlying results merger. 'boost::none' means
+     * unbounded; the null Timestamp blocks all adoption.
      */
-    void disablePromisedSortKeyHighWaterMarkAdvancement();
-
-    /**
-     * Re-enables high-water-mark advancement based on promised sort keys in the underlying
-     * results merger.
-     */
-    void enablePromisedSortKeyHighWaterMarkAdvancement();
+    void setPromisedSortKeyHighWaterMarkUpperBound(boost::optional<Timestamp> upperBound);
 
     void setNextHighWaterMarkDeterminingStrategy(
         NextHighWaterMarkDeterminingStrategyPtr nextHighWaterMarkDeterminer);

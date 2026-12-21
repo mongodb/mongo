@@ -144,19 +144,12 @@ public:
     }
 
     /**
-     * Disables high-water-mark advancement based on promised sort keys in the underlying
-     * 'AsyncResultsMerger'.
+     * Sets an upper bound on the cluster time of promised sort keys that may advance the
+     * client-visible high water mark in the underlying 'AsyncResultsMerger'. 'boost::none' means
+     * unbounded; the null Timestamp blocks all adoption.
      */
-    void disablePromisedSortKeyHighWaterMarkAdvancement() {
-        _arm->disablePromisedSortKeyHighWaterMarkAdvancement();
-    }
-
-    /**
-     * Re-enables high-water-mark advancement based on promised sort keys in the underlying
-     * 'AsyncResultsMerger'.
-     */
-    void enablePromisedSortKeyHighWaterMarkAdvancement() {
-        _arm->enablePromisedSortKeyHighWaterMarkAdvancement();
+    void setPromisedSortKeyHighWaterMarkUpperBound(boost::optional<Timestamp> upperBound) {
+        _arm->setPromisedSortKeyHighWaterMarkUpperBound(std::move(upperBound));
     }
 
     /**

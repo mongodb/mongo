@@ -357,9 +357,9 @@ public:
      * Returns the high water mark to be exposed to the client as the post-batch resume token. This
      * is a monotonically increasing value that is never rolled back, even if the internal high
      * water mark is (e.g. when degraded-mode overfetch is undone). It is advanced by returned
-     * documents, by explicit 'setHighWaterMark()' calls, and, unless disabled, by the minimum
-     * promised sort key received from the shards. See
-     * 'disablePromisedSortKeyHighWaterMarkAdvancement()'.
+     * documents, by explicit 'setHighWaterMark()' calls, and, subject to an optional upper bound,
+     * by the minimum promised sort key received from the shards. See
+     * 'setPromisedSortKeyHighWaterMarkUpperBound()'.
      */
     BSONObj getHighWaterMarkForClient();
 
@@ -374,23 +374,22 @@ public:
     void setHighWaterMark(const BSONObj& highWaterMark);
 
     /**
-     * Disables advancement of the client-visible high water mark based on the minimum promised sort
-     * key received from the shards. This is used for change streams that ignore removed shards
-     * while they are reading a bounded change stream segment: a promise may have been made by a
-     * shard that is about to be removed, and the segment end may be earlier than that promise, so
-     * adopting it could expose a resume token beyond the current segment and skip events from the
-     * next segment. The internal high water mark continues to advance from promised sort keys so
-     * that the V2 stage can detect segment boundaries and avoid stalling.
+     * Sets an upper bound on the cluster time of promised sort keys that may advance the
+     * client-visible high water mark. A promise is adopted only if its cluster time is strictly
+     * less than the bound. This is used for change streams that ignore removed shards while they
+     * are reading a bounded change stream segment: a promise may have been made by a shard that is
+     * about to be removed, and the segment end may be earlier than that promise, so adopting it
+     * could expose a resume token beyond the current segment and skip events from the next segment.
+     * Promises before the segment end are safe to adopt and keep the post-batch resume token
+     * advancing while shards are idle.
+     *
+     * 'boost::none' means unbounded, which is the default and allows all promises to be adopted.
+     * The null Timestamp ('Timestamp()') blocks all adoption; it is used before the first segment
+     * end is known. The internal high water mark continues to advance from all promised sort keys,
+     * regardless of this bound, so that the V2 stage can detect segment boundaries and avoid
+     * stalling.
      */
-    void disablePromisedSortKeyHighWaterMarkAdvancement();
-
-    /**
-     * Re-enables advancement of the client-visible high water mark based on the minimum promised
-     * sort key received from the shards. This is the default. It is used for change streams that
-     * ignore removed shards while reading an unbounded change stream segment, so that the
-     * post-batch resume token keeps advancing while shards are idle.
-     */
-    void enablePromisedSortKeyHighWaterMarkAdvancement();
+    void setPromisedSortKeyHighWaterMarkUpperBound(boost::optional<Timestamp> upperBound);
 
     /**
      * Sets the strategy to determine the next high water mark.
@@ -821,6 +820,13 @@ private:
      */
     void _advanceClientHighWaterMark(WithLock);
 
+    /**
+     * Returns whether the given sort key may advance the client-visible high water mark under the
+     * current upper bound. The caller must already hold '_mutex'. 'sortKey' has the sort-key form
+     * {"": <resume token>} and must contain a resume token with an extractable cluster time.
+     */
+    bool _mayAdvanceClientHighWaterMarkFrom(WithLock, const BSONObj& sortKey) const;
+
     //
     // Helpers for ready().
     //
@@ -1170,12 +1176,11 @@ private:
     // rolled back, ensuring that the client-visible post-batch resume token never regresses.
     BSONObj _clientHighWaterMark;
 
-    // For sorted tailable cursors, whether 'getHighWaterMarkForClient()' may advance the
-    // client-visible high water mark based on the minimum promised sort key from the shards.
-    // Defaults to true. It is disabled for change streams that ignore removed shards while reading
-    // a bounded change stream segment, where a promise could belong to a shard that is about to be
-    // removed and could point beyond the end of the current segment.
-    bool _advanceHighWaterMarkFromPromisedSortKeys = true;
+    // For sorted tailable cursors, an exclusive upper bound on the cluster time of promised sort
+    // keys that may advance the client-visible high water mark. 'boost::none' (the default) means
+    // unbounded. The null Timestamp blocks all adoption, and is used before the first bounded
+    // segment end is known. The internal high water mark is not subject to this bound.
+    boost::optional<Timestamp> _promisedSortKeyHighWaterMarkUpperBound;
 
     // Strategy for determining the next high watermark in tailable, awaitData mode. Not used in
     // other modes.

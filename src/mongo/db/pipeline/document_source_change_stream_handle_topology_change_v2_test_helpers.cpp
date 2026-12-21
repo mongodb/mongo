@@ -56,6 +56,9 @@ void CursorManagerMock::initialize(const boost::intrusive_ptr<ExpressionContext>
                                    V2Stage* stage,
                                    const ResumeTokenData& resumeTokenData) {
     _resumeToken.emplace(ResumeToken(resumeTokenData));
+    if (_changeStream.getReadMode() == ChangeStreamReadMode::kIgnoreRemovedShards) {
+        setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
+    }
 }
 
 void CursorManagerMock::completeInitialCursorBatch() {
@@ -145,8 +148,10 @@ void CursorManagerMock::setHighWaterMark(Timestamp highWaterMark) {
     _restoredHighWaterMark.emplace(highWaterMark);
 }
 
-void CursorManagerMock::setPromisedSortKeyHighWaterMarkAdvancement(bool enabled) {
-    _promisedSortKeyHighWaterMarkAdvancement.emplace(enabled);
+void CursorManagerMock::setPromisedSortKeyHighWaterMarkUpperBound(
+    boost::optional<Timestamp> upperBound) {
+    _promisedSortKeyHighWaterMarkUpperBoundWasSet = true;
+    _promisedSortKeyHighWaterMarkUpperBound = std::move(upperBound);
 }
 
 Timestamp CursorManagerMock::getTimestampFromCurrentHighWaterMark() const {
@@ -176,8 +181,12 @@ boost::optional<Timestamp> CursorManagerMock::getRestoredHighWaterMark() const {
     return _restoredHighWaterMark;
 }
 
-boost::optional<bool> CursorManagerMock::getPromisedSortKeyHighWaterMarkAdvancement() const {
-    return _promisedSortKeyHighWaterMarkAdvancement;
+bool CursorManagerMock::promisedSortKeyHighWaterMarkUpperBoundWasSet() const {
+    return _promisedSortKeyHighWaterMarkUpperBoundWasSet;
+}
+
+boost::optional<Timestamp> CursorManagerMock::getPromisedSortKeyHighWaterMarkUpperBound() const {
+    return _promisedSortKeyHighWaterMarkUpperBound;
 }
 
 void CursorManagerMock::setTimestampForCurrentHighWaterMark(Timestamp ts) {

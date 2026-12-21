@@ -105,7 +105,7 @@ public:
 
     void setHighWaterMark(Timestamp highWaterMark) override;
 
-    void setPromisedSortKeyHighWaterMarkAdvancement(bool enabled) override;
+    void setPromisedSortKeyHighWaterMarkUpperBound(boost::optional<Timestamp> upperBound) override;
 
     Timestamp getTimestampFromCurrentHighWaterMark() const override;
 
@@ -119,7 +119,9 @@ public:
 
     boost::optional<Timestamp> getRestoredHighWaterMark() const;
 
-    boost::optional<bool> getPromisedSortKeyHighWaterMarkAdvancement() const;
+    bool promisedSortKeyHighWaterMarkUpperBoundWasSet() const;
+
+    boost::optional<Timestamp> getPromisedSortKeyHighWaterMarkUpperBound() const;
 
     void setTimestampForCurrentHighWaterMark(Timestamp ts);
 
@@ -221,8 +223,9 @@ private:
     // in degraded mode.
     boost::optional<Timestamp> _restoredHighWaterMark;
 
-    // Records the last value passed to 'setPromisedSortKeyHighWaterMarkAdvancement()', if any.
-    boost::optional<bool> _promisedSortKeyHighWaterMarkAdvancement;
+    // Records the last call to 'setPromisedSortKeyHighWaterMarkUpperBound()', if any.
+    bool _promisedSortKeyHighWaterMarkUpperBoundWasSet = false;
+    boost::optional<Timestamp> _promisedSortKeyHighWaterMarkUpperBound;
 
     // The aggregation stage that is used as input for the v2 stage. Necessary here so we can
     // perform an "undo" operation it if necessary.

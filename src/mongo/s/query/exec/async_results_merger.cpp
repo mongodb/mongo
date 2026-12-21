@@ -658,10 +658,11 @@ void AsyncResultsMerger::_refreshHighWaterMark(WithLock lk) {
                             "highWaterMark"_attr = _highWaterMark,
                             "remote"_attr = minRemote->shardId);
 
-                // Advance the client-visible high water mark from the promised sort key, unless
-                // advancement from promises is currently disabled (e.g. while reading a bounded
-                // change stream segment in ignore-removed-shards mode).
-                if (_advanceHighWaterMarkFromPromisedSortKeys) {
+                // Advance the client-visible high water mark from the promised sort key only when
+                // the promise is below the configured upper bound (e.g. the end of a bounded change
+                // stream segment in ignore-removed-shards mode). The internal high water mark is
+                // always advanced above so that the V2 stage can detect segment boundaries.
+                if (_mayAdvanceClientHighWaterMarkFrom(lk, _highWaterMark)) {
                     _advanceClientHighWaterMark(lk);
                 }
             }
@@ -716,10 +717,10 @@ BSONObj AsyncResultsMerger::getHighWaterMarkForClient() {
     // moves backward (e.g. when degraded-mode overfetch is undone).
     _refreshHighWaterMark(lk);
 
-    // If promised-sort-key advancement is enabled, make sure the client high water mark reflects
-    // the (sanitized) internal high water mark. This also lets it catch up after advancement is
-    // re-enabled following a bounded change stream segment.
-    if (_advanceHighWaterMarkFromPromisedSortKeys) {
+    // Make sure the client high water mark reflects the (sanitized) internal high water mark when
+    // it is within the allowed bound. This also lets it catch up after the bound is raised or
+    // removed following a bounded change stream segment.
+    if (_mayAdvanceClientHighWaterMarkFrom(lk, _highWaterMark)) {
         _advanceClientHighWaterMark(lk);
     }
 
@@ -761,14 +762,30 @@ void AsyncResultsMerger::setHighWaterMark(const BSONObj& highWaterMark) {
     _advanceClientHighWaterMark(lk);
 }
 
-void AsyncResultsMerger::disablePromisedSortKeyHighWaterMarkAdvancement() {
+void AsyncResultsMerger::setPromisedSortKeyHighWaterMarkUpperBound(
+    boost::optional<Timestamp> upperBound) {
     std::lock_guard<std::mutex> lk(_mutex);
-    _advanceHighWaterMarkFromPromisedSortKeys = false;
+    _promisedSortKeyHighWaterMarkUpperBound = std::move(upperBound);
 }
 
-void AsyncResultsMerger::enablePromisedSortKeyHighWaterMarkAdvancement() {
-    std::lock_guard<std::mutex> lk(_mutex);
-    _advanceHighWaterMarkFromPromisedSortKeys = true;
+bool AsyncResultsMerger::_mayAdvanceClientHighWaterMarkFrom(WithLock,
+                                                            const BSONObj& sortKey) const {
+    if (!_promisedSortKeyHighWaterMarkUpperBound) {
+        return true;
+    }
+
+    // An empty internal high water mark means there is nothing to advance from. The caller's
+    // '_advanceClientHighWaterMark()' is a no-op in that case, so allow it through without trying
+    // to parse a cluster time.
+    if (sortKey.isEmpty()) {
+        return true;
+    }
+
+    tassert(14224600,
+            str::stream() << "Expected a resume token sort key, got " << sortKey,
+            sortKey.firstElement().type() == BSONType::object);
+    return ResumeToken::extractClusterTime(sortKey.firstElement().Obj()) <
+        *_promisedSortKeyHighWaterMarkUpperBound;
 }
 
 boost::optional<AsyncResultsMerger::MinSortKeyRemotePair>

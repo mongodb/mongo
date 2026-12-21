@@ -1247,7 +1247,8 @@ TEST_F(AsyncResultsMergerTest, GetHighWaterMarkDoesNotRegressOnAddNewShardCursor
     ASSERT_BSONOBJ_EQ(resumeToken, arm->getHighWaterMark());
 }
 
-TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientIgnoresPromisedSortKeysWhenDisabled) {
+TEST_F(AsyncResultsMergerTest,
+       GetHighWaterMarkForClientIgnoresPromisedSortKeysAtOrAfterUpperBound) {
     AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
 
     std::vector<RemoteCursor> cursors;
@@ -1265,8 +1266,8 @@ TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientIgnoresPromisedSortKeysW
     arm->setHighWaterMark(clientToken);
     ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
 
-    // Disable promised-sort-key advancement for the client-visible high water mark.
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    // Bound promise-based advancement at the segment end, which equals the promise below.
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 9));
 
     // Schedule an empty response whose PBRT advances the remote's promised min sort key.
     auto readyEvent = unittest::assertGet(arm->nextEvent());
@@ -1284,10 +1285,11 @@ TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientIgnoresPromisedSortKeysW
     ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
 }
 
-// When promised-sort-key advancement is enabled (as it is for ignore-removed-shards change streams
-// while reading an unbounded segment), an idle stream must keep advancing its post-batch resume
-// token from the minimum promised sort key of the shards.
-TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientAdvancesFromPromisedSortKeysWhenEnabled) {
+// When a promised sort key is below the configured upper bound (as promises are for
+// ignore-removed-shards change streams reading an unbounded segment), an idle stream must keep
+// advancing its post-batch resume token from the minimum promised sort key of the shards.
+TEST_F(AsyncResultsMergerTest,
+       GetHighWaterMarkForClientAdvancesFromPromisedSortKeysBeforeUpperBound) {
     AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
 
     std::vector<RemoteCursor> cursors;
@@ -1304,6 +1306,9 @@ TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientAdvancesFromPromisedSort
     auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
     arm->setHighWaterMark(clientToken);
     ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+
+    // Promises below the bound may advance the client-visible high water mark.
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
 
     // Promise a sort key that is ahead of the current high water mark without returning any
     // documents, i.e. simulate idle shards.
@@ -1322,9 +1327,9 @@ TEST_F(AsyncResultsMergerTest, GetHighWaterMarkForClientAdvancesFromPromisedSort
     ASSERT_BSONOBJ_EQ(advancedPBRT, arm->getHighWaterMarkForClient());
 }
 
-// Disabling promised-sort-key advancement and then re-enabling it must let the client-visible high
-// water mark catch up to the internal one, without ever regressing.
-TEST_F(AsyncResultsMergerTest, ClientHighWaterMarkCatchesUpAfterReEnablingPromisedAdvancement) {
+// Raising the upper bound must let the client-visible high water mark catch up to the internal one,
+// without ever regressing.
+TEST_F(AsyncResultsMergerTest, ClientHighWaterMarkCatchesUpWhenUpperBoundIsRaised) {
     AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
 
     std::vector<RemoteCursor> cursors;
@@ -1340,9 +1345,10 @@ TEST_F(AsyncResultsMergerTest, ClientHighWaterMarkCatchesUpAfterReEnablingPromis
 
     auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
     arm->setHighWaterMark(clientToken);
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 8));
 
-    // Idle shards promise a higher sort key. The client-visible value must not move while disabled.
+    // Idle shards promise a higher sort key. The client-visible value must not move while the
+    // promise is at or above the bound.
     auto readyEvent = unittest::assertGet(arm->nextEvent());
     auto advancedPBRT = makePostBatchResumeToken(Timestamp(42, 9));
     std::vector<CursorResponse> responses;
@@ -1354,9 +1360,168 @@ TEST_F(AsyncResultsMergerTest, ClientHighWaterMarkCatchesUpAfterReEnablingPromis
     ASSERT_BSONOBJ_EQ(advancedPBRT, arm->getHighWaterMark());
     ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
 
-    // Once advancement is re-enabled, the client-visible value catches up (never regresses).
-    arm->enablePromisedSortKeyHighWaterMarkAdvancement();
+    // Once the bound is raised above the promise, the client-visible value catches up (never
+    // regresses).
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
     ASSERT_BSONOBJ_EQ(advancedPBRT, arm->getHighWaterMarkForClient());
+}
+
+// An event token promised by a shard at exactly the bound must not be exposed, since the event
+// itself still belongs to the next segment.
+TEST_F(AsyncResultsMergerTest, EventTokenAtUpperBoundIsNotAdopted) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
+    arm->setHighWaterMark(clientToken);
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 9));
+
+    auto promisedEventToken = makeResumeToken(Timestamp(42, 9), UUID::gen(), BSON("_id" << 1));
+    advanceWithPbrt(arm, promisedEventToken);
+
+    ASSERT_BSONOBJ_EQ(promisedEventToken, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+}
+
+// A high-water-mark token at exactly the bound is safe in principle, but is excluded so that the
+// single comparison rule (cluster time < bound) covers both token types.
+TEST_F(AsyncResultsMergerTest, HighWaterMarkTokenAtUpperBoundIsNotAdopted) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
+    arm->setHighWaterMark(clientToken);
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 9));
+
+    auto promisedHwmToken = makePostBatchResumeToken(Timestamp(42, 9));
+    advanceWithPbrt(arm, promisedHwmToken);
+
+    ASSERT_BSONOBJ_EQ(promisedHwmToken, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+}
+
+// Both token types are adopted when their cluster time is below the bound. The comparison must be
+// on cluster time, not on the sort-key ordering of the token type.
+TEST_F(AsyncResultsMergerTest, TokensBeforeUpperBoundAreAdoptedRegardlessOfTokenType) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    arm->setHighWaterMark(makePostBatchResumeToken(Timestamp(42, 2)));
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
+
+    auto promisedEventToken = makeResumeToken(Timestamp(42, 8), UUID::gen(), BSON("_id" << 1));
+    advanceWithPbrt(arm, promisedEventToken);
+    ASSERT_BSONOBJ_EQ(promisedEventToken, arm->getHighWaterMarkForClient());
+
+    auto promisedHwmToken = makePostBatchResumeToken(Timestamp(42, 9));
+    advanceWithPbrt(arm, promisedHwmToken);
+    ASSERT_BSONOBJ_EQ(promisedHwmToken, arm->getHighWaterMarkForClient());
+}
+
+// Lowering the bound below the current client high water mark must not roll it back, and must not
+// allow any further promise-based advancement.
+TEST_F(AsyncResultsMergerTest, LoweringUpperBoundBelowClientHighWaterMarkDoesNotRegressIt) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    auto clientToken = makePostBatchResumeToken(Timestamp(42, 9));
+    arm->setHighWaterMark(clientToken);
+
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 5));
+    advanceWithPbrt(arm, makePostBatchResumeToken(Timestamp(42, 20)));
+
+    ASSERT_BSONOBJ_EQ(makePostBatchResumeToken(Timestamp(42, 20)), arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+}
+
+// Clearing the bound restores unbounded adoption and lets the client high water mark catch up.
+TEST_F(AsyncResultsMergerTest, ClearingUpperBoundRestoresUnboundedAdoption) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
+    arm->setHighWaterMark(clientToken);
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 8));
+
+    auto promisedToken = makePostBatchResumeToken(Timestamp(42, 9));
+    advanceWithPbrt(arm, promisedToken);
+    ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(boost::none);
+    ASSERT_BSONOBJ_EQ(promisedToken, arm->getHighWaterMarkForClient());
+}
+
+// The client high water mark starts at the minimum promise across remotes and must not regress when
+// the bound is moved below that minimum.
+TEST_F(AsyncResultsMergerTest, MultipleRemotesHonorMinPromiseAndUpperBound) {
+    auto arm = buildARMWithInitialPromises(
+        {makePostBatchResumeToken(Timestamp(42, 5)), makePostBatchResumeToken(Timestamp(42, 20))});
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
+
+    auto minToken = makePostBatchResumeToken(Timestamp(42, 5));
+    ASSERT_BSONOBJ_EQ(minToken, arm->getHighWaterMarkForClient());
+
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 4));
+    ASSERT_BSONOBJ_EQ(minToken, arm->getHighWaterMarkForClient());
+}
+
+// An internal high water mark that was adopted at or after the bound (needed for segment boundary
+// detection) must never leak into the client-visible value.
+TEST_F(AsyncResultsMergerTest,
+       GetHighWaterMarkForClientDoesNotLeakInternalHighWaterMarkAtOrAfterBound) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    auto clientToken = makePostBatchResumeToken(Timestamp(42, 5));
+    arm->setHighWaterMark(clientToken);
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
+
+    auto beyondBound = makePostBatchResumeToken(Timestamp(42, 20));
+    advanceWithPbrt(arm, beyondBound);
+
+    ASSERT_BSONOBJ_EQ(beyondBound, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(clientToken, arm->getHighWaterMarkForClient());
+}
+
+// Repeated empty batches advance the client high water mark stepwise until a promise reaches the
+// bound, then stop, while the internal high water mark continues.
+TEST_F(AsyncResultsMergerTest, EmptyBatchesAdvanceClientHighWaterMarkStepwiseUntilBound) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    arm->setHighWaterMark(makePostBatchResumeToken(Timestamp(42, 2)));
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 10));
+
+    auto p4 = makePostBatchResumeToken(Timestamp(42, 4));
+    advanceWithPbrt(arm, p4);
+    ASSERT_BSONOBJ_EQ(p4, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(p4, arm->getHighWaterMarkForClient());
+
+    auto p6 = makePostBatchResumeToken(Timestamp(42, 6));
+    advanceWithPbrt(arm, p6);
+    ASSERT_BSONOBJ_EQ(p6, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(p6, arm->getHighWaterMarkForClient());
+
+    auto p12 = makePostBatchResumeToken(Timestamp(42, 12));
+    advanceWithPbrt(arm, p12);
+    ASSERT_BSONOBJ_EQ(p12, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(p6, arm->getHighWaterMarkForClient());
+}
+
+// Undo must restore promise-derived progress made below the bound, not the value from before the
+// bounded segment started.
+TEST_F(AsyncResultsMergerTest, UndoNextReadyRestoresPromiseProgressBelowUpperBound) {
+    auto arm = buildARMWithInitialPromises({makePostBatchResumeToken(Timestamp(42, 1))});
+    arm->setHighWaterMark(makePostBatchResumeToken(Timestamp(42, 5)));
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp(42, 20));
+    arm->enableUndoNextReadyMode();
+
+    auto promiseToken = makePostBatchResumeToken(Timestamp(42, 9));
+    advanceWithPbrt(arm, promiseToken);
+    ASSERT_BSONOBJ_EQ(promiseToken, arm->getHighWaterMarkForClient());
+
+    auto eventToken = makePostBatchResumeToken(Timestamp(42, 15));
+    auto doc = BSON("_id" << eventToken << "$sortKey" << BSON_ARRAY(eventToken) << "value" << 1);
+    auto readyEvent = unittest::assertGet(arm->nextEvent());
+    std::vector<CursorResponse> responses;
+    responses.emplace_back(
+        kTestNss, CursorId(1), std::vector<BSONObj>{doc}, boost::none, eventToken);
+    scheduleNetworkResponses(std::move(responses));
+    ASSERT_TRUE(executor()->waitForEvent(operationContext(), readyEvent).isOK());
+
+    ASSERT_TRUE(arm->ready());
+    ASSERT_BSONOBJ_EQ(doc, *unittest::assertGet(arm->nextReady()).getResult());
+    ASSERT_BSONOBJ_EQ(eventToken, arm->getHighWaterMarkForClient());
+
+    arm->undoNextReady();
+    ASSERT_BSONOBJ_EQ(promiseToken, arm->getHighWaterMark());
+    ASSERT_BSONOBJ_EQ(promiseToken, arm->getHighWaterMarkForClient());
 }
 
 // A shard's promised sort key can be the resume token of a control event that the change stream
@@ -1426,7 +1591,7 @@ TEST_F(AsyncResultsMergerTest, UndoNextReadyRestoresClientHighWaterMark) {
 
     auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
     arm->setHighWaterMark(initialPBRT);
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
     arm->enableUndoNextReadyMode();
 
     auto readyEvent = unittest::assertGet(arm->nextEvent());
@@ -1463,7 +1628,7 @@ TEST_F(AsyncResultsMergerTest, UndoModeStaysOnWhileAnotherUserNeedsIt) {
 
     auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
     arm->setHighWaterMark(initialPBRT);
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
     // Two users of the undo mode.
     arm->enableUndoNextReadyMode();
     arm->enableUndoNextReadyMode();
@@ -1502,7 +1667,7 @@ DEATH_TEST_REGEX_F(AsyncResultsMergerTestDeathTest,
 
     auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
     arm->setHighWaterMark(initialPBRT);
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
     // Two users of the undo mode.
     arm->enableUndoNextReadyMode();
     arm->enableUndoNextReadyMode();
@@ -1537,7 +1702,7 @@ TEST_F(AsyncResultsMergerTest, SetHighWaterMarkDoesNotRegressClientHighWaterMark
 
     auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
     arm->setHighWaterMark(initialPBRT);
-    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    arm->setPromisedSortKeyHighWaterMarkUpperBound(Timestamp());
 
     // Return a document and advance the client-visible high water mark.
     auto readyEvent = unittest::assertGet(arm->nextEvent());

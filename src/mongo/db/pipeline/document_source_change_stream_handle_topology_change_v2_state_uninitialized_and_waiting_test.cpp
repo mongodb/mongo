@@ -128,6 +128,45 @@ TEST_F(DSV2StateUninitializedAndWaitingTest, StateUninitializedAllocationOk) {
               docSource->getLastAllocationToShardsRequestTime_forTest().toMillisSinceEpoch());
 }
 
+// In ignore-removed-shards mode, initialization must block promise-based advancement of the client
+// high water mark until the first segment end is known.
+TEST_F(DSV2StateUninitializedAndWaitingTest,
+       StateUninitializedSetsUpperBoundInIgnoreRemovedShardsMode) {
+    const Timestamp ts = Timestamp(23, 0);
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(ts, ChangeStreamReadMode::kIgnoreRemovedShards));
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [](OperationContext* opCtx, const ChangeStream& changeStream) {
+            return std::make_unique<ChangeStreamShardTargeterMock>();
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    std::vector<DataToShardsAllocationQueryServiceMock::Response> mockResponses;
+    mockResponses.push_back(std::make_pair(ts, AllocationToShardsStatus::kOk));
+    getDataToShardsAllocationQueryServiceMock(params)->bufferResponses(mockResponses);
+
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+    docSource->setState_forTest(V2Stage::State::kUninitialized,
+                                /*validateStateTransition=*/false);
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_FALSE(result.has_value());
+    ASSERT_EQ(V2Stage::State::kFetchingInitialization, docSource->getState_forTest());
+
+    ASSERT_TRUE(getCursorManagerMock(params)->isInitialized());
+    ASSERT_TRUE(getCursorManagerMock(params)->promisedSortKeyHighWaterMarkUpperBoundWasSet());
+    ASSERT_EQ(boost::optional<Timestamp>(Timestamp()),
+              getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkUpperBound());
+}
+
 // Tests state machine for input state kUninitialized, for a cluster time which is in the future.
 // The state machine is supposed to go into state kWaiting.
 TEST_F(DSV2StateUninitializedAndWaitingTest, StateUninitializedAllocationFutureClusterTime) {

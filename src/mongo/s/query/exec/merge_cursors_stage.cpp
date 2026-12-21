@@ -200,12 +200,9 @@ void MergeCursorsStage::setHighWaterMark(const BSONObj& highWaterMark) {
     _blockingResultsMerger->setHighWaterMark(highWaterMark);
 }
 
-void MergeCursorsStage::disablePromisedSortKeyHighWaterMarkAdvancement() {
-    _blockingResultsMerger->disablePromisedSortKeyHighWaterMarkAdvancement();
-}
-
-void MergeCursorsStage::enablePromisedSortKeyHighWaterMarkAdvancement() {
-    _blockingResultsMerger->enablePromisedSortKeyHighWaterMarkAdvancement();
+void MergeCursorsStage::setPromisedSortKeyHighWaterMarkUpperBound(
+    boost::optional<Timestamp> upperBound) {
+    _blockingResultsMerger->setPromisedSortKeyHighWaterMarkUpperBound(std::move(upperBound));
 }
 
 void MergeCursorsStage::setNextHighWaterMarkDeterminingStrategy(

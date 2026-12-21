@@ -699,9 +699,11 @@ TEST_F(
     // Undo mode must have been turned on when entering the degraded fetching state.
     ASSERT_TRUE(*getCursorManagerMock(params)->getUndoNextMode());
 
-    // Promised sort keys must not advance the client-visible high water mark while reading a
-    // bounded segment, as a promise could point beyond the segment end.
-    ASSERT_FALSE(*getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkAdvancement());
+    // Only promises before the segment end may advance the client-visible high water mark while
+    // reading a bounded segment, as a promise could point beyond the segment end.
+    ASSERT_TRUE(getCursorManagerMock(params)->promisedSortKeyHighWaterMarkUpperBoundWasSet());
+    ASSERT_EQ(boost::optional<Timestamp>(Timestamp(23, 2)),
+              getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkUpperBound());
 
     // Calling the state machine will start a new segment.
     getCursorManagerMock(params)->setTimestampForCurrentHighWaterMark(Timestamp(23, 3));
@@ -716,9 +718,11 @@ TEST_F(
     ASSERT_FALSE(result.has_value());
     ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, docSource->getState_forTest());
 
-    // Entering an unbounded segment must re-enable advancement of the client-visible high water
-    // mark from promised sort keys.
-    ASSERT_TRUE(*getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkAdvancement());
+    // Entering an unbounded segment must allow all promised sort keys to advance the client-visible
+    // high water mark again.
+    ASSERT_TRUE(getCursorManagerMock(params)->promisedSortKeyHighWaterMarkUpperBoundWasSet());
+    ASSERT_FALSE(
+        getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkUpperBound().has_value());
 
     const stdx::unordered_set<ShardId> expectedShardCursors = {ShardId("shardB")};
     ASSERT_FALSE(params->cursorManager->isCursorOnConfigServerOpen());
@@ -941,6 +945,7 @@ TEST_F(DSV2StateFetchingNormalAndDegradedTest,
                                 /*validateStateTransition=*/false);
     docSource->setSegmentStartTimestamp_forTest(ts);
     docSource->setSegmentEndTimestamp_forTest(segmentEndTimestamp);
+    getCursorManagerMock(params)->setPromisedSortKeyHighWaterMarkUpperBound(segmentEndTimestamp);
 
     // Check return value 1 (pause).
     getCursorManagerMock(params)->setTimestampForCurrentHighWaterMark(Timestamp(23, 1));
@@ -976,9 +981,16 @@ TEST_F(DSV2StateFetchingNormalAndDegradedTest,
     ASSERT_FALSE(result.has_value());
     ASSERT_EQ(V2Stage::State::kFetchingStartingChangeStreamSegment, docSource->getState_forTest());
 
+    // The bound is only changed when the next segment is started, not when overfetch is undone.
+    ASSERT_EQ(boost::optional<Timestamp>(segmentEndTimestamp),
+              getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkUpperBound());
+
     result = docSource->runGetNextStateMachine_forTest();
     ASSERT_FALSE(result.has_value());
     ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, docSource->getState_forTest());
+
+    // Starting the unbounded segment clears the bound.
+    ASSERT_FALSE(getCursorManagerMock(params)->getPromisedSortKeyHighWaterMarkUpperBound());
 
     result = docSource->runGetNextStateMachine_forTest();
     ASSERT_TRUE(result.has_value());
