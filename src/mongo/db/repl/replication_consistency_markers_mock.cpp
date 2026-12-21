@@ -171,7 +171,8 @@ void ReplicationConsistencyMarkersMock::reloadEffectiveRecordIdsGroupId(Operatio
     _effectiveRecordIdsGroupId = std::move(membership);
 }
 
-void ReplicationConsistencyMarkersMock::clearRecordIdsGroupId(OperationContext* opCtx) {
+void ReplicationConsistencyMarkersMock::clearRecordIdsGroupId(OperationContext* opCtx,
+                                                              RecordIdsGroupIdClearMode mode) {
     std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);
     _recordIdsGroupId = boost::none;
     _effectiveRecordIdsGroupId = boost::none;

@@ -77,6 +77,7 @@
 #include "mongo/db/op_observer/op_observer_registry.h"
 #include "mongo/db/op_observer/operation_logger_impl.h"
 #include "mongo/db/op_observer/operation_logger_transaction_proxy.h"
+#include "mongo/db/op_observer/record_ids_group_membership_fcv_op_observer.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/periodic_runner_cache_pressure_rollback.h"
 #include "mongo/db/periodic_runner_job_abort_expired_transactions.h"
@@ -1518,6 +1519,7 @@ void setUpObservers(ServiceContext* serviceContext) {
     opObserverRegistry->addObserver(
         std::make_unique<repl::PrimaryOnlyServiceOpObserver>(serviceContext));
     opObserverRegistry->addObserver(std::make_unique<FcvOpObserver>());
+    opObserverRegistry->addObserver(std::make_unique<RecordIdsGroupMembershipFcvOpObserver>());
     opObserverRegistry->addObserver(std::make_unique<ClusterServerParameterOpObserver>());
 
     if (audit::opObserverRegistrar) {

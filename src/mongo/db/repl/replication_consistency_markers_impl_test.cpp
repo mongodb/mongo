@@ -405,7 +405,8 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     // A fenced clear on an empty collection is a no-op that leaves the collection in place. The
     // timestamped WriteUnitOfWork stands in for the fencing entry's.
     inTimestampedWriteUnitOfWork(opCtx, Timestamp(Seconds(100), 0), [&] {
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
     });
     ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
     ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
@@ -426,7 +427,8 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     // A fenced clear deletes the document at the fencing timestamp: the node is no longer a group
     // member, but the collection stays, so a later mint needs no recreation.
     inTimestampedWriteUnitOfWork(opCtx, Timestamp(Seconds(200), 0), [&] {
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
     });
     ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
     ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
@@ -441,11 +443,12 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     ASSERT_EQ(doc->getGroupId(), groupId);
     ASSERT_EQ(doc->getFoundingOpTime(), newFoundingOpTime);
 
-    // An unfenced clear drops the collection. The plain WriteUnitOfWork stands in for the one the
-    // flag-off startup clear and the standalone clears open around the call.
+    // An unfenced clear (the flag-off startup clear or a standalone clear) drops the collection.
+    // The plain WriteUnitOfWork stands in for the one those callers open around the call.
     {
         WriteUnitOfWork wuow(opCtx);
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kUnfenced);
         wuow.commit();
     }
     ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
@@ -500,7 +503,8 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdCach
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(
             shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(200), 0)));
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
         ASSERT_TRUE(consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
     }
     ASSERT_TRUE(consistencyMarkers.getRecordIdsGroupId(opCtx));
@@ -511,7 +515,8 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdCach
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(
             shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(200), 0)));
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
         ASSERT_TRUE(consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
         wuow.commit();
     }
@@ -542,7 +547,8 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, UnfencedClearDropsCollection)
     // The plain WriteUnitOfWork stands in for the one those callers open around the call.
     {
         WriteUnitOfWork wuow(opCtx);
-        consistencyMarkers.clearRecordIdsGroupId(opCtx);
+        consistencyMarkers.clearRecordIdsGroupId(
+            opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kUnfenced);
         ASSERT_TRUE(consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
         wuow.commit();
     }
@@ -831,7 +837,8 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
 
     // The clear rides the caller's WriteUnitOfWork (the fencing entry's, or one the unfenced
     // callers open around the call), so calling it outside of one is a programming error.
-    consistencyMarkers.clearRecordIdsGroupId(opCtx);
+    consistencyMarkers.clearRecordIdsGroupId(
+        opCtx, repl::ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kUnfenced);
 }
 
 DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,

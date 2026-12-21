@@ -232,7 +232,8 @@ TEST_F(NewPrimaryNoopTest, MintsAgainAfterAFencedClear) {
         WriteUnitOfWork wuow(opCtx());
         clearTs = getNextOpTime(opCtx()).getTimestamp();
         ASSERT_OK(shard_role_details::getRecoveryUnit(opCtx())->setTimestamp(clearTs));
-        consistencyMarkers()->clearRecordIdsGroupId(opCtx());
+        consistencyMarkers()->clearRecordIdsGroupId(
+            opCtx(), ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
         wuow.commit();
     }
     ASSERT_TRUE(recordIdsGroupIdCollectionExists());

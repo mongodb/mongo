@@ -1099,6 +1099,7 @@ replication.oplog:
     - src/mongo/db/op_observer/op_observer*
     - src/mongo/db/op_observer/fallback_op_observer*
     - src/mongo/db/op_observer/operation_logger*
+    - src/mongo/db/op_observer/record_ids_group_membership*
     - src/mongo/db/repl/*apply_ops*
     - src/mongo/db/repl/*bgsync*
     - src/mongo/db/repl/*consistency_markers*

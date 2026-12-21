@@ -542,7 +542,7 @@ Status ReplicationConsistencyMarkersImpl::initInternalCollections(OperationConte
                       "foundingOpTime"_attr = oldMarker->getFoundingOpTime());
             }
             WriteUnitOfWork wuow(opCtx);
-            clearRecordIdsGroupId(opCtx);
+            clearRecordIdsGroupId(opCtx, RecordIdsGroupIdClearMode::kUnfenced);
             wuow.commit();
         }
     }
@@ -755,16 +755,13 @@ void ReplicationConsistencyMarkersImpl::reloadEffectiveRecordIdsGroupId(Operatio
     _effectiveRecordIdsGroupId.emplace(std::move(membership));
 }
 
-void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* opCtx) {
+void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* opCtx,
+                                                              RecordIdsGroupIdClearMode mode) {
     invariant(shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork(),
               "clearRecordIdsGroupId must be called within a WriteUnitOfWork");
     auto ru = shard_role_details::getRecoveryUnit(opCtx);
 
-    // The WriteUnitOfWork's timestampedness selects the shape of the clear: fenced callers (a
-    // mismatched new-primary noop or a setFCV downgrade on a replica set member) ride the fencing
-    // entry's timestamped WriteUnitOfWork; unfenced callers (the flag-off startup clear, a
-    // standalone clear, or an FCV downgrade on a standalone) open their own untimestamped one.
-    if (ru->isTimestamped()) {
+    if (mode == RecordIdsGroupIdClearMode::kFenced) {
         // A fenced clear deletes the document at the fencing entry's timestamp and leaves the
         // collection in place.
 
@@ -800,11 +797,19 @@ void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* 
             // Nothing to delete: the document is absent.
             return;
         }
-        collection_internal::deleteDocument(opCtx,
-                                            collectionPtr,
-                                            kUninitializedStmtId,
-                                            recordId,
-                                            /*opDebug=*/nullptr);
+        {
+            // The marker lives in an unreplicated local collection: the delete rides the fencing
+            // entry's replication instead of producing an oplog entry of its own. Declaring the
+            // delete unreplicated is what allows the OpObserver notification that deleteDocument
+            // always issues to nest inside the fencing entry's observer chain on a replicated
+            // write, where ReservedTimes otherwise forbids recursion.
+            repl::UnreplicatedWritesBlock unreplicated(opCtx);
+            collection_internal::deleteDocument(opCtx,
+                                                collectionPtr,
+                                                kUninitializedStmtId,
+                                                recordId,
+                                                /*opDebug=*/nullptr);
+        }
         LOGV2(13992100,
               "Cleared the recordIdsGroupId marker at the fencing entry's timestamp",
               "timestamp"_attr = ru->getTimestamp());

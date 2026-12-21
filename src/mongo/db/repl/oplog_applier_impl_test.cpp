@@ -9416,7 +9416,7 @@ public:
         FAIL("Unexpected getEffectiveRecordIdsGroupId");
         return boost::none;
     }
-    void clearRecordIdsGroupId(OperationContext*) override {
+    void clearRecordIdsGroupId(OperationContext*, RecordIdsGroupIdClearMode) override {
         FAIL("Unexpected clearRecordIdsGroupId");
     }
 };

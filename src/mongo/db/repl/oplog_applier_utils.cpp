@@ -806,17 +806,19 @@ Status OplogApplierUtils::applyOplogEntryOrGroupedInsertsCommon(
                 // earlier point reverts it together with the data it fences. The batcher applies
                 // the no-op in a batch of its own, so the clear commits before any entry of the new
                 // primary's term applies.
-                writeConflictRetry(opCtx,
-                                   "clearRecordIdsGroupIdOnNewPrimaryNoop",
-                                   NamespaceString::kDefaultRecordIdsGroupIdNamespace,
-                                   [&] {
-                                       WriteUnitOfWork wuow(opCtx);
-                                       uassertStatusOK(
-                                           shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(
-                                               op->getTimestamp()));
-                                       consistencyMarkers->clearRecordIdsGroupId(opCtx);
-                                       wuow.commit();
-                                   });
+                writeConflictRetry(
+                    opCtx,
+                    "clearRecordIdsGroupIdOnNewPrimaryNoop",
+                    NamespaceString::kDefaultRecordIdsGroupIdNamespace,
+                    [&] {
+                        WriteUnitOfWork wuow(opCtx);
+                        uassertStatusOK(shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(
+                            op->getTimestamp()));
+                        consistencyMarkers->clearRecordIdsGroupId(
+                            opCtx,
+                            ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kFenced);
+                        wuow.commit();
+                    });
                 LOGV2(13811001,
                       "Cleared the Replicated RecordIds groupId on applying a new-primary no-op "
                       "that does not announce this node's group",

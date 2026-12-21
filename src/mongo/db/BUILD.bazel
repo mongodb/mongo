@@ -2967,6 +2967,7 @@ mongo_cc_library(
         "//src/mongo/db/op_observer:fallback_op_observer",
         "//src/mongo/db/op_observer:fcv_op_observer",
         "//src/mongo/db/op_observer:find_and_modify_images_op_observer",
+        "//src/mongo/db/op_observer:record_ids_group_membership_fcv_op_observer",
         "//src/mongo/db/op_observer",
         "//src/mongo/db/op_observer:op_observer_impl",
         "//src/mongo/db/op_observer:operation_logger_impl",

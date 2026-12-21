@@ -83,7 +83,7 @@ public:
     boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupIdIfLoaded(
         OperationContext* opCtx) const override;
     void reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) override;
-    void clearRecordIdsGroupId(OperationContext* opCtx) override;
+    void clearRecordIdsGroupId(OperationContext* opCtx, RecordIdsGroupIdClearMode mode) override;
 
 private:
     /**

@@ -189,6 +189,22 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "record_ids_group_membership_fcv_op_observer",
+    srcs = [
+        "record_ids_group_membership_fcv_op_observer.cpp",
+    ],
+    deps = [
+        ":op_observer",
+        "//src/mongo:base",
+        "//src/mongo/db:server_feature_flags",
+        "//src/mongo/db/commands:mongod_fcv",
+        "//src/mongo/db/repl:replication_process",
+        "//src/mongo/db/rss:persistence_provider",
+        "//src/mongo/db/rss:replicated_storage_service",
+    ],
+)
+
+mongo_cc_library(
     name = "fcv_op_observer",
     srcs = [
         "fcv_op_observer.cpp",
@@ -209,6 +225,7 @@ mongo_cc_unit_test(
     name = "db_op_observer_test",
     srcs = [
         "op_observer_impl_test.cpp",
+        "record_ids_group_membership_fcv_op_observer_test.cpp",
         "//src/mongo/db/topology/user_write_block:replica_set_write_block_op_observer_test.cpp",
         "//src/mongo/db/topology/user_write_block:user_write_block_mode_op_observer_test.cpp",
     ],
@@ -221,6 +238,7 @@ mongo_cc_unit_test(
         ":op_observer_impl",
         ":op_observer_util",
         ":operation_logger_impl",
+        ":record_ids_group_membership_fcv_op_observer",
         ":replica_set_write_block_op_observer",
         ":user_write_block_mode_op_observer",
         "//src/mongo/db:change_stream_pre_images_collection_manager",
@@ -236,6 +254,8 @@ mongo_cc_unit_test(
         "//src/mongo/db/repl:local_oplog_info",
         "//src/mongo/db/repl:oplog",
         "//src/mongo/db/repl:oplog_interface_local",
+        "//src/mongo/db/repl:replication_consistency_markers_impl",
+        "//src/mongo/db/repl:replication_process",
         "//src/mongo/db/repl:replmocks",
         "//src/mongo/db/repl:storage_interface_impl",
         "//src/mongo/db/session:session_catalog_mongod",
@@ -252,6 +272,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/transaction:session_table_manager",
         "//src/mongo/db/transaction:transaction_operations",
         "//src/mongo/otel/metrics:metrics_test_util",
+        "//src/mongo/unittest:server_parameter_guard",
     ],
 )
 

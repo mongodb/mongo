@@ -397,24 +397,31 @@ public:
     virtual void reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) = 0;
 
     /**
-     * Clears the recordIdsGroupId. The shape of the clear depends on the WriteUnitOfWork it is
-     * called within:
-     *
-     *  - Within the fencing entry's timestamped WriteUnitOfWork (a fenced clear: a mismatched
-     *    new-primary noop or a setFCV downgrade on a replica set member), this deletes the
-     *    document and leaves the collection in place, so the delete commits atomically with the
-     *    fencing entry at its timestamp and rollback-to-stable reverts them together.
-     *
-     *  - Within an untimestamped WriteUnitOfWork (the flag-off startup clear, the standalone
-     *    first-write clear, or an FCV downgrade on a standalone), this drops the collection,
-     *    untimestamped like its creation, and replication startup can recreate it (see
-     *    initInternalCollections) when the feature flag is on.
-     *
-     * It is idempotent. Storage errors fassert. A WriteConflictException escapes to the caller so
-     * that the whole fencing WriteUnitOfWork retries; this method must not retry internally
-     * because a write conflict requires aborting the fencing entry's other writes as well.
+     * The shape of a recordIdsGroupId clear, declared by the caller. The shape cannot be inferred
+     * from the ambient OperationContext: a replica set primary's WriteUnitOfWork is untimestamped
+     * while its op observers run (the fencing entry's timestamp is only assigned at commit), and
+     * a flag-off replica set member starts with replicated writes nominally on.
      */
-    virtual void clearRecordIdsGroupId(OperationContext* opCtx) = 0;
+    enum class RecordIdsGroupIdClearMode {
+        // The clear rides a fencing entry (a mismatched new-primary noop or a setFCV downgrade on
+        // a replica set member): the document is deleted and the collection left in place, so
+        // the delete commits atomically with the fencing entry at its timestamp and
+        // rollback-to-stable reverts them together.
+        kFenced,
+        // The clear stands alone (the flag-off startup clear, the standalone first-write clear,
+        // or an FCV downgrade on a standalone): the collection is dropped, untimestamped like
+        // its creation, and replication startup can recreate it (see initInternalCollections)
+        // when the feature flag is on.
+        kUnfenced,
+    };
+
+    /**
+     * Clears the recordIdsGroupId in the shape 'mode' declares. It is idempotent. Storage errors
+     * fassert. A WriteConflictException escapes to the caller so that the whole fencing
+     * WriteUnitOfWork retries; this method must not retry internally because a write conflict
+     * requires aborting the fencing entry's other writes as well.
+     */
+    virtual void clearRecordIdsGroupId(OperationContext* opCtx, RecordIdsGroupIdClearMode mode) = 0;
 };
 
 }  // namespace repl
