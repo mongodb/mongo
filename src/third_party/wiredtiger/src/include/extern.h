@@ -1442,7 +1442,7 @@ extern int __wti_btcur_evict_reposition(WT_CURSOR_BTREE *cbt)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern int __wti_btree_new_leaf_page(WT_SESSION_IMPL *session, WT_REF *ref)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
-extern int __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
+extern int __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref, bool prev)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));
 extern int __wti_btree_tree_open(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_size)
   WT_GCC_FUNC_DECL_ATTRIBUTE((warn_unused_result));

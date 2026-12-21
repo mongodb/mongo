@@ -15,12 +15,14 @@
  *     a split happens).
  */
 int
-__wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
+__wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref, bool prev)
 {
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
+    WT_PAGE_INDEX *pindex;
     WT_REF *next_ref;
     uint64_t block_preload;
+    uint32_t entries, i, slot;
 
     conn = S2C(session);
     block_preload = 0;
@@ -57,12 +59,33 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
 
     pf->prefetch_skipped_with_parent = 0;
 
-    /* Load and decompress a set of pages into the cache. */
-    WT_INTL_FOREACH_BEGIN (session, (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home), next_ref) {
+    /*
+     * Queue the siblings that follow the cursor, in the direction it is moving. Start from the
+     * cursor's own slot in the parent: starting from the parent's first child instead queues the
+     * pages a backward scan has already passed (or will reach last), and the pages before a
+     * cursor's starting point when it was positioned mid-table.
+     */
+    __wt_ref_index_slot(session, ref, &pindex, &slot);
+    entries = pindex->entries;
+
+    for (i = 0; i < entries; i++) {
+        uint32_t index;
+
         /* Don't let the pre-fetch queue get overwhelmed. */
         if (__wt_tsan_suppress_load_uint64(&conn->prefetch.queue_count) > WT_MAX_PREFETCH_QUEUE ||
           block_preload > WT_PREFETCH_QUEUE_PER_TRIGGER)
             break;
+
+        if (prev) {
+            if (slot < i + 1)
+                break;
+            index = slot - (i + 1);
+        } else {
+            index = slot + 1 + i;
+            if (index >= entries)
+                break;
+        }
+        next_ref = pindex->index[index];
 
         /*
          * Skip queuing pages that are already in cache or are internal. They aren't the pages we
@@ -88,7 +111,6 @@ __wti_btree_prefetch(WT_SESSION_IMPL *session, WT_PREFETCH *pf, WT_REF *ref)
             ++block_preload;
         }
     }
-    WT_INTL_FOREACH_END;
     pf->prefetch_prev_ref_home = (WT_PAGE *)__wt_atomic_load_ptr_relaxed(&ref->home);
 
     WT_STAT_CONN_INCRV(session, prefetch_pages_queued, block_preload);

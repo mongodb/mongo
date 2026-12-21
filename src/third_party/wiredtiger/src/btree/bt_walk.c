@@ -310,7 +310,7 @@ restart:
                 WT_ASSERT(session, ref != ref_orig);
 
                 if (__wt_session_prefetch_check(session, pf, ref, flags))
-                    WT_ERR(__wti_btree_prefetch(session, pf, ref));
+                    WT_ERR(__wti_btree_prefetch(session, pf, ref, prev));
 
                 goto done;
             }
@@ -383,7 +383,7 @@ descend:
                 if (count_prefetch)
                     __walk_prefetch_count(pf, ref, current_state);
                 if (__wt_session_prefetch_check(session, pf, ref, flags))
-                    WT_ERR(__wti_btree_prefetch(session, pf, ref));
+                    WT_ERR(__wti_btree_prefetch(session, pf, ref, prev));
 
                 /*
                  * Accumulate the size summary. Every page (leaf and internal) is swapped in here

@@ -195,9 +195,10 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
     WT_DECL_RET;
     uint64_t time_rec_start;
     uint32_t reconcile_flags;
-    bool signalled;
+    bool hs_cached, signalled;
 
     ckpt_threads = S2C(session)->ckpt_reconcile_threads;
+    hs_cached = false;
 
     /* Mark the session as a checkpoint worker session. */
     F_SET(session, WT_SESSION_CHECKPOINT);
@@ -230,6 +231,21 @@ __checkpoint_parallel_thread_run(WT_SESSION_IMPL *session, WT_THREAD *thread)
         if (FLD_ISSET(reconcile_flags, WT_REC_SAVE_IMAGE_CLEAN) &&
           !__wt_cache_scrub_image_budget_ok(session))
             FLD_CLR(reconcile_flags, WT_REC_SAVE_IMAGE_CLEAN);
+
+        /*
+         * Cache a history store cursor before reconciling: reconciliation opens the history store
+         * while holding the page lock, and taking the handle list lock for that open can deadlock
+         * with a thread waiting for exclusive access to a handle (that thread holds the handle list
+         * write lock and waits on eviction to drain). Eviction threads do the same before starting
+         * work. Once is enough: the history store dhandle is never closed by the sweep server, so
+         * the session's cached dhandle stays valid for the whole pass. Cache on the first entry
+         * rather than at thread start: the history store may not exist yet when the connection
+         * opens.
+         */
+        if (!hs_cached) {
+            WT_ERR(__wt_curhs_cache(session));
+            hs_cached = true;
+        }
 
         time_rec_start = __wt_clock(session);
         WT_WITH_DHANDLE(session, entry->dhandle,

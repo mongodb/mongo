@@ -198,7 +198,10 @@ class test_internal_access01(internal_access_matrix, wttest.WiredTigerTestCase):
             operations=(op_open_cursor, op_release_evict))),
         ('wiredtiger_table', dict(uri='table:WiredTigerApp', kind=WIREDTIGER)),
         ('metadata', dict(uri='file:WiredTiger.wt', kind=METADATA)),
-        ('history_store', dict(uri='file:WiredTigerHS.wt', kind=WIREDTIGER)),
+        # FIXME-WT-19341: verify and salvage need the history store exclusively, which a running
+        # eviction thread cannot tolerate.
+        ('history_store', dict(uri='file:WiredTigerHS.wt', kind=WIREDTIGER,
+            unsupported=(op_verify, op_salvage))),
         ('too_many_colons', dict(uri='table:a:b:c', kind=BAD_GROUPING)),
         ('no_prefix', dict(uri='ordinary', kind=BAD_PREFIX)),
     ]
