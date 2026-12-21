@@ -106,6 +106,14 @@ protected:
 
     bool isInCriticalSection(Phase phase) const override;
 
+    // Concurrent creates of config.system.sessions (one per shard's LogicalSessionCache refresh)
+    // can race with the lsidTTLIndex build started by the winning create. The failure is benign
+    // and self-correcting on the next refresh, so don't log it at error severity.
+    bool _shouldLogCompletionErrorAsWarning(const Status& status) const override {
+        return status.code() == ErrorCodes::BackgroundOperationInProgressForNamespace &&
+            originalNss() == NamespaceString::kLogicalSessionsNamespace;
+    }
+
 private:
     bool _mustAlwaysMakeProgress() override;
 
