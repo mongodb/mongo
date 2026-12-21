@@ -14,13 +14,13 @@ filters:
       - 10gen/server-replication-roar
   - "*read_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "*write_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "*rwconcern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "*replication_recovery*":
     approvers:
       - 10gen/server-replication-roar

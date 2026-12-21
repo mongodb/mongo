@@ -17,7 +17,7 @@ filters:
       - 10gen/server-networking-and-observability
   - "write_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "*extension*":
     approvers:
       - 10gen/query-integration-extensions-api

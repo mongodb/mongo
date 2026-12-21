@@ -30,10 +30,10 @@ filters:
       - 10gen/query-integration-observability
   - "server_read_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "server_write_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "api_version_metrics*":
     approvers:
       - 10gen/query-optimization

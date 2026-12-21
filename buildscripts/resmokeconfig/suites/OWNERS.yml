@@ -170,7 +170,7 @@ filters:
       - 10gen/server-networking-and-observability
   - "cwrwc*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "fcv*":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
@@ -200,7 +200,7 @@ filters:
       - 10gen/server-jstest-infra
   - "read_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "resmoke_end2end_tests.yml":
     approvers:
       - 10gen/devprod-test-infrastructure
@@ -215,7 +215,7 @@ filters:
       - 10gen/server-transactions
   - "write_concern*":
     approvers:
-      - 10gen/server-rw-concerns
+      - 10gen/server-replication-rfc
   - "*config_transitions_and_add_remove_shard.yml":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
