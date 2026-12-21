@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/ce/persistence/psame_task.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
-#include <cstddef>
+#include <utility>
 
 namespace mongo::ce {
 
@@ -18,11 +18,13 @@ namespace mongo::ce {
 class [[MONGO_MOD_PUBLIC]] FetchAndPersistSampleTask final : public PSAMETask {
 public:
     /**
-     * Asks to persist a sample of 'requestedSampleSize' documents of the collection 'nss' names.
-     *
-     * TODO SERVER-139904: Consider taking the UUID instead of the nss that may change.
+     * Create a task to fetch and persist a sample described by 'spec'.
      */
-    FetchAndPersistSampleTask(NamespaceString nss, size_t requestedSampleSize);
+    explicit FetchAndPersistSampleTask(SampleSpec spec) : _spec(std::move(spec)) {
+        tassert(14124900,
+                "FetchAndPersistSampleTask requires a spec that has 'expectedUuid' set",
+                _spec.expectedUuid);
+    }
 
     /**
      * The sample to draw and persist, as SampleManager::refresh() takes it.

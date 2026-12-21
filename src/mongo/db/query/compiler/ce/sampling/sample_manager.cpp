@@ -288,8 +288,9 @@ void scheduleSamplePersistence(OperationContext* opCtx,
     const size_t requestedSampleSize =
         calculatePersistentSampleSize(collection->getPersistentStatsConfig(),
                                       QueryKnobConfiguration(query_settings::QuerySettings{}));
-    if (!psameQueue.tryPush(
-            std::make_unique<FetchAndPersistSampleTask>(loadSpec.nss, requestedSampleSize))) {
+    SampleSpec persistSpec =
+        makePersistentSampleRequestSpec(loadSpec.nss, collection->uuid(), requestedSampleSize);
+    if (!psameQueue.tryPush(std::make_unique<FetchAndPersistSampleTask>(std::move(persistSpec)))) {
         // TODO SERVER-135432: Count the dropped requests.
         LOGV2_DEBUG(13542104,
                     5,
@@ -469,7 +470,8 @@ StatusWith<PersistedSampleSummary> SampleManager::refresh(OperationContext* opCt
 
     tassert(13786901, "refresh() requires a spec that has 'expectedUuid' set", spec.expectedUuid);
 
-    // Acquire the source collection to generate the sample.
+    // TODO SERVER-139904: Consider acquiring the source collection by UUID so a rename within
+    // the database doesn't invalidate the request.
     auto sourceCollection = acquireCollectionMaybeLockFree(
         opCtx,
         CollectionAcquisitionRequest::fromOpCtx(

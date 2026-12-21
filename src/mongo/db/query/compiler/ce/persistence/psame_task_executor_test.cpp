@@ -11,6 +11,7 @@
 #include "mongo/db/query/compiler/ce/persistence/refresh_collection_stats_task.h"
 #include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_manager.h"
+#include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/service_context_test_fixture.h"
@@ -75,9 +76,10 @@ protected:
 
     std::unique_ptr<ce::FetchAndPersistSampleTask> makeFetchAndPersistSampleTask(
         std::string_view collName = "Coll") {
-        return std::make_unique<ce::FetchAndPersistSampleTask>(
+        return std::make_unique<ce::FetchAndPersistSampleTask>(ce::makePersistentSampleRequestSpec(
             NamespaceString::createNamespaceString_forTest("TestDB", collName),
-            /*requestedSampleSize=*/10);
+            UUID::gen(),
+            /*requestedSampleSize=*/10));
     }
 
     std::unique_ptr<RefreshCollectionStatsTask> makeRefreshCollectionStatsTask() {
@@ -89,6 +91,14 @@ protected:
     StrictMock<MockSampleManager>* _sampleManager = nullptr;
     std::unique_ptr<PSAMETaskExecutor> _executor;
 };
+
+TEST(FetchAndPersistSampleTaskTest, RequiresExpectedUuid) {
+    auto spec = ce::makePersistentSampleRequestSpec(
+        NamespaceString::createNamespaceString_forTest("TestDB", "Coll"), UUID::gen(), 10);
+    spec.expectedUuid.reset();
+
+    ASSERT_TASSERT_CODE(ce::FetchAndPersistSampleTask(spec), 14124900);
+}
 
 TEST_F(PSAMETaskExecutorTest, ForwardsEveryFetchAndPersistSampleTaskToTheSameSampleManager) {
     auto first = makeFetchAndPersistSampleTask("First");

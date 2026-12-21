@@ -2835,12 +2835,13 @@ TEST_F(SamplingEstimatorTest, SamplingEstimatorRequestsPersistenceOnPersistedMis
     ScopedEnablePSAME psameEnabled;
     insertDocuments(kTestNss, createDocuments(10));
     // No sample is persisted, so the estimator samples on the fly and asks PSAME to persist one.
+    auto coll = acquireCollection(operationContext(), kTestNss);
     testing::StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(
+                    kTestNss, coll.getCollection().uuid(), defaultPersistentSampleSize())))
         .WillOnce(testing::Return(true));
 
-    auto coll = acquireCollection(operationContext(), kTestNss);
     auto colls = MultipleCollectionAccessor(coll, {}, false);
     SamplingEstimatorForTesting estimator(operationContext(),
                                           colls,

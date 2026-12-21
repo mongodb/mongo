@@ -215,15 +215,6 @@ describe("PSAME mongod lifecycle", function () {
             );
         } finally {
             try {
-                // TODO SERVER-141249: Remove this disablement once the sample persistence task
-                // includes the expectedUuid required by SampleManager::refresh(). Disabling
-                // automation before releasing the failpoint makes the worker skip the task,
-                // avoiding that assertion while this test verifies only miss-triggered scheduling.
-                assert.commandWorked(
-                    conn.adminCommand({
-                        setClusterParameter: {persistentStatsAutomation: {enabled: false}},
-                    }),
-                );
                 assert.commandWorked(
                     conn.adminCommand({
                         configureFailPoint: "hangPSAMEWorkerBeforeDequeue",

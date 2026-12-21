@@ -1077,7 +1077,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoSampleIsPers
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(_kTestNss,
+                                                   getCollectionUuid(operationContext(), _kTestNss),
+                                                   defaultPersistentSampleSize())))
         .WillOnce(Return(true));
 
     auto sample = loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue);
@@ -1097,7 +1099,7 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoGenerationIs
         /*clustered=*/true);
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(_kTestNss, uuid, defaultPersistentSampleSize())))
         .WillOnce(Return(true));
 
     ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
@@ -1113,7 +1115,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenThePersistedSa
                          /*numDocs=*/1);
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(_kTestNss,
+                                                   getCollectionUuid(operationContext(), _kTestNss),
+                                                   defaultPersistentSampleSize())))
         .WillOnce(Return(true));
 
     ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
@@ -1127,7 +1131,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfWholeDocumentsFo
                      BSON("_id" << 3 << "a" << 3 << "b" << 3)});
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(_kTestNss,
+                                                   getCollectionUuid(operationContext(), _kTestNss),
+                                                   defaultPersistentSampleSize())))
         .WillOnce(Return(true));
 
     // This load only needs field 'a', but the persisted sample serves every consumer.
@@ -1145,7 +1151,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfARandomSampleFor
     insertDocuments(_kTestNss, docs);
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+                tryPush(IsSamplePersistenceRequest(_kTestNss,
+                                                   getCollectionUuid(operationContext(), _kTestNss),
+                                                   defaultPersistentSampleSize())))
         .WillOnce(Return(true));
 
     ASSERT_FALSE(loadSample(operationContext(),
@@ -1165,7 +1173,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfTheDefaultSample
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     StrictMock<MockPSAMEQueue> psameQueue;
     EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(_kTestNss, /*requestedSampleSize=*/20)))
+                tryPush(IsSamplePersistenceRequest(_kTestNss,
+                                                   getCollectionUuid(operationContext(), _kTestNss),
+                                                   /*requestedSampleSize=*/20)))
         .Times(2)
         .WillRepeatedly(Return(true));
 
@@ -1191,8 +1201,11 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfTheSizeTheCollec
     ASSERT_OK(storageInterface()->createCollection(operationContext(), configuredNss, options));
     insertDocuments(configuredNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     StrictMock<MockPSAMEQueue> psameQueue;
-    EXPECT_CALL(psameQueue,
-                tryPush(IsSamplePersistenceRequest(configuredNss, /*requestedSampleSize=*/50)))
+    EXPECT_CALL(
+        psameQueue,
+        tryPush(IsSamplePersistenceRequest(configuredNss,
+                                           getCollectionUuid(operationContext(), configuredNss),
+                                           /*requestedSampleSize=*/50)))
         .WillOnce(Return(true));
 
     ASSERT_FALSE(

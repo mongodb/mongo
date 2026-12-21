@@ -459,15 +459,17 @@ public:
 
 /**
  * Matches a spec that requests persisting a random sample of 'requestedSampleSize' whole documents
- * of the collection 'nss' names.
+ * of the collection 'nss' names, provided that collection still has the UUID 'expectedUuid'.
  */
 testing::Matcher<const SampleSpec&> IsSamplePersistenceSpec(const NamespaceString& nss,
+                                                            const UUID& expectedUuid,
                                                             size_t requestedSampleSize);
 
 /**
  * Matches a FetchAndPersistSampleTask whose spec matches IsSamplePersistenceSpec(nss,
- * requestedSampleSize).
+ * expectedUuid, requestedSampleSize).
  */
 testing::Matcher<std::unique_ptr<PSAMETask>> IsSamplePersistenceRequest(const NamespaceString& nss,
+                                                                        const UUID& expectedUuid,
                                                                         size_t requestedSampleSize);
 }  // namespace mongo::ce

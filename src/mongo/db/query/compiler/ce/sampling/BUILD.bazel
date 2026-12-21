@@ -126,7 +126,6 @@ mongo_cc_library(
 mongo_cc_unit_test(
     name = "sampling_estimator_test",
     srcs = [
-        "fetch_and_persist_sample_task_test.cpp",
         "sample_manager_test.cpp",
         "sample_memory_util_test.cpp",
         "sampling_estimator_persistent_ndv_test.cpp",
