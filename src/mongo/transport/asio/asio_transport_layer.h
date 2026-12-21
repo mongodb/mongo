@@ -29,7 +29,6 @@
 
 #include <asio/basic_socket_acceptor.hpp>
 #include <asio/generic/stream_protocol.hpp>
-#include <boost/optional.hpp>
 
 namespace mongo {
 
@@ -212,10 +211,6 @@ public:
         return _listenerOptions.priorityPort;
     }
 
-    bool isSeclEnabled() const {
-        return _seclEnabled;
-    }
-
 #ifndef _WIN32
     bool isProxyUnixDomainSocket(const std::string& path) const;
 #endif
@@ -271,26 +266,19 @@ private:
     using TokenType = ScopeGuard<std::function<void()>>;
 
     struct AcceptorRecord;
-    class ListenerInterface;
 
     void _acceptConnection(AcceptorRecord& record);
 
-    /**
-     * Hands `session` to the session manager, logging instead of throwing DBException. Returns
-     * whether the session manager accepted it. With SECL, the session was already admitted against
-     * the limit on open sessions, which starting it does not check again.
-     */
-    bool _tryStartSession(std::shared_ptr<AsioSession> session);
+    /** Hands `session` to the session manager, logging instead of throwing DBException. */
+    void _tryStartSession(std::shared_ptr<AsioSession> session);
 
     /**
-     * Establishes `session` on its listener's reactor, on the strand that `session`'s
-     * socket belongs to: reads the PROXY header if the session is on a proxy port or socket, then
-     * classifies the connection and terminates TLS. Then moves the socket to the ingress reactor
-     * and starts the session. Called immediately after `listener` admits `session`, so the
-     * establishment deadline includes time waiting for a worker.
+     * Reads the PROXY header of `session` as it arrives, on the reactor that `session`'s socket
+     * belongs to, then moves the socket to the ingress reactor and starts the session. `token` is
+     * released after `session` has been passed to the session manager, or after an error occurs.
      */
-    void _establishThenStartSession(std::shared_ptr<AsioSession> session,
-                                    ListenerInterface& listener);
+    void _sourceProxyHeaderThenStartSession(std::shared_ptr<AsioSession> session,
+                                            std::unique_ptr<TokenType> token);
 
     template <typename Endpoint>
     StatusWith<std::shared_ptr<AsioSession>> _doSyncConnect(
@@ -313,16 +301,12 @@ private:
     std::mutex _mutex;
     void stopAcceptingSessionsWithLock(std::unique_lock<std::mutex> lk);
 
-    // AsioTransportLayer uses four reactor roles:
+    // AsioTransportLayer uses three reactor roles:
     //  - Ingress reactor (`_ingressReactor`): provides the I/O context used to create accepted
-    //    client sockets (with SECL, sockets move to it once established). It is intentionally not
-    //    run (see reason in below paragraph) and we instead perform read/write work synchronously
-    //    on session threads.
+    //    client sockets. It is intentionally not run (see reason in below paragraph) and we instead
+    //    perform read/write work synchronously on session threads.
     //  - Acceptor reactor(s): owned by each `ListenerInterface` (`_acceptorReactor`) and used only
-    //    for listening sockets and async_accept processing on the listener thread.
-    //  - Establishment reactor(s): owned by each `ListenerInterface` (`_establishmentReactor`) and
-    //    only used when SECL is enabled. A pool of threads runs it to establish accepted sockets
-    //    (PROXY header, classification, and TLS) before they move to the ingress reactor.
+    //    for listening sockets and async_accept processing on the listener thread(s).
     //  - Egress reactor (`_egressReactor`): owns outbound client sockets for egress connections.
     //
     // AsioTransportLayer should never call run() on `_ingressReactor`.
@@ -369,12 +353,6 @@ private:
 
     class ListenerInterface {
     public:
-        enum class AdmissionResult {
-            kAdmit,
-            kReject,
-            kStopped,
-        };
-
         ListenerInterface(std::mutex& sharedMutex,
                           std::shared_ptr<AsioReactor> reactor,
                           AsioTransportLayer* layer);
@@ -393,45 +371,9 @@ private:
 
         std::shared_ptr<AsioReactor> getReactor() const;
 
-        /** The reactor on which connections accepted for this listener are established. */
-        std::shared_ptr<AsioReactor> getEstablishmentReactor() const;
-
-        /**
-         * Starts the thread that listens and runs the acceptor reactor. Once listening, that thread
-         * starts `nEstablishmentThreads` more threads that run the establishment reactor.
-         */
-        void startListener(std::string threadName, int nEstablishmentThreads);
+        void startListener(std::string threadName);
 
         bool isListenerStarted() const;
-
-        /** True once stopListenerWithLock() has begun. Accepted sockets must then be closed. */
-        bool isStopping() const {
-            return _stopping.load();
-        }
-
-        /**
-         * Tracks `session` as establishing, unless `ingressEstablishmentMaxPendingConnections`
-         * sessions already are and `ignoreLimit` is false.
-         * Returns a result that indicates whether the session was admitted, rejected, or if the
-         * listener has closed and no more sessions will be admitted.
-         */
-        AdmissionResult tryAdmitSession(const std::shared_ptr<AsioSession>& session,
-                                        bool ignoreLimit);
-
-        /**
-         * Stops tracking `session` as establishing. Returns whether the caller may start it, which
-         * it may not once the listener is stopping. Stopping the listener then neither ends the
-         * session nor waits for it to be untracked; the caller must still be running on an
-         * establishment thread, which stopping the listener joins.
-         */
-        bool untrackSession(const std::shared_ptr<AsioSession>& session);
-
-        /**
-         * Counts an untracked session as established `establishedAfter` its admission, or as
-         * failed if that is none.
-         */
-        void recordEstablishment(boost::optional<Microseconds> establishedAfter);
-        size_t numEstablishingSessions() const;
 
         int getListenerPort() const {
             return _listenerPort;
@@ -448,19 +390,7 @@ private:
         getAcceptorRecords();
 
     private:
-        /**
-         * Set the listener state and notify the corresponding condition variable.
-         * Requires owning _sharedMutex for the duration of the call.
-         */
-        void _setListenerState(std::unique_lock<std::mutex>& lk, Listener::State newState);
-
-        void _runListener(std::string threadName, int nEstablishmentThreads);
-
-        /**
-         * Ends establishing sessions and waits up to `timeout` for them to be untracked.
-         * Logs a warning and continues shutdown if sessions remain.
-         */
-        void _endAndDrainEstablishingSessions(Milliseconds timeout);
+        void _runListener(std::string threadName);
 
         /** Unconditionally starts listening on all acceptors. */
         void _startListening(WithLock lk);
@@ -489,16 +419,6 @@ private:
         int _listenerPort = 0;
 
         std::mutex& _sharedMutex;
-        AsioTransportLayer* _asioTransportLayer;
-
-        Atomic<bool> _stopping{false};
-
-        mutable std::mutex _establishingMutex;
-        stdx::condition_variable _establishingCv;
-        stdx::unordered_set<std::shared_ptr<AsioSession>> _establishingSessions;
-
-        // Used to run session establishments on the SECL thread pool.
-        std::shared_ptr<AsioReactor> _establishmentReactor;
 
         // The _acceptorReactor contains all the sockets in _acceptors.
         std::shared_ptr<AsioReactor> _acceptorReactor;
@@ -506,11 +426,29 @@ private:
         std::vector<std::unique_ptr<AsioTransportLayer::AcceptorRecord>> _acceptorRecords;
 
         Listener _listener;
+
+        AsioTransportLayer* _asioTransportLayer;
     };
 
     // The number of sessions accepted on a load balancer port or proxy unix socket that are waiting
     // for, or receiving, their PROXY protocol header. Guarded by `_mutex`.
+    //
+    // Declared before the listener interfaces so that it is destroyed after them. Destroying a
+    // listener interface can destroy its acceptor reactor, along with the handlers of any PROXY
+    // header reads still pending on it. Their continuations then run, releasing their tokens (see
+    // `_makeParseProxyTokenIfPossible`), which lock `_mutex` and decrement this counter.
+    // Note that this matters in unit tests only, as mongod and mongos never destroy the listener
+    // interfaces once they have begun listening.
     int64_t _numConnectionsPendingProxyHeader{0};
+
+    // AsioTransportLayer should run its own thread that calls run() on _listenerInterfaceMainPort's
+    // _acceptorReactor to process calls to async_accept on the main port - this is the equivalent
+    // of the "listener" thread in other TransportLayers. If the priority port is specified,
+    // AsioTransportLayer should run a second thread that calls run() on
+    // _listenerInterfacePriorityPort's _acceptorReactor to process calls to async_accept on the
+    // priority port.
+    const std::unique_ptr<ListenerInterface> _listenerInterfaceMainPort;
+    const std::unique_ptr<ListenerInterface> _listenerInterfacePriorityPort;
 
     stdx::unordered_set<std::string> _proxyUnixSocketAddrs;
 
@@ -523,9 +461,8 @@ private:
     const std::unique_ptr<TimerService> _timerService;
 
     // Tracks the cumulative time the listener spends between accepting incoming connections to
-    // handing them off to dedicated connection threads, or with SECL, to posting their
-    // establishment. We use an int64 since Microseconds is not an arithmetic type for atomic
-    // operations.
+    // handing them off to dedicated connection threads. We use an int64 since Microseconds is not
+    // an arithmetic type for atomic operations.
     Atomic<std::int64_t> _listenerProcessingTotalMicros;
 
     // Same data as above but in histogram format.
@@ -539,36 +476,13 @@ private:
     // process them (e.g. perform TLS handshake).
     Counter64 _discardedDueToClientDisconnect;
 
-    // Whether the Session Establishment Concurrency Limiter (SECL) is enabled, by its
-    // feature flag and server parameter. If so, listeners establish accepted sockets on their
-    // reactors before starting sessions; see `_establishThenStartSession`.
-    const bool _seclEnabled;
-
-    // Sessions that SECL admitted against the limit on open sessions, but whose start has
-    // not yet returned. They count as open when later sessions are checked against that limit, so
-    // that the limit never refuses an admitted session once it starts.
-    Atomic<std::size_t> _admittedNotStarted{0};
+    // Whether to read PROXY protocol headers as their bytes arrive, on the acceptor reactor. Gated
+    // on the Session Establishment Concurrency Limiter (SECL) feature flag and server parameter.
+    const bool _useEventDrivenProxyParsing;
 
     // Counts the aggregate number of proxy connections that were dropped due to the server reaching
     // the maximum number of proxy connections pending proxy protocol header.
     Counter64 _discardedDueToMaximumPendingOnProxyHeader;
-
-    // Counts connections closed because their listener already had
-    // `ingressEstablishmentMaxPendingConnections` connections establishing.
-    Counter64 _discardedDueToMaxPendingEstablishment;
-
-    // Counts connections that matched ingressConnectionEstablishmentRateLimiterBypass on accept.
-    Counter64 _establishmentExempted;
-
-    // Every connection admitted for establishment eventually counts as either succeeded, if its
-    // session was started, or failed, if it was closed first.
-    Counter64 _establishmentAdmitted;
-    Counter64 _establishmentSucceeded;
-    Counter64 _establishmentFailed;
-
-    // Time from admission until establishment completes and the session is about to start, for
-    // connections that succeeded.
-    Histogram<Microseconds> _establishmentTimes;
 
     // Statistics on dns resolution latency in milliseconds.
     RollingStats _dnsResolveStatsMillis;
@@ -576,13 +490,6 @@ private:
     // Guards vector of replication sessions
     std::mutex _replicationSessionLock;
     std::vector<std::weak_ptr<AsioSession>> _replicationSessions;
-
-    // Each listener runs its acceptor reactor on a dedicated thread. Declare the listeners last
-    // so their reactors are destroyed while the state used by pending handlers is still alive.
-    // PROXY header continuations can release tokens under `_mutex`, and SECL continuations can
-    // decrement `_admittedNotStarted` and record establishment failures.
-    const std::unique_ptr<ListenerInterface> _listenerInterfaceMainPort;
-    const std::unique_ptr<ListenerInterface> _listenerInterfacePriorityPort;
 };
 
 }  // namespace transport

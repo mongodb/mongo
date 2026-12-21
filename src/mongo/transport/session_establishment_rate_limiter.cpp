@@ -57,12 +57,6 @@ SessionEstablishmentRateLimiter* SessionEstablishmentRateLimiter::get(ServiceCon
     return &sessionManager->getSessionEstablishmentRateLimiter();
 }
 
-bool SessionEstablishmentRateLimiter::isExemptedByBypassList(const Session& session) {
-    maxEstablishingConnsOverride.refreshSnapshot(maxEstablishingConnsOverrideSnapshot);
-    return maxEstablishingConnsOverrideSnapshot &&
-        session.isExemptedByCIDRList(*maxEstablishingConnsOverrideSnapshot);
-}
-
 Status SessionEstablishmentRateLimiter::throttleIfNeeded(Client* client) {
     // Exempt priority port sessions from rate limiters
     if (client->isPriorityPortClient()) {
@@ -71,7 +65,9 @@ Status SessionEstablishmentRateLimiter::throttleIfNeeded(Client* client) {
     }
 
     // Exempt session from rate limiters when its IP is whitelisted
-    if (isExemptedByBypassList(*client->session())) {
+    maxEstablishingConnsOverride.refreshSnapshot(maxEstablishingConnsOverrideSnapshot);
+    if (maxEstablishingConnsOverrideSnapshot &&
+        client->session()->isExemptedByCIDRList(*maxEstablishingConnsOverrideSnapshot)) {
         _rateLimiter.recordExemption();
         return Status::OK();
     }

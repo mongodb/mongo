@@ -57,9 +57,6 @@ public:
         return _maxOpenSessions;
     }
 
-    bool refuseIfAtSessionLimit(Session& session, std::size_t admittedNotStarted) override;
-    void startAdmittedSession(std::shared_ptr<Session> session) override;
-
     std::vector<std::pair<SessionId, std::string>> getOpenSessionIDs() const override;
 
     virtual SessionStats getSessionStats() const;
@@ -132,9 +129,6 @@ protected:
     // This bitset keeps track of which peer IDs are currently in use. These IDs are used to
     // distinguish replication sessions for metrics purposes
     std::bitset<repl::ReplSetConfig::kMaxMembers> _replicationPeerSlots;
-
-private:
-    void _startSession(std::shared_ptr<Session> session, bool enforceLimit);
 };
 
 /**
