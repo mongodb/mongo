@@ -4,6 +4,7 @@
 #include "mongo/db/admission/execution_control/throughput_probing.h"
 
 #include "mongo/db/admission/execution_control/throughput_probing_gen.h"
+#include "mongo/db/admission/ticketing/admission_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
@@ -15,10 +16,14 @@
 #include "mongo/util/tick_source.h"
 #include "mongo/util/tick_source_mock.h"
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include <boost/move/utility_core.hpp>
 #include <boost/optional.hpp>
@@ -280,6 +285,35 @@ protected:
                                   << "totalAmountIncreased" << 0ll << "timesProbedStable" << 0ll
                                   << "timesProbedUp" << 0ll << "timesProbedDown" << 0ll);
     } _statsTester;
+
+    // One successful probe-up so _stableThroughput is no longer zero.
+    void _establishStableThroughput() {
+        auto size = readTicketHolder().outof();
+        readTicketHolder().setPeakUsed_forTest(size);
+        readTicketHolder().setNumFinishedProcessing_forTest(1);
+        _tick();
+        _run();
+        ASSERT_GT(readTicketHolder().outof(), size);
+
+        readTicketHolder().setNumFinishedProcessing_forTest(3);
+        _tick();
+        _run();
+        ASSERT_EQ(throughputProbing()._state, ThroughputProbing::ProbingState::kStable);
+        ASSERT_GT(throughputProbing()._stableThroughput, 0);
+    }
+
+    std::vector<Ticket> _holdAll(TicketHolder& holder, OperationContext* opCtx) {
+        const int n = holder.outof();
+        _heldContexts.resize(n);
+        std::vector<Ticket> tickets;
+        tickets.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            tickets.push_back(holder.waitForTicket(opCtx, &_heldContexts[i]));
+        }
+        return tickets;
+    }
+
+    std::vector<MockAdmissionContext> _heldContexts;
 };
 
 class ThroughputProbingMaxConcurrencyTest : public ThroughputProbingTest {
@@ -432,6 +466,111 @@ TEST_F(ThroughputProbingTest, ProbeDownFails) {
     ASSERT_FALSE(_statsTester.probeIncemented("timesProbedUp"));
     ASSERT_FALSE(_statsTester.probeIncemented("timesProbedStable"));
     ASSERT(_statsTester.concurrencyKept()) << _statsTester.toString();
+}
+
+// Shrink cannot take a ticket back, and nothing finishes during the wait. That is saturation:
+// stay put instead of opening the pool (SERVER-128851).
+TEST_F(ThroughputProbingTest, StalledShrinkDoesNotProbeUpWhenThroughputCollapses) {
+    _establishStableThroughput();
+
+    auto client = getServiceContext()->getService()->makeClient("HoldWrites");
+    auto opCtx = client->makeOperationContext();
+    const auto writesBefore = writeTicketHolder().outof();
+    auto held = _holdAll(writeTicketHolder(), opCtx.get());
+
+    readTicketHolder().setPeakUsed_forTest(readTicketHolder().outof() - 1);
+    writeTicketHolder().setPeakUsed_forTest(writesBefore - 1);
+    _tick();
+
+    const auto previousTimeout = gStallDetectionTimeoutMs.load();
+    gStallDetectionTimeoutMs.store(1);
+    ScopeGuard restoreTimeout([&] { gStallDetectionTimeoutMs.store(previousTimeout); });
+    _run();
+
+    ASSERT_EQ(writeTicketHolder().outof(), writesBefore);
+    ASSERT_EQ(throughputProbing()._state, ThroughputProbing::ProbingState::kDown);
+    ASSERT_FALSE(held.empty());
+}
+
+// Shrink cannot take a ticket back, but operations keep completing at least at the stable rate.
+// Cancel the shrink on this tick and probe up (SERVER-142242).
+TEST_F(ThroughputProbingTest, StalledShrinkProbesUpWhenThroughputHolds) {
+    _establishStableThroughput();
+
+    auto client = getServiceContext()->getService()->makeClient("HoldWrites");
+    auto opCtx = client->makeOperationContext();
+    const auto writesBefore = writeTicketHolder().outof();
+    auto held = _holdAll(writeTicketHolder(), opCtx.get());
+
+    readTicketHolder().setPeakUsed_forTest(readTicketHolder().outof() - 1);
+    writeTicketHolder().setPeakUsed_forTest(writesBefore - 1);
+    _tick();
+
+    std::atomic<bool> stop{false};
+    std::thread completions([&] {
+        int64_t finished = writeTicketHolder().numFinishedProcessing();
+        while (!stop.load()) {
+            finished += 10000;
+            writeTicketHolder().setNumFinishedProcessing_forTest(finished);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    ScopeGuard stopCompletions([&] {
+        stop.store(true);
+        if (completions.joinable()) {
+            completions.join();
+        }
+    });
+
+    const auto previousTimeout = gStallDetectionTimeoutMs.load();
+    gStallDetectionTimeoutMs.store(50);
+    ScopeGuard restoreTimeout([&] { gStallDetectionTimeoutMs.store(previousTimeout); });
+    _run();
+
+    ASSERT_GT(writeTicketHolder().outof(), writesBefore);
+    ASSERT_EQ(throughputProbing()._state, ThroughputProbing::ProbingState::kUp);
+    ASSERT_FALSE(held.empty());
+}
+
+// The pool is already above the probe-up target. Reversing a stalled shrink must not try to
+// reach that lower target: acquire would block again.
+TEST_F(ThroughputProbingTest, StalledShrinkDoesNotShrinkWhenAlreadyAboveProbeUpTarget) {
+    _establishStableThroughput();
+
+    auto client = getServiceContext()->getService()->makeClient("HoldWrites");
+    auto opCtx = client->makeOperationContext();
+    const int inflated = 100;
+    ASSERT_LT(writeTicketHolder().outof(), inflated);
+    ASSERT_TRUE(writeTicketHolder().resize(opCtx.get(), inflated));
+    auto held = _holdAll(writeTicketHolder(), opCtx.get());
+
+    readTicketHolder().setPeakUsed_forTest(readTicketHolder().outof() - 1);
+    writeTicketHolder().setPeakUsed_forTest(inflated - 1);
+    _tick();
+
+    std::atomic<bool> stop{false};
+    std::thread completions([&] {
+        int64_t finished = writeTicketHolder().numFinishedProcessing();
+        while (!stop.load()) {
+            finished += 10000;
+            writeTicketHolder().setNumFinishedProcessing_forTest(finished);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    ScopeGuard stopCompletions([&] {
+        stop.store(true);
+        if (completions.joinable()) {
+            completions.join();
+        }
+    });
+
+    const auto previousTimeout = gStallDetectionTimeoutMs.load();
+    gStallDetectionTimeoutMs.store(50);
+    ScopeGuard restoreTimeout([&] { gStallDetectionTimeoutMs.store(previousTimeout); });
+    _run();
+
+    ASSERT_EQ(writeTicketHolder().outof(), inflated);
+    ASSERT_FALSE(held.empty());
 }
 
 TEST_F(ThroughputProbingMaxConcurrencyTest, NoProbeUp) {
