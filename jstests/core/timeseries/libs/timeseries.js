@@ -7,10 +7,12 @@ import {
     isViewlessTimeseriesOnlySuite,
     runTimeseriesChunkCommand,
 } from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
+import {dumpWtTable, wtExtractRecordsFromDump} from "jstests/disk/libs/wt_file_helper.js";
 import {isStableFCVSuite} from "jstests/libs/feature_compatibility_version.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {getRawOperationSpec, getTimeseriesCollForRawOps} from "jstests/libs/raw_operation_utils.js";
+import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
 
 /**
  * Read-only object with each of the numBucketReopeningsFailed* counters set to 0.
@@ -30,6 +32,39 @@ const bucketReopeningsFailedCounters = Object.freeze({
 });
 
 export var TimeseriesTest = class {
+    /**
+     * Reads the forward and reverse metadata dictionaries for a time-series collection and returns an object containing the entries from both.
+     * The mongod process must be stopped.
+     * TODO SERVER-142234: Use the $_internalReadContainer aggregation stage instead of dumpWtTable.
+     */
+    static readMetaDictionaries(dbpath, collectionUUID) {
+        const uuid = extractUUIDFromObject(collectionUUID);
+        const readDictionary = (ident) => {
+            const lines = dumpWtTable(ident, dbpath);
+            assert(
+                lines.some((line) => line.trim() === "Data"),
+                "missing table dump data",
+                {ident},
+            );
+            assert(
+                lines.some((line) => line.includes("key_format=u")),
+                "dictionary must use string keys",
+                {ident},
+            );
+            const records = wtExtractRecordsFromDump(lines);
+            assert.eq(0, records.length % 2, "incomplete dictionary entry", {ident});
+            const entries = [];
+            for (let i = 0; i < records.length; i += 2) {
+                entries.push({key: records[i], value: records[i + 1]});
+            }
+            return entries;
+        };
+        return {
+            forward: readDictionary(`internal-timeseriesMetaForward-${uuid}`),
+            reverse: readDictionary(`internal-timeseriesMetaReverse-${uuid}`),
+        };
+    }
+
     static verifyAndDropIndex(coll, shouldHaveOriginalSpec, indexName) {
         const checkIndexSpec = function (spec, userIndex) {
             assert(spec.hasOwnProperty("v"));

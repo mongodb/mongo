@@ -54,6 +54,7 @@
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/db/timeseries/storage/meta_dictionaries.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/db/timeseries/timeseries_index_schema_conversion_functions.h"
@@ -810,6 +811,10 @@ Status _setBucketingParametersAndAddClusteredIndex(OperationContext* opCtx,
  *
  * This function is used both for the creation of viewless timeseries collection and legacy
  * system.buckets collections.
+ *
+ * For viewless timeseries collections, creates the dictionary containers that map between meta
+ * values and meta indexes if the gTimeseriesMetaSortedBuckets feature flag is enabled.
+ * TODO SERVER-142189: Replicate the creation of the dictionary containers on secondaries.
  */
 void _createTimeseriesBucketsCollection(
     OperationContext* opCtx,
@@ -841,6 +846,14 @@ void _createTimeseriesBucketsCollection(
                                      catalogIdentifier));
 
     CollectionWriter collectionWriter(opCtx, targetNs);
+
+    if (!targetNs.isTimeseriesBucketsCollection() &&
+        feature_flags::gTimeseriesMetaSortedBuckets.isEnabledUseLatestFCVWhenUninitialized(
+            VersionContext::getDecoration(opCtx),
+            serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
+        uassertStatusOK(timeseries::storage::MetaDictionaries::create(
+            opCtx, targetNs, collectionWriter->uuid()));
+    }
 
     BSONObj validatedCollator;
     if (!collOptions.collation.isEmpty()) {

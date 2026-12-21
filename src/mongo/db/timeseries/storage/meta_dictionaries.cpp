@@ -151,11 +151,7 @@ MetaDictionaries& MetaDictionaries::operator=(MetaDictionaries&&) noexcept = def
 StatusWith<MetaDictionaries> MetaDictionaries::create(OperationContext* opCtx,
                                                       const NamespaceString& nss,
                                                       const UUID& collectionUUID) {
-    Lock::GlobalLock lock(
-        opCtx,
-        MODE_IX,
-        Lock::GlobalLockOptions{.explicitIntent =
-                                    rss::consensus::IntentRegistry::Intent::LocalWrite});
+    invariant(shard_role_details::getLocker(opCtx)->isCollectionLockedForMode(nss, MODE_IX));
     const auto forwardIdent = "internal-timeseriesMetaForward-" + collectionUUID.toString();
     const auto reverseIdent = "internal-timeseriesMetaReverse-" + collectionUUID.toString();
 

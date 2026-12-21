@@ -33,8 +33,12 @@
 #include "mongo/db/shard_role/shard_catalog/virtual_collection_impl.h"
 #include "mongo/db/shard_role/shard_catalog/virtual_collection_options.h"
 #include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/kv/kv_engine.h"
+#include "mongo/db/storage/record_store.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/storage/write_unit_of_work.h"
+#include "mongo/db/timeseries/storage/meta_dictionaries.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/db/timeseries/timeseries_test_util.h"
 #include "mongo/stdx/utility.h"
@@ -42,6 +46,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/uuid.h"
 
 #include <memory>
@@ -979,6 +984,190 @@ TEST_F(CreateCollectionTest, FixedBucketingExplicitMismatchOnRecreateFails) {
     const auto status =
         createCollection(opCtx.get(), nss, conflictingOptions, /*idIndex=*/boost::none);
     ASSERT_EQ(status.code(), ErrorCodes::NamespaceExists);
+}
+
+class CreateTimeseriesMetaDictionariesTest : public CreateCollectionTest {
+protected:
+    void setUp() override {
+        CreateCollectionTest::setUp();
+        _opCtx = makeOpCtx();
+    }
+
+    void tearDown() override {
+        _opCtx.reset();
+        CreateCollectionTest::tearDown();
+    }
+
+    OperationContext* opCtx() {
+        return _opCtx.get();
+    }
+
+    CollectionOptions timeseriesOptions() {
+        CollectionOptions options;
+        options.timeseries = TimeseriesOptions("t");
+        return options;
+    }
+
+    std::string dictionaryIdent(bool forward, const UUID& uuid) {
+        return std::string(forward ? "internal-timeseriesMetaForward-"
+                                   : "internal-timeseriesMetaReverse-") +
+            uuid.toString();
+    }
+
+    void assertDictionaries(const NamespaceString& nss, const UUID& uuid) {
+        Lock::GlobalLock lock(opCtx(), MODE_IS);
+        auto* engine = getServiceContext()->getStorageEngine()->getEngine();
+        auto& ru = *shard_role_details::getRecoveryUnit(opCtx());
+        for (bool forward : {true, false}) {
+            const auto ident = dictionaryIdent(forward, uuid);
+            ASSERT_TRUE(engine->hasIdent(ru, ident)) << ident;
+            auto rs = engine->getRecordStore(opCtx(),
+                                             nss,
+                                             ident,
+                                             RecordStore::Options{.keyFormat = KeyFormat::String},
+                                             boost::none);
+            ASSERT_TRUE(rs);
+            ASSERT_EQ(rs->keyFormat(), KeyFormat::String);
+            auto cursor = rs->getCursor(opCtx(), ru);
+            size_t count = 0;
+            while (cursor->next()) {
+                ++count;
+            }
+            ASSERT_EQ(count, 0u) << ident;
+        }
+    }
+
+    std::vector<std::string> getDictionaryIdents() {
+        Lock::GlobalLock lock(opCtx(), MODE_IS);
+        auto* engine = getServiceContext()->getStorageEngine()->getEngine();
+        auto& ru = *shard_role_details::getRecoveryUnit(opCtx());
+        std::vector<std::string> result;
+        for (auto& ident : engine->getAllIdents(ru)) {
+            if (ident.starts_with("internal-timeseriesMetaForward-") ||
+                ident.starts_with("internal-timeseriesMetaReverse-")) {
+                result.push_back(ident);
+            }
+        }
+        return result;
+    }
+
+    void completeDictionaryDrops(const UUID& uuid) {
+        Lock::GlobalLock lock(opCtx(), MODE_IX);
+        shard_role_details::getRecoveryUnit(opCtx())->abandonSnapshot();
+        auto* engine = getServiceContext()->getStorageEngine();
+        for (bool forward : {true, false}) {
+            ASSERT_OK(
+                engine->immediatelyCompletePendingDrop(opCtx(), dictionaryIdent(forward, uuid)));
+        }
+    }
+
+    const NamespaceString _nss = NamespaceString::createNamespaceString_forTest("test.ts");
+
+private:
+    unittest::ServerParameterGuard _metaSorted{"featureFlagTimeseriesMetaSortedBuckets", true};
+    ServiceContext::UniqueOperationContext _opCtx;
+};
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, TimeseriesCollectionWithMetaField) {
+    auto options = timeseriesOptions();
+    options.timeseries->setMetaField("m"sv);
+    ASSERT_OK(createCollection(opCtx(), _nss, options, boost::none));
+    ASSERT_TRUE(collectionExists(opCtx(), _nss));
+    ASSERT_FALSE(collectionExists(opCtx(), _nss.makeTimeseriesBucketsNamespace()));
+    assertDictionaries(_nss, getCollectionUuid(opCtx(), _nss));
+    ASSERT_EQ(getDictionaryIdents().size(), 2u);
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, TimeseriesCollectionWithoutMetaField) {
+    ASSERT_OK(createCollection(opCtx(), _nss, timeseriesOptions(), boost::none));
+    assertDictionaries(_nss, getCollectionUuid(opCtx(), _nss));
+    ASSERT_EQ(getDictionaryIdents().size(), 2u);
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, FeatureFlagOff) {
+    unittest::ServerParameterGuard metaSorted("featureFlagTimeseriesMetaSortedBuckets", false);
+    ASSERT_OK(createCollection(opCtx(), _nss, timeseriesOptions(), boost::none));
+    ASSERT_TRUE(collectionExists(opCtx(), _nss));
+    ASSERT_TRUE(getDictionaryIdents().empty());
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, NonTimeseriesCollection) {
+    ASSERT_OK(createCollection(opCtx(), _nss, CollectionOptions{}, boost::none));
+    ASSERT_TRUE(collectionExists(opCtx(), _nss));
+    ASSERT_TRUE(getDictionaryIdents().empty());
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, CollectionOptionsArePreserved) {
+    // Granularity and custom bucketing parameters cannot be specified together.
+    for (bool useGranularity : {false, true}) {
+        const auto nss = NamespaceString::createNamespaceString_forTest(
+            "test", useGranularity ? "granularity" : "customBucketing");
+        auto options = timeseriesOptions();
+        options.timeseries->setMetaField("m"sv);
+        if (useGranularity) {
+            options.timeseries->setGranularity(BucketGranularityEnum::Hours);
+        } else {
+            options.timeseries->setBucketRoundingSeconds(7200);
+            options.timeseries->setBucketMaxSpanSeconds(7200);
+        }
+        options.expireAfterSeconds = 100;
+        options.collation = BSON("locale" << "en" << "strength" << 2);
+        ASSERT_OK(createCollection(opCtx(), nss, options, boost::none));
+        const auto stored = getCollectionOptions(opCtx(), nss);
+        ASSERT_EQ(stored.timeseries->getTimeField(), "t");
+        ASSERT_EQ(stored.timeseries->getMetaField(), options.timeseries->getMetaField());
+        if (useGranularity) {
+            ASSERT_EQ(stored.timeseries->getGranularity(), BucketGranularityEnum::Hours);
+        } else {
+            ASSERT_EQ(stored.timeseries->getBucketRoundingSeconds(), 7200);
+            ASSERT_EQ(stored.timeseries->getBucketMaxSpanSeconds(), 7200);
+        }
+        ASSERT_EQ(stored.expireAfterSeconds, options.expireAfterSeconds);
+        ASSERT_EQ(stored.collation["locale"].valueStringData(), "en");
+        ASSERT_EQ(stored.collation["strength"].numberInt(), 2);
+        assertDictionaries(nss, *stored.uuid);
+    }
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, CollectionsHaveDistinctDictionaryPairs) {
+    const auto otherNss = NamespaceString::createNamespaceString_forTest("test.other");
+    ASSERT_OK(createCollection(opCtx(), _nss, timeseriesOptions(), boost::none));
+    ASSERT_OK(createCollection(opCtx(), otherNss, timeseriesOptions(), boost::none));
+    const auto uuid = getCollectionUuid(opCtx(), _nss);
+    const auto otherUuid = getCollectionUuid(opCtx(), otherNss);
+    ASSERT_NE(uuid, otherUuid);
+    assertDictionaries(_nss, uuid);
+    assertDictionaries(otherNss, otherUuid);
+    ASSERT_EQ(getDictionaryIdents().size(), 4u);
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, DictionaryCreationFailureRollsBackCollectionCreation) {
+    auto options = timeseriesOptions();
+    options.uuid = UUID::gen();
+    {
+        FailPointEnableBlock fail("failAfterFirstMetaDictionaryCreation");
+        ASSERT_EQ(createCollection(opCtx(), _nss, options, boost::none).code(),
+                  ErrorCodes::OperationFailed);
+    }
+    ASSERT_FALSE(collectionExists(opCtx(), _nss));
+    completeDictionaryDrops(*options.uuid);
+    ASSERT_TRUE(getDictionaryIdents().empty());
+    ASSERT_OK(createCollection(opCtx(), _nss, options, boost::none));
+    assertDictionaries(_nss, *options.uuid);
+}
+
+TEST_F(CreateTimeseriesMetaDictionariesTest, WriteConflictsRetryEntireCollectionCreation) {
+    auto options = timeseriesOptions();
+    options.uuid = UUID::gen();
+    FailPointEnableBlock fail("failAfterFirstMetaDictionaryCreation",
+                              FailPoint::ModeOptions{.mode = FailPoint::nTimes,
+                                                     .val = 3,
+                                                     .extra = BSON("writeConflict" << true)});
+    ASSERT_OK(createCollection(opCtx(), _nss, options, boost::none));
+    ASSERT_EQ(getCollectionUuid(opCtx(), _nss), *options.uuid);
+    assertDictionaries(_nss, *options.uuid);
+    ASSERT_EQ(fail.wait(3), 3);
+    ASSERT_EQ(getDictionaryIdents().size(), 2u);
 }
 
 TEST_F(CreateCollectionTest, CreateCollectionForApplyOpsTimeseries) {

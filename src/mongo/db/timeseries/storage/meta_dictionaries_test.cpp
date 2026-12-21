@@ -17,6 +17,7 @@
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/scopeguard.h"
 
 #include <array>
 #include <functional>
@@ -27,10 +28,29 @@
 #include <variant>
 #include <vector>
 
+#include <boost/optional.hpp>
+
 namespace mongo::timeseries::storage {
 
 class MetaDictionariesTest : public CatalogTestFixture {
 protected:
+    void setUp() override {
+        CatalogTestFixture::setUp();
+        _dbLock.emplace(operationContext(),
+                        nss.dbName(),
+                        MODE_IX,
+                        Date_t::max(),
+                        Lock::DBLockSkipOptions{
+                            .explicitIntent = rss::consensus::IntentRegistry::Intent::LocalWrite});
+        _collectionLock.emplace(operationContext(), nss, MODE_IX);
+    }
+
+    void tearDown() override {
+        _collectionLock.reset();
+        _dbLock.reset();
+        CatalogTestFixture::tearDown();
+    }
+
     const NamespaceString nss = NamespaceString::createNamespaceString_forTest("test.ts");
     const UUID uuid = UUID::gen();
 
@@ -229,6 +249,10 @@ protected:
         assertForwardEntry(dictionaries, partition, metadata, index);
         assertReverseEntry(dictionaries, partition, metadata, index);
     }
+
+private:
+    boost::optional<Lock::DBLock> _dbLock;
+    boost::optional<Lock::CollectionLock> _collectionLock;
 };
 
 TEST_F(MetaDictionariesTest, BasicCreation) {

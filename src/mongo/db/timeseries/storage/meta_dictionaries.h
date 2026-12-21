@@ -58,6 +58,8 @@ public:
      * Reusing an empty dictionary is required because the storage engine may report successfully
      * dropping a table but leave it as empty, preventing its recreation.
      *
+     * The caller must hold at least a MODE_IX lock on 'nss'.
+     *
      * TODO SERVER-114575 - revisit whether dropping a layered table can still leave an empty entry.
      */
     static StatusWith<MetaDictionaries> create(OperationContext* opCtx,
