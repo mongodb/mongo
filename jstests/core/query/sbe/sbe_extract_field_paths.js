@@ -18,7 +18,7 @@
  *    query_intensive_pbt,
  * ]
  */
-import {getEngine} from "jstests/libs/query/analyze_plan.js";
+import {getEngine, getPlanStages} from "jstests/libs/query/analyze_plan.js";
 import {getSbePlanStages} from "jstests/libs/query/sbe_explain_helpers.js";
 import {resultsEq} from "jstests/aggregation/extras/utils.js";
 import {fc} from "jstests/third_party/fast_check/fc-3.1.0.js";
@@ -192,6 +192,14 @@ function run(pipeline, numExpectedExtractStages) {
     const explain = db.c.explain("executionStats").aggregate(pipeline);
     assert.eq(getEngine(explain), "sbe", "Should use SBE engine");
 
+    // If the query is parallel, expect DOP clones of the extract_field_paths for each parallelized stage
+    const extractExchangeStages = getSbePlanStages(explain, "exchange_gather");
+    for (let i = 0; i < extractExchangeStages.length; i++) {
+        const parallelizedStages = getPlanStages(extractExchangeStages[i], "extract_field_paths");
+        numExpectedExtractStages +=
+            (extractExchangeStages[i].actualDop - 1) *
+            (parallelizedStages.length / extractExchangeStages[i].actualDop);
+    }
     const extractStages = getSbePlanStages(explain, "extract_field_paths");
     assert.eq(
         extractStages.length,
