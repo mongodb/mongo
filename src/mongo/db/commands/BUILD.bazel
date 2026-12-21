@@ -599,6 +599,7 @@ mongo_cc_library(
         "//src/mongo/db/shard_role/lock_manager",
         "//src/mongo/db/shard_role/lock_manager:exception_util",
         "//src/mongo/db/storage:backup_cursor_hooks",
+        "//src/mongo/db/storage:journal_flusher",
         "//src/mongo/util:background_job",
         "//src/mongo/util/concurrency:spin_lock",
     ],
