@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: SSPL-1.0
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
+#include "mongo/db/dbdirectclient.h"
+#include "mongo/db/namespace_string.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
 #include "mongo/unittest/unittest.h"
 
 namespace mongo {
@@ -147,6 +151,54 @@ TEST(RemoveRidFieldFromOpsTest, NestedApplyOpsExtraFieldsArePreservedWhileRidIsS
         " preCondition: [{ns: 'db.coll', q: {_id: 5}, res: {x: 19}}]}");
 
     ASSERT_BSONOBJ_EQ(removeRidFieldFromOps(cmd), expected);
+}
+
+class ApplyOpsStorageOptionsTest : public CatalogTestFixture {};
+
+TEST_F(ApplyOpsStorageOptionsTest, DuplicateCreateStorageOptionFieldsAreAllValidated) {
+    auto opCtx = operationContext();
+    DBDirectClient client(opCtx);
+
+    const BSONObj allowed = BSON("wiredTiger" << BSON("configString" << "block_compressor=zstd"));
+    const BSONObj disallowed = BSON("wiredTiger" << BSON("configString" << "dictionary=10"));
+
+    const auto dbName =
+        NamespaceString::createNamespaceString_forTest("unittests.collection").dbName();
+    auto runCreate = [&](const BSONObj& createObj) {
+        BSONObj cmd = BSON("applyOps" << BSON_ARRAY(
+                               BSON("op" << "c" << "ns" << "unittests.$cmd" << "o" << createObj)));
+        BSONObj result;
+        ASSERT_FALSE(client.runCommand(dbName, cmd, result)) << result;
+        ASSERT_EQ(result.getIntField("code"), ErrorCodes::IllegalOperation) << result;
+    };
+
+    {
+        BSONObjBuilder b;
+        b.append("create", "dupStorageEngine");
+        b.append("storageEngine", allowed);
+        b.append("storageEngine", disallowed);
+        runCreate(b.obj());
+    }
+    {
+        BSONObjBuilder b;
+        b.append("create", "dupIndexOptionDefaults");
+        b.append("indexOptionDefaults", BSON("storageEngine" << allowed));
+        b.append("indexOptionDefaults", BSON("storageEngine" << disallowed));
+        runCreate(b.obj());
+    }
+    {
+        BSONObjBuilder b;
+        b.append("create", "dupIdIndex");
+        b.append("idIndex", BSON("storageEngine" << allowed));
+        b.append("idIndex", BSON("storageEngine" << disallowed));
+        runCreate(b.obj());
+    }
+    {
+        BSONObjBuilder idIndex;
+        idIndex.append("storageEngine", allowed);
+        idIndex.append("storageEngine", disallowed);
+        runCreate(BSON("create" << "dupNestedIdIndexStorageEngine" << "idIndex" << idIndex.obj()));
+    }
 }
 
 }  // namespace

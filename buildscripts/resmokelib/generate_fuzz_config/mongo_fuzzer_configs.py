@@ -211,12 +211,11 @@ def generate_table_configs(rng):
     ret = generate_special_table_configs(rng, ret, params)
 
     return (
-        "block_compressor={0},internal_page_max={1},leaf_page_max={2},leaf_value_max={3},"
-        "memory_page_max={4},prefix_compression={5},split_pct={6}".format(
+        "block_compressor={0},internal_page_max={1},leaf_page_max={2},"
+        "memory_page_max={3},prefix_compression={4},split_pct={5}".format(
             ret["block_compressor"],
             ret["internal_page_max"],
             ret["leaf_page_max"],
-            ret["leaf_value_max"],
             ret["memory_page_max"],
             ret["prefix_compression"],
             ret["split_pct"],

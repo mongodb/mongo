@@ -21,6 +21,7 @@
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/shard_catalog/document_validation.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/db/versioning_protocol/stale_exception.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
@@ -56,6 +57,47 @@ bool checkCOperationType(const BSONObj& opObj, const std::string_view opName) {
     }
     return false;
 }
+
+namespace {
+
+void validateCreateStorageOptions(OperationContext* opCtx, const BSONObj& createCommand) {
+    auto service = opCtx->getServiceContext();
+    auto validateIndexStorageEngine = [&](const BSONObj& obj) {
+        for (const auto& elem : obj) {
+            if (elem.fieldNameStringData() == "storageEngine" && elem.type() == BSONType::object) {
+                uassertStatusOK(validateUserIndexStorageOptions(service, elem.Obj()));
+            }
+        }
+    };
+    for (const auto& elem : createCommand) {
+        if (elem.type() != BSONType::object) {
+            continue;
+        }
+        const auto name = elem.fieldNameStringData();
+        if (name == "storageEngine") {
+            uassertStatusOK(validateUserCollectionStorageOptions(service, elem.Obj()));
+        } else if (name == "indexOptionDefaults" || name == "idIndex") {
+            validateIndexStorageEngine(elem.Obj());
+        }
+    }
+}
+
+void validateApplyOpsStorageOptions(OperationContext* opCtx, const BSONObj& applyOpsCommand) {
+    for (const auto& op : applyOpsCommand.firstElement().Array()) {
+        const BSONObj opObj = op.Obj();
+        if (opObj["op"].valueStringDataSafe() != "c") {
+            continue;
+        }
+        const BSONObj o = opObj["o"].Obj();
+        if (o.firstElementFieldNameStringData() == "create") {
+            validateCreateStorageOptions(opCtx, o);
+        } else if (o.firstElementFieldNameStringData() == "applyOps") {
+            validateApplyOpsStorageOptions(opCtx, o);
+        }
+    }
+}
+
+}  // namespace
 
 /**
  * Returns kNeedsSuperuser, if the provided applyOps command contains an empty applyOps command or
@@ -344,6 +386,7 @@ public:
         }
 
         BSONObj cmdObjFiltered = removeRidFieldFromOps(cmdObj);
+        validateApplyOpsStorageOptions(opCtx, cmdObjFiltered);
         const auto applyOpsStatus =
             repl::applyOps(opCtx, dbName, cmdObjFiltered, oplogApplicationMode, &result);
 

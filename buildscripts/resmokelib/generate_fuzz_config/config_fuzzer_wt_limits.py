@@ -80,12 +80,6 @@ config_fuzzer_params = {
             "max": 10 * 1024 * 1024,
             "multiplier": 1024,
         },
-        "leaf_value_max": {
-            "choices": [1, 32, 128, 256],
-            "min": 1 * 1024 * 1024,
-            "max": 256 * 1024 * 1024,
-            "multiplier": 1024 * 1024,
-        },
         "memory_page_max_upper_bound": {
             "min": (256 * 1024 * 1024) / 10,
             "max": (1024 * 1024 * 1024) / 10,

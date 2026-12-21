@@ -252,7 +252,6 @@ class TestTableConfigInvariants(unittest.TestCase):
             "block_compressor",
             "internal_page_max",
             "leaf_page_max",
-            "leaf_value_max",
             "memory_page_max",
             "prefix_compression",
             "split_pct",

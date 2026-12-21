@@ -251,3 +251,6 @@ filters:
   - "routing_cache_gossiping*":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
+  - "wt_config_string_allowlist.js":
+    approvers:
+      - 10gen/server-storage-engine-integration

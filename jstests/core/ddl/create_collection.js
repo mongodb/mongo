@@ -1,6 +1,7 @@
 // FCV4.4 is required for creating a collection with a long name.
 // @tags: [
 //   requires_capped,
+//   requires_persistence,
 // ]
 
 // Tests for the "create" command.
@@ -293,29 +294,6 @@ if (TestData.isRunningFCVUpgradeDowngradeSuite || isMixedBinaryStepdownSuite) {
             }),
         );
         assert(getConfigString(collName).includes(validOriginalConfigString));
-        assert(getConfigString(collName).includes("disaggregated=(storage_tier=cold)"));
-
-        // Cannot specify storage_tier into the config string if storageTier is already specified as a top-level option
-        collName = getCollectionName();
-        const disaggAlreadySetConfigString = "disaggregated=(storage_tier=cold)";
-        assert.commandFailedWithCode(
-            db.createCollection(collName, {
-                storageTier: {collection: "cold"},
-                storageEngine: {wiredTiger: {configString: disaggAlreadySetConfigString}},
-            }),
-            ErrorCodes.InvalidOptions,
-        );
-
-        // It is valid to specify a disaggregated config string together with storageTier if it doesn't contain storage_tier
-        collName = getCollectionName();
-        const disaggConfigStringWithoutStorageTier = "disaggregated=(page_log=)";
-        assert.commandWorked(
-            db.createCollection(collName, {
-                storageTier: {collection: "cold"},
-                storageEngine: {wiredTiger: {configString: disaggConfigStringWithoutStorageTier}},
-            }),
-        );
-        assert(getConfigString(collName).includes(disaggConfigStringWithoutStorageTier));
         assert(getConfigString(collName).includes("disaggregated=(storage_tier=cold)"));
 
         // TODO SERVER-116438 test that setting `defaultTier` works
