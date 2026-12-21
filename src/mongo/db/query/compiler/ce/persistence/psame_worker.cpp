@@ -3,9 +3,11 @@
 
 #include "mongo/db/query/compiler/ce/persistence/psame_worker.h"
 
+#include "mongo/base/counter.h"
 #include "mongo/base/error_codes.h"
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_manager.h"
 #include "mongo/logv2/log.h"
@@ -20,8 +22,13 @@
 namespace mongo {
 namespace {
 MONGO_FAIL_POINT_DEFINE(hangPSAMEWorkerBeforeDispatch);
+MONGO_FAIL_POINT_DEFINE(hangPSAMEWorkerBeforeDequeue);
 MONGO_FAIL_POINT_DEFINE(psameWorkerWaitingForRunnable);
 MONGO_FAIL_POINT_DEFINE(psameWorkerSkippedDisabledTask);
+
+auto& isRunningMetric = *MetricBuilder<Atomic64Metric>{"persistentStats.PSAME.isRunning"};
+// Standalones act as primaries for PSAME, even when automation is disabled.
+auto& isPrimaryMetric = *MetricBuilder<Atomic64Metric>{"persistentStats.PSAME.isPrimary"};
 }  // namespace
 
 PSAMEWorker::PSAMEWorker(Service* service,
@@ -40,9 +47,10 @@ PSAMEWorker::~PSAMEWorker() {
 
 void PSAMEWorker::start() {
     std::lock_guard lk(_mutex);
-    tassert(13542007, "PSAMEWorker must start once and before shutdown", !_started && !_shutdown);
+    tassert(
+        13542007, "PSAMEWorker must start once and before shutdown", _state == State::kNotStarted);
     _thread = stdx::thread([this] { _run(); });
-    _started = true;
+    _state = State::kStarting;
 }
 
 void PSAMEWorker::cancelCurrentTask() {
@@ -60,6 +68,7 @@ void PSAMEWorker::_cancelCurrentTask(WithLock) {
 void PSAMEWorker::setRunnable(bool runnable) {
     std::lock_guard lk(_mutex);
     _runnable = runnable;
+    isPrimaryMetric.set(runnable && _state == State::kRunning);
     if (!runnable) {
         _cancelCurrentTask(lk);
     }
@@ -68,7 +77,7 @@ void PSAMEWorker::setRunnable(bool runnable) {
 
 void PSAMEWorker::shutdown() {
     std::lock_guard lk(_mutex);
-    _shutdown = true;
+    _state = State::kShutdown;
     _queue.close();
     _cancelCurrentTask(lk);
     _runnabilityStateChanged.notify_all();
@@ -82,6 +91,22 @@ void PSAMEWorker::join() {
 
 void PSAMEWorker::_run() {
     ThreadClient client("PSAMEWorker", _service);
+    {
+        std::lock_guard lk(_mutex);
+        if (_state == State::kShutdown) {
+            return;
+        }
+        _state = State::kRunning;
+        isRunningMetric.set(1);
+        isPrimaryMetric.set(_runnable);
+    }
+    ScopeGuard onExit([&] {
+        std::lock_guard lk(_mutex);
+        _state = State::kShutdown;
+        isPrimaryMetric.set(0);
+        isRunningMetric.set(0);
+    });
+
     while (true) {
         // Use a fresh opCtx so cancellation and other per-operation state do not affect later
         // tasks.
@@ -107,7 +132,7 @@ void PSAMEWorker::_run() {
         try {
             {
                 std::unique_lock lk(_mutex);
-                if (_shutdown) {
+                if (_state == State::kShutdown) {
                     return;
                 }
                 _opCtx = opCtx.get();
@@ -115,12 +140,14 @@ void PSAMEWorker::_run() {
                     psameWorkerWaitingForRunnable.shouldFail();
                 }
                 // 'lk' is released while we wait.
-                opCtx->waitForConditionOrInterrupt(
-                    _runnabilityStateChanged, lk, [&] { return _shutdown || _runnable; });
-                if (_shutdown) {
+                opCtx->waitForConditionOrInterrupt(_runnabilityStateChanged, lk, [&] {
+                    return _state == State::kShutdown || _runnable;
+                });
+                if (_state == State::kShutdown) {
                     return;
                 }
             }
+            hangPSAMEWorkerBeforeDequeue.pauseWhileSet(opCtx.get());
             auto task = _queue.pop(opCtx.get());
             hangPSAMEWorkerBeforeDispatch.pauseWhileSet();
             // Cancellation or shutdown may interrupt opCtx after dequeue; check before executing
@@ -133,7 +160,7 @@ void PSAMEWorker::_run() {
             iassert(_executor->run(opCtx.get(), std::move(task)));
         } catch (const DBException& ex) {
             // TODO SERVER-135432: Record metrics for interrupted and failed PSAME operations.
-            // TODO SERVER-135420: Have PSAMEService handle worker exit and decide whether to
+            // TODO SERVER-141492: Have PSAMEService handle worker exit and decide whether to
             // restart.
             if (ex.code() == ErrorCodes::ClientMarkedKilled ||
                 ex.code() == ErrorCodes::InterruptedAtShutdown ||

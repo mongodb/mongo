@@ -4,11 +4,14 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_worker.h"
 
 #include "mongo/base/error_codes.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_test_utils.h"
 #include "mongo/db/service_context_test_fixture.h"
+#include "mongo/db/topology/cluster_role.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -224,6 +227,39 @@ TEST_F(PSAMEWorkerTest, CancellationInterruptsActiveTaskAndAllowsNextTask) {
     wait(doneFuture);
     _worker->shutdown();
     _worker->join();
+}
+
+TEST_F(PSAMEWorkerTest, ReportsLivenessAndPrimaryRoleUntilWorkerExits) {
+    auto assertState = [](bool running, bool primary) {
+        BSONObjBuilder builder;
+        globalMetricTreeSet()[ClusterRole::None].appendTo(builder);
+        const auto status = builder.obj();
+        const auto metrics = status.getObjectField("metrics")
+                                 .getObjectField("persistentStats")
+                                 .getObjectField("PSAME");
+        ASSERT_EQ(metrics["isRunning"].numberLong(), running);
+        ASSERT_EQ(metrics["isPrimary"].numberLong(), primary);
+    };
+
+    _worker->setRunnable(false);
+    assertState(false, false);
+    _worker->start();
+    waitUntilIdle();
+    assertState(true, false);
+
+    _worker->setRunnable(true);
+    assertState(true, true);
+
+    _worker->setRunnable(false);
+    assertState(true, false);
+
+    // A paused worker waits for a role change, not for the queue to close.
+    _worker->setRunnable(true);
+    _queue->close();
+    waitUntilStopped();
+    assertState(false, false);
+    _worker->setRunnable(true);
+    assertState(false, false);
 }
 
 TEST_F(PSAMEWorkerTest, KilledClientStopsWorker) {

@@ -24,6 +24,8 @@ const setParameter = {
     featureFlagPersistentStats: true,
     ttlMonitorSleepSecs: 1,
     ...noSessionsRefresh,
+    // Keep scheduled refreshes queued so queue-depth assertions do not race with the worker.
+    "failpoint.hangPSAMEWorkerBeforeDequeue": {mode: "alwaysOn"},
 };
 
 // 'router' takes the writes and commands, 'shard' holds the collections and so the PSAME queue.
@@ -78,7 +80,8 @@ for (const topology of topologies) {
                 .persistentStats.PSAME.queueDepth;
         }
 
-        // Nothing pops the PSAME queue yet, so each scheduled refresh stays in it.
+        // The pre-dequeue failpoint keeps scheduled refreshes queued, so the depth increase
+        // equals the number of refreshes scheduled since 'queueDepthBefore'.
         function assertScheduledRefreshes(queueDepthBefore, expectedRefreshes, msg) {
             const queueDepth = psameQueueDepth();
             assert.eq(queueDepth - queueDepthBefore, expectedRefreshes, msg, {
@@ -170,7 +173,16 @@ for (const topology of topologies) {
         });
 
         after(function () {
-            cluster.stop();
+            try {
+                assert.commandWorked(
+                    cluster.shard.adminCommand({
+                        configureFailPoint: "hangPSAMEWorkerBeforeDequeue",
+                        mode: "off",
+                    }),
+                );
+            } finally {
+                cluster.stop();
+            }
         });
 
         it("does not count the docs written while PSAME is disabled", function () {

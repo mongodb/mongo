@@ -48,6 +48,9 @@ public:
     void join();
 
 private:
+    // kShutdown means shutdown was requested or the worker exited on its own.
+    enum class State { kNotStarted, kStarting, kRunning, kShutdown };
+
     void _run();
     void _cancelCurrentTask(WithLock);
 
@@ -56,8 +59,7 @@ private:
     const std::unique_ptr<PSAMETaskExecutor> _executor;
 
     std::mutex _mutex;
-    bool _started = false;
-    bool _shutdown = false;
+    State _state = State::kNotStarted;
     bool _runnable;
     stdx::condition_variable _runnabilityStateChanged;
     // Published only while the operation context is alive; protected by '_mutex'.

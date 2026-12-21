@@ -293,10 +293,25 @@ TEST_F(PSAMEServiceTest, ShutdownWakesPausedWorker) {
     assertQueueClosed();
 }
 
-TEST_F(PSAMEServiceTest, ShutdownIsIdempotentAndStepUpAfterShutdownIsIgnored) {
+TEST_F(PSAMEServiceTest, ShutdownInterruptsWorkerPausedBeforeDequeue) {
+    FailPointEnableBlock paused("hangPSAMEWorkerBeforeDequeue");
+    _service->onStartup(_opCtx.get());
+    waitForFailPoint(paused);
+
+    // Keep the failpoint enabled: shutdown must interrupt the wait before joining the worker.
+    _service->onShutdown();
+    assertQueueClosed();
+}
+
+TEST_F(PSAMEServiceTest, ShutdownIsIdempotentAndReplicationCallbacksAfterShutdownAreIgnored) {
     startAsSecondary();
+    // mongod explicitly stops PSAME before shutting down replication.
     _service->onShutdown();
+    // Replication may deliver a step-down notification after PSAME has stopped.
+    _service->onStepDown();
+    // Replica-set-aware service shutdown may stop PSAME a second time.
     _service->onShutdown();
+    // A late step-up notification must not restart the worker.
     stepUp();
 
     assertQueueClosed();

@@ -102,6 +102,7 @@ private:
     X(shutDownReplicaSetNodeExecutor)           \
     X(shutDownAbortExpiredTransactionsThread)   \
     X(shutDownRollbackUnderCachePressureThread) \
+    X(shutDownPSAMEService)                     \
     X(shutDownIndexConsistencyChecker)          \
     X(killAllOperations)                        \
     X(shutDownOpenTransactions)                 \

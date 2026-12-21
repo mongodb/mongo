@@ -4,8 +4,11 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_service.h"
 
 #include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/logv2/log.h"
 
 #include <utility>
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQueryCE
 
 namespace mongo {
 namespace {
@@ -50,18 +53,22 @@ void PSAMEService::onStartup(OperationContext* opCtx) {
     }
     auto* replCoord = repl::ReplicationCoordinator::get(opCtx);
     const bool standalone = !replCoord || !replCoord->getSettings().isReplSet();
-    // TODO SERVER-135420: Wire standalone startup to invoke onStartup() after recovery.
     // Standalones start runnable; replica-set workers wait for onStepUpComplete().
     _worker->setRunnable(standalone);
     _worker->start();
     _started = true;
+    LOGV2(13542011, "Started PSAME service", "standalone"_attr = standalone);
 }
 
 void PSAMEService::onShutdown() {
     std::lock_guard lk(_mutex);
+    if (_shutdown) {
+        return;
+    }
     _shutdown = true;
     _worker->shutdown();
     _worker->join();
+    LOGV2(13542012, "Stopped PSAME service");
 }
 
 void PSAMEService::onStepUpComplete(OperationContext*, long long) {

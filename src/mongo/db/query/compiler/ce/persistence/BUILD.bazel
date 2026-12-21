@@ -135,8 +135,10 @@ mongo_cc_library(
         ":persistent_stats_manager",
         ":psame_queue",
         ":psame_task_executor",
+        "//src/mongo:base",
         "//src/mongo/db:service_context",
         "//src/mongo/db/admission/execution_control:execution_admission_context",
+        "//src/mongo/db/commands/server_status:server_status_metric",
     ],
 )
 
@@ -177,6 +179,7 @@ mongo_cc_unit_test(
         ":psame_worker",
         "//src/mongo/db:service_context_test_fixture",
         "//src/mongo/db/admission/execution_control:execution_admission_context",
+        "//src/mongo/db/commands/server_status:server_status_metric",
         "//src/mongo/db/query/compiler/ce/sampling:sampling_test_utils",
         "//src/mongo/unittest",
     ],
