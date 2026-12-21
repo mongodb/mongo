@@ -185,6 +185,8 @@ public:
     // Only shown if 'showExpandedEvents' is used.
     static constexpr std::string_view kCommitTimestampField{"commitTimestamp"};
 
+    static constexpr std::string_view kEndOfTransactionScopesField{"endOfTransactionScopes"};
+
     // The name of the field with the nsType of a changestream create event. Will contain
     // "collection", "view" or "timeseries". Will only be exposed if 'showExpandedEvents' is used.
     static constexpr std::string_view kNsTypeField{"nsType"};

@@ -58,6 +58,7 @@ public:
     }
 
     DepsTracker::State getDependencies(DepsTracker* deps) const final {
+        deps->needWholeDocument = true;
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
         return DepsTracker::State::SEE_NEXT;
     }

@@ -6,6 +6,7 @@
 #include "mongo/bson/bsonelement.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/document_value/value.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_gen.h"
@@ -80,6 +81,16 @@ public:
 
     DepsTracker::State getDependencies(DepsTracker* deps) const override {
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kIdField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kWallTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kNamespaceField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kDocumentKeyField});
+        if (change_stream::changeStreamShowsErrorsAsEvents(getExpCtx())) {
+            deps->fields.insert(std::string{DocumentSourceChangeStream::kErrorField} + "." +
+                                std::string{DocumentSourceChangeStream::kErrorSourceField});
+        }
         return DepsTracker::State::SEE_NEXT;
     }
 

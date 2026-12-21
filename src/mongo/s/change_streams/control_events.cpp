@@ -5,7 +5,11 @@
 
 #include "mongo/db/namespace_spec_gen.h"
 
+#include <array>
+#include <span>
+#include <string>
 #include <string_view>
+#include <variant>
 
 #include <boost/optional/optional.hpp>
 #include <fmt/format.h>
@@ -26,6 +30,27 @@ static constexpr std::string_view kAllCollectionChunksMigratedFromDonorField =
 static constexpr std::string_view kFromField = "from"sv;
 static constexpr std::string_view kToField = "to"sv;
 static constexpr std::string_view kOperationDescriptionField = "operationDescription"sv;
+
+constexpr std::array kMoveChunkRequiredFields = {kOperationDescriptionField, kClusterTimeField};
+constexpr std::array kMovePrimaryRequiredFields = {kOperationDescriptionField, kClusterTimeField};
+constexpr std::array kNamespacePlacementChangedRequiredFields = {kClusterTimeField,
+                                                                 kNamespaceField};
+constexpr std::array kDatabaseCreatedRequiredFields = {kClusterTimeField, kFullDocumentField};
+
+struct ControlEventFieldSpec {
+    std::string_view opType;
+    std::span<const std::string_view> requiredFields;
+};
+
+constexpr std::array<ControlEventFieldSpec, 4> kControlEventFieldSpecs = {{
+    {MoveChunkControlEvent::opType, kMoveChunkRequiredFields},
+    {MovePrimaryControlEvent::opType, kMovePrimaryRequiredFields},
+    {NamespacePlacementChangedControlEvent::opType, kNamespacePlacementChangedRequiredFields},
+    {DatabaseCreatedControlEvent::opType, kDatabaseCreatedRequiredFields},
+}};
+
+static_assert(std::variant_size_v<ControlEvent> == kControlEventFieldSpecs.size(),
+              "every control event type must declare the event fields it requires");
 
 Value assertFieldType(const Document& document, std::string_view fieldName, BSONType expectedType) {
     auto val = document[fieldName];
@@ -123,5 +148,30 @@ ControlEvent parseControlEvent(const Document& changeEvent) {
     uasserted(10790500,
               str::stream() << "Change event " << changeEvent.toBson()
                             << " is not a control event");
+}
+
+boost::optional<StringSet> requiredEventFieldsForControlEvent(std::string_view opType) {
+    for (const auto& spec : kControlEventFieldSpecs) {
+        if (spec.opType == opType) {
+            StringSet fields{std::string{kOperationTypeField}};
+            for (auto&& field : spec.requiredFields) {
+                fields.emplace(field);
+            }
+            return fields;
+        }
+    }
+    return boost::none;
+}
+
+StringSet requiredEventFieldsForControlEvents(const std::set<std::string>& opTypes) {
+    StringSet fields{std::string{kOperationTypeField}};
+    for (const auto& opType : opTypes) {
+        auto eventFields = requiredEventFieldsForControlEvent(opType);
+        tassert(14224700,
+                str::stream() << "'" << opType << "' is not a known control event type",
+                eventFields.has_value());
+        fields.merge(*eventFields);
+    }
+    return fields;
 }
 }  // namespace mongo

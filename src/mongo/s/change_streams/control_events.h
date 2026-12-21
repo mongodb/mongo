@@ -8,6 +8,13 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/string_map.h"
+
+#include <set>
+#include <string>
+#include <string_view>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo {
 using namespace std::literals::string_view_literals;
@@ -90,4 +97,10 @@ using ControlEvent = std::variant<MoveChunkControlEvent,
  * to create the corresponding control event.
  */
 [[MONGO_MOD_PRIVATE]] ControlEvent parseControlEvent(const Document& changeEvent);
+
+[[MONGO_MOD_PUBLIC]] boost::optional<StringSet> requiredEventFieldsForControlEvent(
+    std::string_view opType);
+
+[[MONGO_MOD_PRIVATE]] StringSet requiredEventFieldsForControlEvents(
+    const std::set<std::string>& opTypes);
 }  // namespace mongo

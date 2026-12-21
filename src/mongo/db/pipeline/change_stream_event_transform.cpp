@@ -292,8 +292,7 @@ std::set<std::string> ChangeStreamDefaultEventTransformation::getFieldNameDepend
         std::string{repl::OplogEntry::kSessionIdFieldName},
         std::string{repl::OplogEntry::kTxnNumberFieldName},
         std::string{DocumentSourceChangeStream::kTxnOpIndexField},
-        std::string{repl::OplogEntry::kWallClockTimeFieldName},
-        std::string{repl::OplogEntry::kTidFieldName}};
+        std::string{repl::OplogEntry::kWallClockTimeFieldName}};
 
     // Fields that are only accessed when pre- or post-images are selected.
     if (_preImageRequested || _postImageRequested) {
@@ -848,8 +847,7 @@ std::set<std::string> ChangeStreamViewDefinitionEventTransformation::getFieldNam
                                  std::string{repl::OplogEntry::kUuidFieldName},
                                  std::string{repl::OplogEntry::kObjectFieldName},
                                  std::string{DocumentSourceChangeStream::kTxnOpIndexField},
-                                 std::string{repl::OplogEntry::kWallClockTimeFieldName},
-                                 std::string{repl::OplogEntry::kTidFieldName}};
+                                 std::string{repl::OplogEntry::kWallClockTimeFieldName}};
 }
 
 Document ChangeStreamViewDefinitionEventTransformation::applyTransformation(

@@ -107,6 +107,11 @@ public:
         deps->fields.insert(std::string{DocumentSourceChangeStream::kDocumentKeyField});
         deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
 
+        if (_fullDocumentMode == FullDocumentModeEnum::kRequired) {
+            deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+            deps->fields.insert(std::string{DocumentSourceChangeStream::kTxnNumberField});
+        }
+
         // Fields needed for post-image computation.
         if (_fullDocumentMode != FullDocumentModeEnum::kUpdateLookup) {
             deps->fields.insert(

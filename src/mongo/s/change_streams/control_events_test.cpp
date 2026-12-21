@@ -6,6 +6,8 @@
 #include "mongo/db/namespace_spec_gen.h"
 #include "mongo/unittest/unittest.h"
 
+#include <string>
+
 #include <boost/optional/optional.hpp>
 
 namespace mongo {
@@ -151,6 +153,74 @@ TEST(
     GivenInvalidDatabaseCreatedControlEventAsDocument_WhenCallingParseControlEvent_ThenParsingThrowsAnException) {
     Document event = Document(BSON("operationType" << DatabaseCreatedControlEvent::opType));
     ASSERT_THROWS(parseControlEvent(event), DBException);
+}
+
+TEST(ControlEventTest, RequiredEventFieldsForControlEventMatchesParsing) {
+    const Timestamp ts;
+    const ShardId shard("shard");
+    const auto dbNameString = DatabaseName::kConfig.toString_forTest();
+    const auto nss = NamespaceString::kDefaultInitialSyncIdNamespace;
+    NamespaceSpec nssSpec;
+    nssSpec.setDb(nss.dbName());
+    nssSpec.setColl(nss.coll());
+
+    // A known-good event for each control event type, independent of the declared dependencies.
+    auto makeValidEvent = [&](std::string_view opType) {
+        if (opType == MoveChunkControlEvent::opType) {
+            return Document(
+                BSON("operationType"
+                     << opType << "clusterTime" << ts << "operationDescription"
+                     << BSON("donor" << shard << "recipient" << shard
+                                     << "allCollectionChunksMigratedFromDonor" << true)));
+        }
+        if (opType == MovePrimaryControlEvent::opType) {
+            return Document(BSON("operationType" << opType << "clusterTime" << ts
+                                                 << "operationDescription"
+                                                 << BSON("from" << shard << "to" << shard)));
+        }
+        if (opType == NamespacePlacementChangedControlEvent::opType) {
+            return Document(
+                BSON("operationType" << opType << "clusterTime" << ts << "ns" << nssSpec.toBSON()));
+        }
+        if (opType == DatabaseCreatedControlEvent::opType) {
+            return Document(BSON("operationType" << opType << "clusterTime" << ts << "fullDocument"
+                                                 << BSON("_id" << dbNameString)));
+        }
+        MONGO_UNREACHABLE_TASSERT(14224601);
+    };
+
+    for (auto opType : {MoveChunkControlEvent::opType,
+                        MovePrimaryControlEvent::opType,
+                        NamespacePlacementChangedControlEvent::opType,
+                        DatabaseCreatedControlEvent::opType}) {
+        auto requiredFields = requiredEventFieldsForControlEvent(opType);
+        ASSERT_TRUE(requiredFields.has_value()) << opType;
+
+        // Keep only the fields the stage declares as dependencies, then verify the parser still
+        // succeeds. This catches new fields read by the parser but missing from the declarations.
+        auto validEvent = makeValidEvent(opType);
+        MutableDocument projectedEvent;
+        for (const auto& field : *requiredFields) {
+            projectedEvent[field] = validEvent[std::string_view{field}];
+        }
+        projectedEvent.copyMetaDataFrom(validEvent);
+        ASSERT_DOES_NOT_THROW(parseControlEvent(projectedEvent.freeze()))
+            << "declared fields for " << opType << " are not sufficient for parsing";
+    }
+
+    ASSERT_FALSE(requiredEventFieldsForControlEvent("notAControlEvent").has_value());
+}
+
+TEST(ControlEventTest, RequiredEventFieldsForControlEventsUnionsAllOperationTypes) {
+    auto fields = requiredEventFieldsForControlEvents(
+        {std::string{MovePrimaryControlEvent::opType},
+         std::string{NamespacePlacementChangedControlEvent::opType}});
+    ASSERT_EQ(4u, fields.size());
+    ASSERT_TRUE(fields.contains("operationType"));
+    ASSERT_TRUE(fields.contains("clusterTime"));
+    ASSERT_TRUE(fields.contains("operationDescription"));
+    ASSERT_TRUE(fields.contains("ns"));
+    ASSERT_FALSE(fields.contains("fullDocument"));
 }
 
 }  // namespace

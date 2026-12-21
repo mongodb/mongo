@@ -150,6 +150,20 @@ std::string_view DocumentSourceChangeStreamInjectControlEvents::getSourceName() 
     return kStageName;
 }
 
+DepsTracker::State DocumentSourceChangeStreamInjectControlEvents::getDependencies(
+    DepsTracker* deps) const {
+    for (const auto& action : _actions) {
+        auto eventFields = requiredEventFieldsForControlEvent(action.first);
+        if (!eventFields) {
+            deps->needWholeDocument = true;
+            return DepsTracker::State::SEE_NEXT;
+        }
+        deps->fields.insert(eventFields->begin(), eventFields->end());
+    }
+    deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
+    return DepsTracker::State::SEE_NEXT;
+}
+
 Value DocumentSourceChangeStreamInjectControlEvents::doSerialize(
     const query_shape::SerializationOptions& opts) const {
     if (opts.isReplacingLiteralsWithRepresentativeValues()) {

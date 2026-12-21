@@ -82,7 +82,6 @@ REGISTER_AGG_STAGE_MAPPING(_internalChangeStreamEndOfTransaction,
 namespace {
 using namespace std::literals::string_view_literals;
 
-constexpr std::string_view kEndOfTransactionScopesField = "endOfTransactionScopes"sv;
 constexpr std::string_view kShardIdField = "shardId"sv;
 constexpr std::string_view kCollectionParticipantsField = "collectionParticipants"sv;
 constexpr std::string_view kDatabaseParticipantsField = "databaseParticipants"sv;
@@ -198,7 +197,7 @@ EndOfTransactionScopes EndOfTransactionScopes::createFromDocument(const Document
 
 EndOfTransactionControlEvent EndOfTransactionControlEvent::createFromDocument(
     const Document& event) {
-    const auto scopes = event[kEndOfTransactionScopesField];
+    const auto scopes = event[DocumentSourceChangeStream::kEndOfTransactionScopesField];
     tassert(13766915,
             "accounting control event is missing its 'endOfTransactionScopes' metadata",
             scopes.getType() == BSONType::object);

@@ -73,6 +73,7 @@ public:
     DepsTracker::State getDependencies(DepsTracker* deps) const final {
         deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
         deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kWallTimeField});
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
         return DepsTracker::State::SEE_NEXT;
     }

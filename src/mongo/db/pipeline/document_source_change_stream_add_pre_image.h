@@ -103,6 +103,7 @@ public:
     }
 
     DepsTracker::State getDependencies(DepsTracker* deps) const override {
+        deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
         deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
         deps->fields.insert(std::string{DocumentSourceChangeStream::kPreImageIdField});
 

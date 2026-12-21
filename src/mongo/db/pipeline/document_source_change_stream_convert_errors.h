@@ -52,7 +52,11 @@ public:
     }
 
     DepsTracker::State getDependencies(DepsTracker* deps) const override {
+        deps->needWholeDocument = true;
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kErrorField} + "." +
+                            std::string{DocumentSourceChangeStream::kErrorSourceField});
         return DepsTracker::State::SEE_NEXT;
     }
 

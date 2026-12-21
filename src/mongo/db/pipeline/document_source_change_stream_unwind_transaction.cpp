@@ -189,6 +189,7 @@ DepsTracker::State DocumentSourceChangeStreamUnwindTransaction::getDependencies(
     deps->fields.insert(std::string{repl::OplogEntry::kOpTypeFieldName});
     deps->fields.insert(std::string{repl::OplogEntry::kTimestampFieldName});
     deps->fields.insert(std::string{repl::OplogEntry::kObjectFieldName});
+    deps->fields.insert(std::string{repl::OplogEntry::kObject2FieldName});
     deps->fields.insert(std::string{repl::OplogEntry::kPrevWriteOpTimeInTransactionFieldName});
     deps->fields.insert(std::string{repl::OplogEntry::kSessionIdFieldName});
     deps->fields.insert(std::string{repl::OplogEntry::kTermFieldName});

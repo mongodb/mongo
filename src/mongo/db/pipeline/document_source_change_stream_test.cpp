@@ -36,8 +36,11 @@
 #include "mongo/db/pipeline/document_source_change_stream_add_pre_image.h"
 #include "mongo/db/pipeline/document_source_change_stream_check_invalidate.h"
 #include "mongo/db/pipeline/document_source_change_stream_check_resumability.h"
+#include "mongo/db/pipeline/document_source_change_stream_convert_errors.h"
+#include "mongo/db/pipeline/document_source_change_stream_end_of_transaction.h"
 #include "mongo/db/pipeline/document_source_change_stream_ensure_resume_token_present.h"
 #include "mongo/db/pipeline/document_source_change_stream_handle_topology_change.h"
+#include "mongo/db/pipeline/document_source_change_stream_handle_topology_change_v2.h"
 #include "mongo/db/pipeline/document_source_change_stream_inject_control_events.h"
 #include "mongo/db/pipeline/document_source_change_stream_oplog_match.h"
 #include "mongo/db/pipeline/document_source_change_stream_split_large_event.h"
@@ -49,6 +52,7 @@
 #include "mongo/db/pipeline/pipeline.h"
 #include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
+#include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_gen.h"
@@ -10014,6 +10018,187 @@ TEST_F(ChangeStreamMetricsTest, CoordinatedCommitAccountingControlEventsAreCount
     // The control event bypasses the transform stage, so the transformed counter does not move.
     ASSERT_EQ(transformedBefore,
               readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed"));
+}
+
+TEST_F(ChangeStreamStageTest, ChangeStreamDependencyTrackingTests) {
+    auto makeSpec = [] {
+        DocumentSourceChangeStreamSpec spec;
+        spec.setStartAtOperationTime(kDefaultTs);
+        spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+        return spec;
+    };
+    auto containsField = [](const DepsTracker& deps, std::string_view field) {
+        return deps.fields.contains(std::string{field});
+    };
+
+    {
+        auto stage = DocumentSourceChangeStreamCheckInvalidate::create(getExpCtx(), makeSpec());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationTypeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kClusterTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kWallTimeField));
+        ASSERT_TRUE(deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey));
+        ASSERT_FALSE(deps.needWholeDocument);
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamAddPostImage::create(getExpCtx(), makeSpec());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_FALSE(containsField(deps, DSChangeStream::kTxnNumberField));
+    }
+
+    {
+        auto spec = makeSpec();
+        spec.setFullDocument(FullDocumentModeEnum::kRequired);
+        auto stage = DocumentSourceChangeStreamAddPostImage::create(getExpCtx(), spec);
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kClusterTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kTxnNumberField));
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamSplitLargeEvent::create(getExpCtx(), makeSpec());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(deps.needWholeDocument);
+        ASSERT_TRUE(deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey));
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamInjectControlEvents::create(
+            getExpCtx(),
+            BSON("movePrimary" << "transformToControlEvent"
+                               << "moveChunk" << "transformToControlEvent"
+                               << "namespacePlacementChanged" << "transformToControlEvent"));
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationTypeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kClusterTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationDescriptionField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kNamespaceField));
+        ASSERT_FALSE(containsField(deps, DSChangeStream::kFullDocumentField));
+        ASSERT_FALSE(deps.needWholeDocument);
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamInjectControlEvents::create(
+            getExpCtx(), BSON("someUnknownEvent" << "transformToControlEvent"));
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(deps.needWholeDocument);
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamEndOfTransaction::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationTypeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kClusterTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kWallTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kLsidField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kTxnNumberField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kCommitTimestampField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kEndOfTransactionScopesField));
+        ASSERT_TRUE(
+            deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kChangeStreamControlEvent));
+        ASSERT_TRUE(deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey));
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamUnwindTransaction::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, repl::OplogEntry::kObject2FieldName));
+    }
+
+    {
+        auto spec = makeSpec();
+        spec.setShowErrorsAsEvents(true);
+        getExpCtx()->setChangeStreamSpec(spec);
+        auto stage = DocumentSourceChangeStreamHandleTopologyChange::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(deps.getNeedsMetadata(
+            DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp));
+    }
+
+    {
+        auto spec = makeSpec();
+        spec.setShowErrorsAsEvents(true);
+        getExpCtx()->setChangeStreamSpec(spec);
+        auto stage = DocumentSourceChangeStreamHandleTopologyChangeV2::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(
+            deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kChangeStreamControlEvent));
+        ASSERT_TRUE(deps.getNeedsMetadata(
+            DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp));
+        ASSERT_TRUE(deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey));
+    }
+
+    {
+        getExpCtx()->setChangeStreamSpec(makeSpec());
+        auto stage = DocumentSourceChangeStreamHandleTopologyChange::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_FALSE(deps.getNeedsMetadata(
+            DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp));
+    }
+
+    {
+        getExpCtx()->setChangeStreamSpec(makeSpec());
+        auto stage = DocumentSourceChangeStreamHandleTopologyChangeV2::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_FALSE(deps.getNeedsMetadata(
+            DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp));
+    }
+
+    {
+        auto spec = makeSpec();
+        spec.setFullDocumentBeforeChange(FullDocumentBeforeChangeModeEnum::kRequired);
+        auto stage = DocumentSourceChangeStreamAddPreImage::create(getExpCtx(), spec);
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(deps.getNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey));
+    }
+
+    {
+        auto spec = makeSpec();
+        getExpCtx()->setChangeStreamSpec(spec);
+        auto stage = DocumentSourceChangeStreamCheckResumability::create(getExpCtx(), spec);
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationTypeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kIdField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kClusterTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kWallTimeField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kNamespaceField));
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kDocumentKeyField));
+        ASSERT_FALSE(containsField(deps, "error.source"));
+    }
+
+    {
+        auto spec = makeSpec();
+        spec.setShowErrorsAsEvents(true);
+        getExpCtx()->setChangeStreamSpec(spec);
+        auto stage = DocumentSourceChangeStreamCheckResumability::create(getExpCtx(), spec);
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(containsField(deps, "error.source"));
+    }
+
+    {
+        auto stage = DocumentSourceChangeStreamConvertErrors::create(getExpCtx());
+        DepsTracker deps(DepsTracker::kAllMetadata);
+        ASSERT_EQ(DepsTracker::State::SEE_NEXT, stage->getDependencies(&deps));
+        ASSERT_TRUE(deps.needWholeDocument);
+        ASSERT_TRUE(containsField(deps, DSChangeStream::kOperationTypeField));
+        ASSERT_TRUE(containsField(deps, "error.source"));
+    }
 }
 
 }  // namespace

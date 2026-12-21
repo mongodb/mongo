@@ -6,6 +6,7 @@
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/pipeline/change_stream_constants.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/expression_context.h"
@@ -73,6 +74,10 @@ public:
         deps->fields.insert(std::string{DocumentSourceChangeStream::kNamespaceField});
         deps->fields.insert(std::string{DocumentSourceChangeStream::kFullDocumentField});
         deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+        if (change_stream::changeStreamShowsErrorsAsEvents(getExpCtx())) {
+            deps->setNeedsMetadata(
+                DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp);
+        }
         return DepsTracker::State::SEE_NEXT;
     }
 

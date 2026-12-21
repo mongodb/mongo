@@ -26,6 +26,7 @@
 #include "mongo/util/intrusive_counter.h"
 #include "mongo/util/time_support.h"
 
+#include <string>
 #include <vector>
 
 #include <boost/none.hpp>
@@ -777,6 +778,15 @@ TEST(ChangeStreamEventTransformTest,
     // An event with an older clusterTime keeps the resume token's version even when its txnOpIndex
     // is higher, because txnOpIndex only orders events that share the resume token's clusterTime.
     ASSERT_EQ(resumeTokenVersion, tokenVersionFor(Timestamp(99, 1), resumeTxnOpIndex + 1));
+}
+
+TEST(ChangeStreamEventTransformTest, DefaultTransformationDoesNotDependOnTid) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(kDefaultTs);
+    ChangeStreamDefaultEventTransformation transformer(make_intrusive<ExpressionContextForTest>(),
+                                                       spec);
+    const auto dependencies = transformer.getFieldNameDependencies();
+    ASSERT_FALSE(dependencies.contains(std::string{repl::OplogEntry::kTidFieldName}));
 }
 
 }  // namespace

@@ -80,10 +80,6 @@ namespace exec::agg {
 namespace {
 using namespace std::literals::string_view_literals;
 
-// The field carrying the commit-time accounting metadata on a coordinated transaction's commit
-// entry.
-constexpr std::string_view kEndOfTransactionScopesField = "endOfTransactionScopes"sv;
-
 // Returns true if the sub-document valued 'participants' maps 'fieldName' to an array of indexes
 // into 'clusterParticipants' that contains the position of 'shardId'.
 bool participantMapContainsShard(const Value& participants,
@@ -810,7 +806,8 @@ ChangeStreamUnwindTransactionStage::TransactionOpIterator::_makeEndOfTransaction
     event.addField(DocumentSourceChangeStream::kLsidField, Value(*_lsid));
     event.addField(DocumentSourceChangeStream::kTxnNumberField,
                    Value(static_cast<long long>(*_txnNumber)));
-    event.addField(kEndOfTransactionScopesField, Value(*_endOfTransactionScopes));
+    event.addField(DocumentSourceChangeStream::kEndOfTransactionScopesField,
+                   Value(*_endOfTransactionScopes));
 
     event.metadata().setChangeStreamControlEvent(
         DocumentMetadataFields::ChangeStreamControlEventType::kAccounting);

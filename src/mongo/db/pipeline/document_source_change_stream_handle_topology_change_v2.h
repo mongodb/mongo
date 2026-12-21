@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/pipeline/change_stream_constants.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/expression_context.h"
@@ -63,6 +64,16 @@ public:
     }
 
     DepsTracker::State getDependencies(DepsTracker* deps) const final {
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationDescriptionField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kNamespaceField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kFullDocumentField});
+        deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kChangeStreamControlEvent);
+        if (change_stream::changeStreamShowsErrorsAsEvents(getExpCtx())) {
+            deps->setNeedsMetadata(
+                DocumentMetadataFields::MetaType::kChangeStreamResumeGapTimestamp);
+        }
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
         return DepsTracker::State::SEE_NEXT;
     }

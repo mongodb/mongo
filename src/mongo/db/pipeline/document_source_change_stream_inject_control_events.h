@@ -103,10 +103,7 @@ public:
         return boost::none;
     }
 
-    DepsTracker::State getDependencies(DepsTracker* deps) const final {
-        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
-        return DepsTracker::State::SEE_NEXT;
-    }
+    DepsTracker::State getDependencies(DepsTracker* deps) const final;
 
     Value doSerialize(const query_shape::SerializationOptions& opts =
                           query_shape::SerializationOptions{}) const override;

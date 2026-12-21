@@ -68,6 +68,14 @@ public:
     }
 
     DepsTracker::State getDependencies(DepsTracker* deps) const final {
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kOperationTypeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kClusterTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kWallTimeField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kLsidField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kTxnNumberField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kCommitTimestampField});
+        deps->fields.insert(std::string{DocumentSourceChangeStream::kEndOfTransactionScopesField});
+        deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kChangeStreamControlEvent);
         deps->setNeedsMetadata(DocumentMetadataFields::MetaType::kSortKey);
         return DepsTracker::State::SEE_NEXT;
     }
