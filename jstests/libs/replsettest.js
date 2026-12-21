@@ -108,9 +108,6 @@ export class ReplSetTest {
         }
     }
 
-    // TODO(SERVER-113063): Remove this.
-    skipAwaitReplicationConfigVersionCheck = false;
-
     asCluster(conn, fn, keyFileParam = undefined) {
         return asCluster(this, conn, fn, keyFileParam);
     }
@@ -2485,14 +2482,20 @@ export class ReplSetTest {
         let targetConfigVersion;
         let targetName;
         let target;
+        let skipConfigVersionCheck;
         let num_attempts = 3;
 
         assert.retryNoExcept(
             () => {
                 target = targetNode || this.getPrimary();
-                targetConfigVersion = asCluster(this, target, () =>
-                    this.getReplSetConfigFromNode(this.getNodeId(target)),
-                ).version;
+                // Disaggregated storage does not replicate the replica set config, so the config
+                // version is not a replication signal there and is not compared.
+                skipConfigVersionCheck = asCluster(this, target, () => isDisagg(target));
+                if (!skipConfigVersionCheck) {
+                    targetConfigVersion = asCluster(this, target, () =>
+                        this.getReplSetConfigFromNode(this.getNodeId(target)),
+                    ).version;
+                }
                 targetName = target.host;
                 return true;
             },
@@ -2526,12 +2529,7 @@ export class ReplSetTest {
             let secondary = secondariesToCheck[index];
             let secondaryName = secondary.host;
 
-            // TODO(SERVER-113063): Remove this skip.
-            const shouldSkipConfigVersionCheck =
-                rst.skipAwaitReplicationConfigVersionCheck ||
-                (typeof TestData !== "undefined" &&
-                    TestData.skipAwaitReplicationConfigVersionCheck);
-            if (!shouldSkipConfigVersionCheck) {
+            if (!skipConfigVersionCheck) {
                 let secondaryConfigVersion = asCluster(
                     rst,
                     secondary,
