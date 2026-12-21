@@ -94,7 +94,8 @@ def parse_bazel_target(target: str) -> tuple[str, str]:
 def _read_rule_from_list_comprehension(build_file: str, target_name: str) -> str | None:
     """
     Return the instantiated resmoke_suite_test() text for a target defined inside a
-    Starlark list comprehension that buildozer cannot reach.  Handles the pattern:
+    Starlark list comprehension that buildozer cannot reach. Handles both the dict and
+    list forms:
 
         [
             resmoke_suite_test(
@@ -106,28 +107,45 @@ def _read_rule_from_list_comprehension(build_file: str, target_name: str) -> str
             for suite_name, multiversion in {"name1": "mv1", "name2": "mv2"}.items()
         ]
 
+        [
+            resmoke_suite_test(
+                name = suite_name,
+                config = "//path/{}.yml".format(suite_name),
+                ...
+            )
+            for suite_name in ["name1", "name2"]
+        ]
+
     Returns None if the target is not found in any comprehension.
     """
     with open(build_file) as f:
         content = f.read()
 
-    # Find the target name as a dict key: "target_name": "mv_value"
-    key_m = re.search(r'"(' + re.escape(target_name) + r')"\s*:\s*"([^"]+)"', content)
-    if not key_m:
-        return None
+    suite_name_val: str | None = None
+    multiversion_val: str | None = None
 
-    suite_name_val = key_m.group(1)
-    multiversion_val = key_m.group(2)
+    dict_key_m = re.search(r'"(' + re.escape(target_name) + r')"\s*:\s*"([^"]+)"', content)
+    if dict_key_m:
+        for_matches = list(
+            re.finditer(r"for\s+suite_name\s*,\s*\w+\s+in\s*\{", content[: dict_key_m.start()])
+        )
+        if for_matches:
+            suite_name_val = dict_key_m.group(1)
+            multiversion_val = dict_key_m.group(2)
+            for_pos = for_matches[-1].start()
 
-    # The for-clause appears before the dict entry in the source:
-    #   resmoke_suite_test(...) for suite_name, mv in {"name": "val", ...}.items()
-    # Find the last `for suite_name, <var> in {` that precedes our dict key.
-    for_matches = list(
-        re.finditer(r"for\s+suite_name\s*,\s*\w+\s+in\s*\{", content[: key_m.start()])
-    )
-    if not for_matches:
-        return None
-    for_pos = for_matches[-1].start()
+    if suite_name_val is None:
+        list_matches = [
+            match
+            for match in re.finditer(r"for\s+suite_name\s+in\s*\[([^\]]*)\]", content)
+            if re.search(r'"' + re.escape(target_name) + r'"', match.group(1))
+        ]
+        if not list_matches:
+            return None
+        for_pos = list_matches[-1].start()
+        suite_name_val = target_name
+
+    assert suite_name_val is not None
 
     # Find the `[` that opens the list comprehension, identified by the distinctive
     # `[\n    resmoke_suite_test(` pattern at file scope.
@@ -145,12 +163,13 @@ def _read_rule_from_list_comprehension(build_file: str, target_name: str) -> str
         lambda m: '"' + m.group(1).replace("{}", suite_name_val) + '"',
         template,
     )
-    # Instantiate: substitute `.format(multiversion)` string calls.
-    template = re.sub(
-        r'"([^"]*)"\s*\.format\s*\(\s*multiversion\s*\)',
-        lambda m: '"' + m.group(1).replace("{}", multiversion_val) + '"',
-        template,
-    )
+    if multiversion_val is not None:
+        # Instantiate: substitute `.format(multiversion)` string calls.
+        template = re.sub(
+            r'"([^"]*)"\s*\.format\s*\(\s*multiversion\s*\)',
+            lambda m: '"' + m.group(1).replace("{}", multiversion_val) + '"',
+            template,
+        )
     # Instantiate: substitute the bare `suite_name` identifier used as a value
     # (e.g. `name = suite_name`).
     template = re.sub(r"\bsuite_name\b", f'"{suite_name_val}"', template)

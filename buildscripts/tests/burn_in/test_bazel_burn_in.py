@@ -26,6 +26,33 @@ MOCK_BUILDOZER_RULE = """resmoke_suite_test(
     shard_count = 4,
 )"""
 
+MOCK_DICT_COMPREHENSION = """[
+    resmoke_suite_test(
+        name = suite_name,
+        config = "//path/{}.yml".format(suite_name),
+        multiversion_deps = ["//path:{}".format(multiversion)],
+        resmoke_args = ["--log=info"],
+    )
+    for suite_name, multiversion in {
+        "multiversion_sanity_check_last_lts_old_new_new": "last-lts",
+    }.items()
+]"""
+
+MOCK_LIST_COMPREHENSION = """[
+    resmoke_suite_test(
+        name = suite_name,
+        config = "//path/{}.yml".format(suite_name),
+        resmoke_args = [
+            "--storageEngineCacheSizeGB=5",
+            "--runNoFeatureFlagTests",
+        ],
+    )
+    for suite_name in [
+        "change_streams_multiversion_last_patch_new_old",
+        "change_streams_multiversion_last_patch_old_new",
+    ]
+]"""
+
 
 class TestParseBazelTarget(unittest.TestCase):
     """Tests for parse_bazel_target function."""
@@ -78,6 +105,50 @@ class TestParseBazelTarget(unittest.TestCase):
         """Test that config in middle of name is NOT removed."""
         result = under_test.parse_bazel_target("//path:config_test_target")
         self.assertEqual((os.path.join("path", "BUILD.bazel"), "config_test_target"), result)
+
+
+class TestReadRuleFromListComprehension(unittest.TestCase):
+    """Tests for _read_rule_from_list_comprehension function."""
+
+    @patch("builtins.open", new_callable=mock_open, read_data=MOCK_DICT_COMPREHENSION)
+    def test_reads_dict_comprehension(self, mock_open_file):
+        """The existing dict-based multiversion comprehension is still supported."""
+        result = under_test._read_rule_from_list_comprehension(
+            "BUILD.bazel", "multiversion_sanity_check_last_lts_old_new_new"
+        )
+
+        self.assertIsNotNone(result)
+        self.assertIn('name = "multiversion_sanity_check_last_lts_old_new_new"', result)
+        self.assertIn(
+            'config = "//path/multiversion_sanity_check_last_lts_old_new_new.yml"', result
+        )
+        self.assertIn('"//path:last-lts"', result)
+        self.assertNotIn("suite_name", result)
+        self.assertNotIn(".format(multiversion)", result)
+
+    @patch("builtins.open", new_callable=mock_open, read_data=MOCK_LIST_COMPREHENSION)
+    def test_reads_list_comprehension(self, mock_open_file):
+        """The list-based comprehension used by Atlas change stream suites is supported."""
+        result = under_test._read_rule_from_list_comprehension(
+            "BUILD.bazel", "change_streams_multiversion_last_patch_old_new"
+        )
+
+        self.assertIsNotNone(result)
+        self.assertIn('name = "change_streams_multiversion_last_patch_old_new"', result)
+        self.assertIn(
+            'config = "//path/change_streams_multiversion_last_patch_old_new.yml"', result
+        )
+        self.assertIn('"--storageEngineCacheSizeGB=5"', result)
+        self.assertIn('"--runNoFeatureFlagTests"', result)
+        self.assertNotIn("suite_name", result)
+        self.assertNotIn(".format(", result)
+
+    @patch("builtins.open", new_callable=mock_open, read_data=MOCK_LIST_COMPREHENSION)
+    def test_returns_none_for_unknown_target(self, mock_open_file):
+        """An unknown target is reported as not found."""
+        result = under_test._read_rule_from_list_comprehension("BUILD.bazel", "missing_suite")
+
+        self.assertIsNone(result)
 
 
 class TestCreateBurnInTarget(unittest.TestCase):
@@ -263,6 +334,41 @@ class TestCreateBurnInTarget(unittest.TestCase):
         self.assertEqual(mock_bd_set.call_count, 3)
         mock_bd_set.assert_any_call([target_burn_in], "srcs", "//jstests/core:find.js")
         mock_bd_set.assert_any_call([target_burn_in], "shard_count", "1")
+
+    @patch(ns("buildozer.bd_move"))
+    @patch(ns("buildozer.bd_remove"))
+    @patch(ns("buildozer.bd_set"))
+    @patch(ns("buildozer.bd_print"))
+    @patch("builtins.open", new_callable=mock_open, read_data=MOCK_LIST_COMPREHENSION)
+    @patch(ns("parse_bazel_target"))
+    def test_create_burn_in_target_from_list_comprehension(
+        self, mock_parse, mock_open_file, mock_bd_print, mock_bd_set, mock_bd_remove, mock_bd_move
+    ):
+        """A burn-in target can be cloned from a list-comprehension rule."""
+        target_original = "//suites:change_streams_multiversion_last_patch_old_new"
+        target_burn_in = "//suites:change_streams_burn_in_test_js"
+
+        mock_parse.side_effect = [
+            ("suites/BUILD.bazel", "change_streams_multiversion_last_patch_old_new"),
+            ("suites/BUILD.bazel", "change_streams_burn_in_test_js"),
+        ]
+        mock_bd_print.side_effect = under_test.buildozer.BuildozerRuleNotFoundError("not found")
+
+        under_test.create_burn_in_target(
+            target_original, target_burn_in, "jstests/change_streams/test.js"
+        )
+
+        written = "".join(
+            call.args[0] for call in mock_open_file().write.call_args_list if call.args
+        )
+        self.assertIn('name = "change_streams_burn_in_test_js"', written)
+        self.assertNotIn("suite_name", written)
+
+        resmoke_args_calls = [
+            call for call in mock_bd_set.call_args_list if call[0][1] == "resmoke_args"
+        ]
+        self.assertEqual(len(resmoke_args_calls), 1)
+        self.assertIn("--repeatTestsMax=1000", resmoke_args_calls[0][0][2])
 
 
 class TestTestMatchesPatterns(unittest.TestCase):
