@@ -164,7 +164,7 @@ VARIANT_TASK_FACTOR_OVERRIDES = {
             "factor": 0.02,
         },
     ],
-    "enterprise-windows-all-feature-flags-required": [{"task": "noPassthrough", "factor": 0.5}],
+    "enterprise-windows-all-feature-flags-required": [{"task": "noPassthrough", "factor": 0.75}],
     "enterprise-windows-all-feature-flags-non-essential": [
         {"task": "noPassthrough", "factor": 0.5}
     ],
@@ -296,7 +296,7 @@ def determine_jobs(task_name, variant, distro, jobs_max=0, job_factor=1.0):
 
 
 # TODO (SERVER-97801): Delete this function.
-def maybe_override_num_jobs_on_required(task_name, variant, jobs):
+def maybe_override_num_jobs_on_required(task_name, variant, jobs, jobs_max=0):
     """
     Currently we are under-utilizing hosts for certain tasks because
     we're picking a Resmoke job value that's too low. This function
@@ -308,8 +308,14 @@ def maybe_override_num_jobs_on_required(task_name, variant, jobs):
     :param task_name: Name of task to attempt to optimize.
     :param variant: Name of the build variant.
     :param jobs: The current number of jobs to be used.
+    :param jobs_max: Explicit suite cap for the AUBSAN overrides, or zero for no cap.
     :return: A new number of jobs to be used.
     """
+    if variant == "linux-debug-aubsan-lite-all-feature-flags-required":
+        # These suites can run above the variant's default 0.3 jobs per CPU.
+        target = {"jsCore_in_parts": 8, "jsCore_wildcard_indexes": 3}.get(task_name, jobs)
+        return min(target, jobs_max) if jobs_max else target
+
     all_factors = {
         "^replica_sets(_last_lts|_last_continuous)?$": 2,
         "^sharding$": 1.5,
@@ -436,7 +442,9 @@ def main():
     jobs = determine_jobs(
         original_task, original_variant, options.distro, options.jobs_max, options.jobs_factor
     )
-    jobs = maybe_override_num_jobs_on_required(original_task, original_variant, jobs)
+    jobs = maybe_override_num_jobs_on_required(
+        original_task, original_variant, jobs, options.jobs_max
+    )
 
     if jobs < CPU_COUNT:
         print("Reducing number of jobs to run from {} to {}".format(CPU_COUNT, jobs))

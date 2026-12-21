@@ -614,7 +614,7 @@ resmoke_suite_test(
 
 resmoke_suite_test(
     name = "pbt_clustered_experiment_coll",
-    size = "large",
+    size = "medium",
     config = "//buildscripts/resmokeconfig:suites/pbt_clustered_experiment_coll.yml",
     shard_count = 8,
     tags = [
