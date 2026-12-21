@@ -445,6 +445,10 @@ CONFIG configuration_list[] = {{"assert.read_timestamp", "assert read_timestamp"
 
   {"stress.split_8", "stress splits (#8)", C_BOOL, 2, 0, 0, V_GLOBAL_STRESS_SPLIT_8},
 
+  {"stress.transaction_id_release_delay",
+    "stress delay between releasing a transaction ID and advancing the snapshot generation", C_BOOL,
+    2, 0, 0, V_GLOBAL_STRESS_TRANSACTION_ID_RELEASE_DELAY},
+
   {"transaction.implicit", "implicit, without timestamps, transactions (percentage)", 0, 0, 100,
     100, V_GLOBAL_TRANSACTION_IMPLICIT},
 

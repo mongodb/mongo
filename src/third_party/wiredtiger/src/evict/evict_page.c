@@ -1058,6 +1058,17 @@ __evict_child_check(WT_SESSION_IMPL *session, WT_REF *parent)
         case WT_REF_DISK:    /* On-disk */
         case WT_REF_DELETED: /* On-disk, deleted */
             break;
+        case WT_REF_MEM:
+            /*
+             * Internal pages are only marked to be evicted soon once all of their children are
+             * gone. A child is back in memory, so that no longer holds: return the page to a normal
+             * read generation, otherwise every release of the page retries a forced eviction that
+             * fails here for as long as the child stays in memory.
+             */
+            if (__wt_evict_page_is_soon(parent->page))
+                __wti_evict_read_gen_new(session, parent->page);
+            busy = true;
+            break;
         default:
             busy = true;
         }

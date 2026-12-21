@@ -379,7 +379,7 @@ struct __wt_session_impl {
 #define WT_GEN_HAS_SNAPSHOT 2      /* Snapshot generation */
 #define WT_GEN_HAZARD 3            /* Hazard pointer */
 #define WT_GEN_SPLIT 4             /* Page splits */
-#define WT_GEN_TXN_COMMIT 5        /* Commit generation */
+#define WT_GEN_RELEASING_TXN_ID 5  /* Transaction ID release generation */
 #define WT_GEN_HAS_CKPT_SNAPSHOT 6 /* Checkpoint snapshot for eviction visibility */
 #define WT_GEN_DISAGG_CKPT 7       /* Disaggregated checkpoint delivery */
 #define WT_GEN_DISAGG_ROLE 8       /* Disaggregated role changes */

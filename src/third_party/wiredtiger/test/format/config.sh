@@ -399,6 +399,8 @@ CONFIG configuration_list[] = {
 
 {"stress.split_8", "stress splits (#8)", C_BOOL, 2, 0, 0}
 
+{"stress.transaction_id_release_delay", "stress delay between releasing a transaction ID and advancing the snapshot generation", C_BOOL, 2, 0, 0}
+
 {"transaction.implicit", "implicit, without timestamps, transactions (percentage)", 0, 0, 100, 100}
 
 {"transaction.operation_timeout_ms", "requested limit on the time taken to complete operations in this transaction", 0, 0, 0, UINT_MAX}

@@ -31,14 +31,45 @@
 #define FORMAT_PREPARE_TIMEOUT 120
 
 /*
- * read_op --
- *     Perform a read operation, waiting out prepare conflicts.
+ * read_op_retry --
+ *     Wait for a prepare conflict, unless the worker has written and must drain for a step-down.
+ */
+static inline bool
+read_op_retry(TINFO *tinfo, const char *name, uint64_t *startp)
+{
+    uint64_t now;
+
+    /*
+     * A prepare held across the step-down resolves only after the reconfiguration. A read-only
+     * transaction doing a read operation may wait that long, since readers span the step-down, but
+     * it must acknowledge the write pause from here because it will not return to the operation
+     * loop until the holder resolves. A transaction that has written cannot wait: the step-down
+     * waits for it to drain. Nor can the read that precedes a write, because the write would follow
+     * without rechecking the pause.
+     */
+    if (tinfo != NULL && disagg_stepdown_resolution_paused()) {
+        if (tinfo->txn_wrote || tinfo->op != READ)
+            return (false);
+        if (__wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes))
+            __wt_atomic_store_bool_v_release(&tinfo->pause_ack, true);
+        __wt_seconds(NULL, startp);
+    }
+    __wt_yield();
+    __wt_seconds(NULL, &now);
+    testutil_assertfmt(now < *startp || now - *startp < FORMAT_PREPARE_TIMEOUT,
+      "%s: timed out with prepare-conflict", name);
+    return (true);
+}
+
+/*
+ * read_op_internal --
+ *     Perform a read operation, retrying prepare conflicts on the same cursor.
  */
 static inline int
-read_op(WT_CURSOR *cursor, read_operation op, int *exactp)
+read_op_internal(WT_CURSOR *cursor, read_operation op, int *exactp, TINFO *tinfo)
 {
     WT_DECL_RET;
-    uint64_t start, now;
+    uint64_t start;
 
     switch (op) {
     case NEXT:
@@ -57,54 +88,40 @@ read_op(WT_CURSOR *cursor, read_operation op, int *exactp)
     if (ret != WT_PREPARE_CONFLICT)
         return (ret);
 
-    /*
-     * Read operations wait out prepare-conflicts. (As part of the snapshot isolation checks, we
-     * repeat reads that succeeded before, they should be repeatable.)
-     */
     __wt_seconds(NULL, &start);
     switch (op) {
     case NEXT:
-        while ((ret = cursor->next(cursor)) == WT_PREPARE_CONFLICT) {
-            __wt_yield();
-
-            /* Ignore clock reset. */
-            __wt_seconds(NULL, &now);
-            testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
-              "%s: timed out with prepare-conflict", "WT_CURSOR.next");
-        }
+        while ((ret = cursor->next(cursor)) == WT_PREPARE_CONFLICT)
+            if (!read_op_retry(tinfo, "WT_CURSOR.next", &start))
+                return (WT_ROLLBACK);
         break;
     case PREV:
-        while ((ret = cursor->prev(cursor)) == WT_PREPARE_CONFLICT) {
-            __wt_yield();
-
-            /* Ignore clock reset. */
-            __wt_seconds(NULL, &now);
-            testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
-              "%s: timed out with prepare-conflict", "WT_CURSOR.prev");
-        }
+        while ((ret = cursor->prev(cursor)) == WT_PREPARE_CONFLICT)
+            if (!read_op_retry(tinfo, "WT_CURSOR.prev", &start))
+                return (WT_ROLLBACK);
         break;
     case SEARCH:
-        while ((ret = cursor->search(cursor)) == WT_PREPARE_CONFLICT) {
-            __wt_yield();
-
-            /* Ignore clock reset. */
-            __wt_seconds(NULL, &now);
-            testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
-              "%s: timed out with prepare-conflict", "WT_CURSOR.search");
-        }
+        while ((ret = cursor->search(cursor)) == WT_PREPARE_CONFLICT)
+            if (!read_op_retry(tinfo, "WT_CURSOR.search", &start))
+                return (WT_ROLLBACK);
         break;
     case SEARCH_NEAR:
-        while ((ret = cursor->search_near(cursor, exactp)) == WT_PREPARE_CONFLICT) {
-            __wt_yield();
-
-            /* Ignore clock reset. */
-            __wt_seconds(NULL, &now);
-            testutil_assertfmt(now < start || now - start < FORMAT_PREPARE_TIMEOUT,
-              "%s: timed out with prepare-conflict", "WT_CURSOR.search_near");
-        }
+        while ((ret = cursor->search_near(cursor, exactp)) == WT_PREPARE_CONFLICT)
+            if (!read_op_retry(tinfo, "WT_CURSOR.search_near", &start))
+                return (WT_ROLLBACK);
         break;
     }
     return (ret);
+}
+
+/*
+ * read_op --
+ *     Perform a read outside the worker workload, waiting out prepare conflicts.
+ */
+static inline int
+read_op(WT_CURSOR *cursor, read_operation op, int *exactp)
+{
+    return (read_op_internal(cursor, op, exactp, NULL));
 }
 
 /*

@@ -225,6 +225,8 @@ configure_timing_stress(char **p, size_t max)
         CONFIG_APPEND(*p, ",split_7");
     if (GV(STRESS_SPLIT_8))
         CONFIG_APPEND(*p, ",split_8");
+    if (GV(STRESS_TRANSACTION_ID_RELEASE_DELAY) && g.load_done)
+        CONFIG_APPEND(*p, ",transaction_id_release_delay");
     CONFIG_APPEND(*p, "]");
 }
 
@@ -843,6 +845,28 @@ wts_close(WT_CONNECTION **connp)
         testutil_check(conn->reconfigure(conn, "compatibility=(release=3.3)"));
 
     testutil_check(conn->close(conn, GV(WIREDTIGER_LEAK_MEMORY) ? "leak_memory" : NULL));
+}
+
+/*
+ * wts_load_done_stress --
+ *     Enable the transaction ID release delay, which is held back during the initial load because
+ *     every commit sleeps and a mirrored load commits after each operation.
+ */
+void
+wts_load_done_stress(void)
+{
+    size_t max;
+    char config[256], *p;
+
+    g.load_done = true;
+    if (!GV(STRESS_TRANSACTION_ID_RELEASE_DELAY))
+        return;
+
+    p = config;
+    max = sizeof(config);
+    config[0] = '\0';
+    configure_timing_stress(&p, max);
+    testutil_check(g.wts_conn->reconfigure(g.wts_conn, config + 1));
 }
 
 /*

@@ -360,6 +360,7 @@ extern const char __WT_CONFIG_CHOICE_temporary[];
 extern const char __WT_CONFIG_CHOICE_thread_group[];
 extern const char __WT_CONFIG_CHOICE_timestamp[];
 extern const char __WT_CONFIG_CHOICE_transaction[];
+extern const char __WT_CONFIG_CHOICE_transaction_id_release_delay[];
 extern const char __WT_CONFIG_CHOICE_tree_walk[];
 extern const char __WT_CONFIG_CHOICE_true[];
 extern const char __WT_CONFIG_CHOICE_txn_visibility[];

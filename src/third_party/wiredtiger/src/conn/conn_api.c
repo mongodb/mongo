@@ -1575,6 +1575,7 @@ static int
 __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
 {
     WT_DECL_RET;
+    WT_PREFETCH_SCAN prefetch_scan;
     WT_SESSION_IMPL *session = NULL;
 
     WT_ERR(
@@ -1586,6 +1587,12 @@ __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
         WT_ERR(__wt_verify_disagg_database_size(session));
         uint64_t time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(session, verify_disagg_bm_time, WT_CLOCKDIFF_US(time_stop, time_start));
+
+        /*
+         * Both verifies below read every leaf of a btree in order. Pre-fetch ignores internal
+         * sessions by default, so enable it explicitly.
+         */
+        __wti_prefetch_scan_begin(session, &prefetch_scan);
 
         if (__wt_conn_is_disagg(session)) {
             WT_SESSION *wt_session = &session->iface;
@@ -1602,6 +1609,8 @@ __conn_startup_cleanup_and_verify(WT_CONNECTION_IMPL *conn, bool verify_meta)
          */
         WT_WITH_CHECKPOINT_LOCK(session, ret = __wt_hs_verify(session));
         WT_ERR(ret);
+
+        __wti_prefetch_scan_end(session, &prefetch_scan);
     }
 
     /* The chunk cache metadata table may exist on upgrade. Discard it. */

@@ -468,6 +468,18 @@ config_table(TABLE *table, void *arg)
 }
 
 /*
+ * config_stepdown_prepare_table --
+ *     Reject prepares spanning the step-down if any workload table cannot participate.
+ */
+static void
+config_stepdown_prepare_table(TABLE *table, void *arg)
+{
+    (void)arg;
+    if (table->type != ROW || !DATASOURCE(table, "layered"))
+        g.stepdown_prepare_enabled = false;
+}
+
+/*
  * config_run --
  *     Run initialization.
  */
@@ -540,6 +552,15 @@ config_run(void)
 
     /* Adjust run length if needed. */
     config_run_length();
+
+    /*
+     * Only prepared writes to row-store layered tables may span the step-down. Async step-down has
+     * already turned truncate off for every table.
+     */
+    g.stepdown_prepare_enabled =
+      GV(OPS_PREPARE) && GV(DISAGG_STEPDOWN_ASYNC) && disagg_is_mode_switch();
+    if (g.stepdown_prepare_enabled)
+        tables_apply(config_stepdown_prepare_table, NULL);
 
     config_random_generators_before_run();
 }
@@ -734,7 +755,9 @@ config_cache(void)
     if (config_explicit(NULL, "cache")) {
         if (GV(CACHE) < 2048) {
             config_off(NULL, "preserve_prepared");
-            config_off(NULL, "precise_checkpoint");
+            /* A small cache needs precise checkpoint off, which disaggregated storage can't do. */
+            if (!g.disagg_storage_config)
+                config_off(NULL, "precise_checkpoint");
         }
         if (config_explicit(NULL, "cache.minimum") && GV(CACHE) < GV(CACHE_MINIMUM))
             testutil_die(EINVAL, "minimum cache set larger than cache (%" PRIu32 " > %" PRIu32 ")",
@@ -828,7 +851,9 @@ dirty_eviction_config:
         config_single(NULL, "cache.eviction_updates_trigger=95", false);
     }
 
-    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE) {
+    /* Don't raise an explicit cache below 2048MB, the size that turns precise checkpoint off. */
+    if (GV(PRECISE_CHECKPOINT) && GV(CACHE) < PRECISE_CHECKPOINT_MIN_CACHE &&
+      !(config_explicit(NULL, "cache") && GV(CACHE) < 2048)) {
         WARN("Setting cache to minimum of %" PRIu32 "MB due to precise_checkpoint",
           PRECISE_CHECKPOINT_MIN_CACHE);
         testutil_snprintf(buf, sizeof(buf), "cache=%" PRIu32, PRECISE_CHECKPOINT_MIN_CACHE);
@@ -1358,6 +1383,14 @@ static void
 config_run_length(void)
 {
     /*
+     * The transaction ID release delay makes every commit sleep, a run expected to finish on an
+     * operation count would take hours.
+     */
+    if (config_explicit(NULL, "runs.ops") &&
+      !config_explicit(NULL, "stress.transaction_id_release_delay"))
+        config_off(NULL, "stress.transaction_id_release_delay");
+
+    /*
      * Run-length is configured by a number of operations and a timer.
      *
      * If the operation count and the timer are both configured, do nothing. If only the timer is
@@ -1540,6 +1573,17 @@ config_disagg_storage(void)
     /* Disaggregated storage requires timestamps. */
     config_off(NULL, "transaction.implicit");
     config_single(NULL, "transaction.timestamps=on", true);
+
+    /*
+     * Disaggregated storage always runs with precise checkpoint, the connection configuration turns
+     * it on regardless of this setting, so keep the configuration in step with it. An in-memory
+     * database ignores precise checkpoint.
+     */
+    if (!GV(RUNS_IN_MEMORY)) {
+        if (config_explicit(NULL, "precise_checkpoint") && !GV(PRECISE_CHECKPOINT))
+            WARN("%s", "turning on precise_checkpoint to work with disaggregated storage");
+        config_single(NULL, "precise_checkpoint=on", true);
+    }
 
     /* It makes sense to do checkpoints. */
     if (!config_explicit(NULL, "checkpoint"))

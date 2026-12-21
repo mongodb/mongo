@@ -36,8 +36,8 @@ __gen_name(int which)
         return ("hazard");
     case WT_GEN_SPLIT:
         return ("split");
-    case WT_GEN_TXN_COMMIT:
-        return ("commit");
+    case WT_GEN_RELEASING_TXN_ID:
+        return ("releasing-txn-id");
     case WT_GEN_HAS_CKPT_SNAPSHOT:
         return ("checkpoint-snapshot");
     case WT_GEN_DISAGG_CKPT:

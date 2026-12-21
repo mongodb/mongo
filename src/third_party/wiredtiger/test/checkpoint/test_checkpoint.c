@@ -108,6 +108,7 @@ main(int argc, char *argv[])
     g.hs_checkpoint_timing_stress = false;
     g.checkpoint_slow_timing_stress = false;
     g.prepare_checkpoint_delay_timing_stress = false;
+    g.transaction_id_release_delay_timing_stress = false;
     g.no_ts_deletes = false;
     g.precise_checkpoint = false;
     g.predictable_replay = false;
@@ -183,6 +184,9 @@ main(int argc, char *argv[])
                 break;
             case '9':
                 g.prepare_checkpoint_delay_timing_stress = true;
+                break;
+            case 'a':
+                g.transaction_id_release_delay_timing_stress = true;
                 break;
             default:
                 return (usage());
@@ -418,8 +422,9 @@ wt_connect(const char *config_open)
     if (g.evict_reposition_timing_stress || g.sweep_stress || g.failpoint_eviction_split ||
       g.failpoint_hs_delete_key_from_ts || g.failpoint_rec_before_wrapup ||
       g.hs_checkpoint_timing_stress || g.checkpoint_slow_timing_stress ||
-      g.prepare_checkpoint_delay_timing_stress || g.disagg_stable_dhandle_delay_timing_stress) {
-        testutil_snprintf(buf, sizeof(buf), ",timing_stress_for_test=[%s%s%s%s%s%s%s%s%s]",
+      g.prepare_checkpoint_delay_timing_stress || g.disagg_stable_dhandle_delay_timing_stress ||
+      g.transaction_id_release_delay_timing_stress) {
+        testutil_snprintf(buf, sizeof(buf), ",timing_stress_for_test=[%s%s%s%s%s%s%s%s%s%s]",
           g.prepare_checkpoint_delay_timing_stress ? "prepare_checkpoint_delay" : "",
           g.checkpoint_slow_timing_stress ? "checkpoint_slow" : "",
           g.disagg_stable_dhandle_delay_timing_stress ? "disagg_stable_dhandle_delay" : "",
@@ -428,6 +433,7 @@ wt_connect(const char *config_open)
           g.failpoint_hs_delete_key_from_ts ? "failpoint_history_store_delete_key_from_ts" : "",
           g.failpoint_rec_before_wrapup ? "failpoint_rec_before_wrapup" : "",
           g.hs_checkpoint_timing_stress ? "history_store_checkpoint_delay" : "",
+          g.transaction_id_release_delay_timing_stress ? "transaction_id_release_delay" : "",
           g.sweep_stress ? "aggressive_sweep" : "");
         strcat(config, buf);
     }
@@ -600,7 +606,7 @@ usage(void)
       "\t-r set number of runs (0 for continuous)\n"
       "\t-R configure predictable replay\n"
       "\t-s specify which timing stress configuration to use ( 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 "
-      ")\n"
+      "| a)\n"
       "\t-S set a stable timestamp to stop the test run\n"
       "\t\t1: sweep_stress\n"
       "\t\t2: failpoint_hs_delete_key_from_ts\n"
@@ -611,6 +617,7 @@ usage(void)
       "\t\t7: failpoint_eviction_split\n"
       "\t\t8: failpoint_rec_before_wrapup\n"
       "\t\t9: prepare_checkpoint_delay\n"
+      "\t\ta: transaction_id_release_delay_timing_stress\n"
       "\t-T specify a table configuration\n"
       "\t-t set a file type ( col | mix | row )\n"
       "\t-v verify only\n"

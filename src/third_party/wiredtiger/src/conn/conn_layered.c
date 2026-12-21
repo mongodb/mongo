@@ -129,6 +129,27 @@ err:
 }
 
 /*
+ * __wt_disagg_check_stable_config --
+ *     Check that a stable constituent's settings were preserved.
+ */
+int
+__wt_disagg_check_stable_config(WT_SESSION_IMPL *session, const char *uri, const char *config)
+{
+    /* block_manager != disagg is the clearest sign that settings were stripped. */
+    WT_CONFIG_ITEM cval;
+    if (__wt_config_getones(session, config, "block_manager", &cval) != 0)
+        WT_RET_MSG(session, EINVAL,
+          "Stable settings for \"%s\" stripped: missing or malformed block_manager", uri);
+
+    if (!WT_CONFIG_LIT_MATCH("disagg", cval))
+        WT_RET_MSG(session, EINVAL,
+          "Stable settings for \"%s\" stripped: block_manager=\"%.*s\" (expected disagg)", uri,
+          (int)cval.len, cval.str);
+
+    return (0);
+}
+
+/*
  * __layered_create_missing_stable_table --
  *     Create a missing stable table, using the caller-provided configuration or deriving one from
  *     the ingest constituent.
@@ -151,9 +172,11 @@ __layered_create_missing_stable_table(
         config = derived_config; /* config now points to locally allocated memory. */
     }
 
+    WT_ERR(__wt_disagg_check_stable_config(session, uri, config));
     WT_WITH_SCHEMA_LOCK(session, ret = __wt_schema_create(session, uri, config));
-    __wt_free(session, derived_config);
 
+err:
+    __wt_free(session, derived_config);
     return (ret);
 }
 
@@ -3422,3 +3445,18 @@ err:
     __wt_scr_free(session, &meta);
     return (ret);
 }
+
+#ifdef HAVE_UNITTEST
+
+/*
+ * __ut_layered_create_missing_stable_table --
+ *     Unit test wrapper for __layered_create_missing_stable_table.
+ */
+int
+__ut_layered_create_missing_stable_table(
+  WT_SESSION_IMPL *session, const char *uri, const char *layered_cfg, const char *stable_create_cfg)
+{
+    return (__layered_create_missing_stable_table(session, uri, layered_cfg, stable_create_cfg));
+}
+
+#endif

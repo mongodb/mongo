@@ -391,11 +391,11 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
     if (WT_PREFIX_MATCH(cursor->internal_uri, "file:")) {
         CUR2S(cursor)->format_private = snap_verify_callback;
         CUR2S(cursor)->format_private_arg = &callback;
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, tinfo);
         CUR2S(cursor)->format_private = NULL;
         CUR2S(cursor)->format_private_arg = NULL;
     } else {
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, tinfo);
         snap_verify_result(&callback, ret);
     }
 

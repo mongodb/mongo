@@ -195,7 +195,13 @@ __time_aggregate_validate_parent_stable(WT_SESSION_IMPL *session, WT_TIME_AGGREG
     wt_timestamp_t stable;
     char time_string[WT_TIME_STRING_SIZE];
 
-    stable = __wt_get_stable_timestamp(session);
+    /*
+     * A page rebuilt from a base image and deltas can carry timestamps from the checkpoint's era
+     * under an empty parent aggregate. Comparing those with the stable timestamp of the verifying
+     * connection fails when it is unset, as on a follower, so use the checkpoint's timestamp
+     * instead.
+     */
+    stable = from_delta ? S2BT(session)->checkpoint_timestamp : __wt_get_stable_timestamp(session);
 
     if (ta->newest_start_durable_ts > stable)
         WT_TIME_ERROR("a newest start durable time after");
@@ -277,8 +283,9 @@ __time_aggregate_validate_parent(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta
 
 /*
  * __wt_time_aggregate_validate --
- *     Aggregated time window validation. Whether the page was built from a delta only affects the
- *     error message, and is reported only if known.
+ *     Aggregated time window validation. A page built from a delta is compared against the
+ *     checkpoint's timestamp instead of the stable point under an empty parent; whether it was is
+ *     reported in the error message only if known.
  */
 int
 __wt_time_aggregate_validate(WT_SESSION_IMPL *session, WT_TIME_AGGREGATE *ta,

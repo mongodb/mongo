@@ -174,6 +174,8 @@ tinfo_init(void)
         tinfo->search = 0;
         tinfo->truncate = 0;
         tinfo->update = 0;
+        tinfo->stepdown_held = false;
+        tinfo->txn_wrote = false;
 
         tinfo->session = NULL;
         memset(tinfo->cursors, 0, WT_MAX(ntables, 1) * sizeof(tinfo->cursors[0]));
@@ -630,7 +632,7 @@ begin_transaction_ts(TINFO *tinfo)
 {
     WT_DECL_RET;
     WT_SESSION *session;
-    uint64_t ts;
+    uint64_t new_ts, ts;
     char config[64], ts_buf[WT_TS_HEX_STRING_SIZE];
 
     session = tinfo->session;
@@ -659,6 +661,26 @@ begin_transaction_ts(TINFO *tinfo)
           tinfo->ignore_prepare ? "true" : "false", GV(RUNS_PREDICTABLE_REPLAY) ? "true" : "false");
 
         wt_wrap_begin_transaction(session, config);
+
+        /*
+         * Half the time, pick the read timestamp after the transaction has its snapshot, either a
+         * newer minimum in-use commit timestamp or all_durable. The all_durable timestamp is capped
+         * by the minimum in-use commit timestamp because a commit timestamp this test has allocated
+         * but not yet set is invisible to it, and reads at a timestamp above that commit would not
+         * be repeatable.
+         */
+        if (!GV(RUNS_PREDICTABLE_REPLAY) && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+            new_ts = timestamp_minimum_committed();
+            if (new_ts != WT_TS_NONE && mmrand(&tinfo->data_rnd, 1, 2) == 1) {
+                ret = g.wts_conn->query_timestamp(g.wts_conn, ts_buf, "get=all_durable");
+                if (ret == 0)
+                    new_ts = WT_MIN(new_ts, testutil_timestamp_parse(ts_buf));
+                else
+                    testutil_assert(ret == WT_NOTFOUND);
+            }
+            if (new_ts != WT_TS_NONE)
+                ts = new_ts;
+        }
 
         /*
          * If the timestamp has aged out of the system, we'll get EINVAL when we try and set it.
@@ -723,6 +745,35 @@ next_timestamp(WT_SESSION *session)
 }
 
 /*
+ * txn_wrote_set --
+ *     Record that the current transaction wrote, including a reservation.
+ */
+static void
+txn_wrote_set(TINFO *tinfo)
+{
+    /* The write pause and the drain of every async step-down depend on this, eligible or not. */
+    if (!GV(DISAGG_STEPDOWN_ASYNC) || tinfo->txn_wrote)
+        return;
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->txn_wrote = true;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
+ * txn_wrote_clear --
+ *     Forget that the finished transaction wrote.
+ */
+static void
+txn_wrote_clear(TINFO *tinfo)
+{
+    if (!tinfo->txn_wrote)
+        return;
+    testutil_check(pthread_mutex_lock(&g.stepdown_mutex));
+    tinfo->txn_wrote = false;
+    testutil_check(pthread_mutex_unlock(&g.stepdown_mutex));
+}
+
+/*
  * commit_transaction --
  *     Commit a transaction.
  */
@@ -732,15 +783,20 @@ commit_transaction(TINFO *tinfo, bool prepared)
     WT_DECL_RET;
     WT_SESSION *session;
     wt_timestamp_t durable_ts, ts;
+    bool straddler;
 
     session = tinfo->session;
 
     tinfo->ignore_prepare = false;
+    straddler = prepared && disagg_stepdown_hold_prepared(tinfo);
 
     durable_ts = ts = WT_TS_NONE;
     if (g.transaction_timestamps_config) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             durable_ts = ts = replay_commit_ts(tinfo);
+        else if (straddler)
+            /* The durable timestamp must land above the step-down timestamp. */
+            durable_ts = ts = next_timestamp(session);
         else if (prepared && rng(&tinfo->data_rnd) % 10 == 0)
             /* Stable stays below the worker's previous commit while this transaction is active. */
             durable_ts = ts = tinfo->prepare_ts;
@@ -761,6 +817,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
 
     if (ret == WT_ROLLBACK) {
         ++tinfo->rollback;
+        txn_wrote_clear(tinfo);
         trace_uri_op(tinfo, NULL, "commit rolled back read-ts=%" PRIu64 ", commit-ts=%" PRIu64,
           tinfo->read_ts, ts);
         return false;
@@ -774,6 +831,7 @@ commit_transaction(TINFO *tinfo, bool prepared)
      * oldest and stable timestamps to advance, ensure we don't race.
      */
     __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+    txn_wrote_clear(tinfo);
 
     trace_uri_op(tinfo, NULL,
       "commit read-ts=%" PRIu64 ", commit-ts=%" PRIu64 ", durable-ts=%" PRIu64, tinfo->read_ts, ts,
@@ -791,17 +849,19 @@ rollback_transaction(TINFO *tinfo, bool prepared)
 {
     WT_SESSION *session;
     uint64_t ts;
+    bool straddler;
 
     session = tinfo->session;
     ts = 0;
 
     ++tinfo->rollback;
     tinfo->ignore_prepare = false;
+    straddler = prepared && disagg_stepdown_hold_prepared(tinfo);
 
     if (prepared) {
         if (GV(RUNS_PREDICTABLE_REPLAY))
             ts = replay_rollback_ts(tinfo);
-        else if (rng(&tinfo->data_rnd) % 10 == 0)
+        else if (!straddler && rng(&tinfo->data_rnd) % 10 == 0)
             ts = tinfo->prepare_ts;
         else
             ts = next_timestamp(session);
@@ -809,6 +869,7 @@ rollback_transaction(TINFO *tinfo, bool prepared)
         testutil_check(session->timestamp_transaction_uint(session, WT_TS_TXN_TYPE_ROLLBACK, ts));
     }
     testutil_check(session->rollback_transaction(session, NULL));
+    txn_wrote_clear(tinfo);
     replay_rollback(tinfo);
 
     trace_uri_op(
@@ -936,8 +997,8 @@ mirror_check(TINFO *tinfo, iso_level_t iso_level, thread_op op, int *expect_retp
  *     Per-thread table operation.
  */
 static int
-table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pause_writes,
-  table_lock_state_t *lock_state)
+table_op(
+  TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, table_lock_state_t *lock_state)
 {
     WT_DECL_RET;
     WT_TXN *txn;
@@ -1007,9 +1068,13 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
          * can't be done at lower isolation levels). Reserving a row in an implicit transaction will
          * work, but doesn't make sense. Reserving a row before a read won't be useful but it's not
          * unexpected. A row cannot be reserved with ignore prepare.
+         *
+         * Reread the pause: a mirrored read runs this once per table in the same transaction, and a
+         * next/prev in an earlier pass may have waited out a step-down and acknowledged the pause.
          */
-        if (!pause_writes && intxn && iso_level == ISOLATION_SNAPSHOT &&
-          tinfo->ignore_prepare == false && mmrand(&tinfo->data_rnd, 0, 100) < GV(OPS_RESERVE)) {
+        if (!__wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes) && intxn &&
+          iso_level == ISOLATION_SNAPSHOT && tinfo->ignore_prepare == false &&
+          mmrand(&tinfo->data_rnd, 0, 100) < GV(OPS_RESERVE)) {
             if (disagg_is_mode_switch() && !GV(DEBUG_DISAGG_SLOW_TRUNCATE_FOLLOWER)) {
                 /* A reserve is an update, so acquire the shared lock before reserving. */
                 ret = lock_table_shared(tinfo->session, table, lock_state);
@@ -1026,6 +1091,7 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
             }
             if (ret == 0) {
                 positioned = true;
+                txn_wrote_set(tinfo);
                 __wt_yield(); /* Encourage races */
             } else
                 OP_FAILED(true);
@@ -1151,6 +1217,10 @@ table_op(TINFO *tinfo, bool intxn, iso_level_t iso_level, thread_op op, bool pau
 
     /* Track the return, our caller needs it for modify cleanup. */
     tinfo->op_ret = ret;
+
+    /* The step-down drain and write pause only wait for transactions that have written. */
+    if (intxn && ret == 0 && op != READ)
+        txn_wrote_set(tinfo);
 
     /*
      * If the cursor is positioned, do a small number of next/prev cursor operations in a random
@@ -1476,14 +1546,15 @@ rollback_retry:
         table = tinfo->table = table_select(tinfo, true);
 
         /*
-         * A step-down write pause is acknowledged only when no transaction is in flight: the
+         * A step-down write pause is acknowledged only when no write is in flight: the
          * acknowledgment guarantees this thread has no unresolved writes and, because the operation
-         * selection below sees the pause, that it will not write again until the pause is lifted.
+         * selection below sees the pause, that it will not write again until the pause is lifted. A
+         * read-only transaction may span the reconfiguration.
          */
         pause_writes = __wt_atomic_load_bool_v_acquire(&g.stepdown_pause_writes);
         if (!pause_writes)
             __wt_atomic_store_bool_v_release(&tinfo->pause_ack, false);
-        else if (!intxn)
+        else if (!intxn || !tinfo->txn_wrote)
             __wt_atomic_store_bool_v_release(&tinfo->pause_ack, true);
 
         /*
@@ -1528,8 +1599,8 @@ rollback_retry:
          * Select an operation: updates cannot happen at lower isolation levels or with
          * ignore_prepare and modify must be in an explicit transaction.
          *
-         * While pause_writes is set, run read-only: new dirty pages would compete with a concurrent
-         * checkpoint for cache.
+         * While pause_writes is set, run read-only: writers must not span the step-down
+         * reconfiguration.
          */
         op = READ;
         if (!pause_writes && (iso_level == ISOLATION_IMPLICIT || iso_level == ISOLATION_SNAPSHOT) &&
@@ -1691,7 +1762,7 @@ rollback_retry:
         expect_set = false;
         if (op == MODIFY && table->mirror) {
             tinfo->table = g.base_mirror;
-            ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+            ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
             testutil_assert(ret == 0 || ret == WT_ROLLBACK);
 
             /*
@@ -1714,7 +1785,7 @@ rollback_retry:
         }
         if (ret == 0 && table != skip1) {
             tinfo->table = table;
-            ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+            ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
             testutil_assert(ret == 0 || ret == WT_ROLLBACK);
             if (GV(RUNS_PREDICTABLE_REPLAY) && ret == WT_ROLLBACK)
                 goto rollback;
@@ -1738,7 +1809,7 @@ rollback_retry:
             for (i = 1; i <= ntables; ++i)
                 if (tables[i] != skip1 && tables[i] != skip2 && tables[i]->mirror) {
                     tinfo->table = tables[i];
-                    ret = table_op(tinfo, intxn, iso_level, op, pause_writes, &lock_state);
+                    ret = table_op(tinfo, intxn, iso_level, op, &lock_state);
                     testutil_assert(ret == 0 || ret == WT_ROLLBACK);
                     if (GV(RUNS_PREDICTABLE_REPLAY) && ret == WT_ROLLBACK)
                         goto rollback;
@@ -1931,11 +2002,11 @@ read_row_worker(TINFO *tinfo, TABLE *table, WT_CURSOR *cursor, uint64_t keyno, W
      * depending on the structure of the Btree.
      */
     if (sn && !GV(RUNS_PREDICTABLE_REPLAY)) {
-        ret = read_op(cursor, SEARCH_NEAR, &exact);
+        ret = read_op_internal(cursor, SEARCH_NEAR, &exact, tinfo);
         if (ret == 0 && exact != 0)
             ret = WT_NOTFOUND;
     } else
-        ret = read_op(cursor, SEARCH, NULL);
+        ret = read_op_internal(cursor, SEARCH, NULL, tinfo);
     switch (ret) {
     case 0:
         testutil_check(cursor->get_value(cursor, value));
@@ -2140,7 +2211,7 @@ nextprev(TINFO *tinfo, bool next)
     cursor = tinfo->cursor;
     keyno = 0;
 
-    if ((ret = read_op(cursor, next ? NEXT : PREV, NULL)) != 0)
+    if ((ret = read_op_internal(cursor, next ? NEXT : PREV, NULL, tinfo)) != 0)
         return (ret);
 
     switch (table->type) {

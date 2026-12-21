@@ -2,10 +2,28 @@
   "name": "wiredtiger",
   "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
   "features": {
+    "snappy": {
+      "description": "Snappy compression support",
+      "dependencies": [
+        "snappy"
+      ]
+    },
     "unit-tests": {
       "description": "Libraries used by unit testing",
       "dependencies": [
         "catch2"
+      ]
+    },
+    "zlib": {
+      "description": "zlib block compression",
+      "dependencies": [
+        "zlib"
+      ]
+    },
+    "zstd": {
+      "description": "Zstandard block compression",
+      "dependencies": [
+        "zstd"
       ]
     }
   },

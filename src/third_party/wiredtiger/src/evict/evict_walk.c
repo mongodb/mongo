@@ -914,6 +914,42 @@ __evict_walk_target(WT_SESSION_IMPL *session)
 }
 
 /*
+ * __evict_ahead_of_checkpoint --
+ *     Return true if eviction can reconcile a page in the tree despite updates newer than the
+ *     running checkpoint: the checkpoint has published its snapshot but has not yet reached the
+ *     tree. Eviction reconciles under that snapshot, so if the checkpoint would write the page, it
+ *     adopts the resulting image instead of reconciling the page itself.
+ */
+static WT_INLINE bool
+__evict_ahead_of_checkpoint(WT_SESSION_IMPL *session, WT_BTREE *btree)
+{
+    bool published;
+
+    /*
+     * The checkpoint keeps writing history store and metadata pages as it checkpoints other trees,
+     * so reconciling them ahead of it is wasted work.
+     */
+    if (!F_ISSET(btree, WT_BTREE_DISAGGREGATED) || WT_IS_HS(btree->dhandle) ||
+      WT_IS_ANY_METADATA(btree->dhandle))
+        return (false);
+
+    /* Once the checkpoint reaches the tree, its dirty pages belong to the next checkpoint. */
+    if (__wt_atomic_load_uint64_acquire(&btree->checkpoint_gen) >=
+      __wt_gen(session, WT_GEN_CHECKPOINT))
+        return (false);
+
+    /* Only the diagnostic check in the lookup reads the buffer; this caller just tests for NULL. */
+#ifdef HAVE_DIAGNOSTIC
+    WT_ENTER_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
+    published = __wt_ckpt_eviction_snap_current(session) != NULL;
+#ifdef HAVE_DIAGNOSTIC
+    WT_LEAVE_GENERATION(session, WT_GEN_HAS_CKPT_SNAPSHOT);
+#endif
+    return (published);
+}
+
+/*
  * __evict_skip_dirty_candidate --
  *     Check if eviction should skip the dirty page.
  */
@@ -923,10 +959,12 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
     WT_BTREE *btree;
     WT_CONNECTION_IMPL *conn;
     WT_TXN *txn;
+    bool ahead_of_checkpoint;
 
     btree = S2BT(session);
     conn = S2C(session);
     txn = session->txn;
+    ahead_of_checkpoint = false;
 
     /*
      * If the global transaction state hasn't changed since the last time we tried eviction, it's
@@ -963,8 +1001,11 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
             }
         } else {
             if (newest_commit_timestamp > __wt_txn_pinned_stable_timestamp(session)) {
-                WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
-                return (true);
+                if (!__evict_ahead_of_checkpoint(session, btree)) {
+                    WT_STAT_CONN_INCR(session, eviction_server_skip_pages_checkpoint_timestamp);
+                    return (true);
+                }
+                ahead_of_checkpoint = true;
             }
         }
     }
@@ -986,11 +1027,14 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
      *
      * Ingest trees are also exempt: pruning can reclaim memory without writing a page to storage,
      * even when no more updates arrive.
+     *
+     * Pages ahead of a running checkpoint are exempt too: the checkpoint writes them regardless.
      */
 #define WT_DIRTY_PAGE_LOW_PRESSURE_THRESHOLD \
     0.9 /* Cache usage below 90% of the eviction trigger threshold is considered low pressure */
-    if (__wt_conn_is_disagg(session) && !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) &&
-      !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) && !__wt_btree_is_outdated_disagg(session) &&
+    if (!ahead_of_checkpoint && __wt_conn_is_disagg(session) &&
+      !F_ISSET(btree, WT_BTREE_GARBAGE_COLLECT) && !F_ISSET_ATOMIC_32(btree, WT_BTREE_READONLY) &&
+      !__wt_btree_is_outdated_disagg(session) &&
       __wt_atomic_load_uint32_relaxed(&page->modify->page_state) < WT_EVICT_MODIFY_COUNT_MIN) {
         double pct_dirty = 0.0, pct_updates = 0.0;
         bool high_pressure = false;
@@ -1012,6 +1056,9 @@ __evict_skip_dirty_candidate(WT_SESSION_IMPL *session, WT_PAGE *page)
         if (!high_pressure)
             return (true);
     }
+
+    if (ahead_of_checkpoint)
+        WT_STAT_CONN_INCR(session, eviction_server_pages_queued_ahead_of_checkpoint);
     return (false);
 }
 

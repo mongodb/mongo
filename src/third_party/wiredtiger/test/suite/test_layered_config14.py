@@ -252,4 +252,4 @@ class test_layered_config14(wttest.WiredTigerTestCase):
                 self.assertEqual(cursor[str(i)], value_prefix + str(i))
             cursor.close()
 
-        self.check_metadata_cursor(self.with_ingest_uris)
+        self.check_metadata_cursor(self.all_uris, self.ingest_uris)

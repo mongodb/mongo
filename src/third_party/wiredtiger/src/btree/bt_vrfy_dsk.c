@@ -199,6 +199,8 @@ __wt_verify_dsk_image(WT_SESSION_IMPL *session, const char *tag, const WT_PAGE_H
     }
     uint64_t time_stop = __wt_clock(session);
     WT_STAT_CONN_INCRV(session, verify_dsk_image_time, WT_CLOCKDIFF_US(time_stop, time_start));
+    WT_STAT_CONN_INCR(session, verify_dsk_images);
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (ret);
 }
 

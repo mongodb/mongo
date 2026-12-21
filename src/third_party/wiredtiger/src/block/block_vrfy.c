@@ -355,6 +355,7 @@ __wt_block_verify_addr(
      * Add the block to the per-checkpoint list.
      */
     WT_RET(__verify_ckptfrag_add(session, block, offset, size));
+    WT_STAT_CONN_INCR(session, verify_block_addresses);
 
     return (0);
 }

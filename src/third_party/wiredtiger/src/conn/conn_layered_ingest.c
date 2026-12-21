@@ -1325,6 +1325,46 @@ err:
 }
 
 /*
+ * __layered_ingest_is_open --
+ *     Check whether an ingest table has an open data handle.
+ */
+static int
+__layered_ingest_is_open(WT_SESSION_IMPL *session, const char *ingest_uri, bool *is_openp)
+{
+    WT_DECL_RET;
+    bool is_open = false;
+
+    WT_SAVE_DHANDLE(session,
+      WT_WITH_HANDLE_LIST_READ_LOCK(session,
+        is_open = (ret = __wt_conn_dhandle_find(session, ingest_uri, NULL)) == 0 &&
+          F_ISSET(session->dhandle, WT_DHANDLE_OPEN)));
+
+    *is_openp = is_open;
+    WT_RET_NOTFOUND_OK(ret);
+    return (0);
+}
+
+/*
+ * __layered_get_open_ingest_dhandle --
+ *     Get an ingest table's data handle if it is open.
+ */
+static int
+__layered_get_open_ingest_dhandle(WT_SESSION_IMPL *session, const char *ingest_uri, bool *is_openp)
+{
+    WT_DECL_RET;
+
+    /* Racing with a concurrent open is fine, the next pickup will update the prune timestamp. */
+    WT_RET(__layered_ingest_is_open(session, ingest_uri, is_openp));
+    if (*is_openp) {
+        WT_RET_ERROR_OK(
+          ret = __wt_session_get_dhandle(session, ingest_uri, NULL, NULL, WT_DHANDLE_SKIP_OPEN),
+          EBUSY);
+        *is_openp = ret == 0;
+    }
+    return (0);
+}
+
+/*
  * __layered_update_ingest_table_prune_timestamp --
  *     Update the prune timestamp of the specified ingest table.
  *
@@ -1350,6 +1390,7 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
     wt_timestamp_t btree_prune_timestamp, prune_timestamp;
     int64_t ckpt_inuse, last_ckpt;
     int32_t layered_dhandle_inuse, stable_dhandle_inuse;
+    bool ingest_is_open;
 
     layered_table = NULL;
     prune_timestamp = WT_TS_NONE;
@@ -1441,17 +1482,15 @@ __layered_update_ingest_table_prune_timestamp(WT_SESSION_IMPL *session, const ch
     }
 
     /*
-     * Set the prune timestamp in the btree if it is open, typically it is. However, it's possible
-     * that it hasn't been opened yet. In that case, we need to skip updating its timestamp for
-     * pruning, and we'll get another chance to update the prune timestamp at the next checkpoint.
+     * Set the prune timestamp in the btree if it is open. If an ingest is not open, there is no
+     * need to update the prune timestamp. The prune timestamp will be assigned to the latest
+     * checkpoint timestamp when it is opened.
      */
-    WT_ERR_ERROR_OK(
-      __wt_session_get_dhandle(session, layered_table->ingest_uri, NULL, NULL, 0), ENOENT, true);
-    if (ret == ENOENT) {
+    WT_ERR(__layered_get_open_ingest_dhandle(session, layered_table->ingest_uri, &ingest_is_open));
+    if (!ingest_is_open) {
         __wt_verbose_level(session, WT_VERB_LAYERED, WT_VERBOSE_DEBUG_5,
-          "GC %s: Handle not found for ingest table uri: %s", layered_table->iface.name,
+          "GC %s: Ingest table is not open: %s", layered_table->iface.name,
           layered_table->ingest_uri);
-        ret = 0;
         goto err;
     }
 

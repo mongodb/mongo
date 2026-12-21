@@ -985,6 +985,7 @@ __verify_tree(
     uint32_t entry;
     bool from_delta;
     uint64_t vrfy_key_order_time = 0;
+    uint64_t vrfy_keys_checked = 0;
 
     btree = S2BT(session);
     bm = btree->bm;
@@ -1103,6 +1104,7 @@ __verify_tree(
         time_stop = __wt_clock(session);
         WT_STAT_CONN_INCRV(
           session, verify_row_key_order_time, WT_CLOCKDIFF_US(time_stop, time_start));
+        WT_STAT_CONN_INCR(session, verify_keys);
         break;
     }
 
@@ -1305,6 +1307,7 @@ celltype_err:
                 WT_RET(__verify_row_int_key_order(session, page, child_ref, entry, vs));
                 time_stop = __wt_clock(session);
                 vrfy_key_order_time += WT_CLOCKDIFF_US(time_stop, time_start);
+                vrfy_keys_checked++;
             }
 
             /* Unpack the address block and check timestamps */
@@ -1357,6 +1360,7 @@ celltype_err:
         }
         WT_INTL_FOREACH_END;
         WT_STAT_CONN_INCRV(session, verify_row_key_order_time, vrfy_key_order_time);
+        WT_STAT_CONN_INCRV(session, verify_keys, vrfy_keys_checked);
         if (vs->dump_tree_shape)
             printf("%s  =  children: %" PRIu64 "  keys: %" PRIu64 "  keys_size: %" PRIu64
                    "  values_size: %" PRIu64 "  total_size: %" PRIu64 "\n",
@@ -1365,6 +1369,9 @@ celltype_err:
               vs->val_sz_stack[my_stack_level], vs->total_sz_stack[my_stack_level]);
         break;
     }
+    WT_STAT_CONN_INCR(session, verify_pages);
+    if (__wt_ref_is_root(ref))
+        WT_STAT_CONN_INCR(session, verify_btrees);
     return (0);
 }
 
@@ -1504,6 +1511,7 @@ __verify_overflow(WT_SESSION_IMPL *session, const uint8_t *addr, size_t addr_siz
           __wt_addr_string(session, addr, addr_size, vs->tmp1));
 
     WT_RET(bm->verify_addr(bm, session, addr, addr_size));
+    WT_STAT_CONN_INCR(session, verify_overflow);
     return (0);
 }
 
@@ -1611,6 +1619,7 @@ __verify_page_content_int(
     }
     WT_CELL_FOREACH_END;
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 
@@ -1723,6 +1732,7 @@ __verify_page_content_leaf(
           __verify_addr_string(session, ref, vs->tmp1), __wt_page_type_string(ref->page->type),
           __wti_cell_type_string(parent->raw));
 
+    WT_STAT_CONN_INCRV(session, verify_bytes, dsk->mem_size);
     return (0);
 }
 

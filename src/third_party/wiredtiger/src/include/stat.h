@@ -554,6 +554,7 @@ struct __wt_connection_stats {
     int64_t eviction_queue_not_empty;
     int64_t eviction_dhandle_complete_walk;
     int64_t eviction_server_push_pages_failed_when_flaging;
+    int64_t eviction_server_pages_queued_ahead_of_checkpoint;
     int64_t eviction_server_refill_end_lap_complete;
     int64_t eviction_server_refill_end_interrupted;
     int64_t eviction_server_refill_end_shutdown;
@@ -1564,9 +1565,17 @@ struct __wt_connection_stats {
     int64_t txn_truncate_dirty_cache_rollback;
     int64_t txn_update_conflict;
     int64_t txn_rollback_stepdown;
+    int64_t verify_block_addresses;
+    int64_t verify_btrees;
+    int64_t verify_bytes;
     int64_t verify_disagg_bm_time;
     int64_t verify_dsk_image_time;
+    int64_t verify_dsk_images;
+    int64_t verify_hs_keys;
     int64_t verify_hs_time;
+    int64_t verify_keys;
+    int64_t verify_overflow;
+    int64_t verify_pages;
     int64_t verify_state;
     int64_t verify_row_key_order_time;
 };
