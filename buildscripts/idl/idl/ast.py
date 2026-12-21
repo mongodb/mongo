@@ -25,8 +25,8 @@ class IDLAST:
         self.commands: list[Command] = []
         self.enums: list[Enum] = []
         self.structs: list[Struct] = []
-        self.server_parameters: list[ServerParameter] = []
-        self.configs: list[ConfigOption] = []
+        # Per-plugin storage, keyed by plugin name.
+        self.plugins: dict[str, Any] = {}
 
 
 class IDLBoundSpec:
@@ -60,7 +60,6 @@ class Global(common.SourceLocation):
         self.cpp_namespace: str
         self.cpp_includes: list[str] = []
         self.mod_visibility: str | None = None
-        self.configs: ConfigGlobal | None = None
 
         super().__init__(file_name, line, column)
 
@@ -358,7 +357,7 @@ class Enum(common.SourceLocation):
 
 
 class Condition(common.SourceLocation):
-    """Condition(s) for a ServerParameter or ConfigOption."""
+    """Condition(s) guarding a generated declaration."""
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Condition."""
@@ -367,154 +366,5 @@ class Condition(common.SourceLocation):
         self.preprocessor: str | None = None
         self.feature_flag: str | None = None
         self.min_fcv: str | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class ServerParameterClass(common.SourceLocation):
-    """ServerParameter as C++ class specialization."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ServerParameterClass."""
-
-        self.name: str
-        self.data: str | None = None
-        self.override_ctor: bool = False
-        self.override_set: bool = False
-        self.override_validate: bool = False
-        self.override_warn_if_deprecated: bool = False
-
-        super().__init__(file_name, line, column)
-
-
-@enum.unique
-class FeatureFlagRolloutPhase(enum.Enum):
-    # Normal feature flag; only configurable at startup.
-    NOT_FOR_INCREMENTAL_ROLLOUT = enum.auto()
-    # Incremental rollout flag for in-development feature; defaults to disabled.
-    IN_DEVELOPMENT = enum.auto()
-    # Incremental rollout flag for feature that is ready to roll out; defaults to disabled.
-    ROLLOUT = enum.auto()
-    # Incremental rollout flag for feature that is enabled by default.
-    RELEASE = enum.auto()
-
-    @classmethod
-    def bind(cls, string_value: str | None) -> "FeatureFlagRolloutPhase | None":
-        if string_value is None:
-            return None
-        bindings = {
-            "not_for_incremental_rollout": cls.NOT_FOR_INCREMENTAL_ROLLOUT,
-            "in_development": cls.IN_DEVELOPMENT,
-            "rollout": cls.ROLLOUT,
-            "release": cls.RELEASE,
-        }
-        return bindings.get(string_value, None)
-
-    def __str__(self) -> str:
-        bindings = {
-            FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT: "not_for_incremental_rollout",
-            FeatureFlagRolloutPhase.IN_DEVELOPMENT: "in_development",
-            FeatureFlagRolloutPhase.ROLLOUT: "rollout",
-            FeatureFlagRolloutPhase.RELEASE: "release",
-        }
-        return bindings[self]
-
-    def to_camel_case_string(self) -> str:
-        bindings = {
-            FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT: "notForIncrementalRollout",
-            FeatureFlagRolloutPhase.IN_DEVELOPMENT: "inDevelopment",
-            FeatureFlagRolloutPhase.ROLLOUT: "rollout",
-            FeatureFlagRolloutPhase.RELEASE: "release",
-        }
-        return bindings[self]
-
-
-class ServerParameter(common.SourceLocation):
-    """IDL ServerParameter setting."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ServerParameter."""
-        self.name: str
-        self.set_at: str | None = None
-        self.description: str | None = None
-        self.cpp_class: ServerParameterClass | None = None
-        self.cpp_vartype: str | None = None
-        self.cpp_varname: str | None = None
-        self.mod_visibility: str | None = None
-        self.condition: Condition | None = None
-        self.redact: bool = False
-        self.omit_in_ftdc: bool = False
-        self.test_only: bool = False
-        self.deprecated_name: list[str] = []
-        self.default: Expression | None = None
-        self.feature_flag_phase: FeatureFlagRolloutPhase | None = None
-
-        # Only valid if cpp_varname is specified.
-        self.validator: Validator | None = None
-        self.on_update: str | None = None
-
-        self.is_deprecated: bool = False
-
-        self.annotations: dict[str, Any] | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class GlobalInitializer(common.SourceLocation):
-    """Initializer details for custom registration/storage."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a GlobalInitializer."""
-
-        self.name: str | None = None
-        self.register: str | None = None
-        self.store: str | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class ConfigGlobal(common.SourceLocation):
-    """IDL ConfigOption Globals."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ConfigGlobal."""
-
-        # Other config globals are consumed in bind phase.
-        self.initializer: GlobalInitializer | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class ConfigOption(common.SourceLocation):
-    """IDL ConfigOption setting."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ConfigOption."""
-        self.name: str
-        self.short_name: str | None = None
-        self.deprecated_name: list[str] = []
-        self.deprecated_short_name: list[str] = []
-
-        self.description: Expression | None = None
-        self.section: str | None = None
-        self.arg_vartype: str | None = None
-        self.cpp_vartype: str | None = None
-        self.cpp_varname: str | None = None
-        self.mod_visibility: str | None = None
-        self.condition: Condition | None = None
-
-        self.conflicts: list[str] = []
-        self.requires: list[str] = []
-        self.hidden: bool = False
-        self.redact: bool = False
-        self.default: Expression | None = None
-        self.implicit: Expression | None = None
-        self.source: str | None = None
-        self.canonicalize: str | None = None
-
-        self.duplicates_append: bool = False
-        self.positional_start: int | None = None
-        self.positional_end: int | None = None
-        self.validator: Validator | None = None
 
         super().__init__(file_name, line, column)

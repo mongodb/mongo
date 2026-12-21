@@ -27,9 +27,8 @@ class IDLSpec:
         self.symbols: SymbolTable = SymbolTable()
         self.globals: Global | None = None
         self.imports: Import | None = None
-        self.server_parameters: list[ServerParameter] = []
-        self.configs: list[ConfigOption] = []
-        self.feature_flags: list[FeatureFlag] = []
+        # Per-plugin storage, keyed by plugin name.
+        self.plugins: dict[str, Any] = {}
 
 
 class IDLParsedSpec:
@@ -312,7 +311,6 @@ class Global(common.SourceLocation):
         self.cpp_namespace: str | None = None
         self.cpp_includes: list[str] = []
         self.mod_visibility: str | None = None
-        self.configs: ConfigGlobal | None = None
 
         super().__init__(file_name, line, column)
 
@@ -685,7 +683,7 @@ class Enum(common.SourceLocation):
 
 
 class Condition(common.SourceLocation):
-    """Condition(s) for a ServerParameter or ConfigOption."""
+    """Condition(s) guarding a generated declaration."""
 
     def __init__(self, file_name: str, line: int, column: int) -> None:
         """Construct a Condition."""
@@ -773,129 +771,3 @@ class Expression(common.SourceLocation):
 
     def __hash__(self):
         return hash((self.literal, self.expr, self.is_constexpr))
-
-
-class ServerParameterClass(common.SourceLocation):
-    """ServerParameter as C++ class specialization."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ServerParameterClass."""
-
-        self.name: str
-        self.data: str | None = None
-        self.override_ctor: bool = False
-        self.override_set: bool = False
-        self.override_validate: bool = False
-        self.override_warn_if_deprecated: bool = False
-
-        super().__init__(file_name, line, column)
-
-
-class ServerParameter(common.SourceLocation):
-    """IDL ServerParameter information."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ServerParameter."""
-        self.name: str
-        self.set_at: list[str] | None = None
-        self.description: str | None = None
-        self.cpp_vartype: str | None = None
-        self.cpp_varname: str | None = None
-        self.mod_visibility: str | None = None
-        self.cpp_class: ServerParameterClass | None = None
-        self.condition: Condition | None = None
-        self.deprecated_name: list[str] = []
-        self.redact: bool | None = None
-        self.omit_in_ftdc: bool | None = None
-        self.test_only: bool = False
-        self.default: Expression | None = None
-
-        # Only valid if cpp_varname is specified.
-        self.validator: Validator | None = None
-        self.on_update: str | None = None
-
-        self.is_deprecated: bool = False
-
-        self.annotations: dict[str, Any] | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class FeatureFlag(common.SourceLocation):
-    """IDL FeatureFlag information."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a FeatureFlag."""
-        self.name: str
-        self.description: str | None = None
-        self.cpp_varname: str | None = None
-        self.mod_visibility: str | None = None
-        self.default: Expression | None = None
-        self.version: str | None = None
-        self.fcv_gated: Expression | None = None
-        self.enable_on_transitional_fcv_UNSAFE: bool | None = None
-        self.incremental_rollout_phase: str | None = None
-        self.serialize_on_outgoing_requests: bool | None = None
-        self.check_against_fcv: str | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class GlobalInitializer(common.SourceLocation):
-    """Initializer details for custom registration/storage."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a GlobalInitializer."""
-
-        self.name: str | None = None
-        self.register: str | None = None
-        self.store: str | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class ConfigGlobal(common.SourceLocation):
-    """Global values to apply to all ConfigOptions."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ConfigGlobal."""
-        self.section: str | None = None
-        self.source: list[str] = []
-        self.initializer: GlobalInitializer | None = None
-
-        super().__init__(file_name, line, column)
-
-
-class ConfigOption(common.SourceLocation):
-    """Runtime configuration setting definition."""
-
-    def __init__(self, file_name: str, line: int, column: int) -> None:
-        """Construct a ConfigOption."""
-        self.name: str
-        self.deprecated_name: list[str] = []
-        self.short_name: str | None = None
-        self.single_name: str | None = None
-        self.deprecated_short_name: list[str] = []
-
-        self.description: Expression | None = None
-        self.section: str | None = None
-        self.arg_vartype: str | None = None
-        self.cpp_vartype: str | None = None
-        self.cpp_varname: str | None = None
-        self.mod_visibility: str | None = None
-        self.condition: Condition | None = None
-
-        self.conflicts: list[str] = []
-        self.requires: list[str] = []
-        self.hidden: bool = False
-        self.redact: bool = False
-        self.default: Expression | None = None
-        self.implicit: Expression | None = None
-        self.source: list[str] = []
-        self.canonicalize: str | None = None
-
-        self.duplicate_behavior: str | None = None
-        self.positional: str | None = None
-        self.validator: Validator | None = None
-
-        super().__init__(file_name, line, column)

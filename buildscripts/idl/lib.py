@@ -8,6 +8,7 @@ import subprocess
 
 from buildscripts.idl.idl import parser, syntax
 from buildscripts.idl.idl.compiler import CompilerImportResolver
+from buildscripts.idl.idl.plugins.feature_flags import model as ff_model
 
 
 def list_idls(directory: str) -> set[str]:
@@ -86,7 +87,24 @@ def get_all_feature_flags(idl_dirs: list[str] | None = None):
                     continue
             with open(idl_path) as idl_file:
                 doc = parser.parse_file(idl_file, idl_path)
-            for feature_flag in doc.get_spec().feature_flags:
+            for feature_flag in ff_model.entries(doc.get_spec()).flags:
                 all_flags[feature_flag.name] = feature_flag
 
     return all_flags
+
+
+def get_feature_flag_groups(
+    all_flags: dict[str, ff_model.FeatureFlag],
+) -> dict[str, list[str]]:
+    """Group the names of the given feature flags by their default and rollout status."""
+    predicates = {
+        "on_feature_flags": ff_model.FeatureFlag.is_enabled_by_default,
+        "off_feature_flags": lambda flag: not flag.is_enabled_by_default(),
+        "unreleased_ifr_flags": ff_model.FeatureFlag.is_unreleased_incremental_rollout,
+        "rollout_ifr_flags": ff_model.FeatureFlag.is_rollout_phase_incremental_rollout,
+        "all_ifr_flags": ff_model.FeatureFlag.is_incremental_rollout,
+    }
+    return {
+        group: [name for name, flag in all_flags.items() if predicate(flag)]
+        for group, predicate in predicates.items()
+    }

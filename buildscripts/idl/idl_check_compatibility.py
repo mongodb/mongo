@@ -29,6 +29,7 @@ from typing import Optional, Union
 import yaml
 from idl import common, errors, parser, syntax
 from idl.compiler import CompilerImportResolver
+from idl.plugins.server_parameters import model as sp_model
 from idl_compatibility_errors import (
     IDLCompatibilityAbort,
     IDLCompatibilityContext,
@@ -258,7 +259,7 @@ def get_new_commands(
     dict[str, syntax.Command],
     dict[str, syntax.IDLParsedSpec],
     dict[str, str],
-    dict[str, syntax.ServerParameter],
+    dict[str, sp_model.ServerParameter],
     dict[str, syntax.IDLParsedSpec],
     dict[str, str],
 ]:
@@ -266,7 +267,7 @@ def get_new_commands(
     new_commands: dict[str, syntax.Command] = dict()
     new_command_file: dict[str, syntax.IDLParsedSpec] = dict()
     new_command_file_path: dict[str, str] = dict()
-    new_parameters: dict[str, syntax.ServerParameter] = dict()
+    new_parameters: dict[str, sp_model.ServerParameter] = dict()
     new_parameters_file: dict[str, syntax.IDLParsedSpec] = dict()
     new_parameters_file_path: dict[str, str] = dict()
 
@@ -311,7 +312,7 @@ def get_new_commands(
                     new_command_file[new_cmd.command_name] = new_idl_file
                     new_command_file_path[new_cmd.command_name] = new_idl_file_path
 
-                for new_param in new_idl_file.get_spec().server_parameters:
+                for new_param in sp_model.entries(new_idl_file.get_spec()).params:
                     # Ignore imported parameters as they will be processed in their own file.
                     for name in [new_param.name] + new_param.deprecated_name:
                         if name in new_parameters:
@@ -1900,7 +1901,7 @@ def check_compatibility(
     # Note, a command can be added to V1 at any time, it's ok if a
     # new command has no corresponding old command.
     old_commands: dict[str, syntax.Command] = dict()
-    old_parameters: dict[str, syntax.ServerParameter] = dict()
+    old_parameters: dict[str, sp_model.ServerParameter] = dict()
     for dirpath, _, filenames in os.walk(old_idl_dir):
         for old_filename in filenames:
             if not old_filename.endswith(".idl") or old_filename in SKIPPED_FILES:
@@ -2006,7 +2007,7 @@ def check_compatibility(
                     )
 
                 # Make sure no server parameters were removed
-                for old_param in old_idl_file.get_spec().server_parameters:
+                for old_param in sp_model.entries(old_idl_file.get_spec()).params:
                     # we don't care if test only parameters are removed
                     if old_param.test_only:
                         continue

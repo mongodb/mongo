@@ -1001,7 +1001,8 @@ negative tests but by using string constants `ERROR_ID_...` for each error.
 
 IDL has two sets of tests:
 
-1. Python unit tests for the parser and binder - see [tests](../../../buildscripts/idl/tests/)
+1. Python unit tests for the parser and binder - see [tests](../../../buildscripts/idl/tests/), and
+   each plugin's own tests in `buildscripts/idl/tests/plugins/test_<plugin>.py`
 2. C++ Unit Tests for the code generator and generated code - see [unittest.idl](unittest.idl) and
    [idl_test.cpp](idl_test.cpp) respectively
 

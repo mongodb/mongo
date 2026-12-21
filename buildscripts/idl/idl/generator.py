@@ -2,17 +2,14 @@
 # SPDX-License-Identifier: SSPL-1.0
 """IDL C++ Code Generator."""
 
-import hashlib
 import io
 import itertools
-import math
 import os
-import re
 import sys
 import textwrap
 from abc import ABCMeta, abstractmethod
 from enum import Enum
-from typing import Any, cast
+from typing import cast
 
 from . import (
     ast,
@@ -20,7 +17,9 @@ from . import (
     common,
     cpp_types,
     enum_types,
+    generator_common,
     generic_field_list_types,
+    plugins,
     struct_types,
     writer,
 )
@@ -210,11 +209,6 @@ def _is_forwarding_disabled(field: ast.Field) -> bool:
     return not (gfi and gfi.get_should_forward())
 
 
-def _get_constant(name: str) -> str:
-    """Transform an arbitrary label to a constant name."""
-    return "k" + re.sub(r"([^a-zA-Z0-9_]+)", "_", common.title_case(name))
-
-
 class _FastFieldUsageChecker(_FieldUsageCheckerBase):
     """
     Check for duplicate fields, and required fields as needed.
@@ -330,35 +324,6 @@ def _get_field_usage_checker(
 
 
 # Turn a python string into a C++ literal.
-def _encaps(val: str | None) -> str:
-    if val is None:
-        return '""'
-
-    for srch, repl in {"\\": "\\\\", '"': '\\"', "'": "\\'", "\n": "\\n"}.items():
-        if srch in val:
-            val = val.replace(srch, repl)
-
-    return '"' + val + '"'
-
-
-# Turn a list of pything strings into a C++ initializer list.
-def _encaps_list(vals: list[str] | None) -> str:
-    if vals is None:
-        return "{}"
-
-    return "{" + ", ".join([_encaps(v) for v in vals]) + "}"
-
-
-# Translate an ast.Expression into C++ code.
-def _get_expression(expr: ast.Expression) -> str:
-    if not expr.validate_constexpr:
-        return expr.expr
-
-    # Wrap in a lambda to let the compiler enforce constexprness for us.
-    # The optimization pass should end up inlining it.
-    return "([]{ constexpr auto value = %s; return value; })()" % expr.expr
-
-
 class _CppFileWriterBase:
     """
     C++ File writer.
@@ -374,6 +339,10 @@ class _CppFileWriterBase:
     def write_unindented_line(self, msg: str) -> None:
         """Write an unindented line to the stream."""
         self._writer.write_unindented_line(msg)
+
+    def write_line(self, msg: str) -> None:
+        """Write an indented line."""
+        self._writer.write_line(msg)
 
     def write_empty_line(self) -> None:
         """Write an empty line to the stream."""
@@ -409,7 +378,7 @@ class _CppFileWriterBase:
         namespace_list = namespace.split("::")
 
         return writer.NamespaceScopeBlock(
-            self._writer, namespace_list, make_mod_tag(mod_visibility)
+            self._writer, namespace_list, common.make_mod_tag(mod_visibility)
         )
 
     def get_initializer_lambda(
@@ -434,7 +403,7 @@ class _CppFileWriterBase:
             self._writer.write_line(" * " + desc)
         self._writer.write_line(" */")
 
-    def _block(
+    def block(
         self, opening: str | None, closing: str
     ) -> writer.IndentedScopedBlock | writer.EmptyBlock:
         """Generate an indented block if opening is not empty."""
@@ -470,7 +439,7 @@ class _CppFileWriterBase:
 
         return writer.IndentedScopedBlock(self._writer, "else {", "}")
 
-    def _condition(
+    def conditional(
         self, condition: ast.Condition | None, preprocessor_only: bool = False
     ) -> writer.WriterBlock:
         """Generate one or more blocks for multiple conditional types."""
@@ -503,20 +472,13 @@ def get_all_structs(spec: ast.IDLAST):
     return spec.structs + cast(list[ast.Struct], spec.commands)
 
 
-def make_mod_tag(vis: str | None) -> str:
-    if vis is None:
-        return ""
-    tag, paren, rest = vis.partition("(")
-    return f"[[MONGO_MOD_{tag.upper()}{paren}{rest}]] "
-
-
 class _CppHeaderFileWriter(_CppFileWriterBase):
     """C++ .h File writer."""
 
     def gen_class_declaration_block(self, struct: ast.Struct) -> writer.IndentedScopedBlock:
         """Generate a class declaration block."""
         cl_name = common.title_case(struct.cpp_name)
-        mod_tag = make_mod_tag(struct.mod_visibility)
+        mod_tag = common.make_mod_tag(struct.mod_visibility)
         return writer.IndentedScopedBlock(self._writer, f"class {mod_tag}{cl_name} {{", "};")
 
     def gen_class_constructors(self, struct: ast.Struct) -> None:
@@ -596,12 +558,12 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         if struct.is_view:
             # If the struct is not a view type, then a BSONObj anchor is not needed because we
             # know the struct owns all of its data.
-            with self._block("void setAnchor(const BSONObj& obj) {", "}"):
+            with self.block("void setAnchor(const BSONObj& obj) {", "}"):
                 self._writer.write_line("invariant(obj.isOwned());")
                 self._writer.write_line("_anchorObj = obj;")
             self._writer.write_empty_line()
 
-            with self._block("void setAnchor(BSONObj&& obj) {", "}"):
+            with self.block("void setAnchor(BSONObj&& obj) {", "}"):
                 self._writer.write_line("invariant(obj.isOwned());")
                 self._writer.write_line("_anchorObj = std::move(obj);")
             self._writer.write_empty_line()
@@ -700,7 +662,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
                 body = cpp_type_info.get_setter_body(_get_field_member_name(field), validator)
         set_has = _gen_mark_present(field) if is_serial else ""
 
-        with self._block(f"void {memfn}({setter_type} value) {{", "}"):
+        with self.block(f"void {memfn}({setter_type} value) {{", "}"):
             self._writer.write_line(body)
             if set_has:
                 self._writer.write_line(set_has)
@@ -716,7 +678,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
                     _get_field_member_name(field), validator
                 )
 
-            with self._block(f"void {memfn}({storage_type} value) {{", "}"):
+            with self.block(f"void {memfn}({storage_type} value) {{", "}"):
                 self._writer.write_line(storage_setter_body)
                 if set_has:
                     self._writer.write_line(set_has)
@@ -727,11 +689,11 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
             # setter ambiguous. This template takes over when a type is implicitly convertible to
             # the storage type, resolving the ambiguity. It just does the conversion and calls the
             # storage type setter.
-            with self._block("template<typename T,", ">"):
+            with self.block("template<typename T,", ">"):
                 self._writer.write_line(
                     f"std::enable_if_t<std::is_convertible_v<T, {storage_type}>, int> = 0"
                 )
-            with self._block(f"void {memfn}(const T& value) {{", "}"):
+            with self.block(f"void {memfn}(const T& value) {{", "}"):
                 # The lambda eliminates explicit conversions.
                 self._writer.write_line(f"{memfn}([&]() -> {storage_type} {{ return value; }}());")
 
@@ -790,7 +752,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
         if isinstance(struct, ast.Command):
             self._writer.write_line(
-                f"static constexpr std::string_view kCommandDescription = {_encaps(struct.description)};"
+                f"static constexpr std::string_view kCommandDescription = {generator_common.encaps(struct.description)};"
             )
 
             self._writer.write_line(
@@ -805,10 +767,10 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
     def gen_field_enum(self, struct: ast.Struct) -> None:
         """Declare the public enum and string constants for struct fields."""
-        with self._block("enum class Field {", "};"):
+        with self.block("enum class Field {", "};"):
             for f in struct.fields:
                 self._writer.write_line(f"{_get_field_kname(f)},")
-        with self._block(
+        with self.block(
             f"static constexpr std::array<::mongo::idl::FieldMetadata, {len(struct.fields)}> fieldMetadata{{{{",
             "}};",
         ):
@@ -844,7 +806,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         """Generate the declaration for an enum's supporting functions."""
         enum_type_info = enum_types.get_type_info(idl_enum)
         assert enum_type_info is not None  # Unsupported enum types are rejected by the binder.
-        mod_tag = make_mod_tag(idl_enum.mod_visibility)
+        mod_tag = common.make_mod_tag(idl_enum.mod_visibility)
 
         self._writer.write_line(
             "%s;" % (enum_type_info.get_deserializer_adl_hook_declaration(mod_tag))
@@ -870,9 +832,9 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         enum_type_info = enum_types.get_type_info(idl_enum)
         assert enum_type_info is not None  # Unsupported enum types are rejected by the binder.
         enum_name = enum_type_info.get_cpp_type_name()
-        mod_tag = make_mod_tag(idl_enum.mod_visibility)
+        mod_tag = common.make_mod_tag(idl_enum.mod_visibility)
 
-        with self._block(f"enum class {mod_tag}{enum_name} : std::int32_t {{", "};"):
+        with self.block(f"enum class {mod_tag}{enum_name} : std::int32_t {{", "};"):
             for enum_value in idl_enum.values:
                 if enum_value.description is not None:
                     self.gen_description_comment(enum_value.description)
@@ -918,7 +880,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
     def gen_comparison_operators_declarations(self, struct: ast.Struct) -> None:
         """Generate comparison operators declarations for the type."""
 
-        with self._block("auto _relopTuple() const {", "}"):
+        with self.block("auto _relopTuple() const {", "}"):
             sorted_fields = sorted(
                 [
                     field
@@ -944,12 +906,12 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
         cls = common.title_case(struct.name)
         for op in ["==", "!=", "<", ">", "<=", ">="]:
-            with self._block(f"friend bool operator{op}(const {cls}& a, const {cls}& b) {{", "}"):
+            with self.block(f"friend bool operator{op}(const {cls}& a, const {cls}& b) {{", "}"):
                 self._writer.write_line(f"return a._relopTuple() {op} b._relopTuple();")
 
         self.write_empty_line()
 
-    def _gen_exported_constexpr(
+    def gen_exported_constexpr(
         self,
         name: str,
         suffix: str,
@@ -961,14 +923,14 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         if not (name and expr and expr.export):
             return
 
-        with self._condition(condition, preprocessor_only=True):
+        with self.conditional(condition, preprocessor_only=True):
             self._writer.write_line(
-                f"{make_mod_tag(mod_visibility)}constexpr auto {_get_constant(name)}{suffix} = {expr.expr};"
+                f"{common.make_mod_tag(mod_visibility)}constexpr auto {common.get_constant(name)}{suffix} = {expr.expr};"
             )
 
         self.write_empty_line()
 
-    def _gen_extern_declaration(
+    def gen_extern_declaration(
         self,
         vartype: str | None,
         varname: str | None,
@@ -979,93 +941,21 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         if (vartype is None) or (varname is None):
             return
 
-        with self._condition(condition, preprocessor_only=True):
+        with self.conditional(condition, preprocessor_only=True):
             idents = varname.split("::")
             decl = idents.pop()
             for ns in idents:
                 self._writer.write_line("namespace %s {" % (ns))
 
-            self._writer.write_line(f"{make_mod_tag(mod_visibility)}extern {vartype} {decl};")
+            self._writer.write_line(
+                f"{common.make_mod_tag(mod_visibility)}extern {vartype} {decl};"
+            )
 
             for ns in reversed(idents):
                 self._writer.write_line("}  // namespace " + ns)
 
         if idents:
             self.write_empty_line()
-
-    def _gen_config_function_declaration(self, spec: ast.IDLAST) -> None:
-        """Generate function declarations for config initializers."""
-
-        initializer = spec.globals.configs and spec.globals.configs.initializer
-        if not initializer:
-            return
-
-        if initializer.register:
-            self._writer.write_line(
-                "Status %s(optionenvironment::OptionSection*);" % (initializer.register)
-            )
-        if initializer.store:
-            self._writer.write_line(
-                "Status %s(const optionenvironment::Environment&);" % (initializer.store)
-            )
-
-        if initializer.register or initializer.store:
-            self.write_empty_line()
-
-    def gen_server_parameter_class(self, scp: ast.ServerParameter) -> None:
-        """Generate a C++ class definition for a ServerParameter."""
-        if scp.cpp_class is None:
-            return
-
-        cls = scp.cpp_class
-
-        with self._block(
-            f"class {make_mod_tag(scp.mod_visibility)}{cls.name} : public ServerParameter {{", "};"
-        ):
-            self._writer.write_unindented_line("public:")
-            if scp.default is not None:
-                self._writer.write_line(
-                    "static constexpr auto kDataDefault = %s;" % (scp.default.expr)
-                )
-
-            if cls.override_ctor:
-                # Explicit custom constructor.
-                self._writer.write_line(
-                    cls.name + "(std::string_view name, ServerParameterType spt);"
-                )
-            else:
-                # Inherit base constructor.
-                self._writer.write_line("using ServerParameter::ServerParameter;")
-            self.write_empty_line()
-
-            self._writer.write_line(
-                "void append(OperationContext*, BSONObjBuilder*, std::string_view) final;"
-            )
-            if cls.override_set:
-                self._writer.write_line("Status set(const BSONElement&) final;")
-            if cls.override_warn_if_deprecated:
-                self._writer.write_line("void warnIfDeprecated(std::string_view action) final;")
-            self._writer.write_line("Status setFromString(std::string_view) final;")
-
-            # If override_validate is set, provide an override definition. Otherwise, it will inherit
-            # from the base ServerParameter implementation.
-            if cls.override_validate:
-                self._writer.write_line("Status validate(const BSONElement&) const final;")
-
-            # The reset() and getClusterParameterTime() methods must be custom implemented for
-            # specialized cluster server parameters. Provide the declarations here.
-            if scp.set_at == "ServerParameterType::kClusterWide":
-                self._writer.write_line("Status reset() final;")
-                self._writer.write_line("LogicalTime getClusterParameterTime() const final;")
-
-            if cls.data is not None:
-                self.write_empty_line()
-                if scp.default is not None:
-                    self._writer.write_line("%s _data{kDataDefault};" % (cls.data))
-                else:
-                    self._writer.write_line("%s _data;" % (cls.data))
-
-        self.write_empty_line()
 
     def gen_template_declaration(self) -> None:
         """Generate a template declaration for a command's base class."""
@@ -1077,7 +967,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         """Generate a command's base class declaration block."""
         return writer.IndentedScopedBlock(
             self._writer,
-            f"class {make_mod_tag(mod_visibility)}{class_name} : public TypedCommand<Derived> {{",
+            f"class {common.make_mod_tag(mod_visibility)}{class_name} : public TypedCommand<Derived> {{",
             "};",
         )
 
@@ -1099,14 +989,14 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         """Generate an apiVersions or deprecatedApiVersions function for a command's base class."""
         fn_name = "apiVersions" if is_api_versions else "deprecatedApiVersions"
         value = "kApiVersions1" if api_version else "kNoApiVersions"
-        with self._block(f"const std::set<std::string>& {fn_name}() const final {{", "}"):
+        with self.block(f"const std::set<std::string>& {fn_name}() const final {{", "}"):
             self._writer.write_line("return %s;" % value)
 
     def gen_invocation_base_class_declaration(
         self, command: ast.Command, mod_visibility: str | None
     ) -> None:
         """Generate the InvocationBaseGen class for a command's base class."""
-        class_declaration = f"class {make_mod_tag(mod_visibility)}InvocationBaseGen : public _TypedCommandInvocationBase {{"
+        class_declaration = f"class {common.make_mod_tag(mod_visibility)}InvocationBaseGen : public _TypedCommandInvocationBase {{"
         with writer.IndentedScopedBlock(self._writer, class_declaration, "};"):
             # public requires special indentation that aligns with the class definition.
             self._writer.unindent()
@@ -1179,29 +1069,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
             # Write InvocationBaseGen class.
             self.gen_invocation_base_class_declaration(command, command.mod_visibility)
 
-    def _need_feature_flag_headers(self, spec: ast.IDLAST) -> bool:
-        for param in spec.server_parameters:
-            if param.feature_flag_phase is not None:
-                return True
-            elif param.condition and param.condition.feature_flag:
-                return True
-        return False
-
-    def _need_incremental_feature_rollout_headers(self, spec: ast.IDLAST) -> bool:
-        for param in spec.server_parameters:
-            if param.feature_flag_phase is not None and param.feature_flag_phase != (
-                ast.FeatureFlagRolloutPhase.NOT_FOR_INCREMENTAL_ROLLOUT
-            ):
-                return True
-        return False
-
-    def _need_server_parameter_headers(self, spec: ast.IDLAST) -> bool:
-        for param in spec.server_parameters:
-            if param.condition and param.condition.min_fcv:
-                return True
-        return False
-
-    def has_module_tag(self, spec: ast.IDLAST):
+    def has_module_tag(self, spec: ast.IDLAST) -> bool:
         if spec.globals.mod_visibility:
             return True
         for struct in get_all_structs(spec):
@@ -1210,14 +1078,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         for idl_enum in spec.enums:
             if idl_enum.mod_visibility:
                 return True
-        for scp in spec.server_parameters:
-            if scp.mod_visibility:
-                return True
-        if spec.configs:
-            for opt in spec.configs:
-                if opt.mod_visibility:
-                    return True
-        return False
+        return plugins.has_mod_visibility(spec)
 
     def generate(self, spec: ast.IDLAST) -> None:
         """Generate the C++ header to a stream."""
@@ -1263,23 +1124,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
         if spec.commands:
             header_list.append("mongo/rpc/op_msg.h")
 
-        if spec.configs:
-            header_list.append("mongo/util/options_parser/option_description.h")
-            config_init = spec.globals.configs and spec.globals.configs.initializer
-            if config_init and (config_init.register or config_init.store):
-                header_list.append("mongo/util/options_parser/option_section.h")
-                header_list.append("mongo/util/options_parser/environment.h")
-
-        if spec.server_parameters:
-            if self._need_feature_flag_headers(spec):
-                header_list.append("mongo/db/feature_flag.h")
-                header_list.append("mongo/db/feature_flag_server_parameter.h")
-            if self._need_incremental_feature_rollout_headers(spec):
-                header_list.append("mongo/db/incremental_feature_rollout.h")
-            if self._need_server_parameter_headers(spec):
-                header_list.append("mongo/db/feature_compatibility_version_parser.h")
-            header_list.append("mongo/db/server_parameter.h")
-            header_list.append("mongo/db/server_parameter_with_storage.h")
+        header_list.extend(plugins.header_includes(spec))
 
         # Include this for TypedCommand only if a base class will be generated for a command in this
         # file.
@@ -1426,28 +1271,7 @@ class _CppHeaderFileWriter(_CppFileWriterBase):
 
                 self.write_empty_line()
 
-            for scp in spec.server_parameters:
-                if scp.cpp_class is None:
-                    self._gen_exported_constexpr(
-                        scp.name, "Default", scp.default, scp.condition, scp.mod_visibility
-                    )
-                self._writer.write_line(
-                    f'{make_mod_tag(scp.mod_visibility)}constexpr inline std::string_view {_get_constant(scp.name + "Name")} = "{scp.name}";'
-                )
-                self._gen_extern_declaration(
-                    scp.cpp_vartype, scp.cpp_varname, scp.condition, scp.mod_visibility
-                )
-                self.gen_server_parameter_class(scp)
-
-            if spec.configs:
-                for opt in spec.configs:
-                    self._gen_exported_constexpr(
-                        opt.name, "Default", opt.default, opt.condition, opt.mod_visibility
-                    )
-                    self._gen_extern_declaration(
-                        opt.cpp_vartype, opt.cpp_varname, opt.condition, opt.mod_visibility
-                    )
-                self._gen_config_function_declaration(spec)
+            plugins.emit_header(spec, self)
 
             # Write a base class for each command in API Version 1.
             for command in spec.commands:
@@ -1486,7 +1310,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         It contains static metadata of struct's members.
         """
         cls = common.title_case(struct.cpp_name)
-        with self._block(f"struct {cls}::FieldInfo {{", "};"):
+        with self.block(f"struct {cls}::FieldInfo {{", "};"):
             for func, pred in (
                 ("findStructField", lambda f: True),
                 ("findRequiredField", _is_required_serializer_field),
@@ -1495,15 +1319,15 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             ):
                 selected_fields = [x for x in filter(pred, struct.fields)]
                 self._writer.write_line("template <typename OnMatch, typename OnFail>")
-                with self._block(
+                with self.block(
                     f"static auto {func}(std::string_view s, const OnMatch& onMatch, const OnFail& onFail) {{",
                     "};",
                 ):
                     if len(selected_fields) == 0:
                         self._writer.write_line("return onFail();")
                     else:
-                        with self._block("static constexpr auto adaptMatch = [](int i) {", "};"):
-                            with self._block(
+                        with self.block("static constexpr auto adaptMatch = [](int i) {", "};"):
+                            with self.block(
                                 "static constexpr auto arr = std::to_array<Field>({", "});"
                             ):
                                 for f in selected_fields:
@@ -1638,7 +1462,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
         self._writer.write_line("const BSONObj arrayObject = %s.Obj();" % (bson_element))
 
-        with self._block("for (const auto& arrayElement : arrayObject) {", "}"):
+        with self.block("for (const auto& arrayElement : arrayObject) {", "}"):
             self._writer.write_line(
                 "const auto arrayFieldName = arrayElement.fieldNameStringData();"
             )
@@ -1661,7 +1485,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                         )
                         self._writer.write_line("values.push_back(%s);" % (array_value))
 
-            with self._block("else {", "}"):
+            with self.block("else {", "}"):
                 self._writer.write_line(
                     "arrayCtxt.throwBadArrayFieldNumberSequence(arrayFieldName, expectedFieldNumber);"
                 )
@@ -1711,7 +1535,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         self._writer.write_line("switch (variantType) {")
         if array_types:
             self._writer.write_line("case ::mongo::BSONType::array:")
-            with self._block("{", "}"):
+            with self.block("{", "}"):
                 # If the array is empty, we can't infer its element type. Use the first
                 # array type as a fallback to cover that case.
                 fallback_type = array_types[0].bson_serialization_type[0]
@@ -1728,7 +1552,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     for bson_type in array_type.bson_serialization_type:
                         self._writer.write_line("case %s:" % (bson.cpp_bson_type_name(bson_type),))
                     # Each copy of the array deserialization code gets an anonymous block.
-                    with self._block("{", "}"):
+                    with self.block("{", "}"):
                         self._gen_array_deserializer(
                             field, bson_element, array_type, tenant, is_catalog_ctxt
                         )
@@ -1753,7 +1577,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         for scalar_type in scalar_types:
             for bson_type in scalar_type.bson_serialization_type:
                 self._writer.write_line("case %s:" % (bson.cpp_bson_type_name(bson_type),))
-                with self._block("{", "}"):
+                with self.block("{", "}"):
                     self.gen_field_deserializer(
                         field,
                         scalar_type,
@@ -1768,7 +1592,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     self._writer.write_line("break;")
 
         if field.type.variant_struct_types:
-            with self._block("case ::mongo::BSONType::object: {", "} break;"):
+            with self.block("case ::mongo::BSONType::object: {", "} break;"):
                 self._gen_variant_deserializer_from_obj(
                     field,
                     field_name=field_name,
@@ -1831,13 +1655,13 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             if not from_doc_seq:
                 operand += ".Obj()"
             key = operand + ".firstElement().fieldNameStringData()"
-            with self._block("[&](std::string_view s) {", f"}}({key});"):
-                with self._block("auto onMatch = [&](int found) {", "};"):
-                    with self._block("switch (found) {", "}"):
+            with self.block("[&](std::string_view s) {", f"}}({key});"):
+                with self.block("auto onMatch = [&](int found) {", "};"):
+                    with self.block("switch (found) {", "}"):
                         for idx, variant_type in enumerate(struct_types_list):
-                            with self._block(f"case {idx}: {{", "} break;"):
+                            with self.block(f"case {idx}: {{", "} break;"):
                                 on_variant_alternative_match(variant_type)
-                with self._block("auto onFail = [&] {", "};"):
+                with self.block("auto onFail = [&] {", "};"):
                     self._writer.write_line("ctxt.throwUnknownField(s);")
                 writer.gen_string_table_find_function_block(
                     self._writer,
@@ -1906,7 +1730,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 self._writer.write_line("%s = %s;" % (_get_field_member_name(field), expression))
                 return
 
-            with self._block("{", "}"):
+            with self.block("{", "}"):
                 self._writer.write_line("auto value = %s;" % (expression))
                 self._writer.write_line("%s(value);" % (_get_field_member_validator_name(field)))
                 self._writer.write_line("%s = std::move(value);" % (_get_field_member_name(field)))
@@ -1964,7 +1788,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     validate_and_assign_or_uassert(field, object_value)
 
             if is_command_field and predicate:
-                with self._block("else {", "}"):
+                with self.block("else {", "}"):
                     self._writer.write_line(
                         "ctxt.throwMissingField(%s);" % (_get_field_constant_name(field))
                     )
@@ -1988,7 +1812,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         # because we do not give a way for IDL specifications to specify if they allow empty
         # sequences or require non-empty sequences.
 
-        with self._block("for (const BSONObj& sequenceObject : sequence.objs) {", "}"):
+        with self.block("for (const BSONObj& sequenceObject : sequence.objs) {", "}"):
             # Either we are deserializing BSON Objects or IDL structs
             if field.type.is_struct:
                 validated_tenancy_scope = "ctxt.getValidatedTenancyScope()"
@@ -2154,7 +1978,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             # suppresses per-field UNINIT findings on the first read of those fields.
             self._writer.write_line("// coverity[uninit_ctor]")
             self._writer.write_line("// coverity[uninit_member]")
-        with self._block("%s %s {" % (constructor.get_definition(), initializers_str), "}"):
+        with self.block("%s %s {" % (constructor.get_definition(), initializers_str), "}"):
             db_field = None
             for field in _get_required_fields(struct):
                 if field.name == "$db":
@@ -2182,7 +2006,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         """Generate the definitions for generic argument or reply field lookup methods."""
         field_list_info = generic_field_list_types.get_field_list_info(struct)
         has_field_defn = field_list_info.get_has_field_method().get_definition()
-        with self._block(f"{has_field_defn} {{", "}"):
+        with self.block(f"{has_field_defn} {{", "}"):
             self._writer.write_line(
                 "return FieldInfo::findStructField(fieldName, [](auto) { return true; }, []{ return false; });"
             )
@@ -2190,7 +2014,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         self._writer.write_empty_line()
 
         should_fwd_defn = field_list_info.get_should_forward_method().get_definition()
-        with self._block(f"{should_fwd_defn} {{", "}"):
+        with self.block(f"{should_fwd_defn} {{", "}"):
             self._writer.write_line(
                 "return FieldInfo::findForwardingDisabledField(fieldName, [](auto) { return false; }, []{ return true; });"
             )
@@ -2202,7 +2026,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
         if isinstance(struct, ast.Command) and struct.command_field:
             assert struct.command_field.type is not None  # A command field has a type.
-            with self._block("{", "}"):
+            with self.block("{", "}"):
                 self.gen_field_deserializer(
                     struct.command_field,
                     struct.command_field.type,
@@ -2280,13 +2104,13 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                     struct.is_catalog_ctxt,
                 )
             if field.stability == "unstable":
-                with self._block("if (dctx) {", "}"):
+                with self.block("if (dctx) {", "}"):
                     self._writer.write_line(
                         f"dctx->markUnstableFieldPresent(fieldNames[static_cast<size_t>({_get_field_enum(f)})]);"
                     )
             self._writer.write_line("return true;")
 
-        with self._block("for (const auto& element :%s) {" % (bson_object), "}"):
+        with self.block("for (const auto& element :%s) {" % (bson_object), "}"):
             self._writer.write_line("const auto fieldName = element.fieldNameStringData();")
             self._writer.write_empty_line()
 
@@ -2302,14 +2126,14 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
             parsed_fields = [f for f in struct.fields if _is_parse(f)]
             if parsed_fields:
-                with self._block("auto onMatch = [&](Field f) {", "};"):
-                    with self._block("switch (f) {", "}"):
+                with self.block("auto onMatch = [&](Field f) {", "};"):
+                    with self.block("switch (f) {", "}"):
                         for f in parsed_fields:
-                            with self._block(f"case {_get_field_enum(f)}: {{", "} break;"):
+                            with self.block(f"case {_get_field_enum(f)}: {{", "} break;"):
                                 map_field(f.name)
                         self._writer.write_line("default: return false;")
                     self._writer.write_line("return false;")
-                with self._block("auto onFail = [] {", "};"):
+                with self.block("auto onFail = [] {", "};"):
                     self._writer.write_line("return false;")
                 self._writer.write_line(
                     "if (FieldInfo::findParsedField(fieldName, onMatch, onFail)) continue;"
@@ -2374,7 +2198,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         """Generate the C++ deserializer static method."""
         func_def = static_method_info.get_definition()
 
-        with self._block("%s {" % (func_def), "}"):
+        with self.block("%s {" % (func_def), "}"):
             if (
                 isinstance(struct, ast.Command)
                 and struct.namespace != common.COMMAND_NAMESPACE_IGNORED
@@ -2437,9 +2261,11 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         cpp_type_info = cpp_types.get_cpp_type_without_optional(field)
         param_type = cpp_type_info.get_storage_type()
 
-        with self._block("{", "}"):
-            self._writer.write_line(f"static const {param_type} rhs{{{_get_expression(limit)}}};")
-            with self._block("if (!(value %s rhs)) {" % (op), "}"):
+        with self.block("{", "}"):
+            self._writer.write_line(
+                f"static const {param_type} rhs{{{generator_common.get_expression(limit)}}};"
+            )
+            with self.block("if (!(value %s rhs)) {" % (op), "}"):
                 self._writer.write_line(
                     'throwComparisonError<%s>(%s"%s", "%s", value, rhs);'
                     % (field.type.cpp_type, optional_param, field.name, op)
@@ -2464,7 +2290,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         self._writer.write_line(
             f"void {class_name}::{method_name}({optional_params[0]}const {param_type} value)"
         )
-        with self._block("{", "}"):
+        with self.block("{", "}"):
             if validator.gt is not None:
                 self._compare_and_return_status(">", validator.gt, field, optional_params[1])
             if validator.gte is not None:
@@ -2517,7 +2343,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         # Name of the variable that we are deserialzing from
         variable_name = "bsonObject"
 
-        with self._block("%s {" % (func_def), "}"):
+        with self.block("%s {" % (func_def), "}"):
             # If the struct contains no fields, there's nothing to deserialize, so we write an empty function stub.
             if not struct.fields:
                 return
@@ -2558,7 +2384,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         )
 
         func_def = method.get_definition()
-        with self._block("%s {" % (func_def), "}"):
+        with self.block("%s {" % (func_def), "}"):
             # Deserialize all the fields
             field_usage_check = self._gen_fields_deserializer_common(
                 struct, "request.body", "request.getValidatedTenantId()"
@@ -2569,7 +2395,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 [field for field in struct.fields if field.supports_doc_sequence]
             )
             if has_doc_sequence:
-                with self._block("for (auto&& sequence : request.sequences) {", "}"):
+                with self.block("for (auto&& sequence : request.sequences) {", "}"):
                     field_usage_check.add_store("sequence.name")
                     self._writer.write_empty_line()
 
@@ -2596,7 +2422,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
                     # End of for fields
                     # Generate strict check for extranous fields
-                    with self._block("else {", "}"):
+                    with self.block("else {", "}"):
                         if struct.strict:
                             self._writer.write_line("ctxt.throwUnknownField(sequence.name);")
                         else:
@@ -2636,7 +2462,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
-                with self._block(f"for (const auto& item : {access_member}) {{", "}"):
+                with self.block(f"for (const auto& item : {access_member}) {{", "}"):
                     expression = bson_cpp_type.gen_serializer_expression(
                         self._writer,
                         "item",
@@ -2699,7 +2525,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
-                with self._block(f"for (const auto& item : {access_member}) {{", "}"):
+                with self.block(f"for (const auto& item : {access_member}) {{", "}"):
                     template = generate_call_site(
                         field_type.serializer,
                         "item",
@@ -2725,7 +2551,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 self._writer.write_line(
                     f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
                 )
-                with self._block(f"for (const auto& item : {access_member}) {{", "}"):
+                with self.block(f"for (const auto& item : {access_member}) {{", "}"):
                     self._writer.write_line(
                         "BSONObjBuilder subObjBuilder(arrayBuilder.subobjStart());"
                     )
@@ -2753,7 +2579,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             self._writer.write_line(
                 f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
             )
-            with self._block(f"for (const auto& item : {access_member}) {{", "}"):
+            with self.block(f"for (const auto& item : {access_member}) {{", "}"):
                 self._writer.write_line("BSONObjBuilder subObjBuilder(arrayBuilder.subobjStart());")
                 if not field.should_serialize_with_options:
                     self._writer.write_line("item.serialize(&subObjBuilder);")
@@ -2774,7 +2600,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         self._writer.write_line(
             f"BSONArrayBuilder arrayBuilder(builder->subarrayStart({field_name}));"
         )
-        with self._block(f"for (const auto& item : {_access_member(field)}) {{", "}"):
+        with self.block(f"for (const auto& item : {_access_member(field)}) {{", "}"):
             self._writer.write_line("BSONObjBuilder subObjBuilder(arrayBuilder.subobjStart());")
             self._gen_serializer_method_variant_helper(
                 field, field_name, "item", builder="&subObjBuilder"
@@ -2792,7 +2618,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     ) -> None:
         field_type = field.type
         assert field_type is not None  # Only ignored fields lack a type.
-        with self._block("visit(OverloadedVisitor{", f"}}, {access_member});"):
+        with self.block("visit(OverloadedVisitor{", f"}}, {access_member});"):
             for variant_type in itertools.chain(
                 field_type.variant_types,
                 field_type.variant_struct_types if field_type.variant_struct_types else [],
@@ -2807,7 +2633,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
                 param_opt = ""
                 if field.should_serialize_with_options:
                     param_opt = ", options"
-                with self._block(f"[{builder}{param_opt}](const {cpp_type}& value) {{", "},"):
+                with self.block(f"[{builder}{param_opt}](const {cpp_type}& value) {{", "},"):
                     bson_cpp_type = cpp_types.get_bson_cpp_type(variant_type)
                     if field_type.is_variant and field_type.is_array:
                         self._writer.write_line(f"value.serialize({builder});")
@@ -2868,7 +2694,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             # Introduce a new scope for required nested object serialization.
             optional_block_start = "{"
 
-        with self._block(optional_block_start, "}"):
+        with self.block(optional_block_start, "}"):
             if not field_type.is_struct:
                 if needs_custom_serializer:
                     self._gen_serializer_method_custom(field, is_catalog_ctxt)
@@ -2912,7 +2738,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         if field.always_serialize:
             # If using field.always_serialize, field.optional must also be true. Add an else block
             # that appends null when the optional field is not initialized.
-            with self._block("else {", "}"):
+            with self.block("else {", "}"):
                 self._writer.write_line(
                     "builder->appendNull(%s);" % (_get_field_constant_name(field))
                 )
@@ -2981,14 +2807,14 @@ class _CppSourceFileWriter(_CppFileWriterBase):
 
         struct_type_info = struct_types.get_struct_info(struct)
 
-        with self._block("%s {" % (struct_type_info.get_serializer_method().get_definition()), "}"):
+        with self.block("%s {" % (struct_type_info.get_serializer_method().get_definition()), "}"):
             self._gen_serializer_methods_common(struct, False)
 
     def gen_to_bson_serializer_method(self, struct: ast.Struct) -> None:
         """Generate the toBSON method definition."""
         struct_type_info = struct_types.get_struct_info(struct)
 
-        with self._block("%s {" % (struct_type_info.get_to_bson_method().get_definition()), "}"):
+        with self.block("%s {" % (struct_type_info.get_to_bson_method().get_definition()), "}"):
             self._writer.write_line("BSONObjBuilder builder;")
             self._writer.write_line(
                 struct_type_info.get_serializer_method()
@@ -3011,13 +2837,13 @@ class _CppSourceFileWriter(_CppFileWriterBase):
             if field.optional:
                 optional_block_start = "if (%s) {" % (member_name)
 
-            with self._block(optional_block_start, "}"):
+            with self.block(optional_block_start, "}"):
                 self._writer.write_line("OpMsg::DocumentSequence documentSequence;")
                 self._writer.write_line(
                     f"documentSequence.name = std::string{{{_get_field_constant_name(field)}}};"
                 )
 
-                with self._block(f"for (const auto& item : {_access_member(field)}) {{", "}"):
+                with self.block(f"for (const auto& item : {_access_member(field)}) {{", "}"):
                     if not field_type.is_struct:
                         if field_type.is_variant:
                             # _gen_serializer_method_variant expects builder to be a pointer.
@@ -3057,10 +2883,10 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         method = struct_type_info.get_op_msg_request_serializer_method()
         assert method is not None  # Commands have request methods.
 
-        with self._block("%s {" % (method.get_definition()), "}"):
+        with self.block("%s {" % (method.get_definition()), "}"):
             self._writer.write_line("BSONObjBuilder localBuilder;")
 
-            with self._block("{", "}"):
+            with self.block("{", "}"):
                 self._writer.write_line("BSONObjBuilder* builder = &localBuilder;")
 
                 self._gen_serializer_methods_common(struct, True)
@@ -3119,7 +2945,7 @@ class _CppSourceFileWriter(_CppFileWriterBase):
     ) -> None:
         """Generate the known fields declaration with specified name."""
         block_name = f"const std::vector<std::string_view> {common.title_case(struct.cpp_name)}::_{name}Fields {{"
-        with self._block(block_name, "};"):
+        with self.block(block_name, "};"):
             sorted_fields = sorted(
                 [
                     field
@@ -3153,491 +2979,13 @@ class _CppSourceFileWriter(_CppFileWriterBase):
         klass = common.title_case(struct.cpp_name)
         self._writer.write_line(f"// Map: fieldName -> {field_list_info.get_should_forward_name()}")
         block_name = f"const StaticImmortal<StringMap<bool>> {klass}::_genericFields {{"
-        with self._block(block_name, "}};"):
+        with self.block(block_name, "}};"):
             sorted_entries = sorted(struct.fields, key=lambda f: f.name)
             for entry in sorted_entries:
                 assert entry.generic_field_info is not None  # Generic list entries have info.
                 self._writer.write_line(
                     f'{{"{entry.name}", {"true" if entry.generic_field_info.get_should_forward() else "false"} }},'
                 )
-
-    def _gen_annotations_elem(
-        self, builder: str, key: str | None, value: Any, depth: int = 0
-    ) -> None:
-        """Dispatch an annotation value to the appropriate generator."""
-        if value is None:
-            self._gen_annotations_null(builder, key)
-        elif isinstance(value, dict):
-            self._gen_annotations_obj(builder, key, value, depth)
-        elif isinstance(value, list):
-            self._gen_annotations_arr(builder, key, value, depth)
-        else:
-            self._gen_annotations_scalar(builder, key, value)
-
-    def _gen_annotations_obj(
-        self, builder: str, key: str | None, obj: dict[str, Any], depth: int
-    ) -> None:
-        """Emit a BSONObjBuilder sub-object for a dict."""
-        sub = "sub%d" % depth
-        start = "%s.subobjStart(%s)" % (builder, key) if key else "%s.subobjStart()" % builder
-        with self._block("{", "}"):
-            self._writer.write_line("BSONObjBuilder %s(%s);" % (sub, start))
-            for k, v in obj.items():
-                self._gen_annotations_elem(sub, _encaps(k), v, depth + 1)
-
-    def _gen_annotations_arr(
-        self, builder: str, key: str | None, items: list[Any], depth: int
-    ) -> None:
-        """Emit a BSONArrayBuilder sub-array for a list."""
-        arr = "arr%d" % depth
-        start = "%s.subarrayStart(%s)" % (builder, key) if key else "%s.subarrayStart()" % builder
-        with self._block("{", "}"):
-            self._writer.write_line("BSONArrayBuilder %s(%s);" % (arr, start))
-            for item in items:
-                self._gen_annotations_elem(arr, None, item, depth + 1)
-
-    def _gen_annotations_null(self, builder: str, key: str | None) -> None:
-        """Emit an appendNull call."""
-        if key:
-            self._writer.write_line("%s.appendNull(%s);" % (builder, key))
-        else:
-            self._writer.write_line("%s.appendNull();" % builder)
-
-    def _gen_annotations_scalar(self, builder: str, key: str | None, value: Any) -> None:
-        """Emit an append call for a scalar value."""
-        if isinstance(value, bool):
-            literal = "true" if value else "false"
-        elif isinstance(value, int):
-            literal = str(value)
-        elif isinstance(value, float):
-            if not math.isfinite(value):
-                raise ValueError(
-                    f"Unsupported annotation value {value!r} for key {key!r}: "
-                    f"NaN and infinity are not valid C++ literals."
-                )
-            literal = str(value)
-        elif isinstance(value, str):
-            literal = _encaps(value)
-        else:
-            raise ValueError(
-                f"Unsupported annotation type {type(value).__name__} for {key}: "
-                f"expected bool, int, float, or str."
-            )
-
-        if key:
-            self._writer.write_line("%s.append(%s, %s);" % (builder, key, literal))
-        else:
-            self._writer.write_line("%s.append(%s);" % (builder, literal))
-
-    def _gen_server_parameter_annotations(self, var_name: str, param: ast.ServerParameter) -> None:
-        """Generate setAnnotations call if the parameter has annotations."""
-        if param.annotations:
-            with self.get_initializer_lambda(
-                "static const auto kAnnotations", return_type="BSONObj"
-            ):
-                self._writer.write_line("BSONObjBuilder builder;")
-                for k, v in param.annotations.items():
-                    self._gen_annotations_elem("builder", _encaps(k), v)
-                self._writer.write_line("return builder.obj();")
-            self._writer.write_line("%s->setAnnotations(kAnnotations);" % var_name)
-
-    def _gen_server_parameter_specialized(self, param: ast.ServerParameter) -> None:
-        """Generate a specialized ServerParameter."""
-        assert param.cpp_class is not None  # Only specialized parameters have a class.
-        self._writer.write_line(
-            "auto sp = std::make_unique<%s>(%s, %s);"
-            % (param.cpp_class.name, _encaps(param.name), param.set_at)
-        )
-        if param.redact:
-            self._writer.write_line("sp->setRedact();")
-
-        if param.omit_in_ftdc:
-            self._writer.write_line("sp->setOmitInFTDC();")
-
-        if param.is_deprecated:
-            self._writer.write_line("sp->setIsDeprecated(true);")
-
-        self._gen_server_parameter_annotations("sp", param)
-
-        self._writer.write_line("return std::move(sp);")
-
-    def _gen_server_parameter_class_definitions(self, param: ast.ServerParameter) -> None:
-        """Generate storage for default and/or append method for a specialized ServerParameter."""
-        cls = param.cpp_class
-        assert cls is not None  # Only specialized parameters have a class.
-        is_cluster_param = param.set_at == "ServerParameterType::kClusterWide"
-
-        if param.default or param.redact or is_cluster_param:
-            self.gen_description_comment("%s: %s" % (param.name, param.description))
-
-        if param.default:
-            self._writer.write_line(
-                "constexpr decltype(%s::kDataDefault) %s::kDataDefault;" % (cls.name, cls.name)
-            )
-            self.write_empty_line()
-
-        if param.redact:
-            with self._block(
-                "void %s::append(OperationContext*, BSONObjBuilder* b, std::string_view name) {"
-                % (cls.name),
-                "}",
-            ):
-                self._writer.write_line('*b << name << "###";')
-            self.write_empty_line()
-
-        # Specialized cluster parameters should also provide the implementation of setFromString().
-        if is_cluster_param:
-            with self._block(
-                "Status %s::setFromString(std::string_view str) {" % (cls.name),
-                "}",
-            ):
-                self._writer.write_line(
-                    'return {ErrorCodes::BadValue, "setFromString should never be used with cluster server parameters"};'
-                )
-            self.write_empty_line()
-
-    def _gen_server_parameter_with_storage(self, param: ast.ServerParameter) -> None:
-        """Generate a single IDLServerParameterWithStorage."""
-        if param.feature_flag_phase is not None:
-            self._writer.write_line(
-                f"auto ret = std::make_unique<FeatureFlagServerParameter>({_encaps(param.name)}, &{param.cpp_varname});"
-            )
-        else:
-            # Explicitly specify the storage type to keep MSVC happy.
-            self._writer.write_line(
-                f"auto ret = std::make_unique<IDLServerParameterWithStorage<{param.set_at},decltype({param.cpp_varname})>>({_encaps(param.name)}, {param.cpp_varname});"
-            )
-
-        if param.on_update is not None:
-            self._writer.write_line("ret->setOnUpdate(%s);" % (param.on_update))
-        if param.validator is not None:
-            if param.validator.callback is not None:
-                self._writer.write_line("ret->addValidator(%s);" % (param.validator.callback))
-
-            for pred in ["lt", "gt", "lte", "gte"]:
-                bound = getattr(param.validator, pred)
-                if bound is not None:
-                    self._writer.write_line(
-                        "ret->addBound<idl_server_parameter_bounds::%s>(%s);"
-                        % (pred.upper(), _get_expression(bound))
-                    )
-
-        if param.redact:
-            self._writer.write_line("ret->setRedact();")
-
-        if param.omit_in_ftdc:
-            self._writer.write_line("ret->setOmitInFTDC();")
-
-        if param.is_deprecated:
-            self._writer.write_line("ret->setIsDeprecated(true);")
-
-        self._gen_server_parameter_annotations("ret", param)
-
-        if param.default and not (param.cpp_vartype and param.cpp_varname):
-            # Only need to call setDefault() if we haven't in-place initialized the declared var.
-            self._writer.write_line(
-                "uassertStatusOK(ret->setDefault(%s));" % (_get_expression(param.default))
-            )
-
-        self._writer.write_line("return std::move(ret);")
-
-    def _gen_server_parameter(self, param: ast.ServerParameter) -> None:
-        """Generate a single IDLServerParameter(WithStorage)."""
-        if param.cpp_class is not None:
-            self._gen_server_parameter_specialized(param)
-        else:
-            self._gen_server_parameter_with_storage(param)
-
-    def _gen_server_parameter_deprecated_aliases(
-        self, param_no: int, param: ast.ServerParameter
-    ) -> None:
-        """Generate IDLServerParameterDeprecatedAlias instance."""
-
-        for alias_no, alias in enumerate(param.deprecated_name):
-            varname = f"scp_{param_no}_deprecated_alias_{alias_no}"
-            with self.get_initializer_lambda(
-                f"auto {varname}",
-                return_type="std::unique_ptr<ServerParameter>",
-                capture_ref=True,
-            ):
-                self._writer.write_line(f"""\
-auto {varname} = std::make_unique<IDLServerParameterDeprecatedAlias>({_encaps(alias)}, scp_{param_no}.get());
-{varname}->setIsDeprecated(true);
-return std::move({varname});""")
-            self._writer.write_line(f"registerServerParameter(std::move({varname}));")
-
-    def gen_server_parameters(
-        self, params: list[ast.ServerParameter], header_file_name: str
-    ) -> None:
-        """Generate IDLServerParameter instances."""
-
-        for param in params:
-            # Definitions for specialized server parameters.
-            if param.cpp_class:
-                self._gen_server_parameter_class_definitions(param)
-
-            # Optional storage declarations.
-            elif (param.cpp_vartype is not None) and (param.cpp_varname is not None):
-                with self._condition(param.condition, preprocessor_only=True):
-                    init = ("{%s}" % (param.default.expr)) if param.default else ""
-                    self._writer.write_line(
-                        "%s %s%s;" % (param.cpp_vartype, param.cpp_varname, init)
-                    )
-
-        blockname = "idl_" + hashlib.sha1(header_file_name.encode()).hexdigest()
-        with self._block(
-            "MONGO_SERVER_PARAMETER_REGISTER(%s)(InitializerContext*) {" % (blockname), "}"
-        ):
-            # ServerParameter instances.
-            for param_no, param in enumerate(params):
-                assert param.description is not None
-                self.gen_description_comment(param.description)
-                with self._condition(param.condition):
-                    unused = not (param.test_only or param.deprecated_name)
-                    with self.get_initializer_lambda(
-                        "auto scp_%d" % (param_no),
-                        unused=unused,
-                        return_type="std::unique_ptr<ServerParameter>",
-                    ):
-                        self._gen_server_parameter(param)
-
-                    if param.test_only:
-                        self._writer.write_line("scp_%d->setTestOnly();" % (param_no))
-
-                    if param.condition:
-                        if param.condition.feature_flag:
-                            self._writer.write_line(
-                                "scp_%d->setFeatureFlag(&%s);"
-                                % (param_no, param.condition.feature_flag)
-                            )
-                        if param.condition.min_fcv:
-                            self._writer.write_line(
-                                'scp_%d->setMinFCV(FeatureCompatibilityVersionParser::parseVersionForFeatureFlags("%s"));'
-                                % (param_no, param.condition.min_fcv)
-                            )
-
-                    self._gen_server_parameter_deprecated_aliases(param_no, param)
-                    # coverity[resource_leak]: ownership is transferred into the global
-                    # ServerParameterSet registry; the parameter is intentionally not freed.
-                    self._writer.write_line("// coverity[resource_leak]")
-                    self._writer.write_line(
-                        "registerServerParameter(std::move(scp_%d));" % (param_no)
-                    )
-                self.write_empty_line()
-
-    def gen_config_option(self, opt: ast.ConfigOption, section: str) -> None:
-        """Generate Config Option instance."""
-
-        # Derive cpp_vartype from arg_vartype if needed.
-        vartype = (
-            ("moe::OptionTypeMap<moe::%s>::type" % (opt.arg_vartype))
-            if opt.cpp_vartype is None
-            else opt.cpp_vartype
-        )
-
-        description = opt.description
-        assert description is not None  # Bound from a required field.
-        with self._condition(opt.condition):
-            with self._block(section, ";"):
-                self._writer.write_line(
-                    ""
-                    + f".addOptionChaining({_encaps(opt.name)},"
-                    + f"                   {_encaps(opt.short_name)},"
-                    + f"                   moe::{opt.arg_vartype},"
-                    + f"                   {_get_expression(description)},"
-                    + f"                   {_encaps_list(opt.deprecated_name)},"
-                    + f"                   {_encaps_list(opt.deprecated_short_name)})"
-                )
-                self._writer.write_line(f".setSources(moe::{opt.source})")
-                if opt.hidden:
-                    self._writer.write_line(".hidden()")
-                if opt.redact:
-                    self._writer.write_line(".redact()")
-                for requires in opt.requires:
-                    self._writer.write_line(".requiresOption(%s)" % (_encaps(requires)))
-                for conflicts in opt.conflicts:
-                    self._writer.write_line(".incompatibleWith(%s)" % (_encaps(conflicts)))
-                if opt.default:
-                    self._writer.write_line(
-                        ".setDefault(moe::Value(%s))" % (_get_expression(opt.default))
-                    )
-                if opt.implicit:
-                    self._writer.write_line(
-                        ".setImplicit(moe::Value(%s))" % (_get_expression(opt.implicit))
-                    )
-                if opt.duplicates_append:
-                    self._writer.write_line(".composing()")
-                if (opt.positional_start is not None) and (opt.positional_end is not None):
-                    self._writer.write_line(
-                        ".positional(%d, %d)" % (opt.positional_start, opt.positional_end)
-                    )
-                if opt.canonicalize:
-                    self._writer.write_line(".canonicalize(%s)" % opt.canonicalize)
-
-                if opt.validator:
-                    if opt.validator.callback:
-                        self._writer.write_line(
-                            f".addConstraint(new moe::CallbackKeyConstraint<{vartype}>({_encaps(opt.name)}, {opt.validator.callback}))"
-                        )
-
-                    if (
-                        (opt.validator.gt is not None)
-                        or (opt.validator.lt is not None)
-                        or (opt.validator.gte is not None)
-                        or (opt.validator.lte is not None)
-                    ):
-                        gt = (
-                            "boost::none"
-                            if opt.validator.gt is None
-                            else _get_expression(opt.validator.gt)
-                        )
-                        lt = (
-                            "boost::none"
-                            if opt.validator.lt is None
-                            else _get_expression(opt.validator.lt)
-                        )
-                        gte = (
-                            "boost::none"
-                            if opt.validator.gte is None
-                            else _get_expression(opt.validator.gte)
-                        )
-                        lte = (
-                            "boost::none"
-                            if opt.validator.lte is None
-                            else _get_expression(opt.validator.lte)
-                        )
-                        self._writer.write_line(
-                            f".addConstraint(new moe::BoundaryKeyConstraint<{vartype}>({_encaps(opt.name)}, {gt}, {lt}, {gte}, {lte}))"
-                        )
-
-        self.write_empty_line()
-
-    def _gen_config_options_register(self, root_opts, sections, returns_status):
-        self._writer.write_line(
-            "namespace moe = ::mongo::optionenvironment;  // NOLINT(misc-unused-alias-decls)"
-        )
-        self.write_empty_line()
-
-        for opt in root_opts:
-            self.gen_config_option(opt, "options")
-
-        for section_name, section_opts in sections.items():
-            with self._block("{", "}"):
-                self._writer.write_line("moe::OptionSection section(%s);" % (_encaps(section_name)))
-                self.write_empty_line()
-
-                for opt in section_opts:
-                    self.gen_config_option(opt, "section")
-
-                self._writer.write_line("auto status = options.addSection(section);")
-
-                if returns_status:
-                    with self._block("if (!status.isOK()) {", "}"):
-                        self._writer.write_line("return status;")
-                else:
-                    self._writer.write_line("uassertStatusOK(status);")
-
-            self.write_empty_line()
-        if returns_status:
-            self._writer.write_line("return Status::OK();")
-
-    def _gen_config_options_store(self, configs, return_status):
-        # Setup initializer for storing configured options in their variables.
-        self._writer.write_line(
-            "namespace moe = ::mongo::optionenvironment;  // NOLINT(misc-unused-alias-decls)"
-        )
-        self.write_empty_line()
-
-        for opt in configs:
-            if opt.cpp_varname is None:
-                continue
-
-            vartype = (
-                ("moe::OptionTypeMap<moe::%s>::type" % (opt.arg_vartype))
-                if opt.cpp_vartype is None
-                else opt.cpp_vartype
-            )
-            with self._condition(opt.condition):
-                with self._block("if (params.count(%s)) {" % (_encaps(opt.name)), "}"):
-                    self._writer.write_line(
-                        "%s = params[%s].as<%s>();" % (opt.cpp_varname, _encaps(opt.name), vartype)
-                    )
-            self.write_empty_line()
-
-        if return_status:
-            self._writer.write_line("return Status::OK();")
-
-    def gen_config_options(self, spec: ast.IDLAST, header_file_name: str) -> None:
-        """Generate Config Option instances."""
-
-        has_storage_targets = False
-        for opt in spec.configs:
-            if opt.cpp_varname is not None:
-                has_storage_targets = True
-                if opt.cpp_vartype is not None:
-                    with self._condition(opt.condition, preprocessor_only=True):
-                        init = ("{%s}" % (opt.default.expr)) if opt.default else ""
-                        self._writer.write_line(
-                            "%s %s%s;" % (opt.cpp_vartype, opt.cpp_varname, init)
-                        )
-
-        self.write_empty_line()
-
-        root_opts: list[ast.ConfigOption] = []
-        sections: dict[str, list[ast.ConfigOption]] = {}
-        for opt in spec.configs:
-            if opt.section:
-                try:
-                    sections[opt.section].append(opt)
-                except KeyError:
-                    sections[opt.section] = [opt]
-            else:
-                root_opts.append(opt)
-
-        initializer = spec.globals.configs and spec.globals.configs.initializer
-
-        blockname = (initializer and initializer.name) or (
-            "idl_" + hashlib.sha1(header_file_name.encode()).hexdigest()
-        )
-
-        if initializer and initializer.register:
-            with self._block(
-                "Status %s(optionenvironment::OptionSection* options_ptr) {" % initializer.register,
-                "}",
-            ):
-                self._writer.write_line("auto& options = *options_ptr;")
-                self._gen_config_options_register(root_opts, sections, True)
-        else:
-            with self.gen_namespace_block(""):
-                with self._block(
-                    "MONGO_MODULE_STARTUP_OPTIONS_REGISTER(%s)(InitializerContext*) {"
-                    % (blockname),
-                    "}",
-                ):
-                    self._writer.write_line("auto& options = optionenvironment::startupOptions;")
-                    self._gen_config_options_register(root_opts, sections, False)
-
-        self.write_empty_line()
-
-        if has_storage_targets:
-            if initializer and initializer.store:
-                with self._block(
-                    "Status %s(const optionenvironment::Environment& params) {" % initializer.store,
-                    "}",
-                ):
-                    self._gen_config_options_store(spec.configs, True)
-            else:
-                with self.gen_namespace_block(""):
-                    with self._block(
-                        "MONGO_STARTUP_OPTIONS_STORE(%s)(InitializerContext*) {" % (blockname), "}"
-                    ):
-                        # If all options are guarded by non-passing #ifdefs, then params will be unused.
-                        self._writer.write_line(
-                            "[[maybe_unused]] const auto& params = optionenvironment::startupOptionsParsed;"
-                        )
-                        self._gen_config_options_store(spec.configs, False)
-
-            self.write_empty_line()
 
     def generate(self, spec: ast.IDLAST, header_file_name: str) -> None:
         """Generate the C++ source to a stream."""
@@ -3676,14 +3024,7 @@ return std::move({varname});""")
             # Needed for shouldForwardFromShards and isGenericReply
             header_list.append("mongo/idl/command_generic_argument.h")
 
-        if spec.server_parameters:
-            header_list.append("mongo/db/server_parameter.h")
-            header_list.append("mongo/db/server_parameter_with_storage.h")
-
-        if spec.configs:
-            header_list.append("mongo/util/options_parser/option_section.h")
-            header_list.append("mongo/util/options_parser/startup_option_init.h")
-            header_list.append("mongo/util/options_parser/startup_options.h")
+        header_list.extend(plugins.source_includes(spec))
 
         header_list.sort()
 
@@ -3742,10 +3083,7 @@ return std::move({varname});""")
                     self.gen_field_list_entry_lookup_methods_struct(struct)
                     self.write_empty_line()
 
-            if spec.server_parameters:
-                self.gen_server_parameters(spec.server_parameters, header_file_name)
-            if spec.configs:
-                self.gen_config_options(spec, header_file_name)
+            plugins.emit_source(spec, self, header_file_name)
 
 
 def generate_header_str(spec: ast.IDLAST) -> str:

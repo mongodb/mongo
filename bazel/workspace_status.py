@@ -5,7 +5,7 @@
 # pretends volatile-status never changes when deciding what to rebuild.
 #
 # Note on imports and python versions:
-#   This file is executed by Bazel prior to the build. Expect no packages to
+#   This file is executed by Bazel prior to the build. Expect no plugins to
 #   be available except those installed by wrapper_hook.py
 import os
 import pathlib
@@ -32,48 +32,14 @@ def print_feature_flag_status():
     setup_python_path()
     try:
         from buildscripts.idl import lib as idl_lib
-        from buildscripts.idl.idl import binder as idl_binder
     except ModuleNotFoundError:
         # Modules will not be installed by wrapper_hook.py during the
         # builds it performs internally (lint, compiledb). In these
         # situations, these volatile keys can simply be skipped.
         return
-    all_flags = idl_lib.get_all_feature_flags()
-
-    enabled_flags = [
-        name
-        for name, flag in all_flags.items()
-        if idl_binder.is_feature_flag_enabled_by_default(flag)
-    ]
-    print_stable_key("on_feature_flags", " ".join(enabled_flags))
-
-    disabled_flags = [
-        name
-        for name, flag in all_flags.items()
-        if not idl_binder.is_feature_flag_enabled_by_default(flag)
-    ]
-    print_stable_key("off_feature_flags", " ".join(disabled_flags))
-
-    unreleased_ifr_flags = [
-        name
-        for name, flag in all_flags.items()
-        if idl_binder.is_unreleased_incremental_rollout_feature_flag(flag)
-    ]
-    print_stable_key("unreleased_ifr_flags", " ".join(unreleased_ifr_flags))
-
-    rollout_ifr_flags = [
-        name
-        for name, flag in all_flags.items()
-        if idl_binder.is_rollout_phase_incremental_rollout_feature_flag(flag)
-    ]
-    print_stable_key("rollout_ifr_flags", " ".join(rollout_ifr_flags))
-
-    all_ifr_flags = [
-        name
-        for name, flag in all_flags.items()
-        if idl_binder.is_incremental_feature_rollout_flag(flag)
-    ]
-    print_stable_key("all_ifr_flags", " ".join(all_ifr_flags))
+    groups = idl_lib.get_feature_flag_groups(idl_lib.get_all_feature_flags())
+    for group, names in groups.items():
+        print_stable_key(group, " ".join(names))
 
 
 def print_evergreen_expansions():

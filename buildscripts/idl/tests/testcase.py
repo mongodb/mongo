@@ -3,8 +3,13 @@
 """Utility methods and classes for testing IDL passes."""
 
 import io
+import os
 import unittest
+from pathlib import Path
+from textwrap import dedent
 from typing import Any
+
+import yaml
 
 if __name__ == "testcase":
     import sys
@@ -35,8 +40,180 @@ class NothingImportResolver(idl.parser.ImportResolverBase):
         return io.StringIO("")
 
 
+class DictionaryImportResolver(idl.parser.ImportResolverBase):
+    """An import resolver resolves files from a dictionary."""
+
+    def __init__(self, import_dict: dict[str, str]) -> None:
+        """Construct a DictionaryImportResolver."""
+        self._import_dict = import_dict
+        super().__init__()
+
+    def resolve(self, base_file: str, imported_file_name: str) -> str | None:
+        """Return the complete path to an imported file name."""
+        if imported_file_name not in self._import_dict:
+            return None
+
+        return "imported_%s" % (imported_file_name)
+
+    def open(self, resolved_file_name: str) -> Any:
+        """Return an io.Stream for the requested file."""
+        assert resolved_file_name.startswith("imported_")
+        imported_file_name = resolved_file_name.replace("imported_", "")
+
+        return io.StringIO(self._import_dict[imported_file_name])
+
+
 class IDLTestcase(unittest.TestCase):
     """IDL Test case base class."""
+
+    view_test_common_types = dedent("""
+        types:
+                serialization_context:
+                    bson_serialization_type: any
+                    description: foo
+                    cpp_type: foo
+                    internal_only: true
+                    is_view: false
+
+                object_is_view:
+                    bson_serialization_type: object
+                    description: ObjIsView
+                    cpp_type: ObjIsView
+                    serializer: ObjIsView::toBSON
+                    deserializer: ObjIsView::parse
+                    is_view: true
+                
+                object_is_not_view:
+                    bson_serialization_type: object
+                    description: ObjIsView
+                    cpp_type: ObjIsView
+                    serializer: ObjIsView::toBSON
+                    deserializer: ObjIsView::parse
+                    is_view: false
+                
+                random_type_not_view:
+                    bson_serialization_type: any
+                    description: RandomType
+                    cpp_type: RandomType
+                    serializer: RandomType::toBSON
+                    deserializer: RandomType::parse
+                    is_view: false
+                
+                tenant_id:
+                    bson_serialization_type: any
+                    description: "A struct representing a tenant id"
+                    cpp_type: "TenantId"
+                    deserializer: "mongo::TenantId::parseFromBSON"
+                    serializer: "mongo::TenantId::serializeToBSON"
+                    is_view: false
+
+                database_name:
+                    bson_serialization_type: string
+                    description: "A MongoDB DatabaseName"
+                    cpp_type: "mongo::DatabaseName"
+                    serializer: "::mongo::DatabaseNameUtil::serialize"
+                    deserializer: "::mongo::DatabaseNameUtil::deserialize"
+                    deserialize_with_tenant: true
+                    is_view: false
+                
+                bool:
+                    bson_serialization_type: bool
+                    description: "A BSON bool"
+                    cpp_type: "bool"
+                    deserializer: "mongo::BSONElement::boolean"
+                    is_view: false
+    """)
+
+    @property
+    def src_dir(self) -> str:
+        """Get the repo's src directory, which holds the .idl files the tests import."""
+        return str(Path(__file__).absolute().parents[3] / "src")
+
+    class IDLFile:
+        """Reads an IDL file into a string to test code generation. Contains a utility that
+        merges the IDL definitions in the passed in string with the IDL definitions read from
+        file."""
+
+        def __init__(self, testcase, path):
+            if path is None or not os.path.exists(path):
+                self._test_case.fail("IDLFileString must be constructed from a valid path")
+            self._test_case = testcase
+            with open(path, "r") as file:
+                self._idl_content = file.read()
+
+        def merge_with_idl_string(self, new_idl_string):
+            """Merge the IDL definitions read from file with the IDL definitions in the string
+            argument."""
+            # Dictionary of (section name, list(class nodes)), holds info for `new_idl_string`
+            section_to_defs = dict()
+            # Dictionary of (section name, (section key node, section value node)), holds info
+            # for `new_idl_string`
+            section_to_nodes = dict()
+            new_idl_node = yaml.compose(new_idl_string)
+            self._test_case.assertTrue(new_idl_node)
+            self._test_case.assertTrue(new_idl_node.id == "mapping")
+
+            # Copy info from IDL string into dictionaries.
+            for [section_key_node, section_value_node] in new_idl_node.value:
+                section_name = section_key_node.value
+                section_to_defs[section_name] = section_value_node.value
+                section_to_nodes[section_name] = (section_key_node, section_value_node)
+
+            root_node = yaml.compose(self._idl_content)
+            self._test_case.assertTrue(root_node)
+            self._test_case.assertTrue(root_node.id == "mapping")
+
+            # For each section, find matching section in IDL string and merge.
+            for [section_key_node, section_value_node] in root_node.value:
+                section_name = section_key_node.value
+                if section_name in section_to_defs:
+                    section_value_node.value.extend(section_to_defs[section_name])
+                    # Remove section to keep track of unmerged sections.
+                    section_to_defs.pop(section_name)
+
+            # Merge remaining sections from IDL string.
+            for section_name in section_to_defs.keys():
+                root_node.value.append(section_to_nodes[section_name])
+            self._idl_content = yaml.serialize(root_node)
+
+        def clear_structs_and_commands(self):
+            """Clear struct and command definitions."""
+            root_node = yaml.compose(self._idl_content)
+            self._test_case.assertTrue(root_node)
+            self._test_case.assertTrue(root_node.id == "mapping")
+
+            for i in range(0, len(root_node.value)):
+                section_key_node, section_value_node = root_node.value[i]
+                # Make sure we're in section with class definitions.
+                if section_key_node.value == "structs" or section_key_node.value == "commands":
+                    section_value_node.value.clear()
+            self._idl_content = yaml.serialize(root_node)
+
+        def stream(self):
+            return io.StringIO(str(self))
+
+        def __str__(self):
+            return self._idl_content
+
+    def assertStringInFile(self, file_string, expected_string):
+        self.assertIn(expected_string, file_string)
+
+    def assertStringNotInFile(self, file_string, expected_string):
+        self.assertNotIn(expected_string, file_string)
+
+    def assertStringsInFile(self, file_string, expected_list):
+        for expected_string in expected_list:
+            self.assertStringInFile(file_string, expected_string)
+
+    def assert_generate_with_basic_types(self, idl_defs):
+        """Read in types from `basic_types.idl` and merge with the definitions in `idl_defs`."""
+        basic_types_path = os.path.join(self.src_dir, "mongo", "db", "basic_types.idl")
+        idl_file = self.IDLFile(self, basic_types_path)
+        # Remove existing class definitions in `basic_types.idl` for structs and commands because
+        # we want to test our own structs and commands in `idl_defs`.
+        idl_file.clear_structs_and_commands()
+        idl_file.merge_with_idl_string(idl_defs)
+        return self.assert_generate(str(idl_file))
 
     def _parse(
         self, doc_str: str, resolver: idl.parser.ImportResolverBase

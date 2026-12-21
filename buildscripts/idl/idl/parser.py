@@ -7,228 +7,13 @@ Converts a YAML document to an idl.syntax tree.
 Only validates the document is syntatically correct, not semantically.
 """
 
-import re
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable
 from typing import Any
 
 import yaml
 
-from . import common, cpp_types, errors, syntax
-
-
-class _RuleDesc:
-    """
-    Describe a simple parser rule for the generic YAML node parser.
-
-    node_type is either (scalar, bool_scalar, int_scalar, scalar_or_sequence, sequence, or mapping)
-    - bool_scalar - means a scalar node which is a valid bool, populates a bool
-    - int_scalar - means a scalar node which is a valid non-negative int, populates a int
-    - scalar_or_sequence - means a scalar or sequence node, populates a list
-    - sequence - a sequence node, populates a list
-    - mapping - a mapping node, calls another parser
-    - scalar_or_mapping - means a scalar of mapping node, populates a struct
-    mapping_parser_func is only called when parsing a mapping or scalar_or_mapping yaml node.
-    Similar for sequence_parser_func.
-    """
-
-    REQUIRED = 1
-    OPTIONAL = 2
-
-    def __init__(
-        self,
-        node_type: str,
-        required: int = OPTIONAL,
-        mapping_parser_func: Callable[[errors.ParserContext, yaml.nodes.MappingNode], Any]
-        | None = None,
-        sequence_parser_func: Callable[[errors.ParserContext, yaml.nodes.SequenceNode], Any]
-        | None = None,
-    ) -> None:
-        """Construct a parser rule description."""
-        assert required in (_RuleDesc.REQUIRED, _RuleDesc.OPTIONAL)
-
-        self.node_type: str = node_type
-        self.required: int = required
-        self.mapping_parser_func = mapping_parser_func
-
-        def default_seq_parser(ctxt: errors.ParserContext, node: yaml.nodes.SequenceNode) -> Any:
-            return ctxt.get_list(node)
-
-        self.sequence_parser_func: Callable[
-            [errors.ParserContext, yaml.nodes.SequenceNode], Any
-        ] = sequence_parser_func or default_seq_parser
-
-
-def _has_field(
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-    field_name: str,
-) -> bool:
-    return any(kv[0].value == field_name for kv in node.value)
-
-
-def _generic_parser(
-    ctxt: errors.ParserContext,
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-    syntax_node_name: str,
-    syntax_node: Any,
-    mapping_rules: dict[str, _RuleDesc],
-) -> None:
-    field_name_set: set[str] = set()
-
-    for [first_node, second_node] in node.value:
-        first_name = first_node.value
-
-        if first_name in field_name_set:
-            ctxt.add_duplicate_error(first_node, first_name)
-            continue
-
-        if first_name in mapping_rules:
-            rule_desc = mapping_rules[first_name]
-
-            if rule_desc.node_type == "scalar":
-                if ctxt.is_scalar_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = second_node.value
-            elif rule_desc.node_type == "bool_scalar":
-                if ctxt.is_scalar_bool_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = ctxt.get_bool(second_node)
-            elif rule_desc.node_type == "int_scalar":
-                if ctxt.is_scalar_non_negative_int_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = ctxt.get_non_negative_int(second_node)
-            elif rule_desc.node_type == "scalar_or_sequence":
-                if ctxt.is_scalar_sequence_or_scalar_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = rule_desc.sequence_parser_func(
-                        ctxt, second_node
-                    )
-            elif rule_desc.node_type == "sequence":
-                if ctxt.is_scalar_sequence(second_node, first_name):
-                    syntax_node.__dict__[first_name] = rule_desc.sequence_parser_func(
-                        ctxt, second_node
-                    )
-            elif rule_desc.node_type == "sequence_mapping":
-                if ctxt.is_sequence_mapping(second_node, first_name):
-                    syntax_node.__dict__[first_name] = rule_desc.sequence_parser_func(
-                        ctxt, second_node
-                    )
-            elif rule_desc.node_type == "scalar_or_mapping":
-                assert rule_desc.mapping_parser_func is not None  # Required for mapping rules.
-                if ctxt.is_scalar_or_mapping_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = rule_desc.mapping_parser_func(
-                        ctxt, second_node
-                    )
-            elif rule_desc.node_type == "mapping":
-                assert rule_desc.mapping_parser_func is not None  # Required for mapping rules.
-                if ctxt.is_mapping_node(second_node, first_name):
-                    syntax_node.__dict__[first_name] = rule_desc.mapping_parser_func(
-                        ctxt, second_node
-                    )
-            elif rule_desc.node_type == "required_bool_scalar":
-                syntax_node.__dict__[first_name] = ctxt.get_required_bool(second_node)
-            else:
-                raise errors.IDLError(
-                    "Unknown node_type '%s' for parser rule" % (rule_desc.node_type)
-                )
-        else:
-            ctxt.add_unknown_node_error(first_node, syntax_node_name)
-
-        field_name_set.add(first_name)
-
-    # Check for any missing required fields
-    for name, rule_desc in list(mapping_rules.items()):
-        if not rule_desc.required == _RuleDesc.REQUIRED:
-            continue
-
-        # A bool is never "None" like other types, it simply defaults to "false".
-        # It means "if bool is None" will always return false and there is no support for required
-        # 'bool' at this time. Use the node type 'required_bool_scalar' if this behavior is not desired.
-        if not rule_desc.node_type == "bool_scalar":
-            if syntax_node.__dict__[name] is None:
-                ctxt.add_missing_required_field_error(node, syntax_node_name, name)
-        else:
-            raise errors.IDLError(
-                "Unknown node_type '%s' for parser required rule" % (rule_desc.node_type)
-            )
-
-
-def _parse_mapping(
-    ctxt: errors.ParserContext,
-    spec: syntax.IDLSpec,
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-    syntax_node_name: str,
-    func: Callable[
-        [
-            errors.ParserContext,
-            syntax.IDLSpec,
-            str,
-            yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-        ],
-        None,
-    ],
-) -> None:
-    """Parse a top-level mapping section in the IDL file."""
-    if not ctxt.is_mapping_node(node, syntax_node_name):
-        return
-
-    for [first_node, second_node] in node.value:
-        first_name = first_node.value
-
-        func(ctxt, spec, first_name, second_node)
-
-
-def _parse_initializer(
-    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
-) -> syntax.GlobalInitializer:
-    """Parse a global initializer."""
-    init = syntax.GlobalInitializer(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    if node.id == "scalar":
-        init.name = node.value
-        return init
-
-    _generic_parser(
-        ctxt,
-        node,
-        "initializer",
-        init,
-        {
-            "register": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "store": _RuleDesc("scalar"),
-        },
-    )
-
-    return init
-
-
-def _parse_config_global(
-    ctxt: errors.ParserContext, node: yaml.nodes.MappingNode
-) -> syntax.ConfigGlobal:
-    """Parse global settings for config options."""
-    config = syntax.ConfigGlobal(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    _generic_parser(
-        ctxt,
-        node,
-        "configs",
-        config,
-        {
-            "section": _RuleDesc("scalar"),
-            "source": _RuleDesc("scalar_or_sequence"),
-            "initializer": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_initializer),
-        },
-    )
-
-    return config
-
-
-_mod_visibility_pattern = re.compile(
-    r"(pub|public|public_for_technical_reasons|private|file_private|needs_replacement|unfortunately_open|use_replacement\(.+\))"
-)
-
-
-def _validate_mod_visibility(
-    ctxt: errors.ParserContext, mod_visibility: str | None, node: yaml.nodes.Node
-) -> None:
-    if mod_visibility is not None and not _mod_visibility_pattern.fullmatch(mod_visibility):
-        ctxt.add_bad_visibility(node, mod_visibility)
+from . import common, cpp_types, errors, parse_common, plugins, syntax
+from .parse_common import RuleDesc, generic_parser
 
 
 def _parse_global(
@@ -242,20 +27,20 @@ def _parse_global(
 
     idlglobal = syntax.Global(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "global",
         idlglobal,
         {
-            "cpp_namespace": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_includes": _RuleDesc("scalar_or_sequence"),
-            "configs": _RuleDesc("mapping", mapping_parser_func=_parse_config_global),
-            "mod_visibility": _RuleDesc("scalar"),
+            "cpp_namespace": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "cpp_includes": RuleDesc("scalar_or_sequence"),
+            "mod_visibility": RuleDesc("scalar"),
+            **plugins.global_key_rules(),
         },
     )
 
-    _validate_mod_visibility(ctxt, idlglobal.mod_visibility, node)
+    parse_common.validate_mod_visibility(ctxt, idlglobal.mod_visibility, node)
 
     spec.globals = idlglobal
 
@@ -289,93 +74,27 @@ def _parse_type(
     idltype = syntax.Type(ctxt.file_name, node.start_mark.line, node.start_mark.column)
     idltype.name = name
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "type",
         idltype,
         {
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_type": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "bson_serialization_type": _RuleDesc("scalar_or_sequence", _RuleDesc.REQUIRED),
+            "description": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "cpp_type": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "bson_serialization_type": RuleDesc("scalar_or_sequence", RuleDesc.REQUIRED),
             # TODO(SERVER-133051): Make is_view required.
-            "is_view": _RuleDesc("bool_scalar"),
-            "bindata_subtype": _RuleDesc("scalar"),
-            "serializer": _RuleDesc("scalar"),
-            "deserializer": _RuleDesc("scalar"),
-            "deserialize_with_tenant": _RuleDesc("bool_scalar"),
-            "internal_only": _RuleDesc("bool_scalar"),
-            "default": _RuleDesc("scalar"),
+            "is_view": RuleDesc("bool_scalar"),
+            "bindata_subtype": RuleDesc("scalar"),
+            "serializer": RuleDesc("scalar"),
+            "deserializer": RuleDesc("scalar"),
+            "deserialize_with_tenant": RuleDesc("bool_scalar"),
+            "internal_only": RuleDesc("bool_scalar"),
+            "default": RuleDesc("scalar"),
         },
     )
 
     spec.symbols.add_type(ctxt, idltype)
-
-
-def _parse_expression(
-    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
-) -> syntax.Expression:
-    """Parse an expression as either a scalar or a mapping."""
-    expr = syntax.Expression(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    if node.id == "scalar":
-        expr.literal = node.value
-        return expr
-
-    _generic_parser(
-        ctxt,
-        node,
-        "expr",
-        expr,
-        {
-            "expr": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "is_constexpr": _RuleDesc("bool_scalar"),
-        },
-    )
-
-    return expr
-
-
-def _parse_validator(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Validator:
-    """Parse a validator for a field."""
-    validator = syntax.Validator(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    _generic_parser(
-        ctxt,
-        node,
-        "validator",
-        validator,
-        {
-            "gt": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "lt": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "gte": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "lte": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "callback": _RuleDesc("scalar"),
-        },
-    )
-
-    return validator
-
-
-def _parse_condition(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> syntax.Condition:
-    """Parse a condition."""
-    condition = syntax.Condition(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    _generic_parser(
-        ctxt,
-        node,
-        "condition",
-        condition,
-        {
-            "preprocessor": _RuleDesc("scalar"),
-            "constexpr": _RuleDesc("scalar"),
-            "expr": _RuleDesc("scalar"),
-            "feature_flag": _RuleDesc("scalar"),
-            "min_fcv": _RuleDesc("scalar"),
-        },
-    )
-
-    return condition
 
 
 def _parse_variant_alternatives(
@@ -395,12 +114,12 @@ def _parse_field_type(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) 
         variant = syntax.FieldTypeVariant(
             ctxt.file_name, node.start_mark.line, node.start_mark.column
         )
-        _generic_parser(
+        generic_parser(
             ctxt,
             node,
             "type",
             variant,
-            {"variant": _RuleDesc("sequence", sequence_parser_func=_parse_variant_alternatives)},
+            {"variant": RuleDesc("sequence", sequence_parser_func=_parse_variant_alternatives)},
         )
         return variant
     else:
@@ -445,31 +164,31 @@ def _parse_field(
     """Parse a field in a struct/command in the IDL file."""
     field = syntax.Field(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "field",
         field,
         {
-            "description": _RuleDesc("scalar"),
-            "cpp_name": _RuleDesc("scalar"),
-            "type": _RuleDesc(
-                "scalar_or_mapping", _RuleDesc.REQUIRED, mapping_parser_func=_parse_field_type
+            "description": RuleDesc("scalar"),
+            "cpp_name": RuleDesc("scalar"),
+            "type": RuleDesc(
+                "scalar_or_mapping", RuleDesc.REQUIRED, mapping_parser_func=_parse_field_type
             ),
-            "ignore": _RuleDesc("bool_scalar"),
-            "optional": _RuleDesc("bool_scalar"),
-            "default": _RuleDesc("scalar"),
-            "supports_doc_sequence": _RuleDesc("bool_scalar"),
-            "comparison_order": _RuleDesc("int_scalar"),
-            "validator": _RuleDesc("mapping", mapping_parser_func=_parse_validator),
-            "non_const_getter": _RuleDesc("bool_scalar"),
+            "ignore": RuleDesc("bool_scalar"),
+            "optional": RuleDesc("bool_scalar"),
+            "default": RuleDesc("scalar"),
+            "supports_doc_sequence": RuleDesc("bool_scalar"),
+            "comparison_order": RuleDesc("int_scalar"),
+            "validator": RuleDesc("mapping", mapping_parser_func=parse_common.parse_validator),
+            "non_const_getter": RuleDesc("bool_scalar"),
             # Allow both 'unstable' and the new alternative 'stability' options to support IDL compatibility tests with old IDLs.
-            "unstable": _RuleDesc("bool_scalar"),
-            "stability": _RuleDesc("scalar"),
-            "always_serialize": _RuleDesc("bool_scalar"),
-            "forward_to_shards": _RuleDesc("bool_scalar"),
-            "forward_from_shards": _RuleDesc("bool_scalar"),
-            "query_shape": _RuleDesc("scalar"),
+            "unstable": RuleDesc("bool_scalar"),
+            "stability": RuleDesc("scalar"),
+            "always_serialize": RuleDesc("bool_scalar"),
+            "forward_to_shards": RuleDesc("bool_scalar"),
+            "forward_from_shards": RuleDesc("bool_scalar"),
+            "query_shape": RuleDesc("scalar"),
         },
     )
 
@@ -543,13 +262,13 @@ def _parse_chained_struct(
     chain = syntax.ChainedStruct(ctxt.file_name, node.start_mark.line, node.start_mark.column)
     chain.name = name
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "chain",
         chain,
         {
-            "cpp_name": _RuleDesc("scalar", _RuleDesc.REQUIRED),
+            "cpp_name": RuleDesc("scalar", RuleDesc.REQUIRED),
         },
     )
 
@@ -600,27 +319,27 @@ def _parse_struct(
 
     struct = syntax.Struct(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "struct",
         struct,
         {
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "fields": _RuleDesc("mapping", mapping_parser_func=_parse_fields),
-            "chained_structs": _RuleDesc("mapping", mapping_parser_func=_parse_chained_structs),
-            "mod_visibility": _RuleDesc("scalar"),
-            "strict": _RuleDesc("bool_scalar"),
-            "inline_chained_structs": _RuleDesc("bool_scalar"),
-            "immutable": _RuleDesc("bool_scalar"),
-            "generate_comparison_operators": _RuleDesc("bool_scalar"),
-            "non_const_getter": _RuleDesc("bool_scalar"),
-            "cpp_validator_func": _RuleDesc("scalar"),
-            "is_command_reply": _RuleDesc("bool_scalar"),
-            "is_catalog_ctxt": _RuleDesc("bool_scalar"),
-            "is_generic_cmd_list": _RuleDesc("scalar"),
-            "query_shape_component": _RuleDesc("bool_scalar"),
-            "unsafe_dangerous_disable_extra_field_duplicate_checks": _RuleDesc("bool_scalar"),
+            "description": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "fields": RuleDesc("mapping", mapping_parser_func=_parse_fields),
+            "chained_structs": RuleDesc("mapping", mapping_parser_func=_parse_chained_structs),
+            "mod_visibility": RuleDesc("scalar"),
+            "strict": RuleDesc("bool_scalar"),
+            "inline_chained_structs": RuleDesc("bool_scalar"),
+            "immutable": RuleDesc("bool_scalar"),
+            "generate_comparison_operators": RuleDesc("bool_scalar"),
+            "non_const_getter": RuleDesc("bool_scalar"),
+            "cpp_validator_func": RuleDesc("scalar"),
+            "is_command_reply": RuleDesc("bool_scalar"),
+            "is_catalog_ctxt": RuleDesc("bool_scalar"),
+            "is_generic_cmd_list": RuleDesc("scalar"),
+            "query_shape_component": RuleDesc("bool_scalar"),
+            "unsafe_dangerous_disable_extra_field_duplicate_checks": RuleDesc("bool_scalar"),
         },
     )
 
@@ -632,7 +351,7 @@ def _parse_struct(
         ctxt.add_variant_comparison_error(struct)
         return
 
-    _validate_mod_visibility(ctxt, struct.mod_visibility, node)
+    parse_common.validate_mod_visibility(ctxt, struct.mod_visibility, node)
 
     spec.symbols.add_struct(ctxt, struct)
     if struct.is_generic_cmd_list:
@@ -679,15 +398,15 @@ def _parse_enum_values(
         enum_value.name = first_name
 
         if second_node.id == "mapping":
-            _generic_parser(
+            generic_parser(
                 ctxt,
                 second_node,
                 first_name,
                 enum_value,
                 {
-                    "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-                    "value": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-                    "extra_data": _RuleDesc("mapping", mapping_parser_func=_parse_arbitrary_value),
+                    "description": RuleDesc("scalar", RuleDesc.REQUIRED),
+                    "value": RuleDesc("scalar", RuleDesc.REQUIRED),
+                    "extra_data": RuleDesc("mapping", mapping_parser_func=_parse_arbitrary_value),
                 },
             )
         elif ctxt.is_scalar_node(second_node, first_name):
@@ -712,23 +431,23 @@ def _parse_enum(
 
     idl_enum = syntax.Enum(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "enum",
         idl_enum,
         {
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "type": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "mod_visibility": _RuleDesc("scalar"),
-            "values": _RuleDesc("mapping", mapping_parser_func=_parse_enum_values),
+            "description": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "type": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "mod_visibility": RuleDesc("scalar"),
+            "values": RuleDesc("mapping", mapping_parser_func=_parse_enum_values),
         },
     )
 
     if idl_enum.values is None:
         ctxt.add_empty_enum_error(node, idl_enum.name)
 
-    _validate_mod_visibility(ctxt, idl_enum.mod_visibility, node)
+    parse_common.validate_mod_visibility(ctxt, idl_enum.mod_visibility, node)
 
     spec.symbols.add_enum(ctxt, idl_enum)
 
@@ -743,15 +462,15 @@ def _parse_privilege(
 
     privilege = syntax.Privilege(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "privilege",
         privilege,
         {
-            "resource_pattern": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "action_type": _RuleDesc("scalar_or_sequence", _RuleDesc.REQUIRED),
-            "agg_stage": _RuleDesc("scalar", _RuleDesc.OPTIONAL),
+            "resource_pattern": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "action_type": RuleDesc("scalar_or_sequence", RuleDesc.REQUIRED),
+            "agg_stage": RuleDesc("scalar", RuleDesc.OPTIONAL),
         },
     )
 
@@ -765,14 +484,14 @@ def _parse_privilege_or_check(
 
     access_check = syntax.AccessCheck(ctxt.file_name, node.start_mark.line, node.start_mark.column)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "privilege_or_check",
         access_check,
         {
-            "check": _RuleDesc("scalar"),
-            "privilege": _RuleDesc("mapping", mapping_parser_func=_parse_privilege),
+            "check": RuleDesc("scalar"),
+            "privilege": RuleDesc("mapping", mapping_parser_func=_parse_privilege),
         },
     )
 
@@ -802,16 +521,16 @@ def _parse_access_checks(
         ctxt.file_name, node.start_mark.line, node.start_mark.column
     )
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "access_check",
         access_checks,
         {
-            "ignore": _RuleDesc("bool_scalar"),
-            "none": _RuleDesc("bool_scalar"),
-            "simple": _RuleDesc("mapping", mapping_parser_func=_parse_privilege_or_check),
-            "complex": _RuleDesc("sequence_mapping", sequence_parser_func=_parse_complex_sequence),
+            "ignore": RuleDesc("bool_scalar"),
+            "none": RuleDesc("bool_scalar"),
+            "simple": RuleDesc("mapping", mapping_parser_func=_parse_privilege_or_check),
+            "complex": RuleDesc("sequence_mapping", sequence_parser_func=_parse_complex_sequence),
         },
     )
 
@@ -843,31 +562,31 @@ def _parse_command(
 
     command = syntax.Command(ctxt.file_name, node.start_mark.line, node.start_mark.column, name)
 
-    _generic_parser(
+    generic_parser(
         ctxt,
         node,
         "command",
         command,
         {
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "chained_structs": _RuleDesc("mapping", mapping_parser_func=_parse_chained_structs),
-            "fields": _RuleDesc("mapping", mapping_parser_func=_parse_fields),
-            "mod_visibility": _RuleDesc("scalar"),
-            "namespace": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_name": _RuleDesc("scalar"),
-            "type": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_field_type),
-            "command_name": _RuleDesc("scalar"),
-            "command_alias": _RuleDesc("scalar"),
-            "reply_type": _RuleDesc("scalar"),
-            "api_version": _RuleDesc("scalar"),
-            "is_deprecated": _RuleDesc("bool_scalar"),
-            "strict": _RuleDesc("bool_scalar"),
-            "inline_chained_structs": _RuleDesc("bool_scalar"),
-            "immutable": _RuleDesc("bool_scalar"),
-            "generate_comparison_operators": _RuleDesc("bool_scalar"),
-            "allow_global_collection_name": _RuleDesc("bool_scalar"),
-            "non_const_getter": _RuleDesc("bool_scalar"),
-            "access_check": _RuleDesc("mapping", mapping_parser_func=_parse_access_checks),
+            "description": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "chained_structs": RuleDesc("mapping", mapping_parser_func=_parse_chained_structs),
+            "fields": RuleDesc("mapping", mapping_parser_func=_parse_fields),
+            "mod_visibility": RuleDesc("scalar"),
+            "namespace": RuleDesc("scalar", RuleDesc.REQUIRED),
+            "cpp_name": RuleDesc("scalar"),
+            "type": RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_field_type),
+            "command_name": RuleDesc("scalar"),
+            "command_alias": RuleDesc("scalar"),
+            "reply_type": RuleDesc("scalar"),
+            "api_version": RuleDesc("scalar"),
+            "is_deprecated": RuleDesc("bool_scalar"),
+            "strict": RuleDesc("bool_scalar"),
+            "inline_chained_structs": RuleDesc("bool_scalar"),
+            "immutable": RuleDesc("bool_scalar"),
+            "generate_comparison_operators": RuleDesc("bool_scalar"),
+            "allow_global_collection_name": RuleDesc("bool_scalar"),
+            "non_const_getter": RuleDesc("bool_scalar"),
+            "access_check": RuleDesc("mapping", mapping_parser_func=_parse_access_checks),
         },
     )
 
@@ -903,7 +622,7 @@ def _parse_command(
     if command.api_version and command.reply_type is None:
         ctxt.add_missing_reply_type(command, command.name)
 
-    _validate_mod_visibility(ctxt, command.mod_visibility, node)
+    parse_common.validate_mod_visibility(ctxt, command.mod_visibility, node)
 
     # Commands may only have the first parameter, ensure the fields property is an empty array.
     if not command.fields:
@@ -915,174 +634,6 @@ def _parse_command(
                 ctxt.add_stability_no_api_version(field, command.name)
 
     spec.symbols.add_command(ctxt, command)
-
-
-def _parse_server_parameter_class(
-    ctxt: errors.ParserContext, node: yaml.nodes.ScalarNode | yaml.nodes.MappingNode
-) -> syntax.ServerParameterClass:
-    """Parse a server_parameter.cpp_class as either a scalar or a mapping."""
-    spc = syntax.ServerParameterClass(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-
-    if node.id == "scalar":
-        spc.name = node.value
-        return spc
-
-    _generic_parser(
-        ctxt,
-        node,
-        "cpp_class",
-        spc,
-        {
-            "name": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "data": _RuleDesc("scalar"),
-            "override_ctor": _RuleDesc("bool_scalar"),
-            "override_set": _RuleDesc("bool_scalar"),
-            "override_validate": _RuleDesc("bool_scalar"),
-            "override_warn_if_deprecated": _RuleDesc("bool_scalar"),
-        },
-    )
-
-    return spc
-
-
-def _parse_annotations(ctxt: errors.ParserContext, node: yaml.nodes.MappingNode) -> dict[str, Any]:
-    """Parse an annotations block as an opaque YAML mapping."""
-    constructor = yaml.constructor.SafeConstructor()
-    return constructor.construct_object(node, deep=True)
-
-
-def _parse_server_parameter(
-    ctxt: errors.ParserContext,
-    spec: syntax.IDLSpec,
-    name: str,
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-) -> None:
-    """Parse a server_parameters section in the IDL file."""
-    if not ctxt.is_mapping_node(node, "server_parameters"):
-        return
-
-    param = syntax.ServerParameter(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    param.name = name
-
-    # Declare as local to avoid ugly formatting with long line.
-    map_class = _parse_server_parameter_class
-
-    _generic_parser(
-        ctxt,
-        node,
-        "server_parameters",
-        param,
-        {
-            "set_at": _RuleDesc("scalar_or_sequence", _RuleDesc.REQUIRED),
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_vartype": _RuleDesc("scalar"),
-            "cpp_varname": _RuleDesc("scalar"),
-            "mod_visibility": _RuleDesc("scalar"),
-            "condition": _RuleDesc("mapping", mapping_parser_func=_parse_condition),
-            "redact": _RuleDesc("required_bool_scalar", _RuleDesc.REQUIRED),
-            "default": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "test_only": _RuleDesc("bool_scalar"),
-            "deprecated_name": _RuleDesc("scalar_or_sequence"),
-            "validator": _RuleDesc("mapping", mapping_parser_func=_parse_validator),
-            "on_update": _RuleDesc("scalar"),
-            "omit_in_ftdc": _RuleDesc("bool_scalar"),
-            "cpp_class": _RuleDesc("scalar_or_mapping", mapping_parser_func=map_class),
-            "is_deprecated": _RuleDesc("bool_scalar"),
-            "annotations": _RuleDesc("mapping", mapping_parser_func=_parse_annotations),
-        },
-    )
-
-    _validate_mod_visibility(ctxt, param.mod_visibility, node)
-
-    spec.server_parameters.append(param)
-
-
-def _parse_feature_flag(
-    ctxt: errors.ParserContext,
-    spec: syntax.IDLSpec,
-    name: str,
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-) -> None:
-    """Parse a feature_flags section in the IDL file."""
-    if not ctxt.is_mapping_node(node, "feature_flags"):
-        return
-
-    param = syntax.FeatureFlag(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    param.name = name
-
-    _generic_parser(
-        ctxt,
-        node,
-        "feature_flags",
-        param,
-        {
-            "description": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_varname": _RuleDesc("scalar"),
-            "mod_visibility": _RuleDesc("scalar"),
-            "default": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "version": _RuleDesc("scalar"),
-            "fcv_gated": _RuleDesc(
-                "scalar_or_mapping", _RuleDesc.REQUIRED, mapping_parser_func=_parse_expression
-            ),
-            "enable_on_transitional_fcv_UNSAFE": _RuleDesc("bool_scalar"),
-            "incremental_rollout_phase": _RuleDesc("scalar"),
-            "serialize_on_outgoing_requests": _RuleDesc("bool_scalar"),
-            "check_against_fcv": _RuleDesc("scalar"),
-        },
-    )
-
-    _validate_mod_visibility(ctxt, param.mod_visibility, node)
-
-    spec.feature_flags.append(param)
-
-
-def _parse_config_option(
-    ctxt: errors.ParserContext,
-    spec: syntax.IDLSpec,
-    name: str,
-    node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode,
-) -> None:
-    """Parse a configs section in the IDL file."""
-    if not ctxt.is_mapping_node(node, "configs"):
-        return
-
-    option = syntax.ConfigOption(ctxt.file_name, node.start_mark.line, node.start_mark.column)
-    option.name = name
-
-    _generic_parser(
-        ctxt,
-        node,
-        "configs",
-        option,
-        {
-            "short_name": _RuleDesc("scalar"),
-            "single_name": _RuleDesc("scalar"),
-            "deprecated_name": _RuleDesc("scalar_or_sequence"),
-            "deprecated_short_name": _RuleDesc("scalar_or_sequence"),
-            "description": _RuleDesc("scalar_or_mapping", _RuleDesc.REQUIRED, _parse_expression),
-            "section": _RuleDesc("scalar"),
-            "arg_vartype": _RuleDesc("scalar", _RuleDesc.REQUIRED),
-            "cpp_vartype": _RuleDesc("scalar"),
-            "cpp_varname": _RuleDesc("scalar"),
-            "mod_visibility": _RuleDesc("scalar"),
-            "condition": _RuleDesc("mapping", mapping_parser_func=_parse_condition),
-            "conflicts": _RuleDesc("scalar_or_sequence"),
-            "requires": _RuleDesc("scalar_or_sequence"),
-            "hidden": _RuleDesc("bool_scalar"),
-            "redact": _RuleDesc("bool_scalar"),
-            "default": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "implicit": _RuleDesc("scalar_or_mapping", mapping_parser_func=_parse_expression),
-            "source": _RuleDesc("scalar_or_sequence"),
-            "canonicalize": _RuleDesc("scalar"),
-            "duplicate_behavior": _RuleDesc("scalar"),
-            "positional": _RuleDesc("scalar"),
-            "validator": _RuleDesc("mapping", mapping_parser_func=_parse_validator),
-        },
-    )
-
-    _validate_mod_visibility(ctxt, option.mod_visibility, node)
-
-    spec.configs.append(option)
 
 
 def _prefix_with_namespace(cpp_namespace: str, cpp_name: str) -> str:
@@ -1157,24 +708,26 @@ def parse_file(
         elif first_name == "imports":
             _parse_imports(ctxt, spec, second_node)
         elif first_name == "enums":
-            _parse_mapping(ctxt, spec, second_node, "enums", _parse_enum)
+            parse_common.parse_mapping(ctxt, spec, second_node, "enums", _parse_enum)
         elif first_name == "types":
-            _parse_mapping(ctxt, spec, second_node, "types", _parse_type)
+            parse_common.parse_mapping(ctxt, spec, second_node, "types", _parse_type)
         elif first_name == "structs":
-            _parse_mapping(ctxt, spec, second_node, "structs", _parse_struct)
+            parse_common.parse_mapping(ctxt, spec, second_node, "structs", _parse_struct)
         elif first_name == "commands":
-            _parse_mapping(ctxt, spec, second_node, "commands", _parse_command)
-        elif first_name == "server_parameters":
-            _parse_mapping(ctxt, spec, second_node, "server_parameters", _parse_server_parameter)
-        elif first_name == "configs":
-            _parse_mapping(ctxt, spec, second_node, "configs", _parse_config_option)
-        elif first_name == "feature_flags":
-            if parse_non_forward_compatible_section:
-                _parse_mapping(ctxt, spec, second_node, "feature_flags", _parse_feature_flag)
+            parse_common.parse_mapping(ctxt, spec, second_node, "commands", _parse_command)
         else:
-            ctxt.add_unknown_root_node_error(first_node)
+            plugins.parse_top_level_block(
+                ctxt,
+                spec,
+                first_name,
+                first_node,
+                second_node,
+                parse_non_forward_compatible_section,
+            )
 
         field_name_set.add(first_name)
+
+    plugins.validate_file(ctxt, error_file_name)
 
     if ctxt.errors.has_errors():
         return syntax.IDLParsedSpec(None, ctxt.errors)
@@ -1295,6 +848,7 @@ def parse(
 
         # Merge symbol tables together
         root_spec.symbols.add_imported_symbol_table(ctxt, parsed_spec.symbols)
+        plugins.merge_imported_specs(root_spec, parsed_spec)
         if ctxt.errors.has_errors():
             return syntax.IDLParsedSpec(None, ctxt.errors)
 

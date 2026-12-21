@@ -16,7 +16,6 @@ import yaml
 sys.path.append(os.path.normpath(os.path.join(os.path.abspath(__file__), "../../..")))
 
 from buildscripts.idl import lib
-from buildscripts.idl.idl import binder
 from buildscripts.resmokelib import config as resmoke_config
 
 DEFAULT_IDL_DIRS = [
@@ -29,18 +28,14 @@ def get_all_feature_flags_turned_on_by_default(idl_dirs: list[str] = DEFAULT_IDL
     """Generate a list of all feature flags that default to true."""
     all_flags = lib.get_all_feature_flags(idl_dirs)
 
-    return [
-        name for name, flag in all_flags.items() if binder.is_feature_flag_enabled_by_default(flag)
-    ]
+    return [name for name, flag in all_flags.items() if flag.is_enabled_by_default()]
 
 
 def get_all_feature_flags_turned_off_by_default(idl_dirs: list[str] = DEFAULT_IDL_DIRS):
     """Generate a list of all feature flags that default to false."""
     all_flags = lib.get_all_feature_flags(idl_dirs)
     all_default_false_flags = [
-        name
-        for name, flag in all_flags.items()
-        if not binder.is_feature_flag_enabled_by_default(flag)
+        name for name, flag in all_flags.items() if not flag.is_enabled_by_default()
     ]
 
     fully_disabled_path = os.path.join(
@@ -56,31 +51,21 @@ def get_all_unreleased_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS)
     """Generate a list of all features flags in the 'in_development' incremental rollout phase."""
     all_flags = lib.get_all_feature_flags(idl_dirs)
 
-    return [
-        name
-        for name, flag in all_flags.items()
-        if binder.is_unreleased_incremental_rollout_feature_flag(flag)
-    ]
+    return [name for name, flag in all_flags.items() if flag.is_unreleased_incremental_rollout()]
 
 
 def get_all_rollout_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS):
     """Generate a list of all feature flags in the 'rollout' incremental rollout phase."""
     all_flags = lib.get_all_feature_flags(idl_dirs)
 
-    return [
-        name
-        for name, flag in all_flags.items()
-        if binder.is_rollout_phase_incremental_rollout_feature_flag(flag)
-    ]
+    return [name for name, flag in all_flags.items() if flag.is_rollout_phase_incremental_rollout()]
 
 
 def get_all_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS):
     """Generate a list of all IFR feature flags regardless of phase."""
     all_flags = lib.get_all_feature_flags(idl_dirs)
 
-    return [
-        name for name, flag in all_flags.items() if binder.is_incremental_feature_rollout_flag(flag)
-    ]
+    return [name for name, flag in all_flags.items() if flag.is_incremental_rollout()]
 
 
 def write_feature_flags_to_file(flags: list[str], filename: str):
@@ -115,21 +100,17 @@ def feature_flag_status():
     all_flags = lib.get_all_feature_flags()
 
     default_enabled_flags = [
-        name for name, flag in all_flags.items() if binder.is_feature_flag_enabled_by_default(flag)
+        name for name, flag in all_flags.items() if flag.is_enabled_by_default()
     ]
     print(f"on_feature_flags {' '.join(default_enabled_flags)}")
 
     default_disabled_flags = [
-        name
-        for name, flag in all_flags.items()
-        if not binder.is_feature_flag_enabled_by_default(flag)
+        name for name, flag in all_flags.items() if not flag.is_enabled_by_default()
     ]
     print(f"off_feature_flags {' '.join(default_disabled_flags)}")
 
     unreleased_ifr_flags = [
-        name
-        for name, flag in all_flags.items()
-        if binder.is_unreleased_incremental_rollout_feature_flag(flag)
+        name for name, flag in all_flags.items() if flag.is_unreleased_incremental_rollout()
     ]
     print(f"unreleased_ifr_flags {' '.join(unreleased_ifr_flags)}")
 

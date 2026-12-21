@@ -3,10 +3,8 @@
 # SPDX-License-Identifier: SSPL-1.0
 """Test cases for IDL binder."""
 
-import io
 import textwrap
 import unittest
-from typing import Any
 
 # import package so that it works regardless of whether we run as a module or file
 if __package__ is None:
@@ -19,29 +17,6 @@ if __package__ is None:
 else:
     from . import testcase
     from .context import idl
-
-
-class DictionaryImportResolver(idl.parser.ImportResolverBase):
-    """An import resolver resolves files from a dictionary."""
-
-    def __init__(self, import_dict: dict[str, str]) -> None:
-        """Construct a DictionaryImportResolver."""
-        self._import_dict = import_dict
-        super().__init__()
-
-    def resolve(self, base_file: str, imported_file_name: str) -> str | None:
-        """Return the complete path to an imported file name."""
-        if imported_file_name not in self._import_dict:
-            return None
-
-        return "imported_%s" % (imported_file_name)
-
-    def open(self, resolved_file_name: str) -> Any:
-        """Return an io.Stream for the requested file."""
-        assert resolved_file_name.startswith("imported_")
-        imported_file_name = resolved_file_name.replace("imported_", "")
-
-        return io.StringIO(self._import_dict[imported_file_name])
 
 
 class TestImport(testcase.IDLTestcase):
@@ -226,7 +201,7 @@ class TestImport(testcase.IDLTestcase):
             """),
         }
 
-        resolver = DictionaryImportResolver(import_dict)
+        resolver = testcase.DictionaryImportResolver(import_dict)
 
         # Test simple import
         self.assert_bind(
@@ -377,7 +352,7 @@ class TestImport(testcase.IDLTestcase):
             """),
         }
 
-        resolver = DictionaryImportResolver(import_dict)
+        resolver = testcase.DictionaryImportResolver(import_dict)
 
         # Bad import
         self.assert_parse_fail(

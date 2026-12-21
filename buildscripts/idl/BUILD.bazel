@@ -6,7 +6,7 @@ filegroup(
     srcs = [
         "__init__.py",
         "idlc.py",
-    ] + glob(["**/idl/*.py"]),
+    ] + glob(["**/idl/**/*.py"]),
     visibility = ["//visibility:public"],
 )
 
@@ -87,7 +87,7 @@ py_binary(
     name = "gen_dts",
     srcs = [
         "gen_dts.py",
-    ] + glob(["idl/*.py"]),
+    ] + glob(["idl/**/*.py"]),
     main = "gen_dts.py",
     visibility = ["//visibility:public"],
     deps = [

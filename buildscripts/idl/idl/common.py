@@ -7,6 +7,7 @@ Classes which are shared among both the IDL idl.syntax and idl.AST trees.
 """
 
 import os
+import re
 
 COMMAND_NAMESPACE_CONCATENATE_WITH_DB = "concatenate_with_db"
 COMMAND_NAMESPACE_CONCATENATE_WITH_DB_OR_UUID = "concatenate_with_db_or_uuid"
@@ -58,3 +59,16 @@ class SourceLocation:
         """
         msg = "%s: (%d, %d)" % (os.path.basename(self.file_name), self.line, self.column)
         return msg  # type: ignore
+
+
+def get_constant(name: str) -> str:
+    """Transform an arbitrary label to a constant name."""
+    return "k" + re.sub(r"([^a-zA-Z0-9_]+)", "_", title_case(name))
+
+
+def make_mod_tag(vis: str | None) -> str:
+    """Return the C++ module visibility attribute for a visibility tag, or "" if there is none."""
+    if vis is None:
+        return ""
+    tag, paren, rest = vis.partition("(")
+    return f"[[MONGO_MOD_{tag.upper()}{paren}{rest}]] "
