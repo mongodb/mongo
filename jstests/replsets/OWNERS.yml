@@ -8,10 +8,10 @@ filters:
       - 10gen/server-collection-write-path
   - "*initial_sync*":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "*initialsync*":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "*read_concern*":
     approvers:
       - 10gen/server-rw-concerns
@@ -23,16 +23,16 @@ filters:
       - 10gen/server-rw-concerns
   - "*replication_recovery*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "standalone_recover_to_oplog_timestamp.js":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "standalone_recover_to_oplog_timestamp_multikey_metadata.js":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "*startup_recovery*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "*fcv*":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology

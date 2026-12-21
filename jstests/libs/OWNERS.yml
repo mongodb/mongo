@@ -113,7 +113,7 @@ filters:
       - 10gen/server-jstest-infra
   - "oplog_truncation_util.js":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "js_engine_util.js":
     approvers:
       - 10gen/query-integration-features

@@ -5,7 +5,7 @@ filters:
       - 10gen/server-collection-write-path
   - "op_observer*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "fallback_op_observer*":
     approvers:
       - 10gen/server-transactions
@@ -17,7 +17,7 @@ filters:
       - 10gen/server-replication-reviewers
   - operation_logger*:
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "should_set_is_timeseries_field_test*":
     approvers:
       - 10gen/server-collection-write-path

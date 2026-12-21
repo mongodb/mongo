@@ -20,7 +20,7 @@ filters:
       - 10gen/query-optimization
   - "initial_sync*":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
       - 10gen/server-catalog-and-routing-routing-and-topology
   - "profile_filter_query_feature_flag.js":
     approvers:

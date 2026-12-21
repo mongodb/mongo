@@ -5,7 +5,7 @@ filters:
       - 10gen/server-storage-engine-integration
   - "oplog*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "backup*":
     approvers:
       - 10gen/server-backup-restore

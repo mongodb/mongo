@@ -26,10 +26,10 @@ filters:
       - 10gen/server-catalog-and-routing-routing-and-topology
   - "initialsync.py":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "magic_restore.py":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "metrics_filtering_background.py":
     approvers:
       - 10gen/query-integration-observability

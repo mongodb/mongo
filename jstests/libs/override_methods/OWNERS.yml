@@ -2,7 +2,7 @@ version: 1.0.0
 filters:
   - "send_command_to_initial_sync_node*":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "txn_passthrough_cmd_massage.js":
     approvers:
       - 10gen/server-transactions

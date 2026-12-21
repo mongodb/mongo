@@ -153,10 +153,10 @@ filters:
       - 10gen/server-transactions
   - "/rollback_fuzzer_last_continuous.yml":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "/rollback_fuzzer_last_lts.yml":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "/sharded_retryable_writes_downgrade_last_continuous_new_old_old_new.yml":
     approvers:
       - 10gen/server-catalog-and-routing

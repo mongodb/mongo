@@ -101,7 +101,7 @@ filters:
       - 10gen/server-replication-reviewers
   - "rollbacktests.cpp":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "dbtests*":
     approvers:
       - 10gen/server-storage-engine-integration

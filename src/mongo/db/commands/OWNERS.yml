@@ -77,7 +77,7 @@ filters:
       - 10gen/server-catalog-and-routing-routing-and-topology
   - "oplog*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*rwc_defaults*":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
@@ -92,10 +92,10 @@ filters:
       - 10gen/server-collection-write-path
   - "resize_oplog*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "apply_ops*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*set_feature_compatibility_version*":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology

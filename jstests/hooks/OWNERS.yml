@@ -11,7 +11,7 @@ filters:
       - 10gen/server-jstest-infra
   - "run_initial_sync_node_validation.js":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "run_inject_hello_failures.js":
     approvers:
       - 10gen/server-replication-rfc

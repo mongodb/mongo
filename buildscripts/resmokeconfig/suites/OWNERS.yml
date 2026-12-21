@@ -185,7 +185,7 @@ filters:
       - 10gen/server-programmability
   - "magic_restore*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "mongot*":
     approvers:
       - 10gen/query-integration-search
@@ -209,7 +209,7 @@ filters:
       - 10gen/server-transactions
   - "rollback*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "*txn*":
     approvers:
       - 10gen/server-transactions
@@ -248,7 +248,7 @@ filters:
       - 10gen/server-cluster-scalability
   - "concurrency_sharded_initial_sync.yml":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
   - "concurrency_sharded_with_balancer_and_config_shard.yml":
     approvers:
       - 10gen/server-cluster-scalability

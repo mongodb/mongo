@@ -8,23 +8,23 @@ filters:
       - 10gen/server-dbcheck
   - "*oplog*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "internode_validation_hash*":
     approvers:
       - 10gen/server-collection-write-path
   - "change_stream_oplog_notification*":
     approvers:
       - 10gen/query-execution-change-streams
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*noop_writer*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*bgsync*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*sync_source*":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*read_concern*":
     approvers:
       - 10gen/server-rw-concerns
@@ -33,10 +33,10 @@ filters:
       - 10gen/server-rw-concerns
   - "*replication_recovery*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "*rollback*":
     approvers:
-      - 10gen/server-recovery
+      - 10gen/server-replication-roar
   - "*replica_set_aware_service*":
     approvers:
       - 10gen/server-replication-rfc

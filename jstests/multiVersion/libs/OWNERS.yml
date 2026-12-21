@@ -2,7 +2,7 @@ version: 1.0.0
 filters:
   - "initial_sync.js":
     approvers:
-      - 10gen/server-initial-sync
+      - 10gen/server-replication-roar
       - 10gen/server-catalog-and-routing-routing-and-topology
   - "mixed_version_fixture_test.js":
     approvers:

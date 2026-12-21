@@ -5,7 +5,7 @@ filters:
       - 10gen/query-integration-observability
   - "append_oplog_note_mongos.js":
     approvers:
-      - 10gen/server-oplog
+      - 10gen/server-replication-roar
   - "*split_vector*":
     approvers:
       - 10gen/server-cluster-scalability
