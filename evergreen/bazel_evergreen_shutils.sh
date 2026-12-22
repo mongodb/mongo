@@ -859,14 +859,20 @@ bazel_evergreen_shutils::write_last_engflow_link() {
     echo ${engflow_link} >.engflow_link
 }
 
-# Logs the estimated $ spend of the EngFlow remote execution of the given bazel invocations, and
-# reports it to Evergreen as the EngFlow cost of this task. Takes the invocations' BEP files; files
+# The packet capture and the task's cost reporter both run from the workspace.
+_ENGFLOW_TRANSFER_COST_DIR=".engflow-transfer-cost"
+
+# Reports estimated EngFlow compute and any priced ELB transfer to the task's EngFlow cost row.
+# Takes the invocations' BEP files; files
 # that are missing or empty are skipped. A retried bazel command only has its last attempt priced,
 # since each attempt overwrites the BEP file. Evergreen replaces the task's cost with every report,
 # so the script keeps what the task has reported so far and reports the total: a task can call this
 # once per bazel command. Best-effort: failing to price the task must not fail it. Must run from
 # the src directory, with the venv active and the task's expansions set.
 bazel_evergreen_shutils::report_remote_execution_cost() {
+    if [[ -z "${task_id:-}" ]]; then
+        return 0
+    fi
     local bep
     local bep_args=()
     for bep in "$@"; do
@@ -874,16 +880,69 @@ bazel_evergreen_shutils::report_remote_execution_cost() {
             bep_args+=(--build-events-file "$bep")
         fi
     done
-    if [[ "${#bep_args[@]}" -eq 0 || -z "${task_id:-}" ]]; then
+    if [[ -n "${engflow_elb_usd_per_gb:-}" && -d "${_ENGFLOW_TRANSFER_COST_DIR}" ]]; then
+        bep_args+=(--elb-captures-dir "${_ENGFLOW_TRANSFER_COST_DIR}" --elb-usd-per-gb "${engflow_elb_usd_per_gb}")
+    fi
+    if [[ "${#bep_args[@]}" -eq 0 ]]; then
         return 0
     fi
     python buildscripts/engflow_invocation_cost.py "${bep_args[@]}" \
         --report-to-evergreen --task-id "${task_id}" --execution "${execution:-0}" ||
-        echo "WARNING: could not report the remote execution spend of this task to Evergreen."
+        echo "WARNING: could not report the EngFlow spend of this task to Evergreen."
     return 0
 }
 
-# Generic retry wrapper:
+# Use the reserved trace directory via the capture script instead of sending telemetry from Bazel.
+bazel_evergreen_shutils::_engflow_transfer() {
+    local cost_dir=""
+    if [[ -n "${engflow_elb_usd_per_gb:-}" ]]; then
+        cost_dir="${_ENGFLOW_TRANSFER_COST_DIR}"
+    fi
+    ENGFLOW_TRANSFER_PROJECT="${project:-}" \
+        ENGFLOW_TRANSFER_VARIANT="${build_variant:-}" \
+        ENGFLOW_TRANSFER_TASK_NAME="${task_name:-}" \
+        ENGFLOW_TRANSFER_TASK_ID="${task_id:-}" \
+        ENGFLOW_TRANSFER_EXECUTION="${execution:-0}" \
+        ENGFLOW_TRANSFER_REQUESTER="${requester:-}" \
+        ENGFLOW_TRANSFER_DISTRO="${distro_id:-}" \
+        ENGFLOW_TRANSFER_VERIFIED_DISTROS="${engflow_transfer_verified_distros:-}" \
+        ENGFLOW_TRANSFER_TRACE_ID="${OTEL_TRACE_ID:-${otel_trace_id:-}}" \
+        ENGFLOW_TRANSFER_PARENT_ID="${OTEL_PARENT_ID:-${otel_parent_id:-}}" \
+        ENGFLOW_TRANSFER_COST_DIR="${cost_dir}" \
+        "$python" evergreen/engflow_transfer.py "$@"
+}
+
+# Measure a Bazel phase without changing the command's retry policy or exit code.
+bazel_evergreen_shutils::capture_bazel_phase() {
+    local phase="$1"
+    shift
+    local default_percent=0
+    if [[ "$phase" == build ]]; then
+        default_percent="${engflow_transfer_build_sample_percent:-0}"
+    fi
+    local percent="${engflow_transfer_sample_percent:-$default_percent}"
+    local capture_dir
+    if [[ -n "${task_id:-}" && "$percent" != 0 && "$phase" =~ ^(build|test|run)$ ]] &&
+        capture_dir=$(mktemp -d ../.engflow-transfer.XXXXXX); then
+        if bazel_evergreen_shutils::_engflow_transfer start "$capture_dir" "$phase" "$percent" \
+            --owner-pid "${BASHPID:-$$}"; then
+            local status=0
+            "$@" || status=$?
+            bazel_evergreen_shutils::_engflow_transfer finish "$capture_dir" "$phase" "$percent" --exit-code "$status" ||
+                echo "WARNING: could not publish the EngFlow transfer trace."
+            return "$status"
+        fi
+        rmdir "$capture_dir" 2>/dev/null || true
+    fi
+    "$@"
+}
+
+# Include all attempts in one capture when the caller requests retries.
+bazel_evergreen_shutils::retry_bazel_cmd() {
+    bazel_evergreen_shutils::capture_bazel_phase "${3:-}" bazel_evergreen_shutils::_retry_bazel_cmd "$@"
+}
+
+# Generic retry implementation:
 #   $1: attempts
 #   $3: bazel binary
 #   $4..: full bazel subcommand + args (e.g. "build --verbose_failures ...")
@@ -891,7 +950,7 @@ bazel_evergreen_shutils::report_remote_execution_cost() {
 #   - exit 124/137 -> timeout; only build commands retry after a timeout
 #   - server death (pid missing) -> restart, then retry
 # Returns with global RET set.
-bazel_evergreen_shutils::retry_bazel_cmd() {
+bazel_evergreen_shutils::_retry_bazel_cmd() {
     local attempts="$1"
     shift
     local BAZEL_BINARY="$1"

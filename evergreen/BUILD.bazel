@@ -35,6 +35,16 @@ py_test(
 )
 
 py_test(
+    name = "engflow_transfer_test",
+    size = "small",
+    srcs = [
+        "engflow_transfer.py",
+        "engflow_transfer_capture.py",
+        "engflow_transfer_test.py",
+    ],
+)
+
+py_test(
     name = "bazel_compile_test",
     srcs = ["bazel_compile_test.py"],
     data = [

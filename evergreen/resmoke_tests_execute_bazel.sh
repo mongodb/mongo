@@ -151,7 +151,14 @@ maybe_generate_burn_in_targets() {
     fi
     echo "Generating burn-in test targets..."
     base_revision="$(git merge-base ${revision} HEAD)"
-    ${BAZEL_BINARY} build ${CONFIG_FLAGS} --remote_download_outputs=toplevel //... --build_tag_filters=resmoke_config
+    local build_status=0
+    bazel_evergreen_shutils::capture_bazel_phase build "$BAZEL_BINARY" \
+        build ${CONFIG_FLAGS} --remote_download_outputs=toplevel //... --build_tag_filters=resmoke_config || build_status=$?
+    # A burn-in runner can exit before the regular build-and-test cost report.
+    bazel_evergreen_shutils::report_remote_execution_cost
+    if [[ "$build_status" != 0 ]]; then
+        return "$build_status"
+    fi
     bazel_evergreen_shutils::query_resmoke_configs "${BAZEL_BINARY}" "${CONFIG_FLAGS}" "resmoke_suite_configs.yml"
     ${BAZEL_BINARY} run ${CONFIG_FLAGS} //buildscripts:bazel_burn_in -- generate-targets "$base_revision" || echo "Failed to generate burn-in targets"
 }
@@ -431,6 +438,10 @@ main() {
     run_build_and_test
     write_engflow_links
     set -o errexit
+
+    # Virtual result tasks report worker costs separately. Report measured client transfer
+    # before handling test results, since activations and diagnostic collection can fail.
+    bazel_evergreen_shutils::report_remote_execution_cost
 
     if [[ -n "$result_task" ]]; then
         if [[ "${resmoke_disable_rbe}" != "true" ]]; then

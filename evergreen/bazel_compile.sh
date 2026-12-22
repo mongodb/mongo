@@ -305,10 +305,9 @@ bazel_evergreen_shutils::write_last_engflow_link
 
 # Extract just the optionsParsed event from the full BEP JSON.
 # This keeps the uploaded compile BEP artifact small while preserving existing BEP consumers.
+# A failed invocation with no BEP can still have transferred bytes.
+bazel_evergreen_shutils::report_remote_execution_cost "${BEP_FULL}"
 if [[ -f "${BEP_FULL}" ]]; then
-    # Price the remote execution before the full BEP, which holds its invocation id and remote
-    # action count, is dropped.
-    bazel_evergreen_shutils::report_remote_execution_cost "${BEP_FULL}"
     grep '"optionsParsed"' "${BEP_FULL}" >"${BEP_OUT}" || true
     rm -f "${BEP_FULL}"
 fi
@@ -336,9 +335,11 @@ if [[ "$RET" == "0" ]] && eval "bazel_evergreen_shutils::should_capture_toolchai
         --aspects= --output_groups=default --build_tag_filters= \
         //bazel/config:toolchain_provenance ${RELEASE_LOCAL_SAFETY_FLAGS} || {
         capture_status=$?
+        bazel_evergreen_shutils::report_remote_execution_cost
         echo "Compiler/linker provenance capture failed with exit code ${capture_status}." >&2
         exit "$capture_status"
     }
+    bazel_evergreen_shutils::report_remote_execution_cost
     cp bazel-bin/bazel/config/toolchain_provenance.json .bazel_toolchain_provenance.json
 fi
 

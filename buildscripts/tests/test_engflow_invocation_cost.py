@@ -686,11 +686,35 @@ class TestReportToEvergreenCommand(unittest.TestCase):
                 bep.write(json.dumps(event) + "\n")
         return path
 
-    def _report(self, task_id: str, *beps: str, execution: int = 0):
+    def _capture(self, name: str, **overrides) -> None:
+        directory = os.path.join(self.dir, "captures")
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, f"{name}.json"), "w") as file:
+            json.dump(
+                {
+                    "task_id": "task_1",
+                    "execution": 0,
+                    "endpoint": "sodalite.cluster.engflow.com",
+                    "status": "complete",
+                    "sent_bytes": 1_000_000_000,
+                    "received_bytes": 4_000_000_000,
+                    **overrides,
+                },
+                file,
+            )
+
+    def _report(self, task_id: str, *beps: str, execution: int = 0, rate: str = ""):
         args = ["--report-to-evergreen", "--task-id", task_id, "--execution", str(execution)]
         args += ["--task-spend-file", os.path.join(self.dir, "spend.json")]
         for bep in beps:
             args += ["--build-events-file", bep]
+        if rate:
+            args += [
+                "--elb-captures-dir",
+                os.path.join(self.dir, "captures"),
+                "--elb-usd-per-gb",
+                rate,
+            ]
         return CliRunner().invoke(under_test.app, args)
 
     def _last_report(self) -> dict:
@@ -736,6 +760,50 @@ class TestReportToEvergreenCommand(unittest.TestCase):
         self.assertEqual(0, result.exit_code, result.output)
         self.assertEqual(["build"], self._last_report()["engflow_invocation_ids"])
         self.assertEqual(1.0, self._last_report()["worker_hours"])
+
+    def test_combines_compute_and_complete_transfer_without_counting_repeated_reports(self):
+        self._capture("build")
+        self._capture("incomplete", status="size_limit")
+        self._capture("other-task", task_id="task_2")
+        self._capture("prior-execution", execution=1)
+        self._capture("wrong-endpoint", endpoint="not-sodalite.example")
+        self._capture("invalid", received_bytes=True)
+        hour = under_test.blended_usd_per_vcpu_hour()
+
+        result = self._report("task_1", self._bep("compile", 1), rate="0.006")
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn("Estimated EngFlow ELB transfer spend: $0.030000", result.output)
+        self.assertEqual(round(hour + 0.03, 4), self._last_report()["estimated_cost_usd"])
+        self.assertEqual(round(hour, 4), self._last_report()["rate_usd_per_worker_hour"])
+
+        # The run phase adds its new capture even though it has no BEP.
+        self._capture("run", sent_bytes=0, received_bytes=2_000_000_000)
+        for _ in range(2):
+            result = self._report("task_1", rate="0.006")
+            self.assertEqual(0, result.exit_code, result.output)
+            report = self._last_report()
+            self.assertEqual(round(hour + 0.042, 4), report["estimated_cost_usd"])
+            self.assertEqual(["compile"], report["engflow_invocation_ids"])
+            self.assertEqual(1.0, report["worker_hours"])
+
+    def test_reporting_only_transfer_still_works_without_a_compute_profile(self):
+        self._capture("build")
+        with patch.object(under_test, "make_session", return_value=None):
+            result = self._report("task_1", self._bep("compile", 1), rate="0.006")
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(0.03, self._last_report()["estimated_cost_usd"])
+        self.assertEqual(0.0, self._last_report()["worker_hours"])
+
+    def test_missing_or_invalid_transfer_price_keeps_the_compute_estimate(self):
+        self._capture("build")
+        for rate in ("", "nan", "-0.01", "not-a-rate"):
+            with self.subTest(rate=rate):
+                result = self._report("task_1", self._bep("compile", 1), rate=rate)
+                self.assertEqual(0, result.exit_code, result.output)
+                self.assertEqual(
+                    round(under_test.blended_usd_per_vcpu_hour(), 4),
+                    self._last_report()["estimated_cost_usd"],
+                )
 
 
 if __name__ == "__main__":

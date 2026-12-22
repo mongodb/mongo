@@ -58,6 +58,9 @@ RET=${PIPESTATUS[0]}
 : "${RET:=1}"
 set -o errexit
 
+# Add measured transfer to this task's current EngFlow total, if pricing was enabled.
+bazel_evergreen_shutils::report_remote_execution_cost
+
 # Report
 $python ./buildscripts/simple_report.py \
     --test-name "bazel run ${INVOCATION_WITH_REDACTION}" \

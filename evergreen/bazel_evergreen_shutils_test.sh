@@ -1008,9 +1008,71 @@ test_report_remote_execution_cost_reports_existing_beps_and_never_fails() (
     bazel_evergreen_shutils::report_remote_execution_cost missing.json empty.json
     assert_eq "" "$(cat "$PYTHON_LOG")" "a task without BEP files has nothing to price"
 
+    mkdir "$_ENGFLOW_TRANSFER_COST_DIR"
+    engflow_elb_usd_per_gb=0.006
+    bazel_evergreen_shutils::report_remote_execution_cost
+    assert_contains "$(cat "$PYTHON_LOG")" "--elb-captures-dir $_ENGFLOW_TRANSFER_COST_DIR --elb-usd-per-gb 0.006" \
+        "a task can price transfer even without a BEP"
+
+    : >"$PYTHON_LOG"
     unset task_id
     bazel_evergreen_shutils::report_remote_execution_cost bep.json
     assert_eq "" "$(cat "$PYTHON_LOG")" "there is no task to report to without a task id"
+)
+
+test_engflow_measurement_preserves_bazel_exit_code() (
+    cd "$(new_tmpdir)"
+    local task_id=task_1
+    local engflow_transfer_build_sample_percent=100
+    unset engflow_transfer_sample_percent
+    stub_function bazel_evergreen_shutils::is_windows 'return 1;'
+    stub_function bazel_evergreen_shutils::_retry_bazel_cmd 'echo "Bazel invoked"; return 9;'
+    stub_function bazel_evergreen_shutils::_engflow_transfer '
+        printf "%s\n" "$*"
+        if [[ "$1" == finish ]]; then
+            rmdir -- "$2"
+            return 25
+        fi
+    '
+    local output status=0
+    output="$(bazel_evergreen_shutils::retry_bazel_cmd 3 bazel build //evergreen:target)" || status=$?
+    assert_eq 9 "$status" "Bazel's exit status survives a failed telemetry export"
+    assert_contains "$output" 'build 100 --exit-code 9' "a failed Bazel command still finishes the capture"
+
+    output="$(bazel_evergreen_shutils::retry_bazel_cmd 1 bazel test //evergreen:target)" || status=$?
+    assert_eq "Bazel invoked" "$output" "the build default does not sample the test phase"
+
+    stub_function bazel_evergreen_shutils::_engflow_transfer 'echo capture unavailable; return 1;'
+    output="$(bazel_evergreen_shutils::retry_bazel_cmd 3 bazel build //evergreen:target)" || status=$?
+    assert_contains "$output" 'Bazel invoked' "Bazel still runs if packet capture cannot start"
+    assert_eq 9 "$status" "a failed capture does not shadow Bazel's exit status"
+
+    engflow_transfer_sample_percent=0
+    status=0
+    output="$(bazel_evergreen_shutils::retry_bazel_cmd 3 bazel build //evergreen:target)" || status=$?
+    assert_eq 9 "$status" "Bazel's exit status is unchanged with sampling off"
+    assert_eq "Bazel invoked" "$output" "a task with sampling off does not start a capture"
+)
+
+test_engflow_measurement_wraps_a_direct_build_without_retrying() (
+    local workdir
+    workdir="$(new_tmpdir)"
+    mkdir "$workdir/src"
+    cd "$workdir/src"
+    local task_id=task_1 engflow_transfer_build_sample_percent=100
+    unset engflow_transfer_sample_percent
+    stub_function bazel_evergreen_shutils::_engflow_transfer '
+        case "$1" in
+            start) [[ "$2" == ../.engflow-transfer.* ]] || return 8; echo start ;;
+            finish) echo "finish $6"; rmdir -- "$2" ;;
+        esac
+    '
+    stub_function direct_bazel 'echo "$*"; return 7;'
+
+    local output status=0
+    output="$(bazel_evergreen_shutils::capture_bazel_phase build direct_bazel build --config=evg)" || status=$?
+    assert_eq 7 "$status" "the direct build's failure is preserved"
+    assert_eq $'start\nbuild --config=evg\nfinish 7' "$output" "capture must wrap exactly one build"
 )
 
 test_gather_failed_tests_uses_task_python_and_absolute_bazel
@@ -1043,3 +1105,5 @@ test_retry_bazel_cmd_restarts_server_after_unexpected_death
 test_retry_bazel_cmd_fails_fast_when_regular_retries_are_disabled
 test_retry_bazel_cmd_does_not_retry_or_sleep_after_final_failure
 test_report_remote_execution_cost_reports_existing_beps_and_never_fails
+test_engflow_measurement_preserves_bazel_exit_code
+test_engflow_measurement_wraps_a_direct_build_without_retrying

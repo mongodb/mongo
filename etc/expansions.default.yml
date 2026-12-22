@@ -41,3 +41,13 @@ resmoke_tests_tag_filter: resmoke_tests_tag_filter_not_set
 compiling_for_test: "false"
 install_directory: /data/mongo-install-directory
 skip_archive: "off"
+
+# Sample every Bazel build phase. Only distros verified by a capture canary record bytes.
+engflow_transfer_build_sample_percent: "100"
+engflow_transfer_verified_distros: >-
+  amazon2023-arm64-latest-xlarge
+  amazon2023.3-xlarge
+  macos-15-arm64
+  ubuntu2204-arm64-m8g-4xlarge
+  windows-2022-wsl2-xxlarge
+engflow_elb_usd_per_gb: "0.006"

@@ -20,6 +20,7 @@ the target finishes.
 """
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Annotated, Callable, Iterable, Optional
 
 import requests
@@ -429,7 +431,56 @@ def record_task_spend(
     return spend
 
 
-def evergreen_cost_report(spend: dict[str, InvocationSpend], execution: int) -> dict:
+def elb_transfer_cost(
+    directory: Path, task_id: str, execution: int, usd_per_gb: str
+) -> float | None:
+    """Price complete packet captures from this task execution, in decimal GB."""
+    try:
+        rate = float(usd_per_gb)
+        if not math.isfinite(rate) or rate < 0:
+            raise ValueError
+    except ValueError:
+        print("WARNING: EngFlow ELB price must be a finite, nonnegative USD/GB value.")
+        return None
+
+    count = total_bytes = 0
+    for path in directory.glob("*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                record["task_id"] != task_id
+                or type(record["execution"]) is not int
+                or record["execution"] != execution
+                or record["status"] != "complete"
+                or record["endpoint"] != ENGFLOW_CLUSTER
+            ):
+                continue
+            sent, received = record["sent_bytes"], record["received_bytes"]
+            if any(type(value) is not int or not 0 <= value < 2**64 for value in (sent, received)):
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            print(f"WARNING: ignoring an unreadable EngFlow transfer summary: {path.name}")
+            continue
+        count += 1
+        total_bytes += sent + received
+    if not count:
+        return None
+
+    gb = total_bytes / 1e9
+    cost = gb * rate
+    if not math.isfinite(cost):
+        print("WARNING: ignoring a non-finite EngFlow ELB transfer estimate.")
+        return None
+    print(
+        f"Estimated EngFlow ELB transfer spend: ${cost:.6f} "
+        f"({gb:.6f} GB at ${rate:g}/GB across {count} complete capture(s))."
+    )
+    return cost
+
+
+def evergreen_cost_report(
+    spend: dict[str, InvocationSpend], execution: int, elb_usd: float = 0.0
+) -> dict:
     """Return the body of the request that reports a host task's EngFlow spend to Evergreen.
 
     Takes the spend of every invocation of the task, since the report replaces the task's cost.
@@ -440,7 +491,7 @@ def evergreen_cost_report(spend: dict[str, InvocationSpend], execution: int) -> 
         "execution": execution,
         # The amounts cover every invocation even when only the latest ones can be named.
         "engflow_invocation_ids": list(spend)[-MAX_REPORTED_INVOCATION_IDS:],
-        "estimated_cost_usd": round(cost, 4),
+        "estimated_cost_usd": round(cost + elb_usd, 4),
         "worker_hours": round(worker_hours, 4),
         # Pools differ in vCPUs, so the rate of the task is the average of its worker hours.
         "rate_usd_per_worker_hour": round(cost / worker_hours, 4) if worker_hours else 0.0,
@@ -513,12 +564,12 @@ def format_report(invocations: list[InvocationUsage]) -> str:
 @app.command()
 def main(
     build_events_file: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             help="--build_event_json_file of an invocation to price. Repeat for several "
             "invocations. Files that do not exist are skipped."
         ),
-    ],
+    ] = None,
     cert: Annotated[str, typer.Option(help="EngFlow client certificate.")] = "engflow.cert",
     key: Annotated[str, typer.Option(help="EngFlow client key.")] = "engflow.key",
     report_to_evergreen_flag: Annotated[
@@ -541,10 +592,21 @@ def main(
             "given invocations to it and sends Evergreen the total, which replaces the task's cost."
         ),
     ] = TASK_SPEND_FILE,
+    elb_captures_dir: Annotated[
+        Path | None, typer.Option(help="Directory with complete packet capture summaries.")
+    ] = None,
+    elb_usd_per_gb: Annotated[
+        str, typer.Option(help="Estimated Sodalite ELB charge per decimal GB. Unset disables it.")
+    ] = "",
 ) -> None:
-    """Log the estimated remote execution spend of the given invocations."""
-    beps = [bep for bep in map(read_bep, build_events_file) if bep]
-    if not beps:
+    """Estimate EngFlow compute and, when configured, measured host traffic."""
+    elb_usd = (
+        elb_transfer_cost(elb_captures_dir, task_id, execution, elb_usd_per_gb)
+        if report_to_evergreen_flag and task_id and elb_captures_dir and elb_usd_per_gb
+        else None
+    )
+    beps = [bep for bep in map(read_bep, build_events_file or []) if bep]
+    if not beps and elb_usd is None:
         print("No bazel invocations to price; not estimating the remote execution spend.")
         return
 
@@ -554,20 +616,25 @@ def main(
         session = make_session(cert, key)
         if session is None:
             print("No EngFlow credentials found; not estimating the remote execution spend.")
-            raise typer.Exit(code=1)
+            if elb_usd is None:
+                raise typer.Exit(code=1)
 
     invocations = []
     for bep in beps:
         if bep.remote_actions == 0:
             invocations.append(InvocationUsage(bep.invocation_id, {}, expected_actions=0))
             continue
+        if session is None:
+            continue
         try:
             invocations.append(fetch_invocation_usage(session, bep))
         except ProfileUnavailable as err:
             print(err)
-            raise typer.Exit(code=1)
+            if elb_usd is None:
+                raise typer.Exit(code=1)
 
-    print(format_report(invocations))
+    if invocations:
+        print(format_report(invocations))
 
     if report_to_evergreen_flag:
         if not task_id:
@@ -576,14 +643,15 @@ def main(
         try:
             # Recorded before it is sent, so that a later report makes up for one that failed.
             spend = record_task_spend(task_spend_file, task_id, execution, invocations)
-            report = evergreen_cost_report(spend, execution)
+            report = evergreen_cost_report(spend, execution, elb_usd or 0.0)
             reason = report_to_evergreen(make_evergreen_api(evergreen_config), task_id, report)
         except Exception as err:
-            print(f"Could not report the remote execution spend to Evergreen: {err!r}")
+            print(f"Could not report the EngFlow spend to Evergreen: {err!r}")
             raise typer.Exit(code=1)
         print(
-            f"Reported ${report['estimated_cost_usd']:.2f} to Evergreen as the remote execution "
-            f"spend of the {len(spend)} invocation(s) this task has priced so far"
+            f"Reported ${report['estimated_cost_usd']:.4f} to Evergreen as the EngFlow spend "
+            f"of this task ({len(spend)} priced invocation(s)"
+            f"{', including measured ELB transfer' if elb_usd is not None else ''})"
             f"{f' ({reason})' if reason else ''}."
         )
 

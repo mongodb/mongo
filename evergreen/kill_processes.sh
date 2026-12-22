@@ -1,3 +1,19 @@
+if [[ "${1:-}" == "--engflow-transfer-only" ]]; then
+    # Evergreen runs this before regular teardown, even if the build shell was killed.
+    if [[ "$OS" == Windows_NT ]] && compgen -G '.engflow-transfer.??????' >/dev/null &&
+        [[ -f ./src/evergreen/engflow_transfer.py ]]; then
+        (
+            if [[ -x ./venv/Scripts/python.exe ]]; then
+                python=../venv/Scripts/python.exe
+            else
+                . ./src/evergreen/prelude_python.sh || exit 1
+            fi
+            cd src && "$python" evergreen/engflow_transfer.py cleanup-windows
+        ) || echo "WARNING: could not clean up the EngFlow transfer capture."
+    fi
+    exit 0
+fi
+
 process_kill_list="(^cl\.exe$|java|lein|lldb|mongo|python|_test$|_test\.exe$)"
 # Exclude Evergreen agent processes and other system daemons
 process_exclude_list="(main|tuned|evergreen)"

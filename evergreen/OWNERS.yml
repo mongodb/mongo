@@ -12,6 +12,15 @@ filters:
   - "/compile*":
     approvers:
       - 10gen/devprod-build
+  - "/engflow_transfer.py":
+    approvers:
+      - 10gen/devprod-build
+  - "/engflow_transfer_capture.py":
+    approvers:
+      - 10gen/devprod-build
+  - "/engflow_transfer_test.py":
+    approvers:
+      - 10gen/devprod-build
   - "/failed_unittests_gather.sh":
     approvers:
       - 10gen/devprod-build
