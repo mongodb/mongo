@@ -248,9 +248,8 @@ struct TtlTicketTimeUpdater {
 };
 const auto getTtlTicketTimeUpdater = ServiceContext::declareDecoration<TtlTicketTimeUpdater>();
 
-// TODO (SERVER-64506): support change streams' pre- and post-images.
-bool isBatchingEnabled(const CollectionPtr& collectionPtr) {
-    return ttlMonitorBatchDeletes.load() && !collectionPtr->isChangeStreamPreAndPostImagesEnabled();
+bool isBatchingEnabled() {
+    return ttlMonitorBatchDeletes.load();
 }
 
 // When batching is enabled, returns BatchedDeleteStageParams that limit the amount of work done in
@@ -781,7 +780,7 @@ bool TTLMonitor::_deleteExpiredWithIndex(OperationContext* opCtx,
     // Maintain a consistent view of whether batching is enabled - batching depends on
     // parameters that can be set at runtime, and it is illegal to try to get
     // BatchedDeleteStageStats from a non-batched delete.
-    const bool batchingEnabled = isBatchingEnabled(collection.getCollectionPtr());
+    const bool batchingEnabled = isBatchingEnabled();
 
     // Continue after the last entry the previous attempt on this index staged. The scan order is
     // oldest first in both directions, so the resume key only ever replaces the start key.
@@ -987,7 +986,7 @@ bool TTLMonitor::_performDeleteExpiredWithCollscan(OperationContext* opCtx,
     // Maintain a consistent view of whether batching is enabled - batching depends on
     // parameters that can be set at runtime, and it is illegal to try to get
     // BatchedDeleteStageStats from a non-batched delete.
-    const bool batchingEnabled = isBatchingEnabled(collection.getCollectionPtr());
+    const bool batchingEnabled = isBatchingEnabled();
 
     // Continue after the last record the previous attempt on this scan staged. The scan starts at
     // 'startBound' when forward and at 'endBound' when backward.
