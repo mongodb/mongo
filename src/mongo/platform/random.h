@@ -95,6 +95,10 @@ public:
         return std::uniform_real_distribution<double>{0, 1}(_urbg);
     }
 
+    [[MONGO_MOD_PUBLIC]] double nextFastDouble() {
+        return (nextUInt64() >> 11) * 0x1.0p-53;
+    }
+
     /** A number uniformly distributed over all possible values. */
     [[MONGO_MOD_PUBLIC]] int32_t nextInt32() {
         return _nextAny<int32_t>();

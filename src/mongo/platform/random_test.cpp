@@ -130,6 +130,56 @@ TEST(RandomTest, NextCanonicalWithinRange) {
     }
 }
 
+/**
+ * Test that nextFastDouble() returns the same sequence for the same seed and different sequences
+ * for different seeds.
+ */
+TEST(RandomTest, NextFastDoubleSeeds) {
+    PseudoRandom a(12);
+    PseudoRandom b(12);
+    PseudoRandom c(11);
+    bool differsFromOtherSeed = false;
+    for (int i = 0; i < 100; i++) {
+        const double next = a.nextFastDouble();
+        ASSERT_EQUALS(next, b.nextFastDouble());
+        differsFromOtherSeed |= next != c.nextFastDouble();
+    }
+    ASSERT_TRUE(differsFromOtherSeed);
+}
+
+/**
+ * Test that nextFastDouble() returns values in [0,1), each an exact multiple of 2^-53 (it is the
+ * top 53 bits of one draw), so that no value rounds up to 1.0.
+ */
+TEST(RandomTest, NextFastDoubleWithinRangeAndResolution) {
+    PseudoRandom prng(10);
+    for (size_t i = 0; i < 1'000'000; ++i) {
+        const double next = prng.nextFastDouble();
+        ASSERT_GTE(next, 0.0);
+        ASSERT_LT(next, 1.0);
+        const double scaled = next * 0x1.0p53;
+        ASSERT_EQUALS(scaled, std::floor(scaled));
+    }
+}
+
+/**
+ * Test that nextFastDouble() is roughly uniform: the share of draws below p is close to p. This is
+ * the property sampling relies on.
+ */
+TEST(RandomTest, NextFastDoubleIsRoughlyUniform) {
+    PseudoRandom prng(7);
+    constexpr size_t kDraws = 1'000'000;
+    size_t belowQuarter = 0;
+    size_t belowTenth = 0;
+    for (size_t i = 0; i < kDraws; ++i) {
+        const double next = prng.nextFastDouble();
+        belowQuarter += next < 0.25;
+        belowTenth += next < 0.1;
+    }
+    ASSERT_APPROX_EQUAL(static_cast<double>(belowQuarter) / kDraws, 0.25, 0.005);
+    ASSERT_APPROX_EQUAL(static_cast<double>(belowTenth) / kDraws, 0.1, 0.005);
+}
+
 TEST(RandomTest, NextInt32SanityCheck) {
     // Generate 1000 int32s and assert that each bit is set between 40% and 60% of the time. This is
     // a bare minimum sanity check, not an attempt to ensure quality random numbers.

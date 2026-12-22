@@ -19,10 +19,10 @@ PseudoRandom& defaultPrng() {
 }  // namespace
 
 SpanTelemetryContextImpl::SpanTelemetryContextImpl()
-    : _samplingRoll(defaultPrng().nextCanonicalDouble()) {}
+    : _samplingRoll(defaultPrng().nextFastDouble()) {}
 
 SpanTelemetryContextImpl::SpanTelemetryContextImpl(OtelContext ctx, PseudoRandom* prng)
-    : _ctx(std::move(ctx)), _samplingRoll((prng ? *prng : defaultPrng()).nextCanonicalDouble()) {}
+    : _ctx(std::move(ctx)), _samplingRoll((prng ? *prng : defaultPrng()).nextFastDouble()) {}
 
 SpanTelemetryContextImpl::SpanTelemetryContextImpl(OtelContext ctx, double samplingRoll)
     : _ctx(std::move(ctx)), _samplingRoll(samplingRoll) {}
