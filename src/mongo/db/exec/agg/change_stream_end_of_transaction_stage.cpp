@@ -481,7 +481,8 @@ ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
       _ignoreRemovedShards(
           pExpCtx->getChangeStreamSpec() &&
           static_cast<bool>(pExpCtx->getChangeStreamSpec()->getIgnoreRemovedShards())) {
-    // A bare spec (unit tests) leaves no resume point; production always resolves one.
+    // A bare spec (only in directly constructed unit tests) leaves no resume point; the
+    // $changeStream parser always populates a start point in production.
     const auto& spec = pExpCtx->getChangeStreamSpec();
     if (spec &&
         (spec->getResumeAfter() || spec->getStartAfter() || spec->getStartAtOperationTime())) {
@@ -745,6 +746,12 @@ ChangeStreamEndOfTransactionStage::_handleRequiredLookback(
         _raiseBackfillRequired(floor, raisePosition);
     }
 
+    // The client already consumed the completion named by its resume token, so the earlier
+    // participants do not need to be reconstructed from a floor that may no longer be available.
+    if (_isAtResumePoint(raisePosition)) {
+        return LookbackOutcome::kProceed;
+    }
+
     // All of a transaction's records share its commit floor, a lower bound on its commit entries. A
     // floor at or after the scan start means every entry was scanned, so the transaction completes
     // here and needs no lookback; a floor before the scan start means the participant set can only
@@ -813,15 +820,25 @@ MONGO_COMPILER_NORETURN void ChangeStreamEndOfTransactionStage::_raiseBackfillRe
 
 boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingControlEvent(
     const Document& controlEvent) {
+    const Value& sortKey = controlEvent.metadata().getSortKey();
+    // A scan covering the commit floor can still complete this transaction from the other
+    // participants, even when the record at the client's token arrives first.
+    const bool isAtResumePoint = _isAtResumePoint(sortKey);
     auto parsed = EndOfTransactionControlEvent::createFromDocument(controlEvent);
-    if (_handleRequiredLookback(parsed, controlEvent.metadata().getSortKey()) !=
-        LookbackOutcome::kProceed) {
+    if (_handleRequiredLookback(parsed, sortKey) != LookbackOutcome::kProceed) {
         // The lookback was refused, or the record cannot complete within the current scan: do not
         // track or emit the transaction.
         return boost::none;
     }
-    auto synthesized =
-        _aggregator.tryCompleteTransaction(parsed, controlEvent.metadata().getSortKey());
+    auto synthesized = _aggregator.tryCompleteTransaction(parsed, sortKey);
+    if (!synthesized && isAtResumePoint && parsed.commitTimestamp &&
+        *parsed.commitTimestamp < _scannedFrom) {
+        // The scan did not reach the commit floor, so the other participants will never arrive.
+        // Emit the completion from this record so EnsureResumeTokenPresent still verifies the
+        // resume point; the placeholder entry from tracking must not linger.
+        _aggregator.dropTransaction(parsed.lsid, parsed.txnNumber);
+        synthesized = CompletedEndOfTransaction{std::move(parsed), sortKey, {}};
+    }
 
     // Sweep once this record is accounted for: a record that completes an overdue entry has
     // already removed it, so the event is emitted instead of the entry being evicted. The sweep
@@ -887,6 +904,19 @@ bool ChangeStreamEndOfTransactionStage::_isBeforeResumePoint(const Value& sortKe
     // fragment token and is history too.
     const auto controlToken = ResumeToken::parse(sortKey.getDocument()).getData();
     return (controlToken <=> *_resumeToken) == std::partial_ordering::less;
+}
+
+bool ChangeStreamEndOfTransactionStage::_isAtResumePoint(const Value& sortKey) const {
+    if (!_resumeToken) {
+        // Directly constructed unit tests can omit the resume spec; no record is at a resume point
+        // that does not exist.
+        return false;
+    }
+    const auto controlToken = ResumeToken::parse(sortKey.getDocument()).getData();
+    // Match by event identifier rather than token version: the client's token and the control
+    // event may use different versions, but identify the same transaction completion.
+    const auto comparison = controlToken.compareStreamPosition(*_resumeToken);
+    return comparison.sameEventIdentifier && controlToken.fragmentNum == _resumeToken->fragmentNum;
 }
 
 }  // namespace exec::agg

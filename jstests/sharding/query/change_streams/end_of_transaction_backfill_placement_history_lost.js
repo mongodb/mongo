@@ -12,12 +12,17 @@
  * dropped and lazily reinitialized, so queries at the floor get only the approximate placement from
  * before the reinitialization. The commit floor is consequently unavailable for the backfill.
  *
- * A stream resumed from the 'endOfTransaction' token re-observes the accounting control record at
- * that token and must backfill to the commit floor to find both 'commitTransaction' entries. Since
- * the floor is no longer in shard0's oplog, the rebuilt scan cannot complete:
+ * A stream started at an operation time between the commit floor and the 'endOfTransaction' token
+ * re-observes the accounting control record at that token and must backfill to the commit floor to
+ * find both 'commitTransaction' entries. Since the floor is no longer in shard0's oplog, the rebuilt
+ * scan cannot complete:
  *
  *  - 'showEndOfTransaction: "required"' fails with 'ChangeStreamHistoryLost'.
  *  - 'showEndOfTransaction: "whenAvailable"' fails with the same error once the rebuild is attempted.
+ *
+ * In contrast, a stream resumed from the retained endOfTransaction token already consumed the event
+ * and does not need the lost floor. In both modes it must continue without replaying the
+ * transaction's events or failing, and must deliver a later sentinel insert.
  *
  * @tags: [
  *   assumes_balancer_off,
@@ -167,10 +172,10 @@ describe("endOfTransaction backfill after the commit floor and its placement his
             "expected the backfill to start at the transaction's commit floor",
             {floor, scanStart, error},
         );
-        assert.eq(
+        assert.gte(
+            timestampCmp(reportedResume, resumeTimestamp),
             0,
-            bsonWoCompare(resumeTimestamp, reportedResume),
-            "expected the failure to report the endOfTransaction token as the resume point",
+            "expected the failure to report a resume point at or after the client's token",
             {resumeTimestamp, reportedResume, error},
         );
         assert.lt(
@@ -202,10 +207,48 @@ describe("endOfTransaction backfill after the commit floor and its placement his
         );
     }
 
+    // Resumes from the retained endOfTransaction token after the floor is lost. The token's own
+    // event is swallowed at resume, so the sentinel must be the only event delivered.
+    function assertEotTokenResume({mode, token, sentinelId, replayedIds}) {
+        const events = withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+            const cursor = cst.startWatchingChanges({
+                pipeline: [{$changeStream: {resumeAfter: token, showEndOfTransaction: mode}}],
+                collection: collName,
+            });
+            assert.commandWorked(
+                mongos.getDB(dbName)[collName].insert({_id: sentinelId, shard: 0}),
+            );
+            return collectUntil(
+                cst,
+                cursor,
+                (event) =>
+                    event.operationType === "insert" &&
+                    event.ns &&
+                    event.ns.coll === collName &&
+                    bsonWoCompare(event.documentKey._id, sentinelId) === 0,
+                {msg: `did not observe sentinel ${sentinelId} after resuming from the EOT token`},
+            );
+        });
+        const sentinelEvents = events.filter(
+            (event) =>
+                event.operationType === "insert" &&
+                bsonWoCompare(event.documentKey._id, sentinelId) === 0,
+        );
+        assert.eq(1, sentinelEvents.length, "expected the sentinel to be delivered", {events});
+        const replayed = events.filter(
+            (event) =>
+                event.operationType === "insert" &&
+                replayedIds.some((id) => bsonWoCompare(event.documentKey._id, id) === 0),
+        );
+        assert.eq(0, replayed.length, "expected no transaction events to be replayed", {events});
+        const eots = events.filter((event) => event.operationType === "endOfTransaction");
+        assert.eq(0, eots.length, "expected the EOT token's own event to be swallowed", {events});
+    }
+
     /**
-     * Runs one scenario: captures an endOfTransaction resume token, rolls shard0's oplog past the
-     * commit floor and removes the placement history for that floor, then resumes a stream in
-     * 'mode' from that token and returns the error it observes (if any).
+     * Runs one scenario: captures the endOfTransaction cluster time and token, rolls shard0's oplog
+     * past the commit floor and removes the placement history for that floor, then starts streams in
+     * 'mode' both from a timestamp between the floor and the token and from the token itself.
      */
     function runScenario(mode) {
         const idBase = 100;
@@ -215,6 +258,7 @@ describe("endOfTransaction backfill after the commit floor and its placement his
         const shard1Primary = st.rs1.getPrimary();
 
         let floor;
+        let eotTimestamp;
         let eotToken;
         let resumeTimestamp;
         let txnThread = null;
@@ -232,7 +276,7 @@ describe("endOfTransaction backfill after the commit floor and its placement his
 
                         // Open the first stream before the transaction starts, so its commit floor
                         // is after the stream's start point and no backfill is needed yet.
-                        eotToken = withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+                        const capturedEot = withChangeStreamTest(mongos.getDB(dbName), (cst) => {
                             const cursor = cst.startWatchingChanges({
                                 pipeline: [
                                     {$changeStream: {showEndOfTransaction: "whenAvailable"}},
@@ -349,8 +393,7 @@ describe("endOfTransaction backfill after the commit floor and its placement his
                                                 "expected the commit floor to precede the endOfTransaction token",
                                                 {floor, eot},
                                             );
-                                            resumeTimestamp = eot.clusterTime;
-                                            return eot._id;
+                                            return {timestamp: eot.clusterTime, token: eot._id};
                                         },
                                         {data: {uuid: session.getSessionId().id}},
                                     );
@@ -358,6 +401,8 @@ describe("endOfTransaction backfill after the commit floor and its placement his
                                 {causalConsistency: false},
                             );
                         });
+                        eotTimestamp = capturedEot.timestamp;
+                        eotToken = capturedEot.token;
 
                         // Now that the token is captured, allow truncation to roll shard0's oplog
                         // past the floor, then freeze it again for the rest of the scenario.
@@ -378,18 +423,19 @@ describe("endOfTransaction backfill after the commit floor and its placement his
                                     "expected the commit floor to have fallen off shard0's oplog",
                                     {shard0Oldest, floor},
                                 );
-                                assert.lte(
-                                    timestampCmp(shard0Oldest, resumeTimestamp),
+                                assert.lt(
+                                    timestampCmp(shard0Oldest, eotTimestamp),
                                     0,
-                                    "expected shard0's oplog to still contain the resume point",
-                                    {shard0Oldest, resumeTimestamp},
+                                    "expected a usable start point below the endOfTransaction token",
+                                    {shard0Oldest, eotTimestamp},
                                 );
                                 assert.lte(
-                                    timestampCmp(shard1Oldest, resumeTimestamp),
+                                    timestampCmp(shard1Oldest, shard0Oldest),
                                     0,
-                                    "expected shard1's oplog to still contain the resume point",
-                                    {shard1Oldest, resumeTimestamp},
+                                    "expected shard1's oplog to contain the start point",
+                                    {shard1Oldest, shard0Oldest},
                                 );
+                                resumeTimestamp = shard0Oldest;
 
                                 // Drop the placement history and force its lazy reinitialization.
                                 // The new initialization marker is after the floor, so the placement
@@ -437,16 +483,26 @@ describe("endOfTransaction backfill after the commit floor and its placement his
                                     {atFloor, dawnOfTime},
                                 );
 
-                                // Resume from the endOfTransaction token. The accounting control
-                                // event at that token triggers a backfill from the commit floor,
-                                // which is no longer available.
+                                // Resuming from the emitted token must not need the lost floor: the
+                                // transaction was already consumed, so only the sentinel is delivered.
+                                assertEotTokenResume({
+                                    mode,
+                                    token: eotToken,
+                                    sentinelId: idBase + 2,
+                                    replayedIds: [docOnShard0._id, docOnShard1._id],
+                                });
+
+                                // Start at the oldest surviving shard0 entry, which is after the
+
+                                // floor but below the endOfTransaction token. The accounting control
+                                // event at that token triggers a backfill from the lost floor.
                                 const result = withChangeStreamTest(mongos.getDB(dbName), (cst) => {
                                     const cursor = cst.startWatchingChanges({
                                         pipeline: [
                                             {
                                                 $changeStream: {
                                                     showEndOfTransaction: mode,
-                                                    resumeAfter: eotToken,
+                                                    startAtOperationTime: resumeTimestamp,
                                                 },
                                             },
                                         ],

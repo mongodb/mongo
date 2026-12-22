@@ -71,6 +71,10 @@ using ChangeStreamStageTestDeathTest = ChangeStreamStageTest;
 
 constexpr std::string_view kStageName = DocumentSourceChangeStreamEndOfTransaction::kStageName;
 
+Document makeResumeTokenForControlEvent(Timestamp ts) {
+    return makeResumeTokenWithEventId(ts, testUuid(), Value(Document(BSON("txnNumber" << 7LL))));
+}
+
 Document makeControlEvent(const Document& fields,
                           DocumentMetadataFields::ChangeStreamControlEventType type,
                           boost::optional<Value> sortKey = boost::none) {
@@ -94,8 +98,9 @@ Document makeAccountingControlEvent(const BSONObj& lsid,
                        << BSON("unittests.change_stream" << BSON_ARRAY(0 << 1))
                        << "databaseParticipants" << BSON("unittests" << BSON_ARRAY(0 << 1))
                        << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     BSONObjBuilder event;
-    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("_id", resumeToken.toBson());
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
@@ -107,15 +112,17 @@ Document makeAccountingControlEvent(const BSONObj& lsid,
     event.append("endOfTransactionScopes", scopes);
     return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
-// Builds an accounting control event with resume token 'resumeToken' and a matching cluster time,
-// as in production.
-Document makeAccountingControlEventWithResumeToken(const BSONObj& lsid,
-                                                   std::string_view shardId,
-                                                   const Document& resumeToken,
-                                                   long long txnNumber = 7) {
+// Builds an accounting control event whose token is 'resumeToken' and whose cluster time matches
+// it. An explicit commit timestamp models a floor earlier than the record, as in a resumed stream.
+Document makeAccountingControlEventWithResumeToken(
+    const BSONObj& lsid,
+    std::string_view shardId,
+    const Document& resumeToken,
+    boost::optional<Timestamp> commitTimestamp = boost::none,
+    long long txnNumber = 7) {
     const Timestamp ts = ResumeToken::parse(resumeToken).getClusterTime();
     const BSONObj scopes =
         BSON("shardId" << shardId << "collectionParticipants"
@@ -127,7 +134,7 @@ Document makeAccountingControlEventWithResumeToken(const BSONObj& lsid,
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
-    event.append("commitTimestamp", ts);
+    event.append("commitTimestamp", commitTimestamp.value_or(ts));
     event.append("lsid", lsid);
     event.append("txnNumber", txnNumber);
     event.append("endOfTransactionScopes", scopes);
@@ -148,14 +155,15 @@ Document makeAccountingControlEventWithCommitTimestamp(const BSONObj& lsid,
                        << BSON("unittests.change_stream" << BSON_ARRAY(0 << 1))
                        << "databaseParticipants" << BSON("unittests" << BSON_ARRAY(0 << 1))
                        << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     const BSONObj event =
-        BSON("_id" << BSON("_data" << "resume-token") << "operationType"
+        BSON("_id" << resumeToken.toBson() << "operationType"
                    << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
                    << "wallTime" << Date_t() << "lsid" << lsid << "txnNumber" << txnNumber
                    << "commitTimestamp" << commitTimestamp << "endOfTransactionScopes" << scopes);
     return makeControlEvent(Document(event),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
 // Builds an accounting control event whose watched collection is written by every shard in
@@ -178,8 +186,9 @@ Document makeAccountingControlEventForShards(const BSONObj& lsid,
         BSON("shardId" << shardId << "collectionParticipants"
                        << BSON("unittests.change_stream" << indexes) << "databaseParticipants"
                        << BSON("unittests" << indexes) << "clusterParticipants" << cluster);
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     BSONObjBuilder event;
-    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("_id", resumeToken.toBson());
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
@@ -189,7 +198,7 @@ Document makeAccountingControlEventForShards(const BSONObj& lsid,
     event.append("endOfTransactionScopes", scopes);
     return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
 // Builds an accounting control event whose metadata references a collection other than the watched
@@ -204,8 +213,9 @@ Document makeAccountingControlEventForUnwatchedScope(
         BSON("shardId" << shardId << "collectionParticipants"
                        << BSON("someotherdb.someothercoll" << BSON_ARRAY(0 << 1))
                        << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     BSONObjBuilder event;
-    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("_id", resumeToken.toBson());
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
@@ -217,7 +227,7 @@ Document makeAccountingControlEventForUnwatchedScope(
     event.append("endOfTransactionScopes", scopes);
     return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
 // Builds an accounting control event for a transaction that wrote the watched collection only on
@@ -235,8 +245,9 @@ Document makeAccountingControlEventWatchedScopeOnShardA(
                        << BSON("unittests.change_stream" << BSON_ARRAY(0) << "otherdb.othercoll"
                                                          << BSON_ARRAY(1))
                        << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     BSONObjBuilder event;
-    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("_id", resumeToken.toBson());
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
@@ -246,7 +257,7 @@ Document makeAccountingControlEventWatchedScopeOnShardA(
     event.append("endOfTransactionScopes", scopes);
     return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
 boost::intrusive_ptr<ChangeStreamEndOfTransactionStage> makeStage(
@@ -410,14 +421,15 @@ Document makeEndOfTransactionControlEvent(ChangeStreamType scope,
             break;
     }
 
+    const Document resumeToken = makeResumeTokenForControlEvent(ts);
     const BSONObj event =
-        BSON("_id" << BSON("_data" << "resume-token") << "operationType"
+        BSON("_id" << resumeToken.toBson() << "operationType"
                    << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
                    << "wallTime" << Date_t() << "commitTimestamp" << ts << "lsid" << lsid.toBSON()
                    << "txnNumber" << txnNumber << "endOfTransactionScopes" << scopes.obj());
     return makeControlEvent(Document(event),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
+                            Value(resumeToken));
 }
 
 // Builds the input stream for one transaction: an insert, update and delete event, followed by the
@@ -807,7 +819,8 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionAccumulatesAndEmitsOnCompletion) {
     ASSERT_EQ(emitted["operationType"].getStringData(),
               DocumentSourceChangeStream::kEndOfTransactionOpType);
     ASSERT_EQ(emitted["clusterTime"].getTimestamp(), tsB);
-    ASSERT_BSONOBJ_EQ(emitted["_id"].getDocument().toBson(), BSON("_data" << "resume-token"));
+    ASSERT_BSONOBJ_EQ(emitted["_id"].getDocument().toBson(),
+                      makeResumeTokenForControlEvent(tsB).toBson());
     ASSERT(emitted["endOfTransactionScopes"].missing());
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
 
@@ -839,7 +852,8 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionRaisesBackfillRequiredForLiveRecor
         auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
         ASSERT(info);
         ASSERT_EQ(info->getBackfillFrom(), Timestamp(90, 1));
-        ASSERT_BSONOBJ_EQ(info->getRaisePosition(), BSON("_data" << "resume-token"));
+        ASSERT_BSONOBJ_EQ(info->getRaisePosition(),
+                          makeResumeTokenForControlEvent(Timestamp(100, 20)).toBson());
     }
 }
 
@@ -1640,6 +1654,171 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionEmitsCompletionEqualToResumePointA
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
 }
 
+TEST_F(ChangeStreamStageTest, EndOfTransactionSkipsLookbackForEventAtResumePoint) {
+    // An earlier commit floor must not trigger a backfill for the record at the client's token.
+    const Timestamp t0(100, 10);
+    const Timestamp floor(90, 1);
+    const auto lsid = testLsid();
+
+    const Document resumeToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(resumeToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardA", resumeToken, floor)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), t0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionResumeFromOneEotKeepsOtherTransaction) {
+    // Resuming from transaction A's EOT token must not suppress transaction B, which commits after
+    // the resume point and has no EOT token at resume time.
+    const Timestamp aTime(100, 10);
+    const Timestamp bFirstTime(100, 20);
+    const Timestamp bLastTime(100, 21);
+    const BSONObj lsid = testLsid().toBSON();
+
+    const Document aToken =
+        makeResumeTokenWithEventId(aTime, testUuid(), Value(Document(BSON("txnNumber" << 1LL))));
+    const Document bFirstToken = makeResumeTokenWithEventId(
+        bFirstTime, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+    const Document bLastToken = makeResumeTokenWithEventId(
+        bLastTime, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(aToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardA", aToken, Timestamp(90, 1), 1)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardA", bFirstToken, bFirstTime, 2)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardB", bLastToken, bFirstTime, 2)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto first = stage->getNext();
+    ASSERT_TRUE(first.isAdvanced());
+    ASSERT_EQ(first.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(first.getDocument()["clusterTime"].getTimestamp(), aTime);
+
+    auto second = stage->getNext();
+    ASSERT_TRUE(second.isAdvanced());
+    ASSERT_EQ(second.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(second.getDocument()["clusterTime"].getTimestamp(), bLastTime);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionResumeFromOneEotStillLooksBackForOtherTxn) {
+    // A different transaction whose commit floor precedes the resumed EOT token still needs its own
+    // lookback when its completing record arrives after the resume point.
+    const Timestamp aTime(100, 10);
+    const Timestamp bTime(100, 20);
+    const Timestamp bFloor(90, 1);
+    const BSONObj lsid = testLsid().toBSON();
+
+    const Document aToken =
+        makeResumeTokenWithEventId(aTime, testUuid(), Value(Document(BSON("txnNumber" << 1LL))));
+    const Document bToken =
+        makeResumeTokenWithEventId(bTime, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(aToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardA", aToken, Timestamp(90, 1), 1)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardB", bToken, bFloor, 2)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto first = stage->getNext();
+    ASSERT_TRUE(first.isAdvanced());
+    ASSERT_EQ(first.getDocument()["clusterTime"].getTimestamp(), aTime);
+
+    try {
+        stage->getNext();
+        FAIL("expected a lookback for the other transaction");
+    } catch (const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
+        auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
+        ASSERT(info);
+        ASSERT_EQ(info->getBackfillFrom(), bFloor);
+        ASSERT_BSONOBJ_EQ(info->getRaisePosition(), bToken.toBson());
+    }
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionCoveredRebuildKeepsAggregationState) {
+    // A covered rebuild re-scans the record at the client's token before the other participant, so
+    // that record must not be synthesized on its own; the later record completes the transaction.
+    const Timestamp resumeTs(100, 10);
+    const Timestamp laterTs(100, 20);
+    const Timestamp floor(90, 1);
+    const auto lsid = testLsid();
+
+    const Document resumeToken =
+        makeResumeTokenWithEventId(resumeTs, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+    const Document laterToken =
+        makeResumeTokenWithEventId(laterTs, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(resumeToken));
+    spec.setBackfillingStartAtOperationTime(floor);
+    expCtx->setChangeStreamSpec(spec);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardA", resumeToken, floor)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardB", laterToken, floor)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), laterTs);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
 //
 // User sub-pipeline identification.
 
@@ -2131,7 +2310,8 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionStreamSynthesizesForCollectionScop
               DocumentSourceChangeStream::kEndOfTransactionOpType);
     ASSERT_EQ(results[3]["clusterTime"].getTimestamp(), Timestamp(100, 5));
     ASSERT_EQ(results[3]["txnNumber"].getLong(), 7LL);
-    ASSERT_BSONOBJ_EQ(results[3]["_id"].getDocument().toBson(), BSON("_data" << "resume-token"));
+    ASSERT_BSONOBJ_EQ(results[3]["_id"].getDocument().toBson(),
+                      makeResumeTokenForControlEvent(Timestamp(100, 5)).toBson());
     ASSERT_BSONOBJ_EQ(results[3]["operationDescription"].getDocument().toBson(),
                       BSON("lsid" << lsid.toBSON() << "txnNumber" << 7LL));
     ASSERT(results[3]["endOfTransactionScopes"].missing());

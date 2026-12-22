@@ -107,6 +107,7 @@ describe("A change stream crossing a resume gap which hides a move", function ()
                 // A 1MB oplog without time-based retention, so the oplog can be rolled over quickly.
                 oplogSize: 1,
                 oplogMinRetentionHours: 0.000001,
+                syncdelay: 1,
                 setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1},
             },
             other: {enableBalancer: false},
@@ -505,7 +506,13 @@ describe("A v1 change stream which crosses a resume gap hiding a shard addition"
             mongos: 1,
             config: 1,
             configOptions: {setParameter: noops},
-            rs: {nodes: 1, oplogMinRetentionHours: 0.000001, setParameter: noops},
+            rs: {
+                nodes: 1,
+                oplogSize: 1,
+                oplogMinRetentionHours: 0.000001,
+                syncdelay: 1,
+                setParameter: noops,
+            },
             other: {enableBalancer: false},
         });
         const addedRS = new ReplSetTest({
@@ -589,7 +596,7 @@ describe("A v1 change stream resuming across a gap which hides a shard addition"
             mongos: 1,
             config: 1,
             configOptions: {setParameter: noops},
-            rs: {nodes: 1, setParameter: noops},
+            rs: {nodes: 1, oplogSize: 1, syncdelay: 1, setParameter: noops},
             other: {enableBalancer: false},
         });
         addedRS = new ReplSetTest({
@@ -692,12 +699,16 @@ describe("A change stream delivering the surviving events of a resume gap", func
             mongos: 1,
             config: 1,
             configOptions: {
+                oplogSize: 1,
+                oplogMinRetentionHours: 0.000001,
+                syncdelay: 1,
                 setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1},
             },
             rs: {
                 nodes: 1,
                 oplogSize: 1,
                 oplogMinRetentionHours: 0.000001,
+                syncdelay: 1,
                 // No periodic noops on the shard: the oplog must not roll over again while
                 // the stream is collecting, or the cursor dies with CappedPositionLost.
             },
@@ -804,6 +815,7 @@ describe("A v2 change stream resuming after the placement history was cleaned up
                 nodes: 1,
                 oplogSize: 1,
                 oplogMinRetentionHours: 0.000001,
+                syncdelay: 1,
                 setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1},
             },
             other: {enableBalancer: false},
@@ -877,7 +889,7 @@ describe("A v2 change stream waiting in DbAbsent across a resume gap", function 
             // is the oplog whose rollover produces the gap. The retention is high, so the
             // marker-based truncator does not cut the oplog down under the stream while the gap
             // is being delivered; 'rollConfigOplog' lowers it for the rollover only.
-            configOptions: {oplogSize: 1, oplogMinRetentionHours: 24},
+            configOptions: {oplogSize: 1, oplogMinRetentionHours: 24, syncdelay: 1},
             rs: {nodes: 1},
             other: {enableBalancer: false},
         });

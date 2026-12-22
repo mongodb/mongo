@@ -7,6 +7,8 @@
  *    earlier operations of that transaction are correctly skipped).
  *  - Resuming from a mid-transaction operation's token yields the remaining operations of the
  *    transaction and exactly one endOfTransaction (no duplicates, nothing missing).
+ *  - Resuming from one transaction's EOT token leaves another transaction that is still in flight
+ *    unaffected: its operations and EOT are delivered once it commits.
  *
  * The stream is opened at collection scope so that the whole-db and whole-cluster passthrough suites
  * exercise the same resume behavior at those scopes.
@@ -26,6 +28,7 @@
 
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {after, before, describe} from "jstests/libs/mochalite.js";
+import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {
     ChangeStreamWatchMode,
     collectUntilSentinel,
@@ -132,16 +135,28 @@ describe("endOfTransaction sharded resume", function () {
                 assert.eq(insertEvents.length, 2, {events});
                 const eotEvent = txnEvents[txnEvents.length - 1];
 
-                // (1) Resume from the EOT token: must see NONE of the transaction's own events.
+                // (1) Resume from the EOT token: must see NONE of the transaction's own events and
+                // must not trigger a lookback rebuild from the transaction's commit floor.
                 {
                     const sid2 = "sentinel-" + ++this.sentinelId;
-                    const resumeStream = openStream(cst, eotEvent._id);
-                    assert.commandWorked(this.db[collName].insert({_id: sid2}));
-                    const resumed = collectUntilSentinel(cst, resumeStream, collName, sid2);
-                    const resumedTxnEvents = resumed.filter((e) => lsidMatches(e, lsid));
-                    assert.eq(resumedTxnEvents.length, 0, {
-                        msg: "resuming from EOT token replayed transaction events",
-                        resumed,
+                    const metricDelta = ServerStatusMetrics.withServerStatusMetrics(
+                        this.st.s.getDB(this.db.getName()),
+                        () => {
+                            const resumeStream = openStream(cst, eotEvent._id);
+                            assert.commandWorked(this.db[collName].insert({_id: sid2}));
+                            const resumed = collectUntilSentinel(cst, resumeStream, collName, sid2);
+                            const resumedTxnEvents = resumed.filter((e) => lsidMatches(e, lsid));
+                            assert.eq(resumedTxnEvents.length, 0, {
+                                msg: "resuming from EOT token replayed transaction events",
+                                resumed,
+                            });
+                        },
+                    );
+                    const eotMetrics =
+                        ServerStatusMetrics.extractEndOfTransactionDelta(metricDelta);
+                    assert.eq(eotMetrics.rebuildsSucceeded, 0, {
+                        msg: "resuming from an EOT token triggered an unnecessary lookback rebuild",
+                        eotMetrics,
                     });
                 }
 
@@ -173,6 +188,99 @@ describe("endOfTransaction sharded resume", function () {
                         {msg: "EOT not last after resume", resumed},
                     );
                 }
+            });
+        },
+    );
+
+    itWhenEndOfTransactionIsUsable(
+        () => this.db,
+        "resuming from one transaction's EOT preserves another in-flight transaction",
+        function () {
+            withChangeStreamTest(this.db, (cst) => {
+                const lsidMatches = (event, lsid) =>
+                    event.hasOwnProperty("lsid") && bsonWoCompare(event.lsid.id, lsid.id) === 0;
+
+                const initialStream = openStream(cst);
+
+                const lsidA = withSession(this.st.s, (session) => {
+                    withTxnAndAutoRetryOnMongos(
+                        session,
+                        () => {
+                            const sessionColl = session.getDatabase(this.db.getName())[collName];
+                            assert.commandWorked(sessionColl.insert({_id: 2, a: 0}));
+                            assert.commandWorked(sessionColl.insert({_id: 12, a: 0}));
+                        },
+                        this.txnOptions,
+                    );
+                    return session.getSessionId();
+                });
+
+                const sidA = "sentinel-" + ++this.sentinelId;
+                assert.commandWorked(this.db[collName].insert({_id: sidA}));
+                const initialEvents = collectUntilSentinel(cst, initialStream, collName, sidA);
+                const eotA = initialEvents.find(
+                    (event) =>
+                        lsidMatches(event, lsidA) && event.operationType === "endOfTransaction",
+                );
+                assert(eotA, "expected an EOT for the first transaction", {initialEvents});
+
+                let resumeStream;
+                let lsidB;
+                let resumed;
+                const metricDelta = ServerStatusMetrics.withServerStatusMetrics(
+                    this.st.s.getDB(this.db.getName()),
+                    () => {
+                        withSession(this.st.s, (session) => {
+                            withTxnAndAutoRetryOnMongos(
+                                session,
+                                () => {
+                                    if (resumeStream) {
+                                        resumeStream.cursor.close();
+                                    }
+                                    const sessionColl = session.getDatabase(this.db.getName())[
+                                        collName
+                                    ];
+                                    assert.commandWorked(sessionColl.insert({_id: 3, a: 1}));
+                                    assert.commandWorked(sessionColl.insert({_id: 13, a: 1}));
+                                    // Open the resumed stream while this transaction is still in
+                                    // flight: it has no EOT token yet.
+                                    resumeStream = openStream(cst, eotA._id);
+                                },
+                                this.txnOptions,
+                            );
+                            lsidB = session.getSessionId();
+                        });
+
+                        const sidB = "sentinel-" + ++this.sentinelId;
+                        assert.commandWorked(this.db[collName].insert({_id: sidB}));
+                        resumed = collectUntilSentinel(cst, resumeStream, collName, sidB);
+                    },
+                );
+
+                const replayedA = resumed.filter((event) => lsidMatches(event, lsidA));
+                assert.eq(replayedA.length, 0, {
+                    msg: "resuming from an EOT token replayed the other transaction's events",
+                    resumed,
+                });
+
+                const eventsB = resumed.filter((event) => lsidMatches(event, lsidB));
+                const insertsB = eventsB.filter((event) => event.operationType === "insert");
+                const eotsB = eventsB.filter((event) => event.operationType === "endOfTransaction");
+                assert.eq(insertsB.length, 2, {msg: "wrong inserts for in-flight txn", resumed});
+                assert.eq(eotsB.length, 1, {
+                    msg: "expected exactly one EOT for the in-flight txn",
+                    resumed,
+                });
+                assert.eq(eventsB[eventsB.length - 1].operationType, "endOfTransaction", {
+                    msg: "EOT for the in-flight txn not last",
+                    resumed,
+                });
+
+                const eotMetrics = ServerStatusMetrics.extractEndOfTransactionDelta(metricDelta);
+                assert.eq(eotMetrics.rebuildsSucceeded, 0, {
+                    msg: "unexpected lookback rebuild after resuming from an EOT token",
+                    eotMetrics,
+                });
             });
         },
     );

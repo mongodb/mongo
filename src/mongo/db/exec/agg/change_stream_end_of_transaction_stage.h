@@ -370,6 +370,15 @@ private:
     bool _isBeforeResumePoint(const Value& sortKey) const;
 
     /**
+     * Returns whether 'sortKey' is at the client's resume point, identifying the accounting record
+     * whose synthesized event the client already consumed. The match is by stream position and
+     * event identity, including the fragment number, so it works even when the control event and
+     * the client's token use different token versions. Directly constructed unit tests may omit the
+     * resume spec, in which case this returns false.
+     */
+    bool _isAtResumePoint(const Value& sortKey) const;
+
+    /**
      * The outcome of handling a record that may require an end-of-transaction lookback.
      */
     enum class LookbackOutcome {
