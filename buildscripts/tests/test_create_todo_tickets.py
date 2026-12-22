@@ -167,6 +167,16 @@ class TestCollectTodos(unittest.TestCase):
         self.assertEqual(list(todos), ["SERVER-1"])
 
 
+class TestShouldScanBranch(unittest.TestCase):
+    def test_master_and_unspecified_are_scanned(self):
+        self.assertTrue(under_test.should_scan_branch("master"))
+        self.assertTrue(under_test.should_scan_branch(None))
+
+    def test_other_branches_are_skipped(self):
+        self.assertFalse(under_test.should_scan_branch("v8.0"))
+        self.assertFalse(under_test.should_scan_branch(""))
+
+
 class TestConstructDescription(unittest.TestCase):
     def test_description_lists_every_occurrence(self):
         occurrences = [
@@ -187,8 +197,30 @@ class TestConstructDescription(unittest.TestCase):
         self.assertIn("10gen/mongosync/search?q=REP-1", description)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestTodoTicketExists(unittest.TestCase):
+    def _resolved_issue(self):
+        return mock.MagicMock(key="SERVER-1")
+
+    def test_open_or_closed_autogen_tickets_both_count(self):
+        # A closed autogen ticket must still suppress a new one, otherwise every ticket closed
+        # as invalid is refiled on the next scan.
+        jira = mock.MagicMock()
+        jira.search_issues.return_value.total = 1
+
+        self.assertTrue(under_test.todo_ticket_exists(jira, self._resolved_issue()))
+
+        jql = jira.search_issues.call_args.args[0]
+        self.assertIn("labels = autogen-todo", jql)
+        self.assertIn("key=SERVER-1", jql)
+        self.assertNotIn("resolution", jql)
+
+    def test_no_linked_autogen_ticket_means_none_exists(self):
+        jira = mock.MagicMock()
+        jira.search_issues.return_value.total = 0
+        self.assertFalse(under_test.todo_ticket_exists(jira, self._resolved_issue()))
+
+        jira.search_issues.return_value = None
+        self.assertFalse(under_test.todo_ticket_exists(jira, self._resolved_issue()))
 
 
 class TestProcessTodos(unittest.TestCase):
@@ -223,3 +255,7 @@ class TestProcessTodos(unittest.TestCase):
         resolver.jira_teams.return_value = ["Server Triage"]
 
         self.assertEqual(under_test.process_todos(jira, resolver, self._todos("SERVER-1")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

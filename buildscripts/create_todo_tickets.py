@@ -36,6 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CODEOWNERS_FILE = REPO_ROOT / ".github" / "CODEOWNERS"
 CO_JIRA_MAP_FILE = REPO_ROOT / "buildscripts" / "util" / "co_jira_map.yml"
 
+# Follow-up tickets are only filed from the mainline branch.
+SCANNED_BRANCH = "master"
+
 # Team used when CODEOWNERS does not resolve to a known JIRA team, or when JIRA
 # rejects the team we resolved.
 FALLBACK_TEAM = "Server Triage"
@@ -118,6 +121,11 @@ class TeamResolver:
         return []
 
 
+def should_scan_branch(branch_name: str | None) -> bool:
+    """Only master is scanned; an unspecified branch (e.g. a local run) is allowed."""
+    return branch_name is None or branch_name == SCANNED_BRANCH
+
+
 def get_issue_key_from_line(line: str) -> str | None:
     """
     Given a string of text, find and return any issue keys from relevant projects.
@@ -194,11 +202,13 @@ def resolve_teams(resolver: TeamResolver, occurrences: list[TodoOccurrence]) -> 
 
 
 def todo_ticket_exists(jira, resolved_issue) -> bool:
-    """Check if we have already created a ticket for this resolved issue."""
-    jql = (
-        "labels = autogen-todo AND resolution is empty AND issueFunction in"
-        f" linkedIssuesOf('key={resolved_issue.key}')"
-    )
+    """
+    Check if we have ever created a ticket for this resolved issue.
+
+    Closed tickets count too: a ticket closed as invalid (or because the TODO was removed)
+    must not be refiled on the next scan.
+    """
+    jql = f"labels = autogen-todo AND issueFunction in linkedIssuesOf('key={resolved_issue.key}')"
     results = jira.search_issues(jql, maxResults=1000)
     if not results or results.total == 0:
         return False
@@ -344,7 +354,15 @@ def main():
     argparser = argparse.ArgumentParser(description=__doc__)
     argparser.add_argument("--env", "-e", help="Jira environment {stg, prod}", required=False)
     argparser.add_argument("--path", "-p", help="File path to walk", required=True)
+    argparser.add_argument(
+        "--branch-name",
+        help=f"Branch being scanned. If given and not {SCANNED_BRANCH}, exit without scanning.",
+    )
     args = vars(argparser.parse_args())
+
+    if not should_scan_branch(args["branch_name"]):
+        LOG.info("Skipping TODO ticket creation on non-master branch", branch=args["branch_name"])
+        return
 
     jira = JiraClient(JIRA_SERVER, JiraAuth(), dry_run=False)
     resolver = TeamResolver.from_repo()
