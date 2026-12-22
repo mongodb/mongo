@@ -1,6 +1,8 @@
 """Test the Evergreen integration test archive handoff."""
 
 import os
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -61,6 +63,24 @@ class RestoreIntegrationTestInstallTest(unittest.TestCase):
         self.assertTrue(
             (self.install / "bin/exhaust_cursor_currentop_integration_test.exe").is_file()
         )
+
+    @unittest.skipUnless(shutil.which("zstd"), "requires the zstd command")
+    def test_installs_zstd_and_rejects_truncated_frame(self) -> None:
+        tree = self.root / "dist-test"
+        self.make_install(tree)
+        tar = self.root / "install.tar"
+        with tarfile.open(tar, "w") as output:
+            output.add(tree, arcname="dist-test")
+        archive = tar.with_suffix(".zst")
+        subprocess.run(["zstd", "-q", tar, "-o", archive], check=True)
+        restore_install(archive, self.install)
+        self.assertEqual((self.install / "bin/mongod").read_text(), "archived mongod")
+
+        (self.install / "keep").touch()
+        archive.write_bytes(archive.read_bytes()[:-1])
+        with self.assertRaises((subprocess.CalledProcessError, tarfile.TarError)):
+            restore_install(archive, self.install)
+        self.assertTrue((self.install / "keep").exists())
 
     def test_replaces_an_existing_complete_install(self) -> None:
         self.make_install(self.install)

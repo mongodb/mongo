@@ -1,5 +1,6 @@
 """Install the integration test archive downloaded by Evergreen."""
 
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -52,6 +53,21 @@ def restore_install(archive: Path, install_dir: Path = INSTALL_DIR) -> None:
             with zipfile.ZipFile(archive) as package:
                 package.extractall(extracted)
             mongod = "mongod.exe"
+        elif archive.suffix == ".zst":
+            with subprocess.Popen(
+                ["zstd", "-dc", "--", archive], stdout=subprocess.PIPE
+            ) as decoder:
+                assert decoder.stdout is not None
+                with tarfile.open(
+                    fileobj=decoder.stdout, mode="r|", bufsize=1024 * 1024, copybufsize=1024 * 1024
+                ) as package:
+                    package.extractall(extracted, filter="data")
+                # tarfile can stop at the end marker before zstd has checked the frame checksum.
+                while decoder.stdout.read(1024 * 1024):
+                    pass
+                if decoder.wait():
+                    raise subprocess.CalledProcessError(decoder.returncode, decoder.args)
+            mongod = "mongod"
         else:
             with tarfile.open(archive, "r:gz") as package:
                 package.extractall(extracted, filter="data")

@@ -576,6 +576,7 @@ mongo_install(
         },
         "//conditions:default": {},
     }),
+    try_zstd = True,
 )
 
 # This sets up targets for install-mongotmock and archive-mongotmock
