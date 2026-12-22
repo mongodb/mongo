@@ -33,8 +33,7 @@ public:
           _recorder(std::move(recorder)) {}
 
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                               const NamespaceString& nss,
-                               boost::optional<UUID> collectionUUID,
+                               const SingleDocumentLookupTarget& target,
                                const Document& documentKey,
                                boost::optional<Timestamp> afterClusterTime) override;
 

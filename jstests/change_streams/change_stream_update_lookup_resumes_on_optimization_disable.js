@@ -22,9 +22,11 @@ import {
     assertDropAndRecreateCollection,
     assertDropCollection,
 } from "jstests/libs/collection_drop_recreate.js";
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {
     assertGetMoreFailsWithExpectedError,
+    itNotInMultiversion,
     withChangeStreamTest,
 } from "jstests/libs/query/change_stream_util.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
@@ -127,6 +129,89 @@ describe("change-stream updateLookup resumes on optimization disable", () => {
                     "expected exactly one aggregation-engine updateLookup for the resumed stream",
                     {resumeDelta},
                 );
+            });
+        });
+    });
+
+    itNotInMultiversion("does not resume a UUID-keyed stream onto the legacy path", () => {
+        // Skip only this case so the other passthroughs keep covering the name-keyed case above.
+        if (FixtureHelpers.isMongos(db)) {
+            jsTest.log.info("Skipping UUID-keyed resume case against mongos");
+            return;
+        }
+
+        withChangeStreamTest(db, (cst) => {
+            // Open the UUID-keyed stream on the optimized path and confirm it works.
+            const cursor = cst.startWatchingChanges({
+                pipeline: [
+                    {$changeStream: {fullDocument: "updateLookup", updateLookupTarget: "uuid"}},
+                ],
+                collection: collName,
+                aggregateOptions: {cursor: {batchSize: 0}},
+            });
+            const optimizedCursorId = cursor.id;
+            const ns = {db: db.getName(), coll: collName};
+
+            assert.commandWorked(coll.update({_id: 1}, {$set: {v: 10}}));
+            cst.assertNextChangesEqual({
+                cursor,
+                expectedChanges: [
+                    {
+                        operationType: "update",
+                        ns,
+                        documentKey: {_id: 1},
+                        fullDocument: {_id: 1, v: 10},
+                    },
+                ],
+            });
+            const resumeToken = cst.getResumeToken(cursor);
+
+            runWithParamsAllNonConfigNodes(db, {[flagName]: false}, () => {
+                assert.commandWorked(coll.update({_id: 1}, {$set: {v: 11}}));
+
+                // As for a name-keyed stream, the optimized cursor is retired with a resumable
+                // error at the next getMore.
+                assertGetMoreFailsWithExpectedError({
+                    db,
+                    cursorId: optimizedCursorId,
+                    collName,
+                    expectedError: (error) => error.code === ErrorCodes.RetryChangeStream,
+                    msg: "optimized UUID-keyed cursor was not retired with a resumable error after the flag was disabled",
+                });
+
+                // The legacy path cannot honor a UUID-keyed target: the resumed stream dies
+                // instead of silently answering with different post-image semantics. On a replica
+                // set the aggregate is rejected at construction; in a sharded cluster the shard
+                // pipeline is built at getMore.
+                const resumeResult = db.runCommand({
+                    aggregate: collName,
+                    pipeline: [
+                        {
+                            $changeStream: {
+                                fullDocument: "updateLookup",
+                                updateLookupTarget: "uuid",
+                                resumeAfter: resumeToken,
+                            },
+                        },
+                    ],
+                    cursor: {batchSize: 0},
+                });
+                if (resumeResult.ok) {
+                    assertGetMoreFailsWithExpectedError({
+                        db,
+                        cursorId: resumeResult.cursor.id,
+                        collName,
+                        expectedError: (error) => error.code === 13996803,
+                        msg: "resumed UUID-keyed stream did not fail with 13996803 at getMore",
+                    });
+                } else {
+                    assert.eq(
+                        resumeResult.code,
+                        13996803,
+                        "resumed UUID-keyed stream was not rejected with 13996803 at construction",
+                        {resumeResult},
+                    );
+                }
             });
         });
     });

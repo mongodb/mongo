@@ -24,6 +24,7 @@ import {
     readUpdateLookupDelta,
     ServerStatusMetrics,
 } from "jstests/libs/query/change_stream_metrics_util.js";
+import {itNotInMultiversion} from "jstests/libs/query/change_stream_util.js";
 
 describe("change stream updateLookup mid-batch", function () {
     let rst;
@@ -61,12 +62,31 @@ describe("change stream updateLookup mid-batch", function () {
             assertDropCollection(testDB(), collNameB);
         });
 
-        for (const matchCollectionUUIDForUpdateLookup of [false, true]) {
-            // matchCollectionUUIDForUpdateLookup does not change the outcome here, and that
-            // is by design: the batch's collection acquisition (including the UUID it
-            // pinned) is taken when the batch starts, so a DDL landing between two lookups
-            // of that batch is not observed until the next batch reacquires.
-            it(`stale cached acquisition after DDL lands mid-batch [matchCollectionUUIDForUpdateLookup=${matchCollectionUUIDForUpdateLookup}]`, function () {
+        // The lookup identity modes to cover: the default, the deprecated
+        // 'matchCollectionUUIDForUpdateLookup' flag and its 'updateLookupTarget' replacement, and
+        // the UUID-keyed target. The outcome is the same for all of them: the batch's acquisition
+        // (and the UUID it pinned) is taken when the batch starts, so a DDL landing between two
+        // lookups of that batch is not observed until the next batch reacquires.
+        const modes = [
+            {name: "default", options: {}},
+            {
+                name: "matchCollectionUUIDForUpdateLookup: false",
+                options: {matchCollectionUUIDForUpdateLookup: false},
+            },
+            {name: "namespace", options: {updateLookupTarget: "namespace"}},
+            {
+                name: "matchCollectionUUIDForUpdateLookup",
+                options: {matchCollectionUUIDForUpdateLookup: true},
+            },
+            {name: "namespaceAndUUID", options: {updateLookupTarget: "namespaceAndUUID"}},
+            {name: "uuid", options: {updateLookupTarget: "uuid"}},
+        ];
+
+        for (const mode of modes) {
+            const registerCase =
+                mode.options.updateLookupTarget !== undefined ? itNotInMultiversion : it;
+            const title = `stale cached acquisition after DDL lands mid-batch [${mode.name}]`;
+            registerCase(title, function () {
                 const db = testDB();
                 const testColl = db.getCollection(collNameA);
                 assert.writeOK(
@@ -77,12 +97,13 @@ describe("change stream updateLookup mid-batch", function () {
                     ]),
                 );
 
-                const cursor = testColl.watch([], {
-                    fullDocument: "updateLookup",
-                    matchCollectionUUIDForUpdateLookup,
-                    cursor: {batchSize: 0},
-                    querySettings: {queryKnobs: {changeStreamUpdateLookupMaxBatchSize: 100}},
-                });
+                const cursor = testColl.aggregate(
+                    [{$changeStream: {fullDocument: "updateLookup", ...mode.options}}],
+                    {
+                        cursor: {batchSize: 0},
+                        querySettings: {queryKnobs: {changeStreamUpdateLookupMaxBatchSize: 100}},
+                    },
+                );
 
                 // Only the updates are streamed (inserts predate the cursor). The first
                 // fillBatch() of a fresh awaitData cursor is batch-of-one, so: doc 1 alone,

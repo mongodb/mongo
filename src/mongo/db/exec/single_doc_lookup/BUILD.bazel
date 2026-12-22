@@ -9,6 +9,29 @@ exports_files(
     ]),
 )
 
+# Header-only sum type naming the collection a single-document lookup targets (by namespace, by
+# namespace with a UUID identity check, or by UUID alone).
+mongo_cc_library(
+    name = "lookup_target",
+    hdrs = [
+        "lookup_target.h",
+    ],
+    deps = [
+        "//src/mongo/db:query_expressions",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "lookup_target_test",
+    srcs = [
+        "lookup_target_test.cpp",
+    ],
+    tags = ["mongo_unittest_third_group"],
+    deps = [
+        ":lookup_target",
+    ],
+)
+
 # Header-only strategy interface for single-document lookups, the PrimaryWithFallback combinator,
 # and the ScopedBatchedLookup RAII batch scope over an executor chain.
 mongo_cc_library(
@@ -18,6 +41,7 @@ mongo_cc_library(
         "single_document_lookup_executor.h",
     ],
     deps = [
+        ":lookup_target",
         "//src/mongo/db:query_expressions",
     ],
 )
@@ -41,6 +65,7 @@ mongo_cc_library(
         "collection_acquirer.h",
     ],
     deps = [
+        ":lookup_target",
         "//src/mongo/db:shard_role_api",
         # checkCollectionUUIDMismatch.
         "//src/mongo/db/shard_role",
@@ -309,6 +334,7 @@ mongo_cc_library(
         ":single_document_lookup_executor",
         ":single_document_lookup_stats",
         "//src/mongo/db/pipeline/process_interface:mongo_process_interface",
+        "//src/mongo/db/shard_role",
         "//src/mongo/s/commands:document_shard_key_query_conversion",
     ],
 )
@@ -323,7 +349,12 @@ mongo_cc_unit_test(
         ":aggregation_single_document_lookup_executor",
         ":single_document_lookup_stats_test_util",
         "//src/mongo/db/pipeline:aggregation_context_fixture",
+        "//src/mongo/db/pipeline:expression_context_for_test",
         "//src/mongo/db/pipeline/process_interface:stub_mongo_process_interface",
+        "//src/mongo/db/repl:storage_interface",
+        "//src/mongo/db/shard_role",
+        "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
+        "//src/mongo/db/shard_role/shard_catalog:collection_options",
         "//src/mongo/otel/metrics:metrics_test_util",
     ],
 )

@@ -733,10 +733,16 @@ Document ChangeStreamDefaultEventTransformation::applyTransformation(const Docum
         }
     }
 
+    // The 'collectionUUID' field is needed whenever the lookup identity involves the event's
+    // UUID: the 'namespaceAndUUID' target (the identity check) and the 'uuid' target (the
+    // acquisition), plus the existing internal 'matchCollectionUUIDForUpdateLookup' flag, which
+    // the shared helper maps to 'namespaceAndUUID'.
+    const auto target = change_stream::effectiveUpdateLookupTarget(_changeStreamSpec);
+    const bool needsEventUUID = target == UpdateLookupTargetEnum::kNamespaceAndUUID ||
+        target == UpdateLookupTargetEnum::kUUID;
     const bool shouldEmitCollectionUUID =
         change_stream::shouldEmitCollectionUUIDForChangeEvent(_changeStreamSpec) ||
-        (_changeStreamSpec.getMatchCollectionUUIDForUpdateLookup() &&
-         operationType == DocumentSourceChangeStream::kUpdateOpType);
+        (needsEventUUID && operationType == DocumentSourceChangeStream::kUpdateOpType);
     if (shouldEmitCollectionUUID && !uuid.missing()) {
         doc.addField(DocumentSourceChangeStream::kCollectionUuidField, uuid);
     }

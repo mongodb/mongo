@@ -1,8 +1,11 @@
 /**
  * Tests that the change stream with 'fullDocument: updateLookup' option performs the lookup only by
  * nss by default and does an additional collection UUID check when
- * 'matchCollectionUUIDForUpdateLookup: true' option is set. Also covers the collection- and
- * database-gone cases (dropCollection, dropDatabase), which must report a null fullDocument.
+ * 'matchCollectionUUIDForUpdateLookup: true' or 'updateLookupTarget: "namespaceAndUUID"' is set.
+ * The 'updateLookupTarget: "uuid"' row instead follows the event's collection UUID within the
+ * event's database, so it still finds the document after a within-db rename but reports a null
+ * fullDocument after a cross-db rename, drop, dropDatabase, or reshard. Also covers the collection-
+ * and database-gone cases (dropCollection, dropDatabase), which must report a null fullDocument.
  *
  * The failpoint-orchestrated mid-batch DDL and interrupt cases live in
  * jstests/noPassthrough/query/change_stream_update_lookup_midbatch.js: their parallel-shell
@@ -21,9 +24,10 @@ import {
     assertDropCollection,
     assertDropAndRecreateCollection,
 } from "jstests/libs/collection_drop_recreate.js";
+import {isClusterNode} from "jstests/concurrency/fsm_workload_helpers/server_types.js";
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {beforeEach, afterEach, describe, it} from "jstests/libs/mochalite.js";
-import {withChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {itNotInMultiversion, withChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {
     expectedUpdateLookupEngine,
     readUpdateLookupDelta,
@@ -32,22 +36,29 @@ import {
 
 describe("change stream", function () {
     const testDB = db.getSiblingDB(jsTestName());
+    const otherDB = db.getSiblingDB(jsTestName() + "_other");
     const collNameA = "collA";
     const collNameB = "collB";
 
     // The single source of truth for which DDL ops this test covers. Each entry names the op, says
-    // whether it needs a sharded cluster (requiresSharding) plus three facts the driver needs to
+    // whether it needs a sharded cluster (requiresSharding) plus four facts the driver needs to
     // compute the expected outcome:
     //   - changesUuid: does the op give collA a different UUID than before? (a collection that no
     //     longer exists also counts: there is trivially no UUID left for anything to match).
+    //   - uuidKeyedLookupFindsDoc: will the UUID-keyed lookup still resolve the event's collection
+    //     within the event's database after 'run'? (a within-db rename and sharding keep it;
+    //     drop/dropDatabase/reshard and a cross-db rename do not).
     //   - collectionExists: is there a collection at collA once 'run' returns?
     //   - shouldRecreateCollection: did 'run' make the old collA go away outright (rename-away,
     //     drop), requiring it to be recreated and insert a replacement document?
     const ddlOps = [
         {
-            name: "renameCollection",
+            name: "renameCollectionWithinDb",
             requiresSharding: false,
             changesUuid: true,
+            // The collection keeps its UUID and stays in the stream's database, now under
+            // collNameB, so the UUID-keyed lookup still finds the document.
+            uuidKeyedLookupFindsDoc: true,
             collectionExists: true,
             shouldRecreateCollection: true,
             canRun: () => true,
@@ -55,10 +66,35 @@ describe("change stream", function () {
                 assert.commandWorked(testDB.getCollection(collNameA).renameCollection(collNameB)),
         },
         {
+            name: "renameCollectionCrossDb",
+            requiresSharding: false,
+            changesUuid: true,
+            // Renaming across databases gives the target collection a new UUID, so no collection
+            // with the event's UUID is left to resolve.
+            uuidKeyedLookupFindsDoc: false,
+            collectionExists: true,
+            shouldRecreateCollection: true,
+            // Cross-database rename requires an unsharded source collection and co-located
+            // primary shards for the two databases, which sharded passthroughs do not guarantee.
+            // The UUID-keyed sharded case is covered by the dedicated sharding test.
+            canRun: () =>
+                !FixtureHelpers.isSharded(testDB.getCollection(collNameA)) &&
+                !FixtureHelpers.isMongos(testDB) &&
+                !isClusterNode(testDB),
+            run: () =>
+                assert.commandWorked(
+                    testDB.adminCommand({
+                        renameCollection: testDB.getCollection(collNameA).getFullName(),
+                        to: otherDB.getCollection(collNameB).getFullName(),
+                    }),
+                ),
+        },
+        {
             name: "dropCollection",
             requiresSharding: false,
             changesUuid: true, // no collection remains, so trivially no UUID can match.
-            // Left absent (unlike renameCollection, which recreates collA under a new UUID): this
+            uuidKeyedLookupFindsDoc: false,
+            // Left absent (unlike the rename cases, which recreate collA under a new UUID): this
             // exercises the collection-acquisition NamespaceNotFound mapping specifically, as
             // distinct from dropDatabase's routing-layer NamespaceNotFound.
             collectionExists: false,
@@ -70,6 +106,7 @@ describe("change stream", function () {
             name: "dropDatabase",
             requiresSharding: false,
             changesUuid: true, // no database remains, so trivially no UUID can match.
+            uuidKeyedLookupFindsDoc: false,
             collectionExists: false,
             shouldRecreateCollection: false,
             canRun: () => true,
@@ -78,7 +115,8 @@ describe("change stream", function () {
         {
             name: "shardCollection",
             requiresSharding: true,
-            // Sharding the unsharded collection does not change its UUID.
+            // Sharding the unsharded collection does not change its UUID. UUID-keyed coverage for
+            // this DDL lives in the dedicated sharding test.
             changesUuid: false,
             collectionExists: true,
             shouldRecreateCollection: false,
@@ -96,6 +134,7 @@ describe("change stream", function () {
             name: "reshardCollection",
             requiresSharding: true,
             // Resharding generates a new collection with the same name but a different UUID.
+            // UUID-keyed coverage for this DDL lives in the dedicated sharding test.
             changesUuid: true,
             collectionExists: true,
             shouldRecreateCollection: false,
@@ -121,26 +160,52 @@ describe("change stream", function () {
                     {},
                     {matchCollectionUUIDForUpdateLookup: false},
                     {matchCollectionUUIDForUpdateLookup: true},
+                    {updateLookupTarget: "namespace"},
+                    {updateLookupTarget: "namespaceAndUUID"},
+                    {updateLookupTarget: "uuid"},
                 ];
-                return opts.map((changeStreamOptions) => ({op, changeStreamOptions}));
+                return opts.map((changeStreamOptions) => ({
+                    op,
+                    changeStreamOptions,
+                    // Only the explicit updateLookupTarget values are absent from older binaries.
+                    requiresLatest: changeStreamOptions.updateLookupTarget !== undefined,
+                }));
             });
 
+    const otherDbDummyColl = "dummy";
+
     beforeEach(function () {
+        assertDropCollection(otherDB, collNameB);
+        assertDropCollection(otherDB, otherDbDummyColl);
+        assertCreateCollection(otherDB, otherDbDummyColl);
         assertDropAndRecreateCollection(testDB, collNameA);
     });
 
     afterEach(function () {
         assertDropCollection(testDB, collNameA);
         assertDropCollection(testDB, collNameB);
+        assertDropCollection(otherDB, collNameB);
+        assertDropCollection(otherDB, otherDbDummyColl);
     });
 
     for (const config of configsFor()) {
-        it(`running ${config.op.name} before updateLookup`, function () {
+        const registerCase = config.requiresLatest ? itNotInMultiversion : it;
+        registerCase(`running ${config.op.name} before updateLookup`, function () {
             const {op, changeStreamOptions} = config;
             jsTest.log.info("Running change stream with update lookup test after DDL", {
                 op: op.name,
                 changeStreamOptions,
             });
+
+            // A UUID-keyed stream is restricted to mongod, so skip only that row under the suite's
+            // mongos passthroughs and keep the rest of the matrix covered there.
+            if (
+                changeStreamOptions.updateLookupTarget === "uuid" &&
+                FixtureHelpers.isMongos(testDB)
+            ) {
+                jsTest.log.info("Skipping UUID-keyed row against mongos", {op: op.name});
+                return;
+            }
 
             withChangeStreamTest(testDB, (cst) => {
                 let cursor = cst.startWatchingChanges({
@@ -204,13 +269,29 @@ describe("change stream", function () {
                             ? newDocInNewCollA
                             : updatedDocInCollA;
 
-                        // updateLookup can't see it when there's no collection left to look up, or
-                        // when the stream demands an exact UUID match and the op just changed it.
-                        const uuidMismatch =
-                            op.changesUuid &&
-                            changeStreamOptions.matchCollectionUUIDForUpdateLookup;
-                        expectedFullDocument =
-                            op.collectionExists && !uuidMismatch ? currentDoc : null;
+                        if (changeStreamOptions.updateLookupTarget === "uuid") {
+                            // UUID-keyed lookup: the document is found iff the collection that
+                            // produced the event is still under the event's UUID in the event's
+                            // database (a within-db rename keeps it; a cross-db rename does not).
+                            expectedFullDocument = op.uuidKeyedLookupFindsDoc
+                                ? updatedDocInCollA
+                                : null;
+                        } else {
+                            // Name-keyed lookup (the default, the deprecated
+                            // 'matchCollectionUUIDForUpdateLookup' flag, and its
+                            // 'updateLookupTarget: "namespaceAndUUID"' replacement): updateLookup
+                            // can't see it when there's no collection left to look up, or when the
+                            // stream demands an exact UUID match and the op just changed it.
+                            // Note: for the rename cases this still finds the replacement
+                            // collection's document at the event's (recreated) namespace — the
+                            // name-based behavior this feature does not change.
+                            const requiresUuidMatch =
+                                changeStreamOptions.matchCollectionUUIDForUpdateLookup === true ||
+                                changeStreamOptions.updateLookupTarget === "namespaceAndUUID";
+                            const uuidMismatch = op.changesUuid && requiresUuidMatch;
+                            expectedFullDocument =
+                                op.collectionExists && !uuidMismatch ? currentDoc : null;
+                        }
                         expected = {
                             documentKey: {_id: doc._id},
                             fullDocument: expectedFullDocument,
@@ -278,5 +359,64 @@ describe("change stream", function () {
                 }
             });
         });
+    }
+
+    // The post-image stage strips the internal 'collectionUUID' field from update events unless
+    // 'showExpandedEvents' is set. A user $match on that field must not be pushed ahead of the
+    // post-image stage, otherwise the update events disappear from the stream. UUID-keyed streams
+    // are restricted to mongod, so only register these cases on direct-mongod fixtures.
+    if (!FixtureHelpers.isMongos(testDB)) {
+        for (const [name, changeStreamOptions] of [
+            ["namespaceAndUUID", {updateLookupTarget: "namespaceAndUUID"}],
+            ["uuid", {updateLookupTarget: "uuid"}],
+            ["deprecated flag", {matchCollectionUUIDForUpdateLookup: true}],
+        ]) {
+            itNotInMultiversion(`$match on internal collectionUUID with ${name}`, function () {
+                withChangeStreamTest(testDB, (cst) => {
+                    const cursor = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    ...changeStreamOptions,
+                                    fullDocument: "updateLookup",
+                                },
+                            },
+                            {$match: {collectionUUID: {$exists: false}}},
+                        ],
+                        collection: collNameA,
+                    });
+
+                    const doc = {_id: 0, a: 1};
+                    assert.commandWorked(testDB.getCollection(collNameA).insert(doc));
+                    cst.assertNextChangesEqual({
+                        cursor: cursor,
+                        expectedChanges: [
+                            {
+                                documentKey: {_id: doc._id},
+                                fullDocument: doc,
+                                ns: {db: testDB.getName(), coll: collNameA},
+                                operationType: "insert",
+                            },
+                        ],
+                    });
+
+                    assert.commandWorked(
+                        testDB.getCollection(collNameA).update({_id: doc._id}, {$inc: {a: 1}}),
+                    );
+                    FixtureHelpers.awaitLastOpCommitted(testDB);
+                    cst.assertNextChangesEqual({
+                        cursor: cursor,
+                        expectedChanges: [
+                            {
+                                documentKey: {_id: doc._id},
+                                fullDocument: {...doc, a: 2},
+                                ns: {db: testDB.getName(), coll: collNameA},
+                                operationType: "update",
+                            },
+                        ],
+                    });
+                });
+            });
+        }
     }
 });

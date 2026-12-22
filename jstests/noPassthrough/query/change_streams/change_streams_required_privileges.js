@@ -199,6 +199,10 @@ const adminDB = db.getSiblingDB("admin");
         adminDB.createUser({user: role, pwd: password, roles: [role]});
     }
 
+    // Atlas Search's mongot authenticates with this role, so it must be able to use internal-only
+    // change stream options such as 'updateLookupTarget: "uuid"'.
+    adminDB.createUser({user: "searchCoordinator", pwd: password, roles: ["searchCoordinator"]});
+
     adminDB.logout();
 })();
 
@@ -377,5 +381,54 @@ const adminDB = db.getSiblingDB("admin");
 
         db.logout();
     }
+})();
+
+(function testPrivilegesForUUIDKeyedUpdateLookup() {
+    if (
+        jsTest.options().useRandomBinVersionsWithinReplicaSet ||
+        TestData?.multiversionBinVersion ||
+        TestData?.mixedBinVersions ||
+        TestData?.mongosBinVersion
+    ) {
+        jsTest.log.info("Skipping UUID-keyed updateLookup auth checks in multiversion");
+        return;
+    }
+
+    // The UUID-keyed lookup target requires the cluster-level issueDirectShardOperations
+    // privilege: a user with ordinary change stream privileges must not be able to follow a
+    // renamed collection into a namespace it is not authorized to read.
+    const aggregateWithUUIDTarget = {
+        aggregate: coll.getName(),
+        pipeline: [{$changeStream: {fullDocument: "updateLookup", updateLookupTarget: "uuid"}}],
+        cursor: {},
+    };
+
+    for (let user of [
+        {db: db, name: "find_and_change_stream"},
+        {db: db, name: "db_find_and_change_stream"},
+        {db: db, name: "db_read"},
+        {db: adminDB, name: "any_db_find_and_change_stream"},
+    ]) {
+        jsTest.log.info("Testing user cannot open a UUID-keyed change stream", {user});
+        assert(user.db.auth(user.name, password));
+
+        assert.commandFailedWithCode(
+            coll.getDB().runCommand(aggregateWithUUIDTarget),
+            ErrorCodes.Unauthorized,
+        );
+
+        user.db.logout();
+    }
+
+    // Atlas Search's searchCoordinator role inherits issueDirectShardOperations, so mongot can use
+    // the UUID-keyed target.
+    jsTest.log.info("Testing the searchCoordinator user can open a UUID-keyed change stream");
+    assert(adminDB.auth("searchCoordinator", password));
+    const cursor = new DBCommandCursor(
+        coll.getDB(),
+        assert.commandWorked(coll.getDB().runCommand(aggregateWithUUIDTarget)),
+    );
+    cursor.close();
+    adminDB.logout();
 })();
 rst.stopSet();

@@ -4185,6 +4185,27 @@ TEST_F(ChangeStreamPipelineOptimizationTest, ChangeStreamLookupDoesNotSwapWithMa
     assertStageAtPos<DocumentSourceMatch>(pipeline->getSources(), -1 /* pos */);
 }
 
+TEST_F(ChangeStreamPipelineOptimizationTest,
+       ChangeStreamLookupDoesNotSwapWithMatchOnInternalCollectionUUID) {
+    // collectionUUID is emitted internally on update events for both UUID-carrying targets and
+    // stripped by the post-image stage unless showExpandedEvents is set. A $match on that field
+    // must therefore not be pushed ahead of the post-image stage.
+    for (const auto& stageStr :
+         {"{fullDocument: 'updateLookup', updateLookupTarget: 'namespaceAndUUID'}",
+          "{fullDocument: 'updateLookup', updateLookupTarget: 'uuid'}",
+          "{fullDocument: 'updateLookup', matchCollectionUUIDForUpdateLookup: true}"}) {
+        SCOPED_TRACE(stageStr);
+        auto pipeline = makePipeline(
+            {changestreamStage(stageStr), matchStage("{collectionUUID: {$exists: false}}")});
+        pipeline_optimization::optimizePipeline(*pipeline);
+
+        assertStageAtPos<DocumentSourceMatch>(pipeline->getSources(), -1 /* pos */);
+        auto finalMatch = dynamic_cast<DocumentSourceMatch*>(pipeline->getSources().back().get());
+        ASSERT_BSONOBJ_EQ(finalMatch->getQuery(),
+                          fromjson("{collectionUUID: {$not: {$exists: true}}}"));
+    }
+}
+
 TEST_F(ChangeStreamPipelineOptimizationTest, FullDocumentBeforeChangeLookupSize) {
     // We enable the 'showExpandedEvents' flag to avoid injecting an additional $match stage which
     // filters out newly added events.

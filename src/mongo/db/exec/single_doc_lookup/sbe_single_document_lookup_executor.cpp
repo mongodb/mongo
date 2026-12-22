@@ -354,8 +354,7 @@ SbeSingleDocumentLookupExecutor::PreparedExecutor::make(OperationContext* opCtx,
 
 SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::performLookup(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
-    const NamespaceString& nss,
-    boost::optional<UUID> collectionUUID,
+    const SingleDocumentLookupTarget& target,
     const Document& documentKey,
     boost::optional<Timestamp> afterClusterTime) {
     OperationContext* opCtx = expCtx->getOperationContext();
@@ -371,17 +370,20 @@ SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::perf
     LookupResult outcome = withCollectionGoneMappedToNotFound([&]() -> LookupResult {
         return _localEligibility->run(
             expCtx,
-            nss,
+            target.nss(),
             documentKey,
             _acquisitionState,
             [&](const LocalLookupEligibility::Decision& decision) -> LookupResult {
-                // The document does not live on the local shard. Early exit.
+                // UUID-keyed targets cannot be re-routed on a non-local decision.
                 if (!LocalLookupEligibility::isLocal(decision)) {
+                    uassert(13996808,
+                            "a UUID-keyed updateLookup requires the document to be local",
+                            !target.isUUIDKeyed());
                     LOGV2_DEBUG(13408000,
                                 3,
                                 "SbeSingleDocumentLookupExecutor: documentKey is not locally "
                                 "owned, falling back",
-                                "nss"_attr = nss,
+                                "nss"_attr = target.nss(),
                                 "documentKey"_attr = redact(documentKey.toBson()));
                     return {LookupResult::HandledStatus::kNotHandled, boost::none};
                 }
@@ -402,16 +404,25 @@ SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::perf
                     return {LookupResult::HandledStatus::kNotHandled, boost::none};
                 }
 
-                const auto& local = std::get<LocalLookupEligibility::Local>(decision);
-                auto shardRoleScope = createScopedShardRole(opCtx, nss, local);
-                const CollectionAcquirer::Handle& coll =
-                    getOrAcquireCollection(opCtx, nss, collectionUUID);
+                // Name-keyed only; lambda avoids assigning the non-assignable ScopedSetShardRole.
+                const auto shardRoleScope = [&]() -> boost::optional<ScopedSetShardRole> {
+                    if (target.isUUIDKeyed()) {
+                        return boost::none;
+                    }
+                    return createScopedShardRole(
+                        opCtx, target.nss(), std::get<LocalLookupEligibility::Local>(decision));
+                }();
+
+                const CollectionAcquirer::Handle& coll = getOrAcquireCollection(opCtx, target);
                 if (!coll.exists()) {
                     // Collection doesn't exist. Early exit as no document can be found.
                     return {LookupResult::HandledStatus::kDocumentNotFound, boost::none};
                 }
                 assertLocalLookupReadAtOrAfter(opCtx, afterClusterTime);
 
+                // The plan is built against the namespace the acquisition resolved -- for the
+                // UUID-keyed form that is the collection's CURRENT name, which is what makes the
+                // lookup survive a rename.
                 if (MONGO_unlikely(
                         hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor
                             .shouldFail())) {
@@ -427,13 +438,13 @@ SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::perf
                 }
 
                 if (!getOrMakeExecutor(
-                        opCtx, coll, nss, *idFilter, !_eligibilityChecksShardKeyOwnership)) {
+                        opCtx, coll, coll.nss(), *idFilter, shouldApplyShardFilter(target))) {
                     // Planning failed or plan shape is not one SlotBinder supports.
                     LOGV2_DEBUG(13408001,
                                 2,
                                 "SbeSingleDocumentLookupExecutor: planning failed or produced a "
                                 "plan shape SlotBinder does not support, falling back",
-                                "nss"_attr = nss,
+                                "nss"_attr = coll.nss(),
                                 "idFilter"_attr = redact(*idFilter));
                     return {LookupResult::HandledStatus::kNotHandled, boost::none};
                 }
@@ -471,20 +482,33 @@ SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::perf
 }
 
 CollectionAcquirer::Handle& SbeSingleDocumentLookupExecutor::getOrAcquireCollection(
-    OperationContext* opCtx, const NamespaceString& nss, boost::optional<UUID> uuid) {
+    OperationContext* opCtx, const SingleDocumentLookupTarget& target) {
     // Acquire on the first call and reuse afterwards.
     if (!_collectionAcquisition) {
-        _collectionAcquisition.emplace(_collectionAcquirer->acquireCollection(opCtx, nss, uuid));
+        _collectionAcquisition.emplace(_collectionAcquirer->acquireCollection(opCtx, target));
         _acquisitionState = acquisitionStateFor(*_collectionAcquisition);
         return *_collectionAcquisition;
     }
 
-    // The cached acquisition can outlive a DDL rename+recreate that gives the target nss a fresh
-    // UUID. Check for UUID mismatch and throw an exception.
-    if (_collectionAcquisition->exists() && uuid) {
-        checkCollectionUUIDMismatch(opCtx, nss, _collectionAcquisition->getCollectionPtr(), *uuid);
+    // The cached acquisition can outlive a DDL rename+recreate that gives the target a fresh
+    // UUID. Check for UUID mismatch and throw an exception. In the UUID-keyed form the acquisition
+    // was made by UUID, but we still revalidate the cached handle through expectedUUID() so a stale
+    // cache cannot return a different collection.
+    if (_collectionAcquisition->exists() && target.expectedUUID()) {
+        checkCollectionUUIDMismatch(opCtx,
+                                    _collectionAcquisition->nss(),
+                                    _collectionAcquisition->getCollectionPtr(),
+                                    *target.expectedUUID());
     }
     return *_collectionAcquisition;
+}
+
+bool SbeSingleDocumentLookupExecutor::shouldApplyShardFilter(
+    const SingleDocumentLookupTarget& target) const {
+    if (target.isUUIDKeyed()) {
+        return false;
+    }
+    return !_eligibilityChecksShardKeyOwnership;
 }
 
 bool SbeSingleDocumentLookupExecutor::getOrMakeExecutor(OperationContext* opCtx,

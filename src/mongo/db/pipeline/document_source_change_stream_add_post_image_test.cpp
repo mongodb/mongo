@@ -151,6 +151,26 @@ public:
     }
 
     /**
+     * Like buildUpdateLookupStage(), but with a caller-provided executor, for tests that need to
+     * control the lookup result independently of the aggregation process interface.
+     */
+    boost::intrusive_ptr<exec::agg::Stage> buildUpdateLookupStageWithExecutor(
+        const boost::intrusive_ptr<exec::agg::Stage>& source,
+        std::unique_ptr<exec::agg::SingleDocumentLookupExecutor> executor) {
+        auto stage = make_intrusive<exec::agg::ChangeStreamUpdateLookupStage>(
+            DocumentSourceChangeStreamAddPostImage::kStageName,
+            getExpCtx(),
+            std::move(executor),
+            exec::agg::BatchedEnrichmentStage::Limits{
+                .maxInputEvents = 1,
+                .maxInputBytes = std::numeric_limits<size_t>::max(),
+                .maxOutputBytes = std::numeric_limits<size_t>::max()},
+            exec::agg::BatchedEnrichmentStatsRecorder::makeNoopRecorder_forTest());
+        exec::agg::stitchStage(*stage, source.get());
+        return stage;
+    }
+
+    /**
      * Builds a ChangeStreamAddPostImageStage (the 'required'/'whenAvailable' path) directly, with a
      * mock source producing 'events' and a mock local lookup for the pre-image.
      */
@@ -493,6 +513,16 @@ TEST_F(DocumentSourceChangeStreamAddPostImageTest, ShouldPropagatePauses) {
     ASSERT_TRUE(lookupChangeStage->getNext().isEOF());
 }
 
+class AcceptAnyTargetLookupExecutor final : public exec::agg::SingleDocumentLookupExecutor {
+public:
+    LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>&,
+                               const exec::agg::SingleDocumentLookupTarget&,
+                               const Document&,
+                               boost::optional<Timestamp>) override {
+        return {LookupResult::HandledStatus::kDocumentFound, Document{{"_id", 0}}};
+    }
+};
+
 TEST_F(DocumentSourceChangeStreamAddPostImageTest,
        MatchCollectionUUIDReadsAndStripsCollectionUUIDField) {
     auto expCtx = getExpCtx();
@@ -556,6 +586,72 @@ TEST_F(DocumentSourceChangeStreamAddPostImageTest,
     auto outputDoc = next.releaseDocument();
 
     // With 'showExpandedEvents' the 'collectionUUID' field is user-visible and must remain.
+    ASSERT_VALUE_EQ(outputDoc[DocumentSourceChangeStream::kCollectionUuidField], Value(testUuid()));
+}
+
+// With updateLookupTarget=uuid and no showExpandedEvents, the internally-emitted collectionUUID is
+// stripped from the delivered event.
+TEST_F(DocumentSourceChangeStreamAddPostImageTest, StripsCollectionUUIDForUUIDKeyedTarget) {
+    auto expCtx = getExpCtx();
+    auto spec = getSpec();
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kUUID);
+    expCtx->setChangeStreamSpec(spec);
+
+    auto mockLocalStage = exec::agg::MockStage::createForTest(
+        createDocumentWithIdAndResumeToken(
+            0,
+            Document{{"documentKey", Document{{"_id", 0}}},
+                     {"operationType", "update"sv},
+                     {std::string{DocumentSourceChangeStream::kCollectionUuidField}, testUuid()},
+                     {"ns",
+                      Document{{"db", expCtx->getNamespaceString().db_forTest()},
+                               {"coll", expCtx->getNamespaceString().coll()}}}}),
+        expCtx);
+
+    auto stage = buildUpdateLookupStageWithExecutor(
+        mockLocalStage, std::make_unique<AcceptAnyTargetLookupExecutor>());
+    std::deque<DocumentSource::GetNextResult> foreign{Document{{"_id", 0}}};
+    expCtx->setMongoProcessInterface(std::make_unique<MockMongoInterface>(std::move(foreign)));
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    auto outputDoc = next.releaseDocument();
+    ASSERT_VALUE_EQ(outputDoc[DocumentSourceChangeStreamAddPostImage::kFullDocumentFieldName],
+                    Value(Document{{"_id", 0}}));
+    ASSERT_TRUE(outputDoc[DocumentSourceChangeStream::kCollectionUuidField].missing());
+}
+
+// With showExpandedEvents the field is user-visible, so it survives.
+TEST_F(DocumentSourceChangeStreamAddPostImageTest, KeepsCollectionUUIDWithShowExpandedEvents) {
+    auto expCtx = getExpCtx();
+    auto spec = getSpec();
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kUUID);
+    spec.setShowExpandedEvents(true);
+    expCtx->setChangeStreamSpec(spec);
+
+    auto mockLocalStage = exec::agg::MockStage::createForTest(
+        createDocumentWithIdAndResumeToken(
+            0,
+            Document{{"documentKey", Document{{"_id", 0}}},
+                     {"operationType", "update"sv},
+                     {std::string{DocumentSourceChangeStream::kCollectionUuidField}, testUuid()},
+                     {"ns",
+                      Document{{"db", expCtx->getNamespaceString().db_forTest()},
+                               {"coll", expCtx->getNamespaceString().coll()}}}}),
+        expCtx);
+
+    auto stage = buildUpdateLookupStageWithExecutor(
+        mockLocalStage, std::make_unique<AcceptAnyTargetLookupExecutor>());
+    std::deque<DocumentSource::GetNextResult> foreign{Document{{"_id", 0}}};
+    expCtx->setMongoProcessInterface(std::make_unique<MockMongoInterface>(std::move(foreign)));
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    auto outputDoc = next.releaseDocument();
+    ASSERT_VALUE_EQ(outputDoc[DocumentSourceChangeStreamAddPostImage::kFullDocumentFieldName],
+                    Value(Document{{"_id", 0}}));
     ASSERT_VALUE_EQ(outputDoc[DocumentSourceChangeStream::kCollectionUuidField], Value(testUuid()));
 }
 

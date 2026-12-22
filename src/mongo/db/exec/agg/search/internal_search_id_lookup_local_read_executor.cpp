@@ -51,10 +51,11 @@ private:
 
 SingleDocumentLookupExecutor::LookupResult InternalSearchIdLookUpLocalReadExecutor::performLookup(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
-    const NamespaceString& nss,
-    boost::optional<UUID> collectionUUID,
+    const SingleDocumentLookupTarget& target,
     const Document& documentKey,
     boost::optional<Timestamp> afterClusterTime) {
+    // $search idLookup always sends a name-keyed target; a UUID-keyed one is a programming error.
+    tassert(13996804, "idLookup cannot serve a UUID-keyed target", !target.isUUIDKeyed());
     Timer timer;
     // Find the document by performing a local read.
     pipeline_factory::MakePipelineOptions pipelineOpts;

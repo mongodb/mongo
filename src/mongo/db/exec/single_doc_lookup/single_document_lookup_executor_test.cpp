@@ -32,8 +32,7 @@ public:
     explicit SingleDocumentLookupExecutorMock(LookupResult result) : _result(std::move(result)) {}
 
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>&,
-                               const NamespaceString& nss,
-                               boost::optional<UUID> collectionUUID,
+                               const SingleDocumentLookupTarget& target,
                                const Document& documentKey,
                                boost::optional<Timestamp> afterClusterTime) override {
         // Fired before recording the call, so a test can observe cross-executor state (e.g. that
@@ -42,8 +41,8 @@ public:
             onPerformLookup();
         }
         ++performLookupCalls;
-        lastNss = nss;
-        lastCollectionUUID = collectionUUID;
+        lastNss = target.nss();
+        lastCollectionUUID = target.expectedUUID();
         lastDocumentKey = documentKey;
         lastAfterClusterTime = afterClusterTime;
         return _result;
@@ -85,11 +84,11 @@ protected:
 
     SingleDocumentLookupExecutor::LookupResult runLookup(
         PrimaryWithFallbackSingleDocumentLookupExecutor& chain) {
-        return chain.performLookup(boost::intrusive_ptr<ExpressionContext>{},
-                                   nss,
-                                   collectionUUID,
-                                   documentKey,
-                                   afterClusterTime);
+        return chain.performLookup(
+            boost::intrusive_ptr<ExpressionContext>{},
+            SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+            documentKey,
+            afterClusterTime);
     }
 
     const NamespaceString nss = NamespaceString::createNamespaceString_forTest("testdb.testcoll");

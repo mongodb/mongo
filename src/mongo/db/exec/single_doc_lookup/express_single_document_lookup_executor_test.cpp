@@ -3,6 +3,7 @@
 
 #include "mongo/db/exec/single_doc_lookup/express_single_document_lookup_executor.h"
 
+#include "mongo/bson/json.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/exec/single_doc_lookup/collection_acquirer.h"
@@ -19,6 +20,7 @@
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
+#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_catalog/collection_sharding_runtime.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
@@ -58,9 +60,7 @@ public:
     explicit ThrowingCollectionAcquirer(std::function<void()> thrower)
         : _thrower(std::move(thrower)) {}
 
-    Handle acquireCollection(OperationContext*,
-                             const NamespaceString&,
-                             boost::optional<UUID>) override {
+    Handle acquireCollection(OperationContext*, const SingleDocumentLookupTarget&) override {
         _thrower();
         MONGO_UNREACHABLE;
     }
@@ -150,8 +150,27 @@ protected:
     }
 
     LookupResult lookup(ExpressSingleDocumentLookupExecutor& exec, const Document& documentKey) {
-        return exec.performLookup(
-            makeExpCtx(), kTestNss, /*collectionUUID=*/boost::none, documentKey, boost::none);
+        return exec.performLookup(makeExpCtx(),
+                                  SingleDocumentLookupTarget::byNamespace(kTestNss),
+                                  documentKey,
+                                  boost::none);
+    }
+
+    LookupResult lookupByUuid(ExpressSingleDocumentLookupExecutor& exec,
+                              const NamespaceString& eventNss,
+                              const UUID& uuid,
+                              const BSONObj& documentKey) {
+        return exec.performLookup(makeExpCtx(),
+                                  SingleDocumentLookupTarget::byUUID(eventNss, uuid),
+                                  Document(documentKey),
+                                  boost::none);
+    }
+
+    UUID currentUuid() {
+        auto uuid = CollectionCatalog::get(operationContext())
+                        ->lookupUUIDByNSS(operationContext(), kTestNss);
+        ASSERT_TRUE(uuid);
+        return *uuid;
     }
 };
 
@@ -176,6 +195,32 @@ TEST_F(ExpressLookupTest, UnknownEligibilityReturnsNotHandled) {
     auto exec = makeExecutor(MockLocalLookupEligibility::makeAlwaysUnknown());
     auto result = lookup(exec, Document{{"_id", 1}});
     ASSERT_EQ(result.status, LookupResult::HandledStatus::kNotHandled);
+}
+
+TEST_F(ExpressLookupTest, LookupByUuidIgnoresTheEventNamespace) {
+    const BSONObj doc = BSON("_id" << 1 << "x" << "hello");
+    insert(doc);
+
+    auto exec = makeExecutor(MockLocalLookupEligibility::makeAlwaysLocal());
+    // The event's namespace is stale (the collection was renamed); only the UUID identifies it.
+    const auto staleNss =
+        NamespaceString::createNamespaceString_forTest(kTestNss.db_forTest(), "oldName");
+    auto result = lookupByUuid(exec, staleNss, currentUuid(), fromjson("{_id: 1}"));
+
+    ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentFound);
+    ASSERT_BSONOBJ_EQ(result.document->toBson(), doc);
+}
+
+TEST_F(ExpressLookupTest, UuidTargetRequiresALocalDecision) {
+    auto eligibility = std::make_unique<MockLocalLookupEligibility>(
+        [](const boost::intrusive_ptr<ExpressionContext>&, const NamespaceString&, const Document&)
+            -> LocalLookupEligibility::Decision { return LocalLookupEligibility::Unknown{}; });
+    auto exec = makeExecutor(std::move(eligibility));
+    insert(BSON("_id" << 1));
+
+    ASSERT_THROWS_CODE(lookupByUuid(exec, kTestNss, currentUuid(), fromjson("{_id: 1}")),
+                       AssertionException,
+                       13996801);
 }
 
 // --- Happy paths (C1.1 / C1.3 / C3.2) ---------------------------------------------------------
@@ -250,8 +295,10 @@ TEST_F(ExpressLookupTest, MissingCollectionReturnsHandledNotFound) {
     auto otherNss = NamespaceString::createNamespaceString_forTest("test", "does_not_exist");
     ExpressSingleDocumentLookupExecutor exec(std::make_unique<OnDemandCollectionAcquirer>(),
                                              MockLocalLookupEligibility::makeAlwaysLocal());
-    auto result =
-        exec.performLookup(makeExpCtx(), otherNss, boost::none, Document{{"_id", 1}}, boost::none);
+    auto result = exec.performLookup(makeExpCtx(),
+                                     SingleDocumentLookupTarget::byNamespace(otherNss),
+                                     Document{{"_id", 1}},
+                                     boost::none);
     ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentNotFound);
 }
 
@@ -357,8 +404,7 @@ TEST_F(ExpressLookupTest, IdLookupUsesCollectionDefaultCollation) {
     // still resolve to the stored document.
     auto result =
         exec.performLookup(make_intrusive<ExpressionContextForTest>(operationContext(), ciNss),
-                           ciNss,
-                           boost::none,
+                           SingleDocumentLookupTarget::byNamespace(ciNss),
                            Document{{"_id", "ABC"sv}},
                            boost::none);
     ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentFound);
@@ -382,8 +428,7 @@ TEST_F(ExpressLookupTest, ClusteredScalarIdFindsExistingDocument) {
                                              MockLocalLookupEligibility::makeAlwaysLocal());
     auto result =
         exec.performLookup(make_intrusive<ExpressionContextForTest>(operationContext(), nss),
-                           nss,
-                           boost::none,
+                           SingleDocumentLookupTarget::byNamespace(nss),
                            Document{{"_id", 1}},
                            boost::none);
 
@@ -411,11 +456,13 @@ TEST_F(ExpressLookupTest, ClusteredCompoundIdFindsExistingDocument) {
                                              MockLocalLookupEligibility::makeAlwaysLocal());
     auto expCtx = make_intrusive<ExpressionContextForTest>(operationContext(), nss);
 
-    auto r1 = exec.performLookup(expCtx, nss, boost::none, Document{{"_id", id1}}, boost::none);
+    auto r1 = exec.performLookup(
+        expCtx, SingleDocumentLookupTarget::byNamespace(nss), Document{{"_id", id1}}, boost::none);
     ASSERT_EQ(r1.status, LookupResult::HandledStatus::kDocumentFound);
     ASSERT_BSONOBJ_EQ(r1.document->toBson(), BSON("_id" << id1 << "body" << "first"));
 
-    auto r2 = exec.performLookup(expCtx, nss, boost::none, Document{{"_id", id2}}, boost::none);
+    auto r2 = exec.performLookup(
+        expCtx, SingleDocumentLookupTarget::byNamespace(nss), Document{{"_id", id2}}, boost::none);
     ASSERT_EQ(r2.status, LookupResult::HandledStatus::kDocumentFound);
     ASSERT_BSONOBJ_EQ(r2.document->toBson(), BSON("_id" << id2 << "body" << "second"));
 }
@@ -433,8 +480,7 @@ TEST_F(ExpressLookupTest, ClusteredCollectionWithNonSimpleCollationFindsExisting
                                              MockLocalLookupEligibility::makeAlwaysLocal());
     auto result =
         exec.performLookup(make_intrusive<ExpressionContextForTest>(operationContext(), nss),
-                           nss,
-                           boost::none,
+                           SingleDocumentLookupTarget::byNamespace(nss),
                            Document{{"_id", "ABC"sv}},
                            boost::none);
 
@@ -578,8 +624,10 @@ protected:
     }
 
     LookupResult lookup(ExpressSingleDocumentLookupExecutor& exec, const Document& documentKey) {
-        return exec.performLookup(
-            makeExpCtx(), kShardedTestNss, boost::none, documentKey, boost::none);
+        return exec.performLookup(makeExpCtx(),
+                                  SingleDocumentLookupTarget::byNamespace(kShardedTestNss),
+                                  documentKey,
+                                  boost::none);
     }
 
     std::unique_ptr<DBDirectClient> _client;

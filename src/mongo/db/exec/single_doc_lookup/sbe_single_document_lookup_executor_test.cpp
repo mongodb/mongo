@@ -169,8 +169,20 @@ protected:
     LookupResult lookup(SingleDocumentLookupExecutor* strategy,
                         const BSONObj& documentKey,
                         boost::optional<UUID> uuid = boost::none) {
+        const auto target = uuid ? SingleDocumentLookupTarget::byNamespaceWithUUID(kNss, *uuid)
+                                 : SingleDocumentLookupTarget::byNamespace(kNss);
         return strategy->performLookup(
-            _expCtx, kNss, uuid, Document(documentKey), boost::optional<Timestamp>());
+            _expCtx, target, Document(documentKey), boost::optional<Timestamp>());
+    }
+
+    LookupResult lookupByUuid(SingleDocumentLookupExecutor* strategy,
+                              const NamespaceString& eventNss,
+                              const UUID& uuid,
+                              const BSONObj& documentKey) {
+        return strategy->performLookup(_expCtx,
+                                       SingleDocumentLookupTarget::byUUID(eventNss, uuid),
+                                       Document(documentKey),
+                                       boost::none);
     }
 
     UUID currentUuid() {
@@ -277,6 +289,39 @@ TEST_F(SbeSingleDocumentLookupExecutorTest, NotFoundForMissingCollection) {
     ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentNotFound);
 }
 
+TEST_F(SbeSingleDocumentLookupExecutorTest, LookupByUuidIgnoresTheEventNamespace) {
+    createCollection();
+    const BSONObj doc = fromjson("{_id: 1, x: 'hello'}");
+    insertDocuments({doc});
+
+    auto strategy = makeStrategy();
+    // The event's namespace is stale (the collection was renamed); only the UUID identifies it.
+    const auto staleNss =
+        NamespaceString::createNamespaceString_forTest(kNss.db_forTest(), "oldName");
+    auto result = lookupByUuid(&strategy, staleNss, currentUuid(), fromjson("{_id: 1}"));
+
+    ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentFound);
+    ASSERT_BSONOBJ_EQ(result.document->toBson(), doc);
+}
+
+TEST_F(SbeSingleDocumentLookupExecutorTest, ReusesCachedPlanAcrossEventNamespaceChange) {
+    createCollection();
+    insertDocuments({fromjson("{_id: 1}"), fromjson("{_id: 2}")});
+    auto strategy = makeStrategy();
+    const auto uuid = currentUuid();
+
+    auto first = lookupByUuid(&strategy, kNss, uuid, fromjson("{_id: 1}"));
+    ASSERT_EQ(first.status, LookupResult::HandledStatus::kDocumentFound);
+
+    // A rename leaves the UUID untouched: the second lookup reuses the cached acquisition and
+    // plan even though the event's namespace changed.
+    const auto renamedNss =
+        NamespaceString::createNamespaceString_forTest(kNss.db_forTest(), "renamed");
+    auto second = lookupByUuid(&strategy, renamedNss, uuid, fromjson("{_id: 2}"));
+    ASSERT_EQ(second.status, LookupResult::HandledStatus::kDocumentFound);
+    ASSERT_BSONOBJ_EQ(second.document->toBson(), fromjson("{_id: 2}"));
+}
+
 // On a sharded cluster, eligibility routing (not just collection acquisition) can throw
 // NamespaceNotFound when the *database* has been dropped, before the acquisition body ever runs.
 // That must also be mapped to kDocumentNotFound rather than propagating out of performLookup.
@@ -291,6 +336,19 @@ TEST_F(SbeSingleDocumentLookupExecutorTest, EligibilityRunThrowsNamespaceNotFoun
     auto result = lookup(&strategy, fromjson("{_id: 1}"));
 
     ASSERT_EQ(result.status, LookupResult::HandledStatus::kDocumentNotFound);
+}
+
+TEST_F(SbeSingleDocumentLookupExecutorTest, UuidTargetRequiresALocalDecision) {
+    auto eligibility = std::make_unique<MockLocalLookupEligibility>(
+        [](const boost::intrusive_ptr<ExpressionContext>&, const NamespaceString&, const Document&)
+            -> LocalLookupEligibility::Decision { return LocalLookupEligibility::Unknown{}; });
+    auto strategy = makeStrategyWithRealRecorder(std::move(eligibility));
+    createCollection();
+    insertDocuments({fromjson("{_id: 1}")});
+
+    ASSERT_THROWS_CODE(lookupByUuid(&strategy, kNss, currentUuid(), fromjson("{_id: 1}")),
+                       AssertionException,
+                       13996808);
 }
 
 TEST_F(SbeSingleDocumentLookupExecutorTest, NotFoundForEmptyCollection) {
@@ -1524,8 +1582,10 @@ protected:
     }
 
     LookupResult lookup(SingleDocumentLookupExecutor* strategy, const BSONObj& documentKey) {
-        return strategy->performLookup(
-            _expCtx, kShardedNss, boost::none, Document(documentKey), boost::optional<Timestamp>());
+        return strategy->performLookup(_expCtx,
+                                       SingleDocumentLookupTarget::byNamespace(kShardedNss),
+                                       Document(documentKey),
+                                       boost::optional<Timestamp>());
     }
 
     std::unique_ptr<DBDirectClient> _client;

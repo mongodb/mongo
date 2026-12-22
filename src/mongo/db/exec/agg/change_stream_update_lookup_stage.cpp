@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsontypes.h"
 #include "mongo/db/curop_failpoint_helpers.h"
+#include "mongo/db/exec/single_doc_lookup/lookup_target.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/pipeline/change_stream.h"
@@ -105,20 +106,22 @@ Timestamp getClusterTime(const Document& updateOp) {
 }
 
 /**
- * Returns the collection UUID to match against the lookup target, or boost::none. The UUID is only
- * required for the internal 'matchCollectionUUID' flag. When the flag is set, the event transform
- * mirrors the resume token's UUID in the event's 'collectionUUID' field, so we read it directly
- * instead of decoding the resume token keystring.
+ * Returns the collection UUID to match against the lookup target, or boost::none. The UUID is
+ * required both for the identity check ('namespaceAndUUID' / the deprecated 'matchCollectionUUID'
+ * flag) and for acquiring the collection by UUID. In either case the event transform mirrors the
+ * resume token's UUID in the event's 'collectionUUID' field, so we read it directly instead of
+ * decoding the resume token keystring.
  */
-boost::optional<UUID> getCollectionUUID(const Document& updateOp, bool shouldMatchCollectionUUID) {
-    if (!shouldMatchCollectionUUID) {
+boost::optional<UUID> getCollectionUUID(const Document& updateOp, bool requiresCollectionUUID) {
+    if (!requiresCollectionUUID) {
         return boost::none;
     }
     auto uuidVal = updateOp[DocumentSourceChangeStream::kCollectionUuidField];
     tassert(12888200,
             str::stream() << "expected the event transform to emit the '"
                           << DocumentSourceChangeStream::kCollectionUuidField
-                          << "' field on update events when matching the collection UUID, full "
+                          << "' field on update events when the lookup needs the collection "
+                             "UUID, full "
                              "object: "
                           << updateOp.toString(),
             uuidVal.getType() == BSONType::binData);
@@ -152,9 +155,28 @@ void ChangeStreamUpdateLookupStage::closeBatch() noexcept {
 
 boost::optional<Document> ChangeStreamUpdateLookupStage::performPostImageLookup(
     const Document& updateOp) {
+    // Resolve the target once through the shared helper.
+    const auto effectiveTarget =
+        change_stream::effectiveUpdateLookupTarget(*pExpCtx->getChangeStreamSpec());
+
+    // Collection streams use their own nss; broader streams parse the event's ns. For the UUID arm
+    // this is the event's stale namespace, whose db scopes the acquisition.
     auto nss = getLookupNss(pExpCtx, _changeStream, updateOp);
-    auto collectionUUID = getCollectionUUID(
-        updateOp, pExpCtx->getChangeStreamSpec()->getMatchCollectionUUIDForUpdateLookup());
+
+    SingleDocumentLookupTarget lookupTarget = [&] {
+        switch (effectiveTarget) {
+            case UpdateLookupTargetEnum::kUUID:
+                return SingleDocumentLookupTarget::byUUID(
+                    nss, getCollectionUUID(updateOp, /*requiresCollectionUUID=*/true).value());
+            case UpdateLookupTargetEnum::kNamespaceAndUUID:
+                return SingleDocumentLookupTarget::byNamespaceWithUUID(
+                    nss, getCollectionUUID(updateOp, /*requiresCollectionUUID=*/true).value());
+            case UpdateLookupTargetEnum::kNamespace:
+                return SingleDocumentLookupTarget::byNamespace(nss);
+        }
+        MONGO_UNREACHABLE_TASSERT(13996805);
+    }();
+
     auto documentKey = assertFieldHasType(updateOp,
                                           DocumentSourceChangeStream::kDocumentKeyField,
                                           BSONType::object)
@@ -177,7 +199,7 @@ boost::optional<Document> ChangeStreamUpdateLookupStage::performPostImageLookup(
 
     try {
         auto result = _lookupExecutor->performLookup(
-            pExpCtx, nss, std::move(collectionUUID), documentKey, getClusterTime(updateOp));
+            pExpCtx, lookupTarget, documentKey, getClusterTime(updateOp));
         tassert(12841001,
                 "lookup executor chain must terminate in a handled result",
                 result.status !=

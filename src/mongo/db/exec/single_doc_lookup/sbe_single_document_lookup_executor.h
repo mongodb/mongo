@@ -53,8 +53,7 @@ public:
     SbeSingleDocumentLookupExecutor& operator=(SbeSingleDocumentLookupExecutor&&) = delete;
 
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                               const NamespaceString& nss,
-                               boost::optional<UUID> collectionUUID,
+                               const SingleDocumentLookupTarget& target,
                                const Document& documentKey,
                                boost::optional<Timestamp> afterClusterTime) override;
 
@@ -226,8 +225,13 @@ private:
      * drops the cache.
      */
     CollectionAcquirer::Handle& getOrAcquireCollection(OperationContext* opCtx,
-                                                       const NamespaceString& nss,
-                                                       boost::optional<UUID> uuid);
+                                                       const SingleDocumentLookupTarget& target);
+
+    /**
+     * Whether the plan must drop orphans. The UUID-keyed form's acquisition is unversioned, so it
+     * carries no ownership filter and the shard filter cannot be planned for it.
+     */
+    bool shouldApplyShardFilter(const SingleDocumentLookupTarget& target) const;
 
     /**
      * Builds the SBE plan on first call (or after an invalidation); reuses it on every subsequent

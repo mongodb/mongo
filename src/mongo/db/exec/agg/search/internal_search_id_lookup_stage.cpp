@@ -267,11 +267,12 @@ boost::optional<Document> InternalSearchIdLookUpStage::enrich(Document event) {
     // Both executor paths return found or not-found, never kNotHandled. Local reads also apply
     // the view when the stage has no view applier. Drop missing documents and orphans below.
     using HandledStatus = SingleDocumentLookupExecutor::LookupResult::HandledStatus;
-    auto lookupResult = _lookupExecutor->performLookup(pExpCtx,
-                                                       pExpCtx->getNamespaceString(),
-                                                       pExpCtx->getUUID(),
-                                                       documentKey,
-                                                       /*afterClusterTime=*/boost::none);
+    auto lookupResult = _lookupExecutor->performLookup(
+        pExpCtx,
+        SingleDocumentLookupTarget::byNamespaceWithUUID(pExpCtx->getNamespaceString(),
+                                                        pExpCtx->getUUID().value()),
+        documentKey,
+        /*afterClusterTime=*/boost::none);
     tassert(13006201,
             "$_internalSearchIdLookup executor did not handle an _id lookup",
             lookupResult.status != HandledStatus::kNotHandled);

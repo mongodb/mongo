@@ -4,6 +4,7 @@
 #include "mongo/db/pipeline/document_source_change_stream_add_post_image.h"
 
 #include "mongo/bson/bsontypes.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/process_interface/mongo_process_interface.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/util/str.h"
@@ -18,6 +19,16 @@ using namespace std::literals::string_view_literals;
 constexpr std::string_view DocumentSourceChangeStreamAddPostImage::kStageName;
 constexpr std::string_view DocumentSourceChangeStreamAddPostImage::kFullDocumentFieldName;
 
+DocumentSource::GetModPathsReturn DocumentSourceChangeStreamAddPostImage::getModifiedPaths() const {
+    OrderedPathSet paths{std::string{kFullDocumentFieldName},
+                         std::string{kRawOplogUpdateSpecFieldName},
+                         std::string{kPreImageIdFieldName}};
+    const auto& spec = getExpCtx()->getChangeStreamSpec();
+    if (!spec || !change_stream::shouldEmitCollectionUUIDForChangeEvent(*spec)) {
+        paths.insert(std::string{DocumentSourceChangeStream::kCollectionUuidField});
+    }
+    return {GetModPathsReturn::Type::kFiniteSet, std::move(paths), {}};
+}
 
 REGISTER_INTERNAL_LITE_PARSED_DOCUMENT_SOURCE(_internalChangeStreamAddPostImage,
                                               ChangeStreamAddPostImageLiteParsed::parse);

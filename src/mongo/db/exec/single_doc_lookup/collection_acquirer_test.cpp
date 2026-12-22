@@ -90,16 +90,30 @@ DEATH_TEST_REGEX_F(CollectionAcquirerDeathTest,
 
 TEST_F(CollectionAcquirerTest, OnDemandAcquiresExistingCollection) {
     OnDemandCollectionAcquirer acquirer;
-    auto handle = acquirer.acquireCollection(operationContext(), kTestNss, boost::none);
+    auto handle = acquirer.acquireCollection(operationContext(),
+                                             SingleDocumentLookupTarget::byNamespace(kTestNss));
     ASSERT_TRUE(handle.exists());
     ASSERT_EQ(handle.nss(), kTestNss);
 }
 
 TEST_F(CollectionAcquirerTest, OnDemandReportsMissingCollectionAsNonExistent) {
     OnDemandCollectionAcquirer acquirer;
-    auto handle = acquirer.acquireCollection(operationContext(), kOtherNss, boost::none);
+    auto handle = acquirer.acquireCollection(operationContext(),
+                                             SingleDocumentLookupTarget::byNamespace(kOtherNss));
     ASSERT_FALSE(handle.exists());
     ASSERT_EQ(handle.nss(), kOtherNss);
+}
+
+TEST_F(CollectionAcquirerTest, OnDemandAcquiresByUuidResolvingTheCurrentNamespace) {
+    const auto uuid = acquireTestCollection().uuid();
+    OnDemandCollectionAcquirer acquirer;
+    // The event's namespace is stale (kOtherNss); the UUID identifies the collection, and the
+    // acquisition resolves its current name.
+    auto handle = acquirer.acquireCollection(operationContext(),
+                                             SingleDocumentLookupTarget::byUUID(kOtherNss, uuid));
+    ASSERT_TRUE(handle.exists());
+    ASSERT_EQ(handle.nss(), kTestNss);
+    ASSERT_EQ(handle.uuid(), uuid);
 }
 
 // --- PreAcquiredCollectionAcquirer ------------------------------------------------------------
@@ -109,7 +123,8 @@ TEST_F(CollectionAcquirerTest, PreAcquiredReturnsHeldAcquisitionForMatchingNss) 
     auto expectedUuid = acquisition.uuid();
     PreAcquiredCollectionAcquirer acquirer(std::move(stasher), std::move(acquisition));
 
-    auto handle = acquirer.acquireCollection(operationContext(), kTestNss, boost::none);
+    auto handle = acquirer.acquireCollection(operationContext(),
+                                             SingleDocumentLookupTarget::byNamespace(kTestNss));
     ASSERT_TRUE(handle.exists());
     ASSERT_EQ(handle.nss(), kTestNss);
     ASSERT_EQ(handle.uuid(), expectedUuid);
@@ -127,7 +142,18 @@ DEATH_TEST_REGEX_F(CollectionAcquirerDeathTest,
                    "Tripwire assertion.*12841102") {
     auto [stasher, acquisition] = stashTestCollection();
     PreAcquiredCollectionAcquirer acquirer(std::move(stasher), std::move(acquisition));
-    acquirer.acquireCollection(operationContext(), kOtherNss, boost::none);
+    acquirer.acquireCollection(operationContext(),
+                               SingleDocumentLookupTarget::byNamespace(kOtherNss));
+}
+
+DEATH_TEST_REGEX_F(CollectionAcquirerDeathTest,
+                   PreAcquiredTassertsOnByUuidTarget,
+                   "Tripwire assertion.*13996806") {
+    auto [stasher, acquisition] = stashTestCollection();
+    PreAcquiredCollectionAcquirer acquirer(std::move(stasher), std::move(acquisition));
+    // The upfront acquisition was by name; it must not silently serve a UUID-keyed target.
+    acquirer.acquireCollection(operationContext(),
+                               SingleDocumentLookupTarget::byUUID(kTestNss, UUID::gen()));
 }
 
 TEST_F(CollectionAcquirerTest, PreAcquiredAcceptsMatchingUuid) {
@@ -135,7 +161,9 @@ TEST_F(CollectionAcquirerTest, PreAcquiredAcceptsMatchingUuid) {
     auto expectedUuid = acquisition.uuid();
     PreAcquiredCollectionAcquirer acquirer(std::move(stasher), std::move(acquisition));
 
-    auto handle = acquirer.acquireCollection(operationContext(), kTestNss, expectedUuid);
+    auto handle = acquirer.acquireCollection(
+        operationContext(),
+        SingleDocumentLookupTarget::byNamespaceWithUUID(kTestNss, expectedUuid));
     ASSERT_TRUE(handle.exists());
     ASSERT_EQ(handle.uuid(), expectedUuid);
 }
@@ -147,7 +175,9 @@ TEST_F(CollectionAcquirerTest, PreAcquiredThrowsOnUuidMismatch) {
     // silently served from the held acquisition, but must also not crash the server: this is a
     // real, expected runtime occurrence (a stale event racing a rename+recreate), not a
     // programming-contract violation, so it's a catchable CollectionUUIDMismatch, not a tassert.
-    ASSERT_THROWS_CODE(acquirer.acquireCollection(operationContext(), kTestNss, UUID::gen()),
+    ASSERT_THROWS_CODE(acquirer.acquireCollection(
+                           operationContext(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(kTestNss, UUID::gen())),
                        DBException,
                        ErrorCodes::CollectionUUIDMismatch);
 }
@@ -170,7 +200,9 @@ TEST_F(CollectionAcquirerTest, PreAcquiredRestoresBeforeUuidCheckAcrossDropRecre
             operationContext(), kTestNss, CollectionOptions()));
     }
 
-    ASSERT_THROWS_CODE(acquirer.acquireCollection(operationContext(), kTestNss, originalUuid),
+    ASSERT_THROWS_CODE(acquirer.acquireCollection(
+                           operationContext(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(kTestNss, originalUuid)),
                        DBException,
                        ErrorCodes::QueryPlanKilled);
 }

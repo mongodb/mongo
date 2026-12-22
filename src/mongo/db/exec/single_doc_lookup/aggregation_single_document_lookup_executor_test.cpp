@@ -9,7 +9,12 @@
 #include "mongo/db/exec/single_doc_lookup/single_document_lookup_stats.h"
 #include "mongo/db/exec/single_doc_lookup/single_document_lookup_stats_test_util.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
+#include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/process_interface/stub_mongo_process_interface.h"
+#include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
+#include "mongo/db/shard_role/shard_catalog/collection_options.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/uuid.h"
@@ -86,7 +91,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, FoundDocumentReturnsKHandled
     auto executor = makeExecutor();
 
     auto result =
-        executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1));
+        executor.performLookup(getExpCtx(),
+                               SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                               documentKey,
+                               Timestamp(100, 1));
 
     ASSERT(result.status == HandledStatus::kDocumentFound);
     ASSERT_BSONOBJ_EQ(result.document->toBson(), BSON("_id" << 7 << "v" << 1));
@@ -98,7 +106,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, AbsentDocumentReturnsKHandle
     auto executor = makeExecutor();
 
     auto result =
-        executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1));
+        executor.performLookup(getExpCtx(),
+                               SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                               documentKey,
+                               Timestamp(100, 1));
 
     ASSERT(result.status == HandledStatus::kDocumentNotFound);
     ASSERT_FALSE(result.document.has_value());
@@ -109,7 +120,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, BuildsMajorityReadConcernFro
     auto mock = installMock(boost::none);
     auto executor = makeExecutor();
 
-    executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1));
+    executor.performLookup(getExpCtx(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                           documentKey,
+                           Timestamp(100, 1));
 
     ASSERT(mock->lastReadConcern.has_value());
     ASSERT_BSONOBJ_EQ(*mock->lastReadConcern,
@@ -121,7 +135,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, NoReadConcernWhenAfterCluste
     auto mock = installMock(boost::none);
     auto executor = makeExecutor();
 
-    executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, boost::none);
+    executor.performLookup(getExpCtx(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                           documentKey,
+                           boost::none);
 
     ASSERT_FALSE(mock->lastReadConcern.has_value());
 }
@@ -130,7 +147,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, ForwardsNssUuidAndDocumentKe
     auto mock = installMock(boost::none);
     auto executor = makeExecutor();
 
-    executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, boost::none);
+    executor.performLookup(getExpCtx(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                           documentKey,
+                           boost::none);
 
     ASSERT_EQ(mock->lastNss, nss);
     ASSERT(mock->lastCollectionUUID == boost::optional<UUID>(collectionUUID));
@@ -150,9 +170,15 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, RecordsFoundAndNotFoundIntoA
 
     auto executor = makeExecutor();
     installMock(Document{{"_id", 7}, {"v", 1}});
-    executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1));
+    executor.performLookup(getExpCtx(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                           documentKey,
+                           Timestamp(100, 1));
     installMock(boost::none);
-    executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1));
+    executor.performLookup(getExpCtx(),
+                           SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                           documentKey,
+                           Timestamp(100, 1));
 
     const auto after = snapshotAggregationCell(capturer);
     ASSERT_EQ(after.found, before.found + 1);
@@ -181,7 +207,10 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, ThrownLookupPropagatesAndRec
     auto executor = makeExecutor();
 
     ASSERT_THROWS_CODE(
-        executor.performLookup(getExpCtx(), nss, collectionUUID, documentKey, Timestamp(100, 1)),
+        executor.performLookup(getExpCtx(),
+                               SingleDocumentLookupTarget::byNamespaceWithUUID(nss, collectionUUID),
+                               documentKey,
+                               Timestamp(100, 1)),
         DBException,
         ErrorCodes::TooManyMatchingDocuments);
 
@@ -191,6 +220,75 @@ TEST_F(AggregationSingleDocumentLookupExecutorTest, ThrownLookupPropagatesAndRec
     ASSERT_EQ(after.notHandled, before.notHandled);
     ASSERT_EQ(after.latencyCount, before.latencyCount);
     ASSERT_EQ(after.latencySum, before.latencySum);
+}
+
+class CatalogBackedAggregationSingleDocumentLookupExecutorTest : public CatalogTestFixture {
+protected:
+    void setUp() override {
+        CatalogTestFixture::setUp();
+        ASSERT_OK(storageInterface()->createCollection(
+            operationContext(), currentNss, CollectionOptions()));
+        collectionUUID = acquireCollectionMaybeLockFree(
+                             operationContext(),
+                             CollectionAcquisitionRequest::fromOpCtx(
+                                 operationContext(), currentNss, AcquisitionPrerequisites::kRead))
+                             .uuid();
+        _expCtx = make_intrusive<ExpressionContextForTest>(operationContext(), staleNss);
+    }
+
+    std::shared_ptr<MockLookupSingleDocumentProcessInterface> installMock(
+        boost::optional<Document> result) {
+        auto mock = std::make_shared<MockLookupSingleDocumentProcessInterface>();
+        mock->_result = std::move(result);
+        _expCtx->setMongoProcessInterface(mock);
+        return mock;
+    }
+
+    AggregationSingleDocumentLookupExecutor makeExecutor() {
+        return AggregationSingleDocumentLookupExecutor{
+            exec::SingleDocumentLookupStatsRecorder::makeUpdateLookupAggregationRecorder()};
+    }
+
+    const NamespaceString staleNss =
+        NamespaceString::createNamespaceString_forTest("testdb.oldcoll");
+    const NamespaceString currentNss =
+        NamespaceString::createNamespaceString_forTest("testdb.newcoll");
+    UUID collectionUUID = UUID::gen();
+    const Document documentKey = Document{{"_id", 7}};
+
+    boost::intrusive_ptr<ExpressionContextForTest> _expCtx;
+};
+
+TEST_F(CatalogBackedAggregationSingleDocumentLookupExecutorTest,
+       UUIDKeyedTargetResolvesCurrentNamespace) {
+    auto mock = installMock(Document{{"_id", 7}, {"v", 1}});
+    auto executor = makeExecutor();
+
+    auto result =
+        executor.performLookup(_expCtx,
+                               SingleDocumentLookupTarget::byUUID(staleNss, collectionUUID),
+                               documentKey,
+                               boost::none);
+
+    ASSERT(result.status == HandledStatus::kDocumentFound);
+    ASSERT_EQ(mock->callCount, 1);
+    ASSERT_EQ(mock->lastNss, currentNss);
+    ASSERT(mock->lastCollectionUUID == boost::optional<UUID>(collectionUUID));
+}
+
+TEST_F(CatalogBackedAggregationSingleDocumentLookupExecutorTest,
+       UUIDKeyedTargetWithDroppedCollectionReturnsNotFound) {
+    auto mock = installMock(Document{{"_id", 7}, {"v", 1}});
+    auto executor = makeExecutor();
+
+    auto result = executor.performLookup(_expCtx,
+                                         SingleDocumentLookupTarget::byUUID(staleNss, UUID::gen()),
+                                         documentKey,
+                                         boost::none);
+
+    ASSERT(result.status == HandledStatus::kDocumentNotFound);
+    ASSERT_FALSE(result.document.has_value());
+    ASSERT_EQ(mock->callCount, 0);
 }
 
 }  // namespace

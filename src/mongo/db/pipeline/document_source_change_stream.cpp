@@ -583,6 +583,32 @@ Timestamp DocumentSourceChangeStream::getStartTimeForNewStream(
     return currentTime.addTicks(1).asTimestamp();
 }
 
+PrivilegeVector DocumentSourceChangeStream::LiteParsed::requiredPrivileges(
+    bool isMongos, bool bypassDocumentValidation) const {
+    PrivilegeVector privileges;
+    if (_nss.isAdminDB() && _nss.isCollectionlessAggregateNS()) {
+        // Watching a whole cluster.
+        privileges.emplace_back(ResourcePattern::forAnyNormalResource(_nss.tenantId()), actions);
+    } else if (_nss.isCollectionlessAggregateNS()) {
+        // Watching a whole database.
+        privileges.emplace_back(ResourcePattern::forDatabaseName(_nss.dbName()), actions);
+    } else {
+        // Watching a single collection. Note if this is in the admin database it will fail at parse
+        // time.
+        privileges.emplace_back(ResourcePattern::forExactNamespace(_nss), actions);
+    }
+
+    auto spec = DocumentSourceChangeStreamSpec::parse(_originalBson.embeddedObject(),
+                                                      IDLParserContext("$changeStream"));
+    if (spec.getUpdateLookupTarget() == UpdateLookupTargetEnum::kUUID) {
+        // A UUID-keyed lookup can read a namespace other than the one the stream was authorized on
+        // after a rename, so require the cluster-level direct-shard privilege.
+        privileges.emplace_back(ResourcePattern::forClusterResource(_nss.tenantId()),
+                                ActionType::issueDirectShardOperations);
+    }
+    return privileges;
+}
+
 void DocumentSourceChangeStream::LiteParsed::assertPermittedInAPIVersion(
     const APIParameters& apiParameters) const {
     if (!apiParameters.getAPIVersion() || *apiParameters.getAPIVersion() != "1" ||
@@ -828,6 +854,22 @@ void DocumentSourceChangeStream::assertIsLegalSpecification(
             "'updateLookup'",
             !spec.getMatchCollectionUUIDForUpdateLookup() ||
                 spec.getFullDocument() == FullDocumentModeEnum::kUpdateLookup);
+
+    uassert(13996800,
+            "updateLookupTarget may only be specified when fullDocument is 'updateLookup'",
+            !spec.getUpdateLookupTarget() ||
+                spec.getFullDocument() == FullDocumentModeEnum::kUpdateLookup);
+
+    uassert(13996802,
+            "updateLookupTarget and matchCollectionUUIDForUpdateLookup are mutually exclusive",
+            !spec.getUpdateLookupTarget() || !spec.getMatchCollectionUUIDForUpdateLookup());
+
+    // A routed stream cannot resolve a UUID acquisition without shard-version placement checks.
+    if (spec.getUpdateLookupTarget() == UpdateLookupTargetEnum::kUUID) {
+        uassert(13996809,
+                "updateLookupTarget:'uuid' is not supported for streams opened through mongos",
+                !expCtx->getInRouter() && !expCtx->getFromRouter());
+    }
 
     uassert(50865,
             "Do not specify both 'resumeAfter' and 'startAfter' in a $changeStream stage",

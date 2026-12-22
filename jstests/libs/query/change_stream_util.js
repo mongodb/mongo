@@ -3058,3 +3058,32 @@ export function itWhenEndOfTransactionIsUsable(db, name, block) {
         return block.call(this);
     });
 }
+
+/**
+ * Defines a mochalite test case skipped in multiversion suites, where a binary predating the
+ * feature under test may be present. Prefer this over excluding the whole test file, which would
+ * also drop the coverage of cases that do run on the older binary.
+ */
+export function itNotInMultiversion(name, block) {
+    it(name, function () {
+        if (isMultiversion) {
+            jsTest.log.info("Skipping test case in multiversion", {name});
+            return;
+        }
+        return block.call(this);
+    });
+}
+
+/**
+ * Defines a mochalite test case skipped when 'conn' is a mongos. Prefer this over excluding the
+ * whole test file, so direct-to-mongod passthroughs keep their coverage of the same cases.
+ */
+export function itOnMongod(conn, name, block) {
+    it(name, function () {
+        if (FixtureHelpers.isMongos(conn)) {
+            jsTest.log.info("Skipping test case against mongos", {name});
+            return;
+        }
+        return block.call(this);
+    });
+}

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/bson/timestamp.h"
+#include "mongo/db/exec/single_doc_lookup/lookup_target.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/shard_role_transaction_resources_stasher_for_pipeline.h"
@@ -12,6 +13,7 @@
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/intrusive_counter.h"
+#include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/str.h"
 #include "mongo/util/uuid.h"
 
@@ -97,7 +99,7 @@ public:
     virtual ~CollectionAcquirer() = default;
 
     /**
-     * Returns a Handle for 'nss' that the caller can use immediately. Implementations are
+     * Returns a Handle for 'target' that the caller can use immediately. Implementations are
      * responsible for ensuring the returned acquisition reflects the current catalog state.
      *
      * The returned object owns any per-call resources (stasher handle, refcount on the underlying
@@ -105,8 +107,7 @@ public:
      * CollectionAcquisition.
      */
     virtual Handle acquireCollection(OperationContext* opCtx,
-                                     const NamespaceString& nss,
-                                     boost::optional<UUID> uuid) = 0;
+                                     const SingleDocumentLookupTarget& target) = 0;
 };
 
 /**
@@ -137,13 +138,15 @@ public:
     }
 
     Handle acquireCollection(OperationContext* opCtx,
-                             const NamespaceString& nss,
-                             boost::optional<UUID> collectionUuid) override {
+                             const SingleDocumentLookupTarget& target) override {
+        tassert(13996806,
+                "PreAcquiredCollectionAcquirer cannot serve a UUID-keyed target",
+                !target.isUUIDKeyed());
         tassert(12841102,
                 str::stream() << "PreAcquiredCollectionAcquirer: requested nss '"
-                              << nss.toStringForErrorMsg() << "' does not match held nss '"
+                              << target.nss().toStringForErrorMsg() << "' does not match held nss '"
                               << _collection.nss().toStringForErrorMsg() << "'",
-                _collection.nss() == nss);
+                _collection.nss() == target.nss());
 
         // Restore stashed TransactionResources before using CollectionPtr. While the cursor is
         // parked the acquisition is yielded; CollectionPtr is only valid again after restore.
@@ -152,7 +155,8 @@ public:
             std::make_unique<HandleTransactionResourcesFromStasher>(opCtx, _stasher.get());
 
         // After restore, reject a caller UUID that does not match the live collection.
-        checkCollectionUUIDMismatch(opCtx, nss, _collection.getCollectionPtr(), collectionUuid);
+        checkCollectionUUIDMismatch(
+            opCtx, _collection.nss(), _collection.getCollectionPtr(), target.expectedUUID());
         return Handle(_collection, std::move(handle));
     }
 
@@ -167,12 +171,37 @@ private:
 class OnDemandCollectionAcquirer : public CollectionAcquirer {
 public:
     Handle acquireCollection(OperationContext* opCtx,
-                             const NamespaceString& nss,
-                             boost::optional<UUID> uuid) override {
-        return Handle(
-            acquireCollectionMaybeLockFree(opCtx,
-                                           CollectionAcquisitionRequest::fromOpCtx(
-                                               opCtx, nss, AcquisitionPrerequisites::kRead, uuid)));
+                             const SingleDocumentLookupTarget& target) override {
+        return Handle(acquireCollectionMaybeLockFree(opCtx, makeAcquisitionRequest(opCtx, target)));
+    }
+
+private:
+    /**
+     * Builds the acquisition request: ByNamespace acquires by name, ByNamespaceWithUUID also
+     * verifies the UUID, and ByUUID acquires by UUID alone with no ShardVersion.
+     */
+    CollectionAcquisitionRequest makeAcquisitionRequest(OperationContext* opCtx,
+                                                        const SingleDocumentLookupTarget& target) {
+        return std::visit(OverloadedVisitor{
+                              [&opCtx](const SingleDocumentLookupTarget::ByNamespace& arm)
+                                  -> CollectionAcquisitionRequest {
+                                  return CollectionAcquisitionRequest::fromOpCtx(
+                                      opCtx, arm.nss, AcquisitionPrerequisites::kRead, boost::none);
+                              },
+                              [&opCtx](const SingleDocumentLookupTarget::ByNamespaceWithUUID& arm)
+                                  -> CollectionAcquisitionRequest {
+                                  return CollectionAcquisitionRequest::fromOpCtx(
+                                      opCtx, arm.nss, AcquisitionPrerequisites::kRead, arm.uuid);
+                              },
+                              [&opCtx, &target](const SingleDocumentLookupTarget::ByUUID& arm)
+                                  -> CollectionAcquisitionRequest {
+                                  return CollectionAcquisitionRequest::fromOpCtx(
+                                      opCtx,
+                                      NamespaceStringOrUUID{target.dbName(), arm.uuid},
+                                      AcquisitionPrerequisites::kRead);
+                              },
+                          },
+                          target.kind);
     }
 };
 

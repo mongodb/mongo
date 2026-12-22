@@ -717,6 +717,48 @@ TEST(ChangeStreamEventTransformTest, ShowExpandedEventsEmitsCollectionUUIDWithou
     ASSERT_VALUE_EQ(event[DocumentSourceChangeStream::kCollectionUuidField], Value(testUuid()));
 }
 
+TEST(ChangeStreamEventTransformTest, UpdateLookupTargetUUIDEmitsCollectionUUID) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kUUID);
+
+    auto event = applyTransformationWithSpec(makeUpdateOplogEntry(), spec);
+    ASSERT_VALUE_EQ(event[DocumentSourceChangeStream::kCollectionUuidField], Value(testUuid()));
+}
+
+TEST(ChangeStreamEventTransformTest, UpdateLookupTargetNamespaceAndUUIDEmitsCollectionUUID) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kNamespaceAndUUID);
+
+    auto event = applyTransformationWithSpec(makeUpdateOplogEntry(), spec);
+    ASSERT_VALUE_EQ(event[DocumentSourceChangeStream::kCollectionUuidField], Value(testUuid()));
+}
+
+TEST(ChangeStreamEventTransformTest, UpdateLookupTargetNamespaceOmitsCollectionUUID) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kNamespace);
+
+    auto event = applyTransformationWithSpec(makeUpdateOplogEntry(), spec);
+    ASSERT_TRUE(event[DocumentSourceChangeStream::kCollectionUuidField].missing());
+}
+
+TEST(ChangeStreamEventTransformTest, UpdateLookupTargetUUIDOmitsUUIDOnNonUpdateEvents) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setFullDocument(FullDocumentModeEnum::kUpdateLookup);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kUUID);
+
+    auto insertEntry = makeOplogEntry(repl::OpTypeEnum::kInsert,
+                                      nss,
+                                      BSON("_id" << 1 << "x" << 2),  // o
+                                      testUuid(),
+                                      boost::none,        // fromMigrate
+                                      BSON("_id" << 1));  // o2
+    auto event = applyTransformationWithSpec(insertEntry, spec);
+    ASSERT_TRUE(event[DocumentSourceChangeStream::kCollectionUuidField].missing());
+}
+
 // Exposes the protected makeResumeToken() so its version selection can be tested directly.
 class ChangeStreamEventTransformationForTest final : public ChangeStreamEventTransformation {
 public:

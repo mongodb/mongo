@@ -119,6 +119,16 @@ constexpr std::string_view kScanStartTimestamp{"scanStartTimestamp"};
 constexpr std::string_view kLookback{"lookback"};
 }  // namespace
 
+UpdateLookupTargetEnum effectiveUpdateLookupTarget(const DocumentSourceChangeStreamSpec& spec) {
+    if (spec.getUpdateLookupTarget()) {
+        return *spec.getUpdateLookupTarget();
+    }
+    if (spec.getMatchCollectionUUIDForUpdateLookup().value_or(false)) {
+        return UpdateLookupTargetEnum::kNamespaceAndUUID;
+    }
+    return UpdateLookupTargetEnum::kNamespace;
+}
+
 bool showEndOfTransactionRequested(const DocumentSourceChangeStreamSpec& spec) {
     return spec.getShowEndOfTransaction().value_or(ShowEndOfTransactionModeEnum::kOff) !=
         ShowEndOfTransactionModeEnum::kOff;

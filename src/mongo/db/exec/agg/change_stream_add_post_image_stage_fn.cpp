@@ -15,6 +15,7 @@
 #include "mongo/db/exec/single_doc_lookup/single_document_lookup_stats.h"
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/pipeline/change_stream.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream_add_post_image.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
@@ -168,13 +169,23 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamAddPostImageToS
         const auto& expCtx = changeStreamAddPostImageDS->getExpCtx();
         auto ifrCtx = expCtx->getIfrContext();
         const auto forcedEngine = getForcedUpdateLookupEngine();
-        const bool isOptimized = ifrCtx &&
-            ifrCtx->getSavedFlagValue(
-                feature_flags::gFeatureFlagChangeStreamOptimizedUpdateLookup) &&
-            forcedEngine != ForcedUpdateLookupEngine::kAggregation;
+        const bool isOptimizationEnabled = ifrCtx &&
+            ifrCtx->getSavedFlagValue(feature_flags::gFeatureFlagChangeStreamOptimizedUpdateLookup);
+        const bool isOptimized =
+            isOptimizationEnabled && forcedEngine != ForcedUpdateLookupEngine::kAggregation;
         const bool isCollectionStream =
             ChangeStream::getChangeStreamType(expCtx->getNamespaceString()) ==
             ChangeStreamType::kCollection;
+
+        // A UUID-keyed lookup needs the optimized path: it acquires the collection by UUID, which
+        // the aggregation executor (the legacy path's only strategy) cannot do. Reject the stream
+        // here, at construction, rather than failing every lookup later.
+        if (const auto& spec = expCtx->getChangeStreamSpec(); spec &&
+            change_stream::effectiveUpdateLookupTarget(*spec) == UpdateLookupTargetEnum::kUUID) {
+            uassert(13996803,
+                    "updateLookupTarget=uuid requires the optimized updateLookup path",
+                    isOptimizationEnabled);
+        }
 
         return make_intrusive<exec::agg::ChangeStreamUpdateLookupStage>(
             changeStreamAddPostImageDS->kStageName,

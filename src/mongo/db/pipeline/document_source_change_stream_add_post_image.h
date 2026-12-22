@@ -62,15 +62,10 @@ public:
         BSONElement elem, const boost::intrusive_ptr<ExpressionContext>& expCtx);
 
     /**
-     * Only modifies: "fullDocument", "updateModification", "preImageId".
+     * Modifies "fullDocument", "updateModification" and "preImageId". Also strips the internal
+     * "collectionUUID" field when it is not user-visible through showExpandedEvents.
      */
-    GetModPathsReturn getModifiedPaths() const final {
-        return {GetModPathsReturn::Type::kFiniteSet,
-                {std::string{kFullDocumentFieldName},
-                 std::string{kRawOplogUpdateSpecFieldName},
-                 std::string{kPreImageIdFieldName}},
-                {}};
-    }
+    GetModPathsReturn getModifiedPaths() const final;
 
     StageConstraints constraints(PipelineSplitState pipeState) const final {
         tassert(13836101,

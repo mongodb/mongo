@@ -109,6 +109,14 @@ ResumeTokenData resolveResumeTokenFromSpec(const boost::intrusive_ptr<Expression
                                            const DocumentSourceChangeStreamSpec& spec);
 
 /**
+ * The effective lookup identity for the 'updateLookup' post-image lookup: the explicit
+ * 'updateLookupTarget' when set, else 'namespaceAndUUID' when the existing internal
+ * 'matchCollectionUUIDForUpdateLookup' flag is set, else 'namespace'. The two options are mutually
+ * exclusive (validated when the spec is parsed).
+ */
+UpdateLookupTargetEnum effectiveUpdateLookupTarget(const DocumentSourceChangeStreamSpec& spec);
+
+/**
  * Returns true if 'collectionUUID' is a user-visible field of the change events produced for the
  * given change stream spec.
  */

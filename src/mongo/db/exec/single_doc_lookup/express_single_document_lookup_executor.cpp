@@ -105,8 +105,7 @@ std::unique_ptr<PlanExecutor, PlanExecutor::Deleter> makeExpressExecutor(
 
 SingleDocumentLookupExecutor::LookupResult ExpressSingleDocumentLookupExecutor::performLookup(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
-    const NamespaceString& nss,
-    boost::optional<UUID> collectionUUID,
+    const SingleDocumentLookupTarget& target,
     const Document& documentKey,
     boost::optional<Timestamp> afterClusterTime) {
     OperationContext* opCtx = expCtx->getOperationContext();
@@ -123,26 +122,37 @@ SingleDocumentLookupExecutor::LookupResult ExpressSingleDocumentLookupExecutor::
         // acquiring the collection and therefore we always pass NoHeldAcquisition.
         return _localEligibility->run(
             expCtx,
-            nss,
+            target.nss(),
             documentKey,
             LocalLookupEligibility::NoHeldAcquisition{},
             [&](const LocalLookupEligibility::Decision& decision) -> LookupResult {
-                // The document does not live on local shard. Early exit.
+                // UUID-keyed targets cannot be re-routed on a non-local decision.
                 if (!LocalLookupEligibility::isLocal(decision)) {
+                    uassert(13996801,
+                            "a UUID-keyed updateLookup requires the document to be local",
+                            !target.isUUIDKeyed());
                     return {LookupResult::HandledStatus::kNotHandled, boost::none};
                 }
 
-                // Create ScopedSetShardRole given the local routing decision.
-                const auto& local = std::get<LocalLookupEligibility::Local>(decision);
-                auto shardRoleScope = createScopedShardRole(opCtx, nss, local);
-                auto coll = _collectionAcquirer->acquireCollection(opCtx, nss, collectionUUID);
+                // Name-keyed only; lambda avoids assigning the non-assignable ScopedSetShardRole.
+                const auto shardRoleScope = [&]() -> boost::optional<ScopedSetShardRole> {
+                    if (target.isUUIDKeyed()) {
+                        return boost::none;
+                    }
+                    return createScopedShardRole(
+                        opCtx, target.nss(), std::get<LocalLookupEligibility::Local>(decision));
+                }();
+
+                auto coll = _collectionAcquirer->acquireCollection(opCtx, target);
                 if (!coll.exists()) {
                     return {LookupResult::HandledStatus::kDocumentNotFound, boost::none};
                 }
                 assertLocalLookupReadAtOrAfter(opCtx, afterClusterTime);
 
+                // The plan is built against the namespace the acquisition resolved -- for the
+                // UUID-keyed form that is the collection's CURRENT name.
                 auto exec = makeExpressExecutor(
-                    opCtx, nss, coll, documentKey, !_eligibilityChecksShardKeyOwnership);
+                    opCtx, coll.nss(), coll, documentKey, shouldApplyShardFilter(target));
                 if (!exec) {
                     return {LookupResult::HandledStatus::kNotHandled, boost::none};
                 }
@@ -182,6 +192,14 @@ SingleDocumentLookupExecutor::LookupResult ExpressSingleDocumentLookupExecutor::
         }
     }
     return result;
+}
+
+bool ExpressSingleDocumentLookupExecutor::shouldApplyShardFilter(
+    const SingleDocumentLookupTarget& target) const {
+    if (target.isUUIDKeyed()) {
+        return false;
+    }
+    return !_eligibilityChecksShardKeyOwnership;
 }
 
 }  // namespace mongo::exec::agg

@@ -152,8 +152,7 @@ public:
 class AlwaysNotHandledLookupExecutor final : public exec::agg::SingleDocumentLookupExecutor {
 public:
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>&,
-                               const NamespaceString&,
-                               boost::optional<UUID>,
+                               const exec::agg::SingleDocumentLookupTarget&,
                                const Document&,
                                boost::optional<Timestamp>) override {
         return {LookupResult::HandledStatus::kNotHandled, boost::none};
@@ -1671,8 +1670,7 @@ public:
     explicit InMemoryLookupExecutor(std::vector<Document> docs) : _docs(std::move(docs)) {}
 
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>&,
-                               const NamespaceString&,
-                               boost::optional<UUID>,
+                               const exec::agg::SingleDocumentLookupTarget&,
                                const Document& documentKey,
                                boost::optional<Timestamp>) override {
         for (const auto& doc : _docs) {

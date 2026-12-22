@@ -5,6 +5,7 @@
 
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/exec/single_doc_lookup/lookup_target.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/expression_context.h"
@@ -44,6 +45,9 @@ public:
     /**
      * Performs a single-document lookup by _id.
      *
+     * 'target' names the collection to read from -- see SingleDocumentLookupTarget for the three
+     * forms.
+     *
      * 'afterClusterTime', when set, is the clusterTime of the change event being enriched; the
      * lookup must observe the document at or after it. Absent for non-change-stream callers.
      *
@@ -51,8 +55,7 @@ public:
      */
     [[nodiscard]] virtual LookupResult performLookup(
         const boost::intrusive_ptr<ExpressionContext>& expCtx,
-        const NamespaceString& nss,
-        boost::optional<UUID> collectionUUID,
+        const SingleDocumentLookupTarget& target,
         const Document& documentKey,
         boost::optional<Timestamp> afterClusterTime) = 0;
 
@@ -86,19 +89,17 @@ public:
     }
 
     LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                               const NamespaceString& nss,
-                               boost::optional<UUID> collectionUUID,
+                               const SingleDocumentLookupTarget& target,
                                const Document& documentKey,
                                boost::optional<Timestamp> afterClusterTime) override {
-        auto result =
-            _primary->performLookup(expCtx, nss, collectionUUID, documentKey, afterClusterTime);
+        auto result = _primary->performLookup(expCtx, target, documentKey, afterClusterTime);
         if (result.status != LookupResult::HandledStatus::kNotHandled) {
             return result;
         }
 
         // Release any resources before running the fallback executor.
         _primary->releaseResources();
-        return _fallback->performLookup(expCtx, nss, collectionUUID, documentKey, afterClusterTime);
+        return _fallback->performLookup(expCtx, target, documentKey, afterClusterTime);
     }
 
     void setPlanSummaryStatsSink(PlanSummaryStats* sink) override {

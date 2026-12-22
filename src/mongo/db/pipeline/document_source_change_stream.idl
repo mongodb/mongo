@@ -38,6 +38,23 @@ enums:
             # Post-images are required. Throw an exception if not available.
             kRequired: "required"
 
+    UpdateLookupTarget:
+        description:
+            Possible ways for the 'updateLookup' post-image lookup to identify the collection to
+            read from. This is an internal parameter of the $changeStream stage.
+        type: string
+        values:
+            # Look the collection up by the change event's namespace.
+            kNamespace: "namespace"
+            # Look the collection up by the change event's namespace, and require the acquired
+            # collection's UUID to match the event's -- a mismatch reports a null fullDocument.
+            kNamespaceAndUUID: "namespaceAndUUID"
+            # Look the collection up by the change event's collection UUID alone, resolved against
+            # the current catalog, so the lookup keeps finding the stored document after the
+            # collection has been renamed. A lookup reports a null fullDocument when no collection
+            # with the event's UUID exists (dropped, resharded, or moved across databases).
+            kUUID: "uuid"
+
     ChangeStreamReaderVersion:
         description: Possible change stream reader versions, with respect to shard-targeting behavior.
         type: string
@@ -214,6 +231,18 @@ structs:
                     collection where UUID matches the one from the corresponding change
                     event. In case of a mismatch, null document will be returned.
                 query_shape: literal
+
+            updateLookupTarget:
+                type: UpdateLookupTarget
+                optional: true
+                description: >-
+                    An internal flag that selects how the 'updateLookup' post-image lookup
+                    identifies the collection to read from: by the event's namespace ('namespace',
+                    the default when unset), by the event's namespace with a UUID check
+                    ('namespaceAndUUID'),
+                    or by the event's collection UUID alone ('uuid'). Only valid with
+                    'fullDocument: updateLookup'.
+                query_shape: parameter
 
             version:
                 type: ChangeStreamReaderVersion

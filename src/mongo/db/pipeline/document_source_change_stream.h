@@ -80,19 +80,7 @@ public:
         // events are filtered out of the stream unless the user may read system.js, see
         // 'DocumentSourceChangeStream::resolveAllCollectionsRegex()'.
         PrivilegeVector requiredPrivileges(bool isMongos,
-                                           bool bypassDocumentValidation) const override {
-            if (_nss.isAdminDB() && _nss.isCollectionlessAggregateNS()) {
-                // Watching a whole cluster.
-                return {Privilege(ResourcePattern::forAnyNormalResource(_nss.tenantId()), actions)};
-            } else if (_nss.isCollectionlessAggregateNS()) {
-                // Watching a whole database.
-                return {Privilege(ResourcePattern::forDatabaseName(_nss.dbName()), actions)};
-            } else {
-                // Watching a single collection. Note if this is in the admin database it will fail
-                // at parse time.
-                return {Privilege(ResourcePattern::forExactNamespace(_nss), actions)};
-            }
-        }
+                                           bool bypassDocumentValidation) const override;
 
         ReadConcernSupportResult supportsReadConcern(repl::ReadConcernLevel level,
                                                      bool isImplicitDefault) const override {

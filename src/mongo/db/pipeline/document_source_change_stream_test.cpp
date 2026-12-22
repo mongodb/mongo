@@ -246,6 +246,23 @@ std::vector<GetNextResult> runShardPipeline(ChangeStreamStageTest* test,
     return results;
 }
 
+TEST(EffectiveUpdateLookupTargetTest, DefaultsDeprecatedFlagAndExplicitPrecedence) {
+    DocumentSourceChangeStreamSpec spec;
+    ASSERT(change_stream::effectiveUpdateLookupTarget(spec) == UpdateLookupTargetEnum::kNamespace);
+
+    spec.setMatchCollectionUUIDForUpdateLookup(true);
+    ASSERT(change_stream::effectiveUpdateLookupTarget(spec) ==
+           UpdateLookupTargetEnum::kNamespaceAndUUID);
+
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kNamespace);
+    ASSERT(change_stream::effectiveUpdateLookupTarget(spec) == UpdateLookupTargetEnum::kNamespace);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kNamespaceAndUUID);
+    ASSERT(change_stream::effectiveUpdateLookupTarget(spec) ==
+           UpdateLookupTargetEnum::kNamespaceAndUUID);
+    spec.setUpdateLookupTarget(UpdateLookupTargetEnum::kUUID);
+    ASSERT(change_stream::effectiveUpdateLookupTarget(spec) == UpdateLookupTargetEnum::kUUID);
+}
+
 TEST_F(ChangeStreamStageTest, ShouldRejectNonObjectArg) {
     auto expCtx = getExpCtx();
 
@@ -466,6 +483,86 @@ TEST_F(ChangeStreamStageTest, ShouldRejectMatchCollectionUUIDForUpdateLookupWith
             expCtx),
         AssertionException,
         12888201);
+}
+
+TEST_F(ChangeStreamStageTest, ShouldRejectUpdateLookupTargetWithoutUpdateLookup) {
+    auto expCtx = getExpCtx();
+
+    // Omitting 'fullDocument' defaults to 'default', not 'updateLookup'.
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(
+            BSON(DSChangeStream::kStageName << BSON("updateLookupTarget" << "uuid")).firstElement(),
+            expCtx),
+        AssertionException,
+        13996800);
+
+    // 'updateLookupTarget: "namespace"' is explicitly allowed (it is the default behavior).
+    ASSERT_DOES_NOT_THROW(DSChangeStream::createFromBson(
+                              BSON(DSChangeStream::kStageName << BSON(
+                                       "updateLookupTarget" << "namespace"
+                                                            << "fullDocument" << "updateLookup"))
+                                  .firstElement(),
+                              expCtx););
+
+    // 'updateLookupTarget' is only allowed for 'updateLookup'.
+    ASSERT_DOES_NOT_THROW(
+        DSChangeStream::createFromBson(
+            BSON(DSChangeStream::kStageName << BSON("updateLookupTarget" << "uuid" << "fullDocument"
+                                                                         << "updateLookup"))
+                .firstElement(),
+            expCtx););
+
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(
+            BSON(DSChangeStream::kStageName << BSON("updateLookupTarget" << "uuid" << "fullDocument"
+                                                                         << "required"))
+                .firstElement(),
+            expCtx),
+        AssertionException,
+        13996800);
+
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(
+            BSON(DSChangeStream::kStageName << BSON("updateLookupTarget" << "uuid" << "fullDocument"
+                                                                         << "whenAvailable"))
+                .firstElement(),
+            expCtx),
+        AssertionException,
+        13996800);
+
+    // 'updateLookupTarget' and the deprecated 'matchCollectionUUIDForUpdateLookup' are mutually
+    // exclusive.
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(
+            BSON(DSChangeStream::kStageName
+                 << BSON("updateLookupTarget" << "uuid"
+                                              << "matchCollectionUUIDForUpdateLookup" << true
+                                              << "fullDocument" << "updateLookup"))
+                .firstElement(),
+            expCtx),
+        AssertionException,
+        13996802);
+}
+
+TEST_F(ChangeStreamStageTest, ShouldRejectUUIDUpdateLookupTargetThroughRouter) {
+    auto expCtx = getExpCtx();
+    auto* client = expCtx->getOperationContext()->getClient();
+    setClientPrivileges(client,
+                        {Privilege(ResourcePattern::forClusterResource(boost::none),
+                                   ActionType::issueDirectShardOperations)});
+    const auto spec =
+        BSON(DSChangeStream::kStageName << BSON("updateLookupTarget" << "uuid"
+                                                                     << "fullDocument"
+                                                                     << "updateLookup"));
+
+    expCtx->setInRouter(true);
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(spec.firstElement(), expCtx), AssertionException, 13996809);
+
+    expCtx->setInRouter(false);
+    expCtx->setFromRouter(true);
+    ASSERT_THROWS_CODE(
+        DSChangeStream::createFromBson(spec.firstElement(), expCtx), AssertionException, 13996809);
 }
 
 TEST_F(ChangeStreamStageTest, ShouldRejectBothStartAtOperationTimeAndResumeAfterOptions) {
@@ -916,6 +1013,41 @@ TEST_F(ChangeStreamStageTest, CreatingChangeStreamSucceedsWithValidVersions) {
         }
         ASSERT_TRUE(found);
     }
+}
+
+// 'updateLookupTarget' is internal: it is omitted from the serialized spec when unset, and the
+// unset case resolves to kNamespace in code via change_stream::effectiveUpdateLookupTarget().
+TEST_F(ChangeStreamStageTest, UpdateLookupTargetSerializationOmitsUnsetField) {
+    auto serializeChangeStreamSpec = [&](BSONObj spec) {
+        auto pipeline = DSChangeStream::createFromBson(spec.firstElement(), getExpCtx());
+        ASSERT_FALSE(pipeline.empty());
+
+        for (auto& stage : pipeline) {
+            if (stage->isInstanceOf<DocumentSourceChangeStreamTransform>()) {
+                std::vector<Value> serialization;
+                stage->serializeToArray(serialization);
+                ASSERT_EQ(serialization.size(), 1UL);
+                ASSERT_EQ(serialization[0].getType(), BSONType::object);
+                return serialization[0]
+                    .getDocument()
+                    .getField(DocumentSourceChangeStreamTransform::kStageName)
+                    .getDocument();
+            }
+        }
+        MONGO_UNREACHABLE;
+    };
+
+    auto unset = serializeChangeStreamSpec(BSON("$changeStream" << BSONObj()));
+    ASSERT_TRUE(unset.getField("updateLookupTarget"sv).missing());
+
+    auto updateLookupOnly =
+        serializeChangeStreamSpec(BSON("$changeStream" << BSON("fullDocument" << "updateLookup")));
+    ASSERT_TRUE(updateLookupOnly.getField("updateLookupTarget"sv).missing());
+
+    auto set = serializeChangeStreamSpec(
+        BSON("$changeStream" << BSON("fullDocument" << "updateLookup"
+                                                    << "updateLookupTarget" << "uuid")));
+    ASSERT_EQ("uuid", set.getField("updateLookupTarget"sv).getStringData());
 }
 
 TEST_F(ChangeStreamStageTest, CreatingChangeStreamSucceedsWithoutAnyVersion) {
