@@ -539,7 +539,7 @@ TEST_F(SamplingEstimatorTest, SampleManagerSamplesChargeTheirMemoryUntilDestroye
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshShufflesFullCollScanSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
+    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     constexpr int kNumDocs = 50;
     std::vector<BSONObj> docs;
@@ -784,7 +784,7 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshLeavesOtherCollectionsSamplesU
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshDeletesPageWithoutGenId) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
+    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
