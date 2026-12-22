@@ -4468,7 +4468,8 @@ void PipelinedOplogApplierRunTest::assertSerializedSplitResolution(bool abort) {
     _opObserver->onUpdateFn = [&, onUpdate](OperationContext* opCtx,
                                             const OplogUpdateEntryArgs& args) {
         onUpdate(opCtx, args);
-        if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace) {
+        if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace &&
+            !resolutionUpdateReached) {
             resolutionUpdateReached.set();
             _txnTableGate.release.get();
         }
@@ -4498,7 +4499,6 @@ void PipelinedOplogApplierRunTest::assertSerializedSplitResolution(bool abort) {
         ASSERT_FALSE(second.reached.waitFor(_opCtx.get(), Milliseconds(200)));
         ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
         ASSERT_EQ(pool->numSessionsForUser_forTest(systemUid), 0U);
-        _opObserver->onUpdateFn = onUpdate;
     }
     waitForGate(second);
     waitForPublication(nextPrepare);
