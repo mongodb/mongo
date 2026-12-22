@@ -23,8 +23,9 @@ export function isSessionEstablishmentConcurrencyLimiterEnabled(conn) {
 
 /**
  * Returns the id of the log line for an error in a connection's first message (such as a failed
- * TLS handshake) that ends the connection. Always returns 22988 until SECL is implemented.
+ * TLS handshake) that ends the connection. With SECL, the error happens while the connection is
+ * established, before the session workflow runs.
  */
 export function getFirstMessageErrorLogId(conn) {
-    return 22988;
+    return isSessionEstablishmentConcurrencyLimiterEnabled(conn) ? 13921801 : 22988;
 }

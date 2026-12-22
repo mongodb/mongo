@@ -331,7 +331,7 @@ Future<Message> CommonAsioSession::asyncSourceMessage(const BatonHandle& baton) 
 
 Status CommonAsioSession::waitForData() try {
     ensureSync();
-    if (!_readAheadBytes.empty()) {
+    if (isDataBuffered()) {
         return Status::OK();
     }
     asio::error_code ec;
@@ -343,7 +343,7 @@ Status CommonAsioSession::waitForData() try {
 
 Future<void> CommonAsioSession::asyncWaitForData() try {
     ensureAsync();
-    if (!_readAheadBytes.empty()) {
+    if (isDataBuffered()) {
         return Future<void>::makeReady();
     }
     return getSocket().async_wait(asio::ip::tcp::socket::wait_read, UseFuture{});
@@ -687,6 +687,10 @@ ExecutorFuture<void> CommonAsioSession::pollForProxyProtocolHeader(const Reactor
            })
         .until([deadline, proxyHeaderTimeout, reactor](
                    StatusWith<boost::optional<ParserResults>> sw) {
+            // When `proxyProtocolTimeoutSecs` is zero, this check fails even if the first peek
+            // returned a complete header. Both `transport_options.idl` and `HandoffSession`
+            // allow a complete header already buffered in the socket in that case.
+            // TODO(SERVER-141372): Reconcile the differences in behavior.
             uassert(10382800,
                     fmt::format("Did not receive proxy protocol header within the time limit: {}",
                                 proxyHeaderTimeout),
@@ -714,29 +718,20 @@ ExecutorFuture<void> CommonAsioSession::pollForProxyProtocolHeader(const Reactor
 
 namespace {
 
-Status proxyProtocolTimeoutStatus(Seconds timeout) {
-    return {
-        ErrorCodes::NetworkTimeout,
-        fmt::format("Did not receive proxy protocol header within the time limit: {}", timeout)};
+Status establishmentTimeoutStatus() {
+    return {ErrorCodes::NetworkTimeout, "Connection establishment deadline expired"};
 }
 
 }  // namespace
 
-Future<void> CommonAsioSession::sourceProxyProtocolHeader() {
+Future<void> CommonAsioSession::sourceProxyProtocolHeader(
+    std::chrono::steady_clock::time_point establishmentDeadline) {
     invariant(isIngress());
-    const Seconds timeout{gProxyProtocolTimeoutSecs.loadRelaxed()};
-    if (timeout <= Seconds{0}) {
-        // If the timeout is configured to be zero, then we always fail immediately.
-        // This is inconsistent with the policy documented for `proxyProtocolTimeoutSecs` in
-        // `transport_options.idl`, and is inconsistent with the corresponding implementation in
-        // `HandoffSession`, but is consistent with the implementation in
-        // `pollForProxyProtocolHeader`.
-        // TODO(SERVER-141372): Reconcile the differences in behavior.
-        return handleProxyProtocolError(proxyProtocolTimeoutStatus(timeout));
+    if (std::chrono::steady_clock::now() >= establishmentDeadline) {
+        return handleProxyProtocolError(establishmentTimeoutStatus());
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout.count());
 
-    return readProxyProtocolHeader(proxyProtocolMaxHeaderSize(), deadline)
+    return readProxyProtocolHeader(proxyProtocolMaxHeaderSize(), establishmentDeadline)
         .then([self = sharedThis()](const ParserResults& results) {
             self->applyProxyParseResults(results);
             self->_readAheadBytes.erase(self->_readAheadBytes.begin(),
@@ -745,12 +740,12 @@ Future<void> CommonAsioSession::sourceProxyProtocolHeader() {
                 self->_readAheadBytes = std::vector<char>{};  // release the memory
             }
         })
-        .onError([self = sharedThis(), deadline, timeout](Status status) {
+        .onError([self = sharedThis(), establishmentDeadline](Status status) {
             // A timeout looks like `CallbackCanceled` due to `readProxyProtocolHeader`'s use of the
             // `asio::cancel_at` token.
             if (status == ErrorCodes::CallbackCanceled &&
-                std::chrono::steady_clock::now() >= deadline) {
-                status = proxyProtocolTimeoutStatus(timeout);
+                std::chrono::steady_clock::now() >= establishmentDeadline) {
+                status = establishmentTimeoutStatus();
             }
             return self->handleProxyProtocolError(std::move(status));
         });
@@ -779,26 +774,135 @@ Future<ParserResults> CommonAsioSession::readProxyProtocolHeader(
         });
 }
 
-void CommonAsioSession::moveSocketTo(asio::io_context& ioContext) {
+void CommonAsioSession::moveSocketTo(const asio::any_io_executor& executor) {
+    invariant(_blockingMode == unknown);
+    std::lock_guard lg(_sslSocketLock);
+    GenericSocket& socket = getSocket();
+    socket = moveSocketToExecutor(socket, executor);
 #ifdef MONGO_CONFIG_SSL
-    invariant(!_sslSocket);
-#endif
-    const auto protocol = _socket.local_endpoint().protocol();
-    const auto fd = _socket.release();
-    GenericSocket moved(ioContext);
-    std::error_code ec;
-    (void)moved.assign(protocol, fd, ec);
-    if (ec) {
-        // `assign` does not take ownership of `fd` when it fails. Give `fd` back to `_socket`, so
-        // that ending the session closes the connection.
-        std::error_code restoreEc;
-        (void)_socket.assign(protocol, fd, restoreEc);
-        if (restoreEc) {
-            closeNativeHandle(fd);
-        }
-        throw asio::system_error(ec, "moveSocketTo");
+    if (_sslSocket) {
+        _sslSocket->rebind_executor(socket.get_executor());
     }
-    _socket = std::move(moved);
+#endif
+}
+
+void CommonAsioSession::cancelEstablishment() {
+    std::lock_guard lg(_sslSocketLock);
+    if (_establishmentFinished) {
+        return;
+    }
+    asio::post(getSocket().get_executor(), [this, anchor = shared_from_this()] {
+        std::lock_guard lg(_sslSocketLock);
+        if (_establishmentFinished) {
+            return;
+        }
+        std::error_code ignored;
+        (void)getSocket().cancel(ignored);
+    });
+}
+
+void CommonAsioSession::markEstablishmentFinished() {
+    std::lock_guard lg(_sslSocketLock);
+    _establishmentFinished = true;
+}
+
+Future<void> CommonAsioSession::doSessionEstablishment(
+    std::chrono::steady_clock::time_point establishmentDeadline) {
+    invariant(isIngress());
+    // An already-buffered header could otherwise complete before an expired timer runs.
+    if (std::chrono::steady_clock::now() >= establishmentDeadline) {
+        markEstablishmentFinished();
+        end();
+        return establishmentTimeoutStatus();
+    }
+
+    // ssl::stream does not support per-operation cancellation, so asio::cancel_at cannot
+    // bound the handshake. Instead, the timer cancels whatever is pending on the socket. It runs on
+    // the socket's strand, so it never overlaps the reads and the handshake.
+    struct Deadline {
+        explicit Deadline(const GenericSocket::executor_type& executor) : timer(executor) {}
+        asio::steady_timer timer;
+        bool expired = false;
+        bool finished = false;
+    };
+    auto deadline = std::make_shared<Deadline>(_socket.get_executor());
+    deadline->timer.expires_at(establishmentDeadline);
+    deadline->timer.async_wait([this, deadline, weak = weak_from_this()](std::error_code ec) {
+        const auto anchor = weak.lock();
+        if (ec || deadline->finished || !anchor) {
+            return;
+        }
+        deadline->expired = true;
+        std::lock_guard lg(_sslSocketLock);
+        std::error_code ignored;
+        (void)getSocket().cancel(ignored);
+        // Also fails I/O started later by completions that were already queued.
+        (void)getSocket().shutdown(GenericSocket::shutdown_both, ignored);
+    });
+
+    static constexpr auto kHeaderSize = sizeof(MSGHEADER::Value);
+    auto header = std::make_shared<std::array<char, kHeaderSize>>();
+    const size_t buffered = asio::buffer_copy(asio::buffer(*header), asio::buffer(_readAheadBytes));
+    _readAheadBytes.erase(_readAheadBytes.begin(), _readAheadBytes.begin() + buffered);
+    Future<size_t> headerRead = buffered == kHeaderSize
+        ? Future<size_t>::makeReady(0)
+        : Future<size_t>(
+              asio::async_read(_socket,
+                               asio::buffer(header->data() + buffered, kHeaderSize - buffered),
+                               UseFuture{}));
+
+#ifdef MONGO_CONFIG_SSL
+    auto established =
+        std::move(headerRead)
+            .then([this, header](size_t) {
+                return maybeHandshakeSSLForIngress(asio::buffer(*header));
+            })
+            .then([this, header](bool ranTLS) {
+                if (!ranTLS) {
+                    _readAheadBytes.insert(_readAheadBytes.begin(), header->begin(), header->end());
+                }
+                _ranHandshake = true;
+                _sslMayHoldUnreadData = ranTLS;
+            });
+#else
+    auto established = std::move(headerRead).then([this, header](size_t) {
+        _readAheadBytes.insert(_readAheadBytes.begin(), header->begin(), header->end());
+    });
+#endif
+    return std::move(established)
+        .onCompletion([this, anchor = shared_from_this(), deadline](Status status) {
+            // Runs on the socket's strand, so a cancellation that cancelEstablishment()
+            // posted either runs before this, or sees the flag and leaves the socket alone once it
+            // has moved to the ingress reactor.
+            markEstablishmentFinished();
+            deadline->finished = true;
+            deadline->timer.cancel();
+            // A final synchronous continuation that finishes before the timer runs wins.
+            if (status.isOK() && !deadline->expired) {
+                return status;
+            }
+            if (deadline->expired) {
+                status = establishmentTimeoutStatus();
+            }
+
+            if (ErrorCodes::isNetworkError(status.code()) ||
+                ErrorCodes::isInterruption(status.code()) ||
+                status == ErrorCodes::CallbackCanceled) {
+                LOGV2_DEBUG(13921800,
+                            2,
+                            "Network error while establishing ingress connection",
+                            "remote"_attr = remote(),
+                            "error"_attr = status);
+            } else {
+                LOGV2(13921801,
+                      "Error establishing ingress connection. Ending connection from remote",
+                      "error"_attr = status,
+                      "remote"_attr = remote(),
+                      "connectionId"_attr = id());
+            }
+            end();
+            return status;
+        });
 }
 
 Future<Message> CommonAsioSession::sourceMessageImpl(const BatonHandle& baton) {
@@ -867,6 +971,8 @@ Future<void> CommonAsioSession::read(const MutableBufferSequence& buffers,
                                      const BatonHandle& baton) {
 #ifdef MONGO_CONFIG_SSL
     if (_sslSocket) {
+        // Reading through the stream consumes what the handshake left buffered in it.
+        _sslMayHoldUnreadData = false;
         return opportunisticRead(*_sslSocket, buffers, baton);
     } else if (!_ranHandshake) {
         invariant(buffers.size() >= sizeof(MSGHEADER::Value));
@@ -1231,6 +1337,12 @@ bool CommonAsioSession::checkForHTTPRequest(const Buffer& buffers) {
 }
 
 bool CommonAsioSession::isExemptedByCIDRList(const CIDRList& exemptions) const {
+    // With SECL, neither the proxy's address nor the proxied source exempts a proxied
+    // session. Only accepting it on the priority proxy interface gives it priority treatment.
+    if (_tl->isSeclEnabled() &&
+        (isConnectedToLoadBalancerPort() || isConnectedToProxyUnixSocket())) {
+        return false;
+    }
     return transport::util::isExemptedByCIDRList(
         getProxiedSrcRemoteAddr(), localAddr(), exemptions);
 }

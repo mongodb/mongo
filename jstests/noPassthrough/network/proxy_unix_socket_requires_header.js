@@ -160,6 +160,7 @@ function proxySocketOptions(prefix, fileGroupId) {
         proxyUnixSocketPrefix: prefix,
         setParameter: {
             proxyProtocolTimeoutSecs: 1,
+            ingressEstablishmentTimeoutMillis: 1000,
             logComponentVerbosity: {network: {verbosity: 4}},
         },
     };

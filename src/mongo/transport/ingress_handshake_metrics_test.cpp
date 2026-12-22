@@ -145,17 +145,38 @@ TEST(IngressHandshakeMetricsTest, TLSHandshakeServerStatusHistogramUsesBucketCou
     ASSERT_GT(serverStatusHistogram.nFields(), 1);
 }
 
-// Get the value of the `averageTimeToCompletedAuthMicros` instrument from the metrics tree.
-boost::optional<double> getAverageTimeToCompletedAuthMicros() {
+boost::optional<double> getNetworkMovingAverage(std::string_view metricName) {
     BSONObjBuilder b;
     appendMergedTrees({&globalMetricTreeSet()[ClusterRole::None]}, b);
     const BSONObj obj = b.obj();
     const BSONObj network = obj.getObjectField("metrics").getObjectField("network");
-    const BSONElement elem = network.getField("averageTimeToCompletedAuthMicros");
+    const BSONElement elem = network.getField(metricName);
     if (elem.eoo()) {
         return boost::none;
     }
     return elem.Double();
+}
+
+// Get the value of the `averageTimeToCompletedAuthMicros` instrument from the metrics tree.
+boost::optional<double> getAverageTimeToCompletedAuthMicros() {
+    return getNetworkMovingAverage("averageTimeToCompletedAuthMicros");
+}
+
+// A TLS handshake that completes before the session starts (i.e. during session establishment)
+// still contributes to the average time to complete the TLS handshake.
+TEST(IngressHandshakeMetricsTest, TLSHandshakeBeforeSessionStartRecordsAverageTime) {
+    const auto before = getNetworkMovingAverage("averageTimeToCompletedTLSHandshakeMicros");
+
+    // Longer than the current average, so the sample must raise it.
+    TickSourceMock<Milliseconds> tickSource;
+    IngressHandshakeMetrics metrics;
+    metrics.onTLSHandshakeStarted(&tickSource);
+    tickSource.advance(Milliseconds(static_cast<long long>(before.value_or(0) / 1000) + 7777));
+    metrics.onTLSHandshakeCompleted();
+
+    const auto after = getNetworkMovingAverage("averageTimeToCompletedTLSHandshakeMicros");
+    ASSERT_THAT(after, Optional(Gt(0.0)));
+    EXPECT_GT(*after, before.value_or(0));
 }
 
 // Ensure that we don't try to calculate time to complete an auth if the auth did not complete.

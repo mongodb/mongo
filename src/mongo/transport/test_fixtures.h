@@ -202,6 +202,26 @@ public:
         _onStartSession = std::move(cb);
     }
 
+    bool refuseIfAtSessionLimit(transport::Session& session,
+                                std::size_t admittedNotStarted) override {
+        return _refuseIfAtSessionLimit && _refuseIfAtSessionLimit(session, admittedNotStarted);
+    }
+
+    void startAdmittedSession(std::shared_ptr<transport::Session> session) override {
+        _startedAdmitted.fetchAndAdd(1);
+        startSession(std::move(session));
+    }
+
+    /** Must be set before the transport layer starts accepting the sessions it applies to. */
+    void setRefuseIfAtSessionLimit(std::function<bool(const transport::Session&, std::size_t)> cb) {
+        _refuseIfAtSessionLimit = std::move(cb);
+    }
+
+    /** Number of sessions started with startAdmittedSession(). */
+    int numStartedAdmittedSessions() const {
+        return _startedAdmitted.load();
+    }
+
     void onLoadBalancerPeerSet(bool) override {}
 
 private:
@@ -211,6 +231,8 @@ private:
     }
 
     std::function<void(SessionThread&)> _onStartSession;
+    std::function<bool(const transport::Session&, std::size_t)> _refuseIfAtSessionLimit;
+    AtomicWord<int> _startedAdmitted{0};
     synchronized_value<std::vector<std::unique_ptr<SessionThread>>> _sessions;
 };
 

@@ -307,6 +307,15 @@ public:
         sessionManager()->startSession(_session);
     }
 
+    void admitSession() {
+        ASSERT_FALSE(sessionManager()->refuseIfAtSessionLimit(*_session, 0));
+    }
+
+    /** Launches a SessionWorkflow for the current session, already admitted against the limit. */
+    void startAdmittedSession() {
+        sessionManager()->startAdmittedSession(_session);
+    }
+
     MockServiceEntryPoint* sep() {
         return checked_cast<MockServiceEntryPoint*>(
             getServiceContext()->getService()->getServiceEntryPoint());
@@ -640,6 +649,33 @@ TEST_F(SessionWorkflowTest, GetOpenSession) {
     joinSessions();
     ASSERT_EQ(sessionManager()->getSessionStats().numOpenSessions, 0);
     ASSERT_EQ(sessionManager()->getSessionStats().numCreatedSessions, 1);
+}
+
+TEST_F(SessionWorkflowTest, AdmittedSessionStartsAtSessionLimit) {
+    admitSession();
+    FailPointEnableBlock fp("rejectNewNonPriorityConnections");
+    startAdmittedSession();
+    ASSERT_EQ(sessionManager()->getSessionStats().numOpenSessions, 1);
+    ASSERT_EQ(sessionManager()->getSessionStats().numRejectedSessions, 0);
+    expect<Event::sessionSourceMessage>(kShutdownError);
+    expect<Event::sepEndSession>();
+    joinSessions();
+}
+
+TEST_F(SessionWorkflowTest, AdmittedSessionKeepsPrivilegeAtStartup) {
+    const std::string ip = "127.0.0.1";
+    initializeNewSession(HostAndPort(ip, 27017), SockAddr::create(ip, 27017, AF_INET));
+    {
+        unittest::ServerParameterGuard guard{"maxIncomingConnectionsOverride",
+                                             BSON("ranges" << BSONArray(BSON("0" << ip)))};
+        admitSession();
+    }
+    startAdmittedSession();
+    const auto privileged = sessionManager()->getSessionStats().numPrivilegedSessions;
+    expect<Event::sessionSourceMessage>(kShutdownError);
+    expect<Event::sepEndSession>();
+    joinSessions();
+    ASSERT_EQ(privileged, 1);
 }
 
 /**

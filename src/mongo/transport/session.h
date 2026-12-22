@@ -218,8 +218,8 @@ public:
     }
 
     /**
-     * Returns whether the SessionManager classified this session as privileged when it was
-     * started. The classification is fixed at that point and is not re-evaluated, so later changes
+     * Returns whether the SessionManager classified this session as privileged at admission
+     * (at startup if not admitted earlier). The classification is fixed then, so later changes
      * to the runtime-settable maxIncomingConnectionsOverride do not affect it.
      */
     bool isPrivileged() const {
@@ -338,10 +338,7 @@ protected:
      */
     bool _isConnectedToPriorityPort{false};
 
-    /**
-     * Whether the SessionManager classified this session as privileged (exempt from connection
-     * limits) when it was started. See isPrivileged().
-     */
+    /** Whether the session was privileged at admission. See isPrivileged(). */
     bool _isPrivileged{false};
 
     /**

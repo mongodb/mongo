@@ -12,6 +12,8 @@
 #include "mongo/util/demangle.h"
 #include "mongo/util/fail_point.h"
 
+#include <chrono>
+
 namespace mongo::transport {
 
 extern FailPoint asioTransportLayerShortOpportunisticReadWrite;
@@ -78,21 +80,42 @@ protected:
     virtual ExecutorFuture<void> pollForProxyProtocolHeader(const ReactorHandle& reactor) = 0;
 
     /**
-     * Reads and applies a PROXY protocol header as its bytes arrive. The socket must be associated
-     * with a running `io_context`, and continuations run there. On failure, the session is ended.
+     * Reads and applies a PROXY protocol header using the remaining time until
+     * `establishmentDeadline`. The socket must be associated with a running `io_context`,
+     * and continuations run there. On failure, the session is ended.
      * An implementation must ensure that `*this` is not destroyed before the returned future is
      * ready.
      */
-    virtual Future<void> sourceProxyProtocolHeader() = 0;
+    virtual Future<void> sourceProxyProtocolHeader(
+        std::chrono::steady_clock::time_point establishmentDeadline) = 0;
 
     /**
-     * Re-associates the socket with `ioContext`. There must be no outstanding operations on the
-     * socket, and the session must not have been used for IO other than PROXY header parsing.
-     * The purpose of `moveSocketTo` is to move accepted sockets out of the acceptor reactor and
-     * into the ingress reactor after PROXY header parsing is complete.
+     * Reads the first message header and, if it is a TLS ClientHello, completes the TLS handshake,
+     * using the remaining time until `establishmentDeadline`. Plaintext bytes are kept for
+     * the first sourceMessage(). Same socket requirements as sourceProxyProtocolHeader(). On
+     * failure, the session is ended.
+     *
+     * The caller must keep the session alive until the returned future is ready.
+     */
+    virtual Future<void> doSessionEstablishment(
+        std::chrono::steady_clock::time_point establishmentDeadline) = 0;
+
+    /**
+     * Cancels the establishment IO pending on the socket, on the socket's executor, so that
+     * sourceProxyProtocolHeader() or doSessionEstablishment() fails promptly. Does nothing once
+     * doSessionEstablishment() has completed. May be called from any thread.
+     */
+    virtual void cancelEstablishment() = 0;
+
+    /**
+     * Re-associates the socket, and any TLS stream on it, with `executor`. There must be no
+     * outstanding operations on the socket, and its blocking mode must not have been set yet, so
+     * the session may only have been used for establishment IO (the PROXY header, the first
+     * message header, and the TLS handshake). SECL uses it to move an accepted socket to another
+     * listener's establishment reactor, and then to the ingress reactor once established.
      * See the comment above `_ingressReactor` in `asio_transport_layer.h`.
      */
-    virtual void moveSocketTo(asio::io_context& ioContext) = 0;
+    virtual void moveSocketTo(const asio::any_io_executor& executor) = 0;
 };
 
 }  // namespace mongo::transport

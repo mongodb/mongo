@@ -38,6 +38,8 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/notification.h"
+#include "mongo/util/concurrency/thread_name.h"
+#include "mongo/util/net/cidr.h"
 #include "mongo/util/net/sock.h"
 #include "mongo/util/net/socket_utils.h"
 #include "mongo/util/net/ssl_manager.h"
@@ -46,13 +48,16 @@
 #include "mongo/util/static_immortal.h"
 #include "mongo/util/synchronized_value.h"
 #include "mongo/util/time_support.h"
+#include "mongo/util/timer.h"
 #include "mongo/util/waitable.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <queue>
 #include <string_view>
@@ -66,6 +71,7 @@
 
 #ifdef MONGO_CONFIG_SSL
 #include "mongo/util/net/ssl.hpp"
+#include "mongo/util/net/ssl_peer_info.h"
 #endif
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kTest
@@ -466,14 +472,14 @@ TEST(AsioTransportLayer, StopAcceptingSessionsBeforeStart) {
  * Verifies that calling stopAcceptingSessions() while the listener thread has been spawned but
  * has not yet acquired the transport layer mutex does not cause a deadlock.
  */
-TEST(AsioTransportLayer, StopAcceptingSessionsDuringListenerStartup) {
+void stopDuringListenerStartup(const AsioTransportLayer::Options& options) {
     // Pause the listener thread as it begins running, simulating the race window where
     // shutdown/stopAcceptingSessions can run between thread spawn and _runListener body.
     auto failPoint =
         std::make_unique<FailPointEnableBlock>("asioTransportLayerHangAtListenerStart");
 
-    auto transportLayer = std::make_unique<AsioTransportLayer>(
-        defaultTLAOptions(), std::make_unique<test::MockSessionManager>());
+    auto transportLayer =
+        std::make_unique<AsioTransportLayer>(options, std::make_unique<test::MockSessionManager>());
     ASSERT_OK(transportLayer->setup());
 
     // start() spawns the listener thread and CV-waits for it to become "started".
@@ -495,6 +501,10 @@ TEST(AsioTransportLayer, StopAcceptingSessionsDuringListenerStartup) {
     failPointReset.join();
     startThread.join();
     transportLayer->shutdown();
+}
+
+TEST(AsioTransportLayer, StopAcceptingSessionsDuringListenerStartup) {
+    stopDuringListenerStartup(defaultTLAOptions());
 }
 
 #ifndef _WIN32
@@ -1096,6 +1106,16 @@ private:
     int _port;
 };
 
+TEST(AsioTransportLayer, SECLStopDuringPriorityListenerStartup) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagSessionEstablishmentConcurrencyLimiter",
+                                               true};
+    ScopedValueGuard<bool> secl{gSessionEstablishmentConcurrencyLimiterEnabled, true};
+    ReservedPort priority;
+    auto options = defaultTLAOptions();
+    options.priorityPort = priority.port();
+    stopDuringListenerStartup(options);
+}
+
 constexpr std::string_view kProxyV1Header = "PROXY TCP4 192.168.0.1 192.168.0.11 56324 443\r\n";
 
 /** Returns a serialized OP_MSG containing a `ping` command. */
@@ -1237,6 +1257,670 @@ TEST(AsioTransportLayer, EventDrivenProxyProtocolLargeHeader) {
     ASSERT_OK(server.received.get().getStatus());
 }
 #endif
+
+/**
+ * A transport layer with the Session Establishment Concurrency Limiter (SECL) enabled. Listens on a
+ * load balancer port, on proxy unix sockets, and, if `withPriorityPort`, on a priority port.
+ */
+class SECLServer {
+public:
+    explicit SECLServer(int establishmentThreads = 2, bool withPriorityPort = false)
+        : _threads{gIngressEstablishmentThreads, establishmentThreads},
+          _priorityThreads{gIngressEstablishmentPriorityThreads, establishmentThreads},
+          _fixture{_options(withPriorityPort)} {}
+
+    TestFixture& fixture() {
+        return _fixture;
+    }
+
+    int port() {
+        return _fixture.tla().listenerMainPort();
+    }
+
+    int priorityPort() {
+        return _reservedPriorityPort->port();
+    }
+
+    asio::ip::tcp::socket connectToMainPort(asio::io_context& ioContext) {
+        asio::ip::tcp::socket socket(ioContext);
+        socket.connect(asio::ip::tcp::endpoint(testHostAddr(), port()));
+        return socket;
+    }
+
+    asio::ip::tcp::socket connectToLoadBalancerPort(asio::io_context& ioContext) {
+        asio::ip::tcp::socket socket(ioContext);
+        socket.connect(asio::ip::tcp::endpoint(testHostAddr(), _reservedLoadBalancerPort.port()));
+        return socket;
+    }
+
+#ifndef _WIN32
+    asio::local::stream_protocol::socket connectToProxyUnixSocket(asio::io_context& ioContext,
+                                                                  int port) {
+        asio::local::stream_protocol::socket socket(ioContext);
+        socket.connect(asio::local::stream_protocol::endpoint(
+            makeProxyUnixSockPath(port, _proxySocketDir.path().string())));
+        return socket;
+    }
+#endif
+
+    BSONObj stats() {
+        BSONObjBuilder bob;
+        _fixture.tla().appendStatsForServerStatus(&bob);
+        return bob.obj();
+    }
+
+    long long stat(std::string_view name) {
+        return stats()[name].Long();
+    }
+
+    void waitForStat(std::string_view name, long long expected) {
+        const auto deadline = Date_t::now() + Seconds(30);
+        while (stat(name) != expected) {
+            ASSERT_LT(Date_t::now(), deadline) << name << " never reached " << expected;
+            sleepFor(Milliseconds(10));
+        }
+    }
+
+    void waitForPendingEstablishment(long long expected) {
+        waitForStat("connsPendingEstablishment", expected);
+    }
+
+private:
+    AsioTransportLayer::Options _options(bool withPriorityPort) {
+        auto options = defaultTLAOptions();
+        if (withPriorityPort) {
+            _reservedPriorityPort.emplace();
+            options.priorityPort = _reservedPriorityPort->port();
+        }
+        options.loadBalancerPort = _reservedLoadBalancerPort.port();
+#ifndef _WIN32
+        options.unixProxySocketPrefix = _proxySocketDir.path().string();
+#endif
+        return options;
+    }
+
+    unittest::ServerParameterGuard _featureFlag{"featureFlagSessionEstablishmentConcurrencyLimiter",
+                                                true};
+    ScopedValueGuard<bool> _secl{gSessionEstablishmentConcurrencyLimiterEnabled, true};
+    ScopedValueGuard<int> _threads;
+    ScopedValueGuard<int> _priorityThreads;
+    boost::optional<ReservedPort> _reservedPriorityPort;
+    ReservedPort _reservedLoadBalancerPort;
+#ifndef _WIN32
+    UnixDomainSocketTempDir _proxySocketDir;
+#endif
+    TestFixture _fixture;
+};
+
+/** A value for ingressConnectionEstablishmentRateLimiterBypass that matches the test's clients. */
+BSONObj clientBypassList() {
+    return BSON("ranges" << BSON_ARRAY(testHostName() + "/32"));
+}
+
+/**
+ * Returns the error that ends reading, which happens when the server closes the socket, or no error
+ * if the server leaves the socket open until the timeout.
+ */
+std::error_code readUntilClosed(asio::ip::tcp::socket& socket,
+                                std::chrono::seconds timeout = std::chrono::seconds(30)) {
+    auto& ioContext = static_cast<asio::io_context&>(socket.get_executor().context());
+    char byte;
+    std::error_code result;
+    bool timedOut = false;
+    std::function<void()> readNext = [&] {
+        socket.async_read_some(asio::buffer(&byte, 1), [&](const std::error_code& ec, size_t) {
+            if (ec) {
+                result = ec;
+            } else if (!timedOut) {
+                readNext();
+            }
+        });
+    };
+    readNext();
+    ioContext.restart();
+    ioContext.run_for(timeout);
+    if (!result) {
+        timedOut = true;
+        socket.cancel();
+        ioContext.restart();
+        ioContext.run();
+        return {};
+    }
+    return result;
+}
+
+TEST(AsioTransportLayer, SECLReadTimeoutDoesNotRearm) {
+    TCPSocketPair sockets;
+    auto& client = sockets.clientSocket();
+    asio::write(sockets.serverSocket(), asio::buffer("ab", 2));
+    sockets.serverSocket().shutdown(asio::ip::tcp::socket::shutdown_send);
+    client.wait(asio::ip::tcp::socket::wait_read);
+    ASSERT_FALSE(readUntilClosed(client, std::chrono::seconds(0)));
+    char byte;
+    ASSERT_EQ(client.read_some(asio::buffer(&byte, 1)), 1);
+}
+
+TEST(AsioTransportLayer, SECLPlaintextSessionReadsFirstMessage) {
+    SECLServer server;
+    Notification<StatusWith<Message>> received;
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread& st) {
+        st.schedule([&](auto& session) { received.set(session.sourceMessage()); });
+    });
+
+    SyncClient client(server.port());
+    ping(client);
+    ASSERT_OK(received.get().getStatus());
+    server.waitForPendingEstablishment(0);
+}
+
+TEST(AsioTransportLayer, SECLRejectsConnectionsOverPendingLimit) {
+    unittest::ServerParameterGuard limit{"ingressEstablishmentMaxPendingConnections", 1LL};
+    SECLServer server;
+    Notification<StatusWith<Message>> received;
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread& st) {
+        st.schedule([&](auto& session) { received.set(session.sourceMessage()); });
+    });
+
+    asio::io_context ioContext;
+    auto pending = server.connectToMainPort(ioContext);
+    server.waitForPendingEstablishment(1);
+
+    auto rejected = server.connectToMainPort(ioContext);
+    ASSERT(readUntilClosed(rejected));
+    ASSERT_EQ(server.stat("connsRejectedDueToMaxPendingEstablishment"), 1);
+
+    asio::write(pending, asio::buffer(pingBytes()));
+    ASSERT_OK(received.get().getStatus());
+}
+
+TEST(AsioTransportLayer, SECLTimesOutSilentClient) {
+    unittest::ServerParameterGuard timeout{"ingressEstablishmentTimeoutMillis", 200};
+    SECLServer server;
+    AtomicWord<bool> sessionStarted{false};
+    server.fixture().sessionManager().setOnStartSession(
+        [&](test::SessionThread&) { sessionStarted.store(true); });
+
+    asio::io_context ioContext;
+    auto socket = server.connectToMainPort(ioContext);
+    // Less than a message header, so the server cannot classify the connection.
+    asio::write(socket, asio::buffer(pingBytes().substr(0, 4)));
+    ASSERT(readUntilClosed(socket));
+    ASSERT_FALSE(sessionStarted.load());
+    server.waitForPendingEstablishment(0);
+}
+
+TEST(AsioTransportLayer, SECLDeadlineIncludesTimeWaitingForAWorker) {
+    Notification<void> workerBlocked;
+    Notification<void> resumeWorker;
+    SECLServer server(1);
+    auto& manager = server.fixture().sessionManager();
+    manager.setOnStartSession([&](test::SessionThread&) {
+        if (!workerBlocked) {
+            workerBlocked.set();
+            resumeWorker.get();
+        }
+    });
+
+    asio::io_context ioContext;
+    auto first = server.connectToMainPort(ioContext);
+    asio::ip::tcp::socket queued(ioContext);
+    {
+        ON_BLOCK_EXIT([&] { resumeWorker.set(); });
+        asio::write(first, asio::buffer(pingBytes()));
+        workerBlocked.get();
+
+        unittest::ServerParameterGuard timeout{"ingressEstablishmentTimeoutMillis", 100};
+        queued = server.connectToMainPort(ioContext);
+        asio::write(queued, asio::buffer(pingBytes()));
+        server.waitForPendingEstablishment(1);
+        sleepFor(Milliseconds{150});
+    }
+    // Neither the buffered header nor restoring the timeout should revive this admission.
+    server.waitForPendingEstablishment(0);
+    server.fixture().tla().stopAcceptingSessions();
+    ASSERT_EQ(manager.numStartedAdmittedSessions(), 1);
+    ASSERT_EQ(server.stat("connsEstablishmentFailed"), 1);
+    ASSERT(readUntilClosed(queued));
+}
+
+TEST(AsioTransportLayer, SECLDeadlineBoundsProxyHeaderRead) {
+    unittest::ServerParameterGuard timeout{"ingressEstablishmentTimeoutMillis", 200};
+    SECLServer server;
+    asio::io_context ioContext;
+    auto socket = server.connectToLoadBalancerPort(ioContext);
+    ASSERT(readUntilClosed(socket, std::chrono::seconds(5)));
+    server.waitForStat("connsEstablishmentFailed", 1);
+}
+
+TEST(AsioTransportLayer, SECLIgnoresZeroProxyProtocolTimeout) {
+    unittest::ServerParameterGuard proxyTimeout{"proxyProtocolTimeoutSecs", 0};
+    SECLServer server;
+    asio::io_context ioContext;
+    auto socket = server.connectToLoadBalancerPort(ioContext);
+    asio::write(socket, asio::buffer(std::string(kProxyV1Header) + pingBytes()));
+    server.waitForStat("connsEstablishmentSucceeded", 1);
+}
+
+TEST(AsioTransportLayer, SECLShutdownEndsPendingEstablishment) {
+    asio::io_context ioContext;
+    asio::ip::tcp::socket socket(ioContext);
+    auto server = std::make_unique<SECLServer>();
+    socket.connect(asio::ip::tcp::endpoint(testHostAddr(), server->port()));
+    server->waitForPendingEstablishment(1);
+
+    // Well under both the establishment timeout and the listener's drain timeout.
+    Timer timer;
+    server.reset();
+    ASSERT_LT(timer.millis(), 5000);
+    ASSERT(readUntilClosed(socket));
+}
+
+TEST(AsioTransportLayer, SECLManyConcurrentConnections) {
+    constexpr int kClients = 32;
+    WaitableAtomic<int> messages{0};
+    SECLServer server(4);
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread& st) {
+        st.schedule([&](auto& session) {
+            ASSERT_OK(session.sourceMessage());
+            messages.fetchAndAdd(1);
+            messages.notifyAll();
+        });
+    });
+
+    std::vector<std::unique_ptr<SyncClient>> clients;
+    for (int i = 0; i < kClients; ++i) {
+        clients.push_back(std::make_unique<SyncClient>(server.port()));
+    }
+    for (auto& client : clients) {
+        ping(*client);
+    }
+    for (int n = messages.load(); n < kClients; n = messages.load()) {
+        messages.wait(n);
+    }
+    server.waitForPendingEstablishment(0);
+}
+
+TEST(AsioTransportLayer, SECLEstablishesNonExemptConnectionOnMainListener) {
+    SECLServer server(2, true);
+    Notification<std::string> startedOn;
+    server.fixture().sessionManager().setOnStartSession(
+        [&](test::SessionThread&) { startedOn.set(std::string(getThreadName())); });
+
+    SyncClient client(server.port());
+    ping(client);
+    ASSERT_TRUE(startedOn.get().starts_with("listener-")) << startedOn.get();
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 0);
+}
+
+TEST(AsioTransportLayer, SECLEstablishesExemptConnectionOnPriorityListener) {
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          clientBypassList()};
+    SECLServer server(2, true);
+    Notification<std::pair<std::string, bool>> started;
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread& st) {
+        started.set({std::string(getThreadName()), st.session()->isConnectedToPriorityPort()});
+    });
+
+    SyncClient client(server.port());
+    ping(client);
+    const auto [threadName, isConnectedToPriorityPort] = started.get();
+    ASSERT_TRUE(threadName.starts_with("listenerForPriority-")) << threadName;
+    ASSERT_FALSE(isConnectedToPriorityPort);
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 1);
+    server.waitForPendingEstablishment(0);
+}
+
+TEST(AsioTransportLayer, SECLAdmitsExemptConnectionWhileMainListenerIsFull) {
+    unittest::ServerParameterGuard limit{"ingressEstablishmentMaxPendingConnections", 1LL};
+    SECLServer server(2, true);
+    Notification<std::string> startedOn;
+    server.fixture().sessionManager().setOnStartSession(
+        [&](test::SessionThread&) { startedOn.set(std::string(getThreadName())); });
+
+    asio::io_context ioContext;
+    auto pending = server.connectToMainPort(ioContext);
+    server.waitForPendingEstablishment(1);
+
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          clientBypassList()};
+    SyncClient exempt(server.port());
+    ping(exempt);
+    ASSERT_TRUE(startedOn.get().starts_with("listenerForPriority-")) << startedOn.get();
+    ASSERT_EQ(server.stat("connsRejectedDueToMaxPendingEstablishment"), 0);
+    server.waitForPendingEstablishment(1);
+}
+
+TEST(AsioTransportLayer, SECLExemptConnectionsWithoutPriorityPortCountTowardPendingLimit) {
+    unittest::ServerParameterGuard limit{"ingressEstablishmentMaxPendingConnections", 1LL};
+    WaitableAtomic<int> started{0};
+    SECLServer server;
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread&) {
+        started.fetchAndAdd(1);
+        started.notifyAll();
+    });
+
+    asio::io_context ioContext;
+    asio::ip::tcp::socket exempt1(ioContext);
+    asio::ip::tcp::socket exempt2(ioContext);
+    {
+        unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                              clientBypassList()};
+        exempt1.connect(asio::ip::tcp::endpoint(testHostAddr(), server.port()));
+        exempt2.connect(asio::ip::tcp::endpoint(testHostAddr(), server.port()));
+        server.waitForPendingEstablishment(2);
+    }
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 2);
+
+    auto rejected = server.connectToMainPort(ioContext);
+    ASSERT(readUntilClosed(rejected));
+    ASSERT_EQ(server.stat("connsRejectedDueToMaxPendingEstablishment"), 1);
+
+    asio::write(exempt1, asio::buffer(pingBytes()));
+    asio::write(exempt2, asio::buffer(pingBytes()));
+    server.waitForPendingEstablishment(0);
+
+    SyncClient admitted(server.port());
+    ping(admitted);
+    for (int n = started.load(); n < 3; n = started.load()) {
+        started.wait(n);
+    }
+    ASSERT_EQ(server.stat("connsRejectedDueToMaxPendingEstablishment"), 1);
+}
+
+TEST(AsioTransportLayer, SECLDoesNotExemptLoadBalancerConnections) {
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          clientBypassList()};
+    SECLServer server(2);
+
+    asio::io_context ioContext;
+    auto socket = server.connectToLoadBalancerPort(ioContext);
+    server.waitForPendingEstablishment(1);
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 0);
+}
+
+TEST(AsioTransportLayer, SECLShutdownEndsPendingExemptEstablishment) {
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          clientBypassList()};
+    asio::io_context ioContext;
+    asio::ip::tcp::socket socket(ioContext);
+    auto server = std::make_unique<SECLServer>(2, true);
+    socket.connect(asio::ip::tcp::endpoint(testHostAddr(), server->port()));
+    server->waitForPendingEstablishment(1);
+    ASSERT_EQ(server->stat("connsEstablishmentExempted"), 1);
+
+    Timer timer;
+    server.reset();
+    ASSERT_LT(timer.millis(), 5000);
+    ASSERT(readUntilClosed(socket));
+}
+
+TEST(AsioTransportLayer, SECLStopAccountsForPendingEstablishmentsOnBothListeners) {
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          clientBypassList()};
+    asio::io_context ioContext;
+    SECLServer server(1, true);
+    // The direct connection is redirected to the priority listener. The load balancer
+    // connection stays on the main listener waiting for its PROXY header.
+    auto direct = server.connectToMainPort(ioContext);
+    auto proxied = server.connectToLoadBalancerPort(ioContext);
+    server.waitForPendingEstablishment(2);
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 1);
+
+    server.fixture().tla().stopAcceptingSessions();
+
+    const auto stats = server.stats();
+    ASSERT_EQ(stats["connsPendingEstablishment"].Long(), 0);
+    ASSERT_EQ(stats["connsEstablishmentFailed"].Long(), 2);
+    ASSERT_EQ(stats["connsEstablishmentSucceeded"].Long(), 0);
+    ASSERT(readUntilClosed(direct));
+    ASSERT(readUntilClosed(proxied));
+}
+
+TEST(AsioTransportLayer, SECLCountsEstablishmentOutcomes) {
+    unittest::ServerParameterGuard limit{"ingressEstablishmentMaxPendingConnections", 1LL};
+    SECLServer server;
+
+    SyncClient established(server.port());
+    ping(established);
+    server.waitForStat("connsEstablishmentSucceeded", 1);
+
+    asio::io_context ioContext;
+    {
+        asio::ip::tcp::socket abandoned(ioContext);
+        abandoned.connect(asio::ip::tcp::endpoint(testHostAddr(), server.port()));
+        server.waitForPendingEstablishment(1);
+    }
+    server.waitForStat("connsEstablishmentFailed", 1);
+
+    auto pending = server.connectToMainPort(ioContext);
+    server.waitForPendingEstablishment(1);
+    auto rejected = server.connectToMainPort(ioContext);
+    ASSERT(readUntilClosed(rejected));
+
+    const auto stats = server.stats();
+    ASSERT_EQ(stats["connsRejectedDueToMaxPendingEstablishment"].Long(), 1);
+    ASSERT_EQ(stats["connsEstablishmentAdmitted"].Long(), 3);
+    ASSERT_EQ(stats["connsEstablishmentSucceeded"].Long(), 1);
+    ASSERT_EQ(stats["connsEstablishmentFailed"].Long(), 1);
+    ASSERT_EQ(stats["connsPendingEstablishment"].Long(), 1);
+    ASSERT_EQ(stats["establishmentTimeHistogram"]["totalCount"].Long(), 1);
+}
+
+TEST(AsioTransportLayer, SECLRefusesConnectionAtSessionLimitBeforeAdmission) {
+    SECLServer server;
+    AtomicWord<int> limitChecks{0};
+    AtomicWord<bool> sessionStarted{false};
+    server.fixture().sessionManager().setRefuseIfAtSessionLimit([&](const Session&, std::size_t) {
+        limitChecks.fetchAndAdd(1);
+        return true;
+    });
+    server.fixture().sessionManager().setOnStartSession(
+        [&](test::SessionThread&) { sessionStarted.store(true); });
+
+    asio::io_context ioContext;
+    auto refused = server.connectToMainPort(ioContext);
+    ASSERT(readUntilClosed(refused));
+    ASSERT_EQ(limitChecks.load(), 1);
+    ASSERT_FALSE(sessionStarted.load());
+    // Never admitted, so never read from, and never handshaken.
+    ASSERT_EQ(server.stat("connsEstablishmentAdmitted"), 0);
+    ASSERT_EQ(server.stat("connsPendingEstablishment"), 0);
+}
+
+TEST(AsioTransportLayer, SECLEstablishesConnectionBelowSessionLimit) {
+    SECLServer server;
+    AtomicWord<int> limitChecks{0};
+    server.fixture().sessionManager().setRefuseIfAtSessionLimit([&](const Session&, std::size_t) {
+        limitChecks.fetchAndAdd(1);
+        return false;
+    });
+    Notification<StatusWith<Message>> received;
+    server.fixture().sessionManager().setOnStartSession([&](test::SessionThread& st) {
+        st.schedule([&](auto& session) { received.set(session.sourceMessage()); });
+    });
+
+    SyncClient client(server.port());
+    ping(client);
+    ASSERT_OK(received.get().getStatus());
+    ASSERT_EQ(limitChecks.load(), 1);
+}
+
+TEST(AsioTransportLayer, SECLRefusesProxiedConnectionAtSessionLimitBeforeProxyHeader) {
+    SECLServer server(2);
+    AtomicWord<bool> sessionStarted{false};
+    server.fixture().sessionManager().setRefuseIfAtSessionLimit(
+        [&](const Session&, std::size_t) { return true; });
+    server.fixture().sessionManager().setOnStartSession(
+        [&](test::SessionThread&) { sessionStarted.store(true); });
+
+    asio::io_context ioContext;
+    auto socket = server.connectToLoadBalancerPort(ioContext);
+    ASSERT(readUntilClosed(socket));
+    ASSERT_FALSE(sessionStarted.load());
+    ASSERT_EQ(server.stat("connsEstablishmentAdmitted"), 0);
+    ASSERT_EQ(server.stat("connsPendingEstablishment"), 0);
+}
+
+TEST(AsioTransportLayer, SECLCountsAdmittedSessionsUntilTheyStartOrFail) {
+    SECLServer server;
+    auto& sm = server.fixture().sessionManager();
+    std::mutex mutex;
+    std::vector<std::size_t> admittedNotStarted;
+    sm.setRefuseIfAtSessionLimit([&](const Session&, std::size_t n) {
+        std::lock_guard lk(mutex);
+        admittedNotStarted.push_back(n);
+        return false;
+    });
+    const auto lastCount = [&] {
+        std::lock_guard lk(mutex);
+        return admittedNotStarted.back();
+    };
+    Notification<StatusWith<Message>> received;
+    sm.setOnStartSession([&](test::SessionThread& st) {
+        st.schedule([&](auto& session) { received.set(session.sourceMessage()); });
+    });
+
+    asio::io_context ioContext;
+    auto started = server.connectToMainPort(ioContext);
+    server.waitForPendingEstablishment(1);
+    ASSERT_EQ(lastCount(), 0);
+    {
+        auto abandoned = server.connectToMainPort(ioContext);
+        server.waitForPendingEstablishment(2);
+        ASSERT_EQ(lastCount(), 1);
+    }
+    server.waitForStat("connsEstablishmentFailed", 1);
+
+    asio::write(started, asio::buffer(pingBytes()));
+    ASSERT_OK(received.get().getStatus());
+    server.waitForStat("connsEstablishmentSucceeded", 1);
+    ASSERT_EQ(sm.numStartedAdmittedSessions(), 1);
+
+    auto next = server.connectToMainPort(ioContext);
+    server.waitForPendingEstablishment(1);
+    ASSERT_EQ(lastCount(), 0);
+}
+
+// How a started session was classified, and on which thread it started.
+struct StartedSession {
+    std::string threadName;
+    bool isConnectedToProxyUnixSocket;
+    bool isConnectedToPriorityPort;
+    bool isExempted;
+};
+
+// Records a StartedSession, checked against `exemptions`, for each session started.
+class StartedSessions {
+public:
+    explicit StartedSessions(CIDRList exemptions) : _exemptions(std::move(exemptions)) {}
+
+    void observe(test::MockSessionManager& sessionManager) {
+        sessionManager.setOnStartSession([this](test::SessionThread& st) {
+            std::lock_guard lk(_mutex);
+            _started.push_back({std::string(getThreadName()),
+                                st.session()->isConnectedToProxyUnixSocket(),
+                                st.session()->isConnectedToPriorityPort(),
+                                st.session()->isExemptedByCIDRList(_exemptions)});
+            _count.fetchAndAdd(1);
+            _count.notifyAll();
+        });
+    }
+
+    StartedSession waitFor(int i) {
+        for (int n = _count.load(); n <= i; n = _count.load()) {
+            _count.wait(n);
+        }
+        std::lock_guard lk(_mutex);
+        return _started[i];
+    }
+
+private:
+    const CIDRList _exemptions;
+    std::mutex _mutex;
+    std::vector<StartedSession> _started;
+    WaitableAtomic<int> _count{0};
+};
+
+CIDRList makeCIDRList(std::initializer_list<std::string> ranges) {
+    CIDRList list;
+    for (const auto& range : ranges) {
+        list.push_back(uassertStatusOK(CIDR::parse(range)));
+    }
+    return list;
+}
+
+TEST(AsioTransportLayer, SECLProxiedConnectionIsNotExemptedByAddress) {
+    // Matches both the proxy, which is the test's client, and the source in the header.
+    const auto proxy = testHostName() + "/32";
+    const std::string source = "192.168.0.1/32";
+    unittest::ServerParameterGuard bypass{"ingressConnectionEstablishmentRateLimiterBypass",
+                                          BSON("ranges" << BSON_ARRAY(proxy << source))};
+    StartedSessions sessions(makeCIDRList({proxy, source}));
+    SECLServer server(2, true);
+    sessions.observe(server.fixture().sessionManager());
+
+    asio::io_context ioContext;
+    auto proxied = server.connectToLoadBalancerPort(ioContext);
+    asio::write(proxied, asio::buffer(std::string(kProxyV1Header) + pingBytes()));
+    const auto proxiedSession = sessions.waitFor(0);
+    ASSERT_FALSE(proxiedSession.isExempted);
+    ASSERT_FALSE(proxiedSession.isConnectedToPriorityPort);
+    ASSERT_TRUE(proxiedSession.threadName.starts_with("listener-")) << proxiedSession.threadName;
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 0);
+
+    SyncClient direct(server.port());
+    ping(direct);
+    const auto directSession = sessions.waitFor(1);
+    ASSERT_TRUE(directSession.isExempted);
+    ASSERT_TRUE(directSession.threadName.starts_with("listenerForPriority-"))
+        << directSession.threadName;
+    ASSERT_EQ(server.stat("connsEstablishmentExempted"), 1);
+}
+
+TEST(AsioTransportLayer, ProxiedConnectionIsExemptedBySourceWithoutSECL) {
+    ScopedValueGuard<bool> secl{gSessionEstablishmentConcurrencyLimiterEnabled, false};
+    ReservedPort reservedPort;
+    auto options = defaultTLAOptions();
+    options.loadBalancerPort = reservedPort.port();
+    // Matches the source in the header, but not the proxy, which is the test's client.
+    StartedSessions sessions(makeCIDRList({"192.168.0.1/32"}));
+    TestFixture tf(options);
+    sessions.observe(tf.sessionManager());
+
+    asio::io_context ioContext;
+    asio::ip::tcp::socket proxied(ioContext);
+    proxied.connect(asio::ip::tcp::endpoint(testHostAddr(), *options.loadBalancerPort));
+    asio::write(proxied, asio::buffer(std::string(kProxyV1Header) + pingBytes()));
+    ASSERT_TRUE(sessions.waitFor(0).isExempted);
+}
+
+#ifdef __linux__
+TEST(AsioTransportLayer, SECLOnlyPriorityProxyUnixSocketGivesPriority) {
+    // Matches the source in the header from makeProxyV2Header().
+    StartedSessions sessions(makeCIDRList({"127.0.0.1/32"}));
+    SECLServer server(2, true);
+    sessions.observe(server.fixture().sessionManager());
+
+    asio::io_context ioContext;
+    std::vector<asio::local::stream_protocol::socket> sockets;
+    const auto connect = [&](int port) {
+        auto& socket = sockets.emplace_back(server.connectToProxyUnixSocket(ioContext, port));
+        asio::write(socket, asio::buffer(makeProxyV2Header(4) + pingBytes()));
+    };
+
+    connect(defaultTLAOptions().port);
+    const auto normal = sessions.waitFor(0);
+    ASSERT_TRUE(normal.isConnectedToProxyUnixSocket);
+    ASSERT_FALSE(normal.isConnectedToPriorityPort);
+    ASSERT_FALSE(normal.isExempted);
+
+    connect(server.priorityPort());
+    const auto priority = sessions.waitFor(1);
+    ASSERT_TRUE(priority.isConnectedToProxyUnixSocket);
+    ASSERT_TRUE(priority.isConnectedToPriorityPort);
+    ASSERT_FALSE(priority.isExempted);
+}
+#endif  // __linux__
 
 /* check that timeouts actually time out */
 TEST(AsioTransportLayer, SourceSyncTimeoutTimesOut) {
@@ -1976,6 +2660,8 @@ public:
  */
 class AsioSessionProxyHeaderTest : public AsioTransportLayerWithServiceContextTest {
 public:
+    static constexpr auto kNoEstablishmentDeadline = std::chrono::steady_clock::time_point::max();
+
     void setUp() override {
         AsioTransportLayerWithServiceContextTest::setUp();
         auto& socket = _sockets.serverSocket();
@@ -2019,7 +2705,7 @@ public:
 
     /** Reads the PROXY header, and expects it to be `kProxyV1Header`. */
     void readHeader() {
-        auto header = session->sourceProxyProtocolHeader();
+        auto header = session->sourceProxyProtocolHeader(kNoEstablishmentDeadline);
         runUntilReady(header);
         ASSERT_OK(header.getNoThrow());
         ASSERT_EQ(session->getSourceRemoteEndpoint(), HostAndPort("192.168.0.1", 56324));
@@ -2034,8 +2720,10 @@ public:
     }
 
     /** Expects the session to fail to read the PROXY header with `code`, and to end itself. */
-    void assertHeaderFails(ErrorCodes::Error code) {
-        auto header = session->sourceProxyProtocolHeader();
+    void assertHeaderFails(
+        ErrorCodes::Error code,
+        std::chrono::steady_clock::time_point deadline = kNoEstablishmentDeadline) {
+        auto header = session->sourceProxyProtocolHeader(deadline);
         runUntilReady(header);
         ASSERT_EQ(header.getNoThrow().code(), code);
 
@@ -2096,7 +2784,7 @@ TEST_F(AsioSessionProxyHeaderTest, WholeMessageAfterHeader) {
 // until it has the whole header, and then reads the message that followed it.
 TEST_F(AsioSessionProxyHeaderTest, HeaderSplitAcrossReads) {
     send(kProxyV1Header.substr(0, 10));
-    auto header = session->sourceProxyProtocolHeader();
+    auto header = session->sourceProxyProtocolHeader(kNoEstablishmentDeadline);
     ioContext().poll();
     ASSERT_FALSE(header.isReady());
 
@@ -2126,22 +2814,16 @@ TEST_F(AsioSessionProxyHeaderTest, HeaderTooLarge) {
     assertHeaderFails(ErrorCodes::FailedToParse);
 }
 
-// Verifies that a PROXY header still incomplete after `proxyProtocolTimeoutSecs` fails with
-// `NetworkTimeout`, and that the session ends itself.
-TEST_F(AsioSessionProxyHeaderTest, Timeout) {
-    unittest::ServerParameterGuard timeout{"proxyProtocolTimeoutSecs", 1};
+TEST_F(AsioSessionProxyHeaderTest, IncompleteHeaderTimesOutAtEstablishmentDeadline) {
     send(kProxyV1Header.substr(0, 10));
-    assertHeaderFails(ErrorCodes::NetworkTimeout);
+    assertHeaderFails(ErrorCodes::NetworkTimeout,
+                      std::chrono::steady_clock::now() + std::chrono::milliseconds(200));
 }
 
-// Verifies that when `proxyProtocolTimeoutSecs` is zero, reading the PROXY header fails with
-// `NetworkTimeout` immediately, without reading from the socket, even though the whole header has
-// already arrived.
-// TODO(SERVER-141372): Revisit this test if we alter the behavior.
-TEST_F(AsioSessionProxyHeaderTest, ZeroTimeoutFailsWithoutReading) {
-    unittest::ServerParameterGuard timeout{"proxyProtocolTimeoutSecs", 0};
+// TODO(SERVER-141372): Revisit this if a zero timeout no longer means "fail unconditionally"
+TEST_F(AsioSessionProxyHeaderTest, ExpiredEstablishmentDeadlineFailsWithoutReading) {
     send(kProxyV1Header);
-    auto header = session->sourceProxyProtocolHeader();
+    auto header = session->sourceProxyProtocolHeader(std::chrono::steady_clock::now());
     // Ready without running any IO, so nothing was read.
     ASSERT_TRUE(header.isReady());
     ASSERT_EQ(header.getNoThrow().code(), ErrorCodes::NetworkTimeout);
@@ -2362,6 +3044,111 @@ TEST_F(AsioSessionProxyHeaderTLSTest, ClientHelloReadAlongWithHeader) {
     ASSERT_FALSE(clientError) << clientError.message();
 }
 
+/** Fixture for TLS connections with SECL enabled. Records the session's peer info at start. */
+class AsioTransportLayerSECLTLSTest : public AsioTransportLayerWithServiceContextTest {
+public:
+    void setUp() override {
+        onStartSession = [this](test::SessionThread& sessionThread) {
+            peerInfoAtStart.set(
+                SSLPeerInfo::forSession(std::shared_ptr<const Session>(sessionThread.session())));
+            sessionThread.schedule([this](Session& session) {
+                if (waitForDataFirst) {
+                    ASSERT_OK(session.waitForData());
+                }
+                received.set(session.sourceMessage());
+            });
+        };
+        AsioTransportLayerWithServiceContextTest::setUp();
+    }
+
+    Notification<std::shared_ptr<const SSLPeerInfo>> peerInfoAtStart;
+    Notification<StatusWith<Message>> received;
+    /** Whether sessions call waitForData() before reading their first message. */
+    bool waitForDataFirst = false;
+
+private:
+    unittest::ServerParameterGuard _featureFlag{"featureFlagSessionEstablishmentConcurrencyLimiter",
+                                                true};
+    ScopedValueGuard<bool> _secl{gSessionEstablishmentConcurrencyLimiterEnabled, true};
+    ScopedRequireTLS _requireTLS;
+};
+
+TEST_F(AsioTransportLayerSECLTLSTest, HandshakeCompletesBeforeSessionStarts) {
+    DBClientConnection conn;
+    conn.setSoTimeout(10);
+    conn.connectNoHello({testHostName(), tla().listenerMainPort()}, /*transientSSLParams=*/{});
+    Message msg = pingMessage();
+    conn.say(msg);
+
+    const auto peerInfo = peerInfoAtStart.get();
+    ASSERT(peerInfo);
+    ASSERT(peerInfo->isTLS());
+    ASSERT_OK(received.get().getStatus());
+}
+
+/**
+ * The first 32 bytes of a TLS 1.2 ClientHello, which promises more than it delivers: a
+ * record header, a handshake header, the client version, and part of the random.
+ */
+std::string makePartialClientHello() {
+    using namespace std::literals::string_view_literals;
+    std::string bytes(
+        "\x16\x03\x01\x00\xC8"  // handshake record, TLS 1.0 record version, 200 bytes
+        "\x01\x00\x00\xC4"      // ClientHello, 196 bytes
+        "\x03\x03"sv);          // TLS 1.2
+    bytes.append(21, '\x2A');
+    return bytes;
+}
+
+TEST_F(AsioTransportLayerSECLTLSTest, PartialClientHelloTimesOut) {
+    unittest::ServerParameterGuard timeout{"ingressEstablishmentTimeoutMillis", 200};
+    asio::io_context ioContext;
+    asio::ip::tcp::socket socket(ioContext);
+    socket.connect(asio::ip::tcp::endpoint(testHostAddr(), tla().listenerMainPort()));
+    // Enough to be classified as TLS, so the server waits in the TLS handshake.
+    asio::write(socket, asio::buffer(makePartialClientHello()));
+
+    ASSERT(readUntilClosed(socket));
+    ASSERT_FALSE(peerInfoAtStart);
+}
+
+/**
+ * A client's next layer that holds its writes until its next read or flush(), so what it
+ * writes between reads reaches the server together.
+ */
+class CoalescingSocket : public asio::buffered_write_stream<asio::ip::tcp::socket&> {
+public:
+    using buffered_write_stream::buffered_write_stream;
+
+    template <typename MutableBufferSequence>
+    size_t read_some(const MutableBufferSequence& buffers, std::error_code& ec) {
+        flush(ec);
+        return ec ? 0 : buffered_write_stream::read_some(buffers, ec);
+    }
+};
+
+#ifdef TLS1_3_VERSION
+TEST_F(AsioTransportLayerSECLTLSTest, WaitForDataSeesMessageReadDuringHandshake) {
+    waitForDataFirst = true;
+    asio::io_context ioContext;
+    asio::ip::tcp::socket socket(ioContext);
+    socket.connect(asio::ip::tcp::endpoint(testHostAddr(), tla().listenerMainPort()));
+    CoalescingSocket coalescing(socket);
+    asio::ssl::stream<CoalescingSocket&> client(coalescing, *tla().sslContext()->egress, "");
+
+    // With TLS 1.3, the client's Finished and the ping reach the server together, so the
+    // server reads the ping while finishing the handshake. Under TLS 1.2 the client reads after its
+    // Finished, so nothing would be coalesced.
+    client.handshake(asio::ssl::stream_base::client);
+    ASSERT_EQ(SSL_version(client.native_handle()), TLS1_3_VERSION);
+    asio::write(client, asio::buffer(pingBytes()));
+    coalescing.flush();
+
+    auto opCtx = makeOperationContext();
+    ASSERT(received.waitFor(opCtx.get(), Seconds(30))) << "waitForData() missed the message";
+    ASSERT_OK(received.get().getStatus());
+}
+#endif  // TLS1_3_VERSION
 #endif  // MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_OPENSSL
 #endif  // MONGO_CONFIG_SSL
 

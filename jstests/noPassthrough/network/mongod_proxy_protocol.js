@@ -25,6 +25,7 @@ import {
     testClientMetadataLogOverUnixSocket,
 } from "jstests/noPassthrough/libs/proxy_protocol_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {getFirstMessageErrorLogId} from "jstests/libs/network/session_establishment_util.js";
 import {ProxyProtocolServer} from "jstests/sharding/libs/proxy_protocol.js";
 
 function sendHelloMaybeLB(node, port, loadBalanced, count) {
@@ -144,9 +145,10 @@ function standardPortTest(ingressPort, egressPort, version) {
             "errmsg": "ProxyProtocol message detected on mongorpc port",
         },
     };
-    failInvalidProtocol(node, ingressPort, 22988, attrs, true, 1);
-    failInvalidProtocol(node, ingressPort, 22988, attrs, false, 2);
-    failInvalidProtocol(node, ingressPort, 22988, attrs, false, 3);
+    const logId = runAsAdminUser(node, getFirstMessageErrorLogId);
+    failInvalidProtocol(node, ingressPort, logId, attrs, true, 1);
+    failInvalidProtocol(node, ingressPort, logId, attrs, false, 2);
+    failInvalidProtocol(node, ingressPort, logId, attrs, false, 3);
     proxy_server.stop();
     rs.stopSet();
 }

@@ -47,7 +47,8 @@ auto& averageTimeToCompletedHelloMicros =
     *MetricBuilder<MovingAverageMetric>("network.averageTimeToCompletedHelloMicros").bind(0.2);
 // `averageTimeToCompletedTLSHandshakeMicros` tracks the time from when the
 // session is started until when the TLS (SSL) handshake with the client has
-// completed. It's only relevant for secure connections.
+// completed, or the duration of the handshake if it completed before the session
+// started. It's only relevant for secure connections.
 auto& averageTimeToCompletedTLSHandshakeMicros =
     *MetricBuilder<MovingAverageMetric>("network.averageTimeToCompletedTLSHandshakeMicros")
          .bind(0.2);
@@ -110,11 +111,13 @@ void IngressHandshakeMetrics::onTLSHandshakeStarted(TickSource* tickSource) {
 }
 
 void IngressHandshakeMetrics::onTLSHandshakeCompleted() {
+    boost::optional<Microseconds> duration;
     if (_tlsHandshakeTickSource) {
-        const auto duration = _tlsHandshakeTickSource->ticksTo<Microseconds>(
+        auto durationUs = _tlsHandshakeTickSource->ticksTo<Microseconds>(
             _tlsHandshakeTickSource->getTicks() - _tlsHandshakeStartedTicks);
-        const auto durationMicros = duration.count();
-        const auto durationMillis = duration_cast<Milliseconds>(duration).count();
+        const auto durationMicros = durationUs.count();
+        const auto durationMillis = duration_cast<Milliseconds>(durationUs).count();
+        duration = durationUs;
         if (connHealthMetricsLoggingEnabled()) {
             LOGV2(
                 6723804, "Ingress TLS handshake complete", "durationMillis"_attr = durationMillis);
@@ -125,8 +128,9 @@ void IngressHandshakeMetrics::onTLSHandshakeCompleted() {
     }
 
     if (_state == State::kWaitingForSessionStart) {
-        // We're being called from inside of a unit test that isn't using
-        // `SessionManagerCommon::startSession`. The session-relative metrics don't apply.
+        if (duration) {
+            averageTimeToCompletedTLSHandshakeMicros.addSample(duration->count());
+        }
         return;
     }
     invariant(_state == State::kWaitingForFirstCommand);

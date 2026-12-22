@@ -13,6 +13,7 @@ if (_isWindows()) {
     quit();
 }
 
+import {isSessionEstablishmentConcurrencyLimiterEnabled} from "jstests/libs/network/session_establishment_util.js";
 import {ProxyProtocolServer} from "jstests/sharding/libs/proxy_protocol.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
@@ -99,7 +100,12 @@ function setProxyProtocolSize(size) {
 
 function runConnectTest(conn, prefix) {
     setParameterWithAssert(conn, {logComponentVerbosity: {network: {verbosity: 4}}});
-    setParameterWithAssert(conn, {proxyProtocolTimeoutSecs: 1});
+    setParameterWithAssert(
+        conn,
+        isSessionEstablishmentConcurrencyLimiterEnabled(conn)
+            ? {ingressEstablishmentTimeoutMillis: 1000}
+            : {proxyProtocolTimeoutSecs: 1},
+    );
 
     // Phase 1: Proxy with TCP egress to the TCP proxy port — connection is not on proxy unix socket, so default limit applies.
     currentProxyServer = new ProxyProtocolServer(
