@@ -12,6 +12,7 @@
 #include "mongo/db/query/query_shape/insert_cmd_shape.h"
 #include "mongo/db/query/query_shape/query_shape_hash.h"
 #include "mongo/db/query/query_shape/shape_helpers.h"
+#include "mongo/db/query/query_shape/write_component_serialization.h"
 #include "mongo/db/query/query_stats/find_and_modify_key.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/server_options.h"
@@ -66,6 +67,35 @@ bool shouldComputeFindAndModifyQueryShape(OperationContext* opCtx,
     return shouldComputeQueryShape(opCtx,
                                    bool(wholeOp.getEncryptionInformation()),
                                    &feature_flags::gFeatureFlagQueryStatsAdditionalWriteCommands);
+}
+
+bool isFindAndModifyProjectionValid(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                    const FindAndModifyParsedWrite& parsed) {
+    return std::visit(
+        [&](const auto& parsedBranch) {
+            const auto& branch = parsedBranch.get();
+            const auto& request = *branch.getRequest();
+            if (request.getProj().isEmpty()) {
+                return true;
+            }
+            // Parse on an isolated copy, like the shape does, so the executor is unaffected.
+            auto checkExpCtx = makeCopyFromExpressionContext(
+                expCtx, expCtx->getNamespaceString(), expCtx->getUUID());
+            checkExpCtx->variables.detachQueryConstantDefinitions();
+            checkExpCtx->setEnabledCounters(false);
+            try {
+                query_shape::parseFindAndModifyProjection(branch.parsedFind.get(),
+                                                          request.getQuery(),
+                                                          request.getProj(),
+                                                          checkExpCtx,
+                                                          *branch.extensionsCallback);
+                checkExpCtx->initializeReferencedSystemVariables();
+                return true;
+            } catch (const DBException&) {
+                return false;
+            }
+        },
+        parsed);
 }
 
 void registerBulkWriteOp(
@@ -294,7 +324,11 @@ void computeFindAndModifyShapeAndRegisterQueryStats(
     const auto& deferredShape = *maybeDeferredShape;
 
     // Register query stats collection.
-    query_stats::registerWriteRequest(opCtx, wholeOp.getNamespace(), [&]() {
+    query_stats::registerWriteRequest(opCtx, wholeOp.getNamespace(), [&]() -> std::unique_ptr<Key> {
+        // 'fields' is validated later by the executor; let it report invalid projections.
+        if (!deferredShape->isOK() && !isFindAndModifyProjectionValid(expCtx, parsed)) {
+            return nullptr;
+        }
         uassertStatusOKWithContext(deferredShape->getStatus(), "Failed to compute query shape");
         return std::make_unique<query_stats::FindAndModifyKey>(
             expCtx, wholeOp, std::move(deferredShape->getValue()), collType);

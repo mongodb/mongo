@@ -261,8 +261,8 @@ function runFindAndModifyTests(ctxFn) {
                     new: true,
                 });
                 // Query stats errors are command-fatal in debug builds, and also when
-                // 'internalQueryStatsErrorsAreCommandFatal' is set. Otherwise the query stats error
-                // is swallowed and the executor's own projection parse reports the limit.
+                // 'internalQueryStatsErrorsAreCommandFatal' is set. Query stats skips projections
+                // the executor rejects, so the executor's own error is reported either way.
                 const errorsAreFatal = assert.commandWorked(
                     testDB.adminCommand({
                         getParameter: 1,
@@ -270,12 +270,32 @@ function runFindAndModifyTests(ctxFn) {
                     }),
                 ).internalQueryStatsErrorsAreCommandFatal;
                 const expectedCode =
-                    testDB.adminCommand("buildInfo").debug || errorsAreFatal
-                        ? ErrorCodes.QueryStatsFailedToRecord
-                        : 12876600;
+                    testDB.adminCommand("buildInfo").debug || errorsAreFatal ? 12876600 : 12876600;
                 assert.commandFailedWithCode(res, expectedCode);
             },
             {[kMemoryIntensiveLimitParam]: 1},
+        );
+    });
+
+    it("reports the command's own error for an invalid projection", function () {
+        const {conn, testDB, collName} = ctxFn();
+        // Must fail with the projection's own error, not QueryStatsFailedToRecord.
+        runWithKnobs(
+            testDB,
+            () => {
+                const cases = [
+                    {fields: {delta: 0, a: 1}, update: {$set: {y: 1}}, code: 31253},
+                    {fields: {"$sqrt": 1}, remove: true, code: 16410},
+                ];
+                for (const {code, ...cmd} of cases) {
+                    assert.commandFailedWithCode(
+                        testDB.runCommand({findAndModify: collName, query: {x: 1}, ...cmd}),
+                        code,
+                    );
+                }
+                assert.eq(getFindAndModifyQueryStats(conn, collName).length, 0);
+            },
+            {internalQueryStatsErrorsAreCommandFatal: true},
         );
     });
 }

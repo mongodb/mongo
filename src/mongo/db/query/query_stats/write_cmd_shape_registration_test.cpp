@@ -797,6 +797,52 @@ TEST_F(WriteCmdShapeRegistrationTest, FindAndModifyRemoveExpressPathRegistersKey
     ASSERT_FALSE(CurOp::get(opCtx())->debug().getQueryShapeHash().has_value());
 }
 
+// An invalid 'fields' is left to the executor to report, so nothing is registered.
+TEST_F(WriteCmdShapeRegistrationTest, FindAndModifyUpdateInvalidProjectionSkipsRegistration) {
+    unittest::ServerParameterGuard p("featureFlagQueryStatsAdditionalWriteCommands", true);
+    auto fam = makeFindAndModify(R"({
+        findAndModify: "testColl",
+        query: { x: 1 },
+        update: { $set: { y: 2 } },
+        fields: { delta: 0, a: 1 },
+        "$db": "testDB"
+    })"sv);
+    computeFindAndModifyShapeAndRegisterQueryStats(
+        opCtx(), *fam.fam, fam.expCtx, std::cref(*fam.parsed->getParsedUpdate()), kCollectionType);
+    ASSERT_EQ(queryStatsInfo().key, nullptr);
+    ASSERT_FALSE(CurOp::get(opCtx())->debug().getQueryShapeHash().has_value());
+}
+
+TEST_F(WriteCmdShapeRegistrationTest, FindAndModifyRemoveInvalidProjectionSkipsRegistration) {
+    unittest::ServerParameterGuard p("featureFlagQueryStatsAdditionalWriteCommands", true);
+    auto fam = makeFindAndModify(R"({
+        findAndModify: "testColl",
+        query: { a: 1 },
+        remove: true,
+        fields: { "$sqrt": 1 },
+        "$db": "testDB"
+    })"sv);
+    computeFindAndModifyShapeAndRegisterQueryStats(
+        opCtx(), *fam.fam, fam.expCtx, std::cref(*fam.parsed->getParsedDelete()), kCollectionType);
+    ASSERT_EQ(queryStatsInfo().key, nullptr);
+    ASSERT_FALSE(CurOp::get(opCtx())->debug().getQueryShapeHash().has_value());
+}
+
+TEST_F(WriteCmdShapeRegistrationTest, FindAndModifyValidProjectionRegistersKeyAndHash) {
+    unittest::ServerParameterGuard p("featureFlagQueryStatsAdditionalWriteCommands", true);
+    auto fam = makeFindAndModify(R"({
+        findAndModify: "testColl",
+        query: { x: 1 },
+        update: { $set: { y: 2 } },
+        fields: { a: 1, b: 1 },
+        "$db": "testDB"
+    })"sv);
+    computeFindAndModifyShapeAndRegisterQueryStats(
+        opCtx(), *fam.fam, fam.expCtx, std::cref(*fam.parsed->getParsedUpdate()), kCollectionType);
+    ASSERT_NE(queryStatsInfo().key, nullptr);
+    ASSERT_TRUE(CurOp::get(opCtx())->debug().getQueryShapeHash().has_value());
+}
+
 // Computing the shape must not change what the execution context observes. Shape-only parsing
 // lazily initializes system variables referenced by the returned-document projection (here
 // '$$USER_ROLES' in 'fields'), and the shape context shares its query-constant definitions with the

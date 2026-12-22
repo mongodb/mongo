@@ -446,6 +446,9 @@ void registerRequestImpl(OperationContext* opCtx,
     // original query from queryStats metrics collection and let it execute normally.
     try {
         queryStatsInfo.key = makeKey();
+        if (!queryStatsInfo.key) {
+            return;
+        }
         if (queryStatsInfo.key->size() > static_cast<size_t>(BSONObjMaxUserSize)) {
             queryStatsStoreWriteErrorsMetric.increment();
             LOGV2_DEBUG(13146600,

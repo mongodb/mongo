@@ -136,6 +136,7 @@ mongo_cc_library(
         "//src/mongo/db/query/query_shape:find_and_modify_cmd_shape",
         "//src/mongo/db/query/query_shape:insert_cmd_shape",
         "//src/mongo/db/query/query_shape:update_cmd_shape",
+        "//src/mongo/db/query/query_shape:write_component_serialization",
         "//src/mongo/db/query/query_stats:find_and_modify_key",
         "//src/mongo/db/query/write_ops:canonical_update_and_delete",
         "//src/mongo/db/query/write_ops:parsed_update",
