@@ -40,30 +40,40 @@ def weekday_hours(start: datetime, end: datetime) -> int:
     return int(weekday_time(start, end).total_seconds() / 3600)
 
 
-def time_in_statuses(
-    issue: Issue, statuses: frozenset[str], since: datetime, now: datetime
-) -> timedelta:
-    """Weekday time the issue has spent in `statuses` after `since`, over every visit.
+def _teams(value: Optional[str]) -> frozenset[str]:
+    return frozenset(team.strip() for team in (value or "").split(",") if team.strip())
 
-    Built from the status history: each change ends one stretch and starts the next.
-    Before the first change the issue was in that change's from-status, since creation.
+
+def time_in_statuses(issue: Issue, statuses: frozenset[str], team: str, now: datetime) -> timedelta:
+    """Weekday time the issue has spent in `statuses` with `team`, over every visit.
+
+    Built from the status and team history: each change ends one stretch and starts the next.
+    Before the first change of each field, the issue had that change's old value, since creation.
     """
     changes = sorted(
         (
-            (dateutil.parser.parse(history.created), item.fromString, item.toString)
+            (dateutil.parser.parse(history.created), item.field, item.fromString, item.toString)
             for history in getattr(getattr(issue, "changelog", None), "histories", None) or []
             for item in history.items
-            if item.field == "status"
+            if item.field in ("status", "Assigned Teams")
         ),
         key=lambda change: change[0],
     )
-    status = changes[0][1] if changes else issue.fields.status.name
+    first = {}
+    for _, field, from_value, _ in changes:
+        first.setdefault(field, from_value)
+    status = first.get("status", issue.fields.status.name)
+    teams = _teams(first["Assigned Teams"]) if "Assigned Teams" in first else frozenset({team})
     stretch_start = dateutil.parser.parse(issue.fields.created)
     total = timedelta(0)
-    for when, _, to_status in changes + [(now, None, None)]:
-        if status in statuses:
-            total += weekday_time(max(stretch_start, since), when)
-        status, stretch_start = to_status, when
+    for when, field, _, to_value in changes + [(now, None, None, None)]:
+        if status in statuses and team in teams:
+            total += weekday_time(stretch_start, when)
+        if field == "status":
+            status = to_value
+        elif field == "Assigned Teams":
+            teams = _teams(to_value)
+        stretch_start = when
     return total
 
 
@@ -91,16 +101,16 @@ class IssueTuple(NamedTuple):
         assigned_team = (
             cls._get_first_value(issue, JiraCustomFieldId.ASSIGNED_TEAMS) or UNASSIGNED_LABEL
         )
-        raw_timestamp = getattr(issue.fields, JiraCustomFieldId.TEAM_ASSIGNMENT_TIMESTAMP, None)
-        if raw_timestamp is None:
-            raw_timestamp = issue.fields.created
-        start = dateutil.parser.parse(raw_timestamp)
         now = datetime.now(timezone.utc)
         if counted_statuses:
-            elapsed = time_in_statuses(issue, counted_statuses, start, now)
+            # The team-assigned date counts every status, so the history is read from creation.
+            elapsed = time_in_statuses(issue, counted_statuses, assigned_team, now)
             duration_hours = int(elapsed.total_seconds() / 3600)
         else:
-            duration_hours = weekday_hours(start, now)
+            raw_timestamp = getattr(issue.fields, JiraCustomFieldId.TEAM_ASSIGNMENT_TIMESTAMP, None)
+            if raw_timestamp is None:
+                raw_timestamp = issue.fields.created
+            duration_hours = weekday_hours(dateutil.parser.parse(raw_timestamp), now)
 
         return cls(
             key=issue.key,

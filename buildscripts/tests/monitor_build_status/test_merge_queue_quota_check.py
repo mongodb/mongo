@@ -973,6 +973,13 @@ class TestSecbugQuota(unittest.TestCase):
         )
         self.assertEqual(facts.hot_count, 1)
 
+    def test_the_audit_names_every_counted_issue(self):
+        facts = self.gather(
+            hot=[self.issue("BF-1", "Query", 100), self.issue("BF-2", "Query", 10)],
+            secbugs=[self.issue("SECBUG-1", "Query", 80), self.issue("SECBUG-2", "Sharding", 80)],
+        )
+        self.assertEqual(facts.counted, ("BF-1 (100h)", "SECBUG-1 (80h)"))
+
     def test_hot_quota_still_blocks_on_its_own(self):
         hot = [self.issue("BF-1", "Query", 100), self.issue("BF-2", "Query", 100)]
         facts = self.gather(hot=hot, secbugs=[])
@@ -1007,6 +1014,7 @@ class TestSecbugQuota(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             under_test.print_audit(under_test.decide(facts), facts)
         self.assertIn("secbug=1/0", output.getvalue())
+        self.assertIn("counted   SECBUG-1 (100h)", output.getvalue())
         self.assertIn("SECBUG count to 0 or below", output.getvalue())
 
     def test_a_team_outside_the_config_is_counted_like_hot(self):

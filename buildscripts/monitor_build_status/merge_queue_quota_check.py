@@ -91,6 +91,7 @@ class Facts:
     hot_limit: int | None = None
     secbug_count: int | None = None  # None when no SECBUG quota is configured
     secbug_limit: int | None = None
+    counted: tuple[str, ...] = ()  # the issues behind the counts, with their hours
     break_glass: bool = False  # the approve bot's override approval is current
     break_glass_by: str | None = None  # the break-glass member who commented
 
@@ -399,13 +400,13 @@ def linked_projects(issue) -> frozenset[str]:
     return frozenset(link.key.split("-")[0] for link in links_seen(issue) if link.counted)
 
 
-def team_count(
+def team_issues(
     team: str,
     jira_service: JiraService,
     scopes: list[ScopesConfig],
     category: IssueCategory,
     grace_period_days: int,
-) -> int:
+) -> list[IssueTuple]:
     """`team`'s `category` issues past the grace period across every scope, as the daily post counts."""
     report = IssueReport.empty()
     for scope in scopes:
@@ -415,7 +416,7 @@ def team_count(
                 query, COUNTED_STATUSES.get(category, frozenset())
             ):
                 report.add_issue(category, issue)
-    return report.get_issue_count(category, grace_period_days * 24, [team])
+    return report.get_issues(category, grace_period_days * 24, [team])
 
 
 def gather(
@@ -483,16 +484,19 @@ def gather(
     scopes = notification.scopes
     thresholds = config.get_team_thresholds(team, notification.thresholds.team)
 
-    count = team_count(
+    counted = team_issues(
         team, jira_service, scopes, IssueCategory.HOT, thresholds.hot.grace_period_days
     )
+    count = len(counted)
     limit = thresholds.hot.count
     secbug_count = secbug_limit = None
     if thresholds.secbug and any(scope.jira_queries.secbug for scope in scopes):
-        secbug_count = team_count(
+        secbugs = team_issues(
             team, jira_service, scopes, IssueCategory.SECBUG, thresholds.secbug.grace_period_days
         )
+        secbug_count = len(secbugs)
         secbug_limit = thresholds.secbug.count
+        counted += secbugs
     secbug_over = secbug_count is not None and secbug_count > secbug_limit
     return Facts(
         ticket=ticket,
@@ -506,6 +510,7 @@ def gather(
         hot_limit=limit,
         secbug_count=secbug_count,
         secbug_limit=secbug_limit,
+        counted=tuple(f"{i.key} ({i.team_assignment_duration_hours}h)" for i in counted),
     )
 
 
@@ -570,6 +575,8 @@ def print_audit(finding: Finding, facts: Facts | None) -> None:
     if facts.secbug_count is not None:
         quota += f"  secbug={facts.secbug_count}/{facts.secbug_limit}"
     print(f"  team      {facts.team or '-'}{quota}")
+    if facts.counted:
+        print(f"  counted   {', '.join(facts.counted)}")
     print(
         f"  assignee  {facts.assignee or '(unassigned)'}  exempt={facts.exempt}"
         f"  automation={facts.exempt_automation}"

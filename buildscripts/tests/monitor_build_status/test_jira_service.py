@@ -123,9 +123,12 @@ class TestTimeInTriage(unittest.TestCase):
     NOW = datetime(2024, 8, 9, 12, 0, 0, tzinfo=timezone.utc)  # a Friday
 
     @staticmethod
-    def move(when, from_status, to_status):
-        item = MagicMock(field="status", fromString=from_status, toString=to_status)
+    def move(when, from_status, to_status, field="status"):
+        item = MagicMock(field=field, fromString=from_status, toString=to_status)
         return MagicMock(created=when, items=[item])
+
+    def reassign(self, when, from_teams, to_teams):
+        return self.move(when, from_teams, to_teams, field="Assigned Teams")
 
     def issue(self, *histories, status="Needs Triage", created="2024-08-01T12:00:00+0000"):
         return MagicMock(
@@ -176,6 +179,39 @@ class TestTimeInTriage(unittest.TestCase):
             created="2024-08-02T10:00:00+0000",
         )
         self.assertEqual(self.hours(issue, self.TRIAGE), 5)
+
+    def test_only_time_with_the_current_team_counts(self):
+        issue = self.issue(self.reassign("2024-08-08T12:00:00+0000", "Team B", "Team A"))
+        self.assertEqual(self.hours(issue, self.TRIAGE), 24)  # Thu to Fri with Team A
+
+    def test_time_with_the_team_adds_up_over_every_visit(self):
+        issue = self.issue(
+            self.reassign("2024-08-01T12:00:00+0000", None, "Team A"),
+            self.reassign("2024-08-02T12:00:00+0000", "Team A", "Team B"),  # 24h with A
+            self.reassign("2024-08-08T12:00:00+0000", "Team B", "Team A"),  # 24h more
+        )
+        self.assertEqual(self.hours(issue, self.TRIAGE), 48)
+
+    def test_a_shared_ticket_counts_while_its_team_is_one_of_several(self):
+        issue = self.issue(self.reassign("2024-08-08T12:00:00+0000", "Team B", "Team B,Team A"))
+        self.assertEqual(self.hours(issue, self.TRIAGE), 24)
+
+    def test_the_team_assigned_date_does_not_cut_off_earlier_visits(self):
+        issue = self.issue(
+            self.reassign("2024-08-01T12:00:00+0000", None, "Team A"),
+            self.reassign("2024-08-02T12:00:00+0000", "Team A", "Team B"),  # 24h with A
+            self.reassign("2024-08-08T12:00:00+0000", "Team B", "Team A"),  # 24h more
+        )
+        issue.fields.customfield_28352 = "2024-08-08T12:00:00+0000"
+        self.assertEqual(self.hours(issue, self.TRIAGE), 48)
+
+    def test_team_and_status_both_have_to_match(self):
+        issue = self.issue(
+            self.reassign("2024-08-05T12:00:00+0000", "Team B", "Team A"),
+            self.move("2024-08-06T12:00:00+0000", "Needs Triage", "Closed"),  # 24h with A
+            self.move("2024-08-08T12:00:00+0000", "Closed", "Needs Triage"),  # 24h more
+        )
+        self.assertEqual(self.hours(issue, self.TRIAGE), 48)
 
     def test_without_counted_statuses_history_is_ignored(self):
         issue = self.issue(self.move("2024-08-02T12:00:00+0000", "Needs Triage", "Closed"))
