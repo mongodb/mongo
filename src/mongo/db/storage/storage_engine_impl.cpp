@@ -939,13 +939,13 @@ void StorageEngineImpl::addDropPendingIdent(const DropTime& dropTime,
 }
 
 void StorageEngineImpl::dropUnknownIdent(RecoveryUnit& ru,
-                                         const Timestamp& stableTimestamp,
+                                         const DropTime& dropTime,
                                          std::string_view ident) {
-    if (stableTimestamp.isNull()) {
+    if (std::holds_alternative<Immediate>(dropTime)) {
         if (_engine->dropIdent(ru, ident, ident::isCollectionIdent(ident)).isOK())
             return;
     }
-    _dropPendingIdentReaper.dropUnknownIdent(stableTimestamp, ident);
+    _dropPendingIdentReaper.dropUnknownIdent(dropTime, ident);
 }
 
 void StorageEngineImpl::dropIdentTimestamped(OperationContext* opCtx,

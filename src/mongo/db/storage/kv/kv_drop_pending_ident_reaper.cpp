@@ -102,14 +102,17 @@ void KVDropPendingIdentReaper::addDropPendingIdent(const StorageEngine::DropTime
 
     invariant(!alreadyPresent, identName);
 
-    if (auto ts = getTimestamp(dropTime)) {
-        invariant(!ts->isNull(), identName);
-    }
-
     auto& info = _dropPendingIdents[identName];
     info.identName = identName;
     info.dropToken = ident;
     info.dropTime = dropTime;
+    _insertIntoDropSet(lock, info);
+}
+
+void KVDropPendingIdentReaper::_insertIntoDropSet(WithLock, IdentInfo& info) {
+    if (auto ts = getTimestamp(info.dropTime)) {
+        invariant(!ts->isNull(), info.identName);
+    }
 
     std::visit(
         OverloadedVisitor{
@@ -118,23 +121,25 @@ void KVDropPendingIdentReaper::addDropPendingIdent(const StorageEngine::DropTime
             [&](StorageEngine::StableTimestamp ts) { _stableTimestampDrops.insert(&info); },
             [&](StorageEngine::CheckpointIteration iter) { _untimestampedDrops.push_back(&info); },
         },
-        dropTime);
+        info.dropTime);
 }
 
-void KVDropPendingIdentReaper::dropUnknownIdent(const Timestamp& stableTimestamp,
+void KVDropPendingIdentReaper::dropUnknownIdent(const StorageEngine::DropTime& dropTime,
                                                 std::string_view ident) {
     std::lock_guard lock(_mutex);
 
     // There may already be drop-pending idents when we reload the catalog and drop all idents not
-    // present at the stable timestamp. If the existing drop is untimestamped or before the stable
-    // timestamp we should keep the existing timestamp. If it's after the stable timestamp, that
-    // means the ident must also have *created* after the stable timestamp, as that's the only way
-    // for an ident which has not yet been dropped at a timestamp to not exist at that timestamp.
-    // This means that we've rolled back the creation of the ident, and should convert the drop to
-    // an immediate drop.
+    // present in the new catalog. If the existing drop is untimestamped or has a drop timestamp
+    // before the new one we should keep the existing timestamp. If it's after the new drop
+    // timestamp, that means the ident must also have *created* after that timestamp, as that's the
+    // only way for an ident which has not yet been dropped at a timestamp to not exist at that
+    // timestamp. This means that we've rolled back the creation of the ident, and should convert
+    // the drop to an immediate drop.
     if (auto it = _dropPendingIdents.find(ident); it != _dropPendingIdents.end()) {
         auto& info = it->second;
-        if (auto ts = getTimestamp(info.dropTime); !ts || *ts <= stableTimestamp) {
+        auto oldTs = getTimestamp(info.dropTime);
+        auto newTs = getTimestamp(dropTime);
+        if (!oldTs || (newTs && *oldTs <= *newTs)) {
             return;
         }
 
@@ -152,9 +157,9 @@ void KVDropPendingIdentReaper::dropUnknownIdent(const Timestamp& stableTimestamp
 
     auto& info = _dropPendingIdents[ident];
     info.identName = std::string(ident);
-    info.dropTime = StorageEngine::OldestTimestamp{stableTimestamp};
+    info.dropTime = dropTime;
     info.dropTimeIsExact = false;
-    _oldestTimestampDrops.insert(&info);
+    _insertIntoDropSet(lock, info);
 }
 
 std::shared_ptr<Ident> KVDropPendingIdentReaper::markIdentInUse(std::string_view ident) {

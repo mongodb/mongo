@@ -66,6 +66,21 @@ void IndexBuildInfo::setInternalIdents(boost::optional<std::string> sorterIdent,
     this->constraintViolationsIdent = std::move(constraintViolationsIdent);
 }
 
+void IndexBuildInfo::getInternalIdents(std::vector<std::string>& idents) const {
+    if (sorterIdent) {
+        idents.push_back(*sorterIdent);
+    }
+    if (sideWritesIdent) {
+        idents.push_back(*sideWritesIdent);
+    }
+    if (skippedRecordsIdent) {
+        idents.push_back(*skippedRecordsIdent);
+    }
+    if (constraintViolationsIdent) {
+        idents.push_back(*constraintViolationsIdent);
+    }
+}
+
 BSONObj IndexBuildInfo::toBSON() const {
     BSONObjBuilder bsonObjBuilder;
     bsonObjBuilder.append("name", getIndexName());

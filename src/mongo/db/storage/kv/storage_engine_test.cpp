@@ -12,8 +12,13 @@
 #include "mongo/db/index_builds/index_builds.h"
 #include "mongo/db/index_builds/index_builds_coordinator.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/op_observer/op_observer_noop.h"
+#include "mongo/db/op_observer/op_observer_registry.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/record_id.h"
+#include "mongo/db/repl/optime.h"
+#include "mongo/db/rss/attached_storage/attached_persistence_provider.h"
+#include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -493,6 +498,19 @@ protected:
         EXPECT_TRUE(identExists(opCtx, ident));
     }
 
+    // Creates the internal tables used by a primary-driven index build and returns their idents.
+    std::vector<std::string> createPrimaryDrivenBuildTables(OperationContext* opCtx,
+                                                            const IndexBuildInfo& info,
+                                                            const UUID& buildUUID) {
+        std::vector<std::string> idents;
+        info.getInternalIdents(idents);
+        idents.push_back(ident::generateNewIndexBuildIdent(buildUUID));
+        for (auto&& ident : idents) {
+            createTableWithIdent(opCtx, ident);
+        }
+        return idents;
+    }
+
     std::unique_ptr<RecordStore> makeSpillTable(OperationContext* opCtx) {
         Lock::GlobalLock lk{opCtx, MODE_IS};
         auto spillEngine = opCtx->getServiceContext()->getStorageEngine()->getSpillEngine();
@@ -657,6 +675,264 @@ TEST_F(StorageEngineReconcileTest, ReconcileOnlyKeepsNecessaryIdentsForCleanShut
     EXPECT_FALSE(identExists(opCtx.get(), resumableIndexRs->getIdent()));
     EXPECT_TRUE(identExists(opCtx.get(), necessaryRs->getIdent()));
     EXPECT_TRUE(identExists(opCtx.get(), skippedRecordRs->getIdent()));
+}
+
+TEST_F(StorageEngineReconcileTest, ReconcileKeepsOnlyRestartedBuildIdentsWithPrimaryDrivenBuilds) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+    auto opCtx = cc().makeOperationContext();
+
+    BSONObj indexSpec;
+    auto indexIdent = prepareIndexBuild(opCtx.get(), indexSpec);
+    auto keptIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(), IndexBuildInfo(indexSpec, indexIdent, *_storageEngine), buildUUID);
+
+    // Tables left behind by a build which started after the stable timestamp, and so is not in the
+    // catalog.
+    auto droppedIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(),
+        IndexBuildInfo(indexSpec,
+                       *_storageEngine,
+                       DatabaseName::createDatabaseName_forTest(boost::none, "db")),
+        UUID::gen());
+    std::unique_ptr<RecordStore> irrelevantRs = makeInternalTable(opCtx.get());
+
+    auto reconcileResult = unittest::assertGet(reconcile(opCtx.get()));
+    EXPECT_EQ(1UL, reconcileResult.indexBuildsToRestart.size());
+
+    for (auto&& ident : keptIdents) {
+        EXPECT_TRUE(identExists(opCtx.get(), ident)) << ident;
+    }
+    for (auto&& ident : droppedIdents) {
+        EXPECT_FALSE(identExists(opCtx.get(), ident)) << ident;
+    }
+    EXPECT_FALSE(identExists(opCtx.get(), irrelevantRs->getIdent()));
+
+    // Replaying the start of the orphaned build must be able to recreate its tables.
+    Lock::GlobalLock lk(opCtx.get(), MODE_IX);
+    WriteUnitOfWork wuow(opCtx.get());
+    for (auto&& ident : droppedIdents) {
+        ASSERT(_storageEngine->makeInternalRecordStore(opCtx.get(), ident, KeyFormat::Long));
+    }
+}
+
+TEST_F(StorageEngineReconcileTest,
+       ReconcileKeepsRestartedBuildIdentsWithPrimaryDrivenBuildsAfterUncleanShutdown) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+    auto opCtx = cc().makeOperationContext();
+
+    BSONObj indexSpec;
+    auto indexIdent = prepareIndexBuild(opCtx.get(), indexSpec);
+    auto keptIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(), IndexBuildInfo(indexSpec, indexIdent, *_storageEngine), buildUUID);
+    std::unique_ptr<RecordStore> irrelevantRs = makeInternalTable(opCtx.get());
+
+    auto reconcileResult = unittest::assertGet(reconcileAfterUncleanShutdown(opCtx.get()));
+    EXPECT_EQ(1UL, reconcileResult.indexBuildsToRestart.size());
+
+    for (auto&& ident : keptIdents) {
+        EXPECT_TRUE(identExists(opCtx.get(), ident)) << ident;
+    }
+    EXPECT_FALSE(identExists(opCtx.get(), irrelevantRs->getIdent()));
+}
+
+class StorageEngineReconcileCommittedPrimaryDrivenBuildTest
+    : public StorageEngineReconcileTest,
+      public ::testing::WithParamInterface<StorageEngine::LastShutdownState> {};
+
+TEST_P(StorageEngineReconcileCommittedPrimaryDrivenBuildTest, ReconcileDropsCommittedBuildIdents) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+    auto opCtx = cc().makeOperationContext();
+
+    BSONObj indexSpec;
+    auto indexIdent = prepareIndexBuild(opCtx.get(), indexSpec);
+    {
+        auto ns = NamespaceString::createNamespaceString_forTest("db.coll1");
+        Lock::GlobalLock lk(opCtx.get(), MODE_IX);
+        Lock::DBLock dbLk(opCtx.get(), ns.dbName(), MODE_IX);
+        Lock::CollectionLock collLk(opCtx.get(), ns, MODE_X);
+        WriteUnitOfWork wuow(opCtx.get());
+        indexBuildSuccess(opCtx.get(), ns, "a_1");
+        wuow.commit();
+    }
+
+    // Tables left behind by a build which committed but whose drop-pending idents were not reaped
+    // before shutdown.
+    auto droppedIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(), IndexBuildInfo(indexSpec, indexIdent, *_storageEngine), buildUUID);
+
+    auto reconcileResult =
+        unittest::assertGet(GetParam() == StorageEngine::LastShutdownState::kClean
+                                ? reconcile(opCtx.get())
+                                : reconcileAfterUncleanShutdown(opCtx.get()));
+    EXPECT_EQ(0UL, reconcileResult.indexBuildsToRestart.size());
+
+    EXPECT_TRUE(identExists(opCtx.get(), indexIdent));
+    for (auto&& ident : droppedIdents) {
+        EXPECT_FALSE(identExists(opCtx.get(), ident)) << ident;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(ShutdownState,
+                         StorageEngineReconcileCommittedPrimaryDrivenBuildTest,
+                         ::testing::Values(StorageEngine::LastShutdownState::kClean,
+                                           StorageEngine::LastShutdownState::kUnclean));
+
+class StorageEngineReconcileWithStableTimestampTest : public StorageEngineReconcileTest,
+                                                      public ::testing::WithParamInterface<bool> {
+protected:
+    StorageEngine::TimestampMonitor::Timestamps makeTimestamps(Timestamp ts) {
+        return {ts, ts, ts};
+    }
+};
+
+TEST_P(StorageEngineReconcileWithStableTimestampTest, InternalIdentDroppedImmediately) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", GetParam());
+    auto opCtx = cc().makeOperationContext();
+
+    std::string ident{makeInternalTable(opCtx.get())->getIdent()};
+
+    // Without schema epochs the drop is not deferred even when there is a stable timestamp.
+    unittest::assertGet(reconcile(opCtx.get(), Timestamp(10, 0)));
+    EXPECT_FALSE(identExists(opCtx.get(), ident));
+    EXPECT_EQ(0UL, _storageEngine->getNumDropPendingIdents());
+}
+
+TEST_P(StorageEngineReconcileWithStableTimestampTest, InternalIdentAlreadyDropPending) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", GetParam());
+    auto opCtx = cc().makeOperationContext();
+
+    // An internal table from an index build which completed before the stable timestamp, but
+    // whose drop had not yet been reaped when we rolled back to the stable timestamp.
+    std::string ident{makeInternalTable(opCtx.get())->getIdent()};
+    _storageEngine->addDropPendingIdent(StorageEngine::OldestTimestamp{Timestamp(5, 0)},
+                                        std::make_shared<Ident>(ident));
+
+    unittest::assertGet(reconcile(opCtx.get(), Timestamp(10, 0)));
+
+    // The table is dropped immediately, leaving the existing drop-pending entry to be reaped later.
+    EXPECT_FALSE(identExists(opCtx.get(), ident));
+    EXPECT_EQ(1UL, _storageEngine->getNumDropPendingIdents());
+
+    dropIdentsOlderThan(opCtx.get(), makeTimestamps(Timestamp(6, 0)));
+    EXPECT_EQ(0UL, _storageEngine->getNumDropPendingIdents());
+}
+
+INSTANTIATE_TEST_SUITE_P(PrimaryDrivenIndexBuilds,
+                         StorageEngineReconcileWithStableTimestampTest,
+                         ::testing::Bool());
+
+class StorageEngineReconcileWithSchemaEpochsTest : public StorageEngineReconcileTest {
+protected:
+    class SchemaEpochPersistenceProvider : public rss::AttachedPersistenceProvider {
+    public:
+        bool usesSchemaEpochs() const override {
+            return schemaEpochsEnabled;
+        }
+
+        uint64_t getSchemaEpochForTimestamp(Timestamp ts) const override {
+            requestedEpochTimestamps.push_back(ts);
+            return ts.getSecs();
+        }
+
+        bool schemaEpochsEnabled = false;
+        mutable std::vector<Timestamp> requestedEpochTimestamps;
+    };
+
+    class ReplicatedIdentDropObserver : public OpObserverNoop {
+    public:
+        void onReplicatedIdentDrop(OperationContext*,
+                                   const std::string& ident,
+                                   repl::OpTime& opTime) override {
+            replicatedDrops.push_back(ident);
+            opTime = repl::OpTime(Timestamp(100, replicatedDrops.size()), 1);
+        }
+
+        std::vector<std::string> replicatedDrops;
+    };
+
+    Options makeServiceContextOptions() override {
+        auto provider = std::make_unique<SchemaEpochPersistenceProvider>();
+        _provider = provider.get();
+        return StorageEngineReconcileTest::makeServiceContextOptions().setPersistenceProvider(
+            std::move(provider));
+    }
+
+    void setUp() override {
+        StorageEngineReconcileTest::setUp();
+
+        // Enabled after startup so that the WiredTiger engine itself still runs locally
+        _provider->schemaEpochsEnabled = true;
+
+        auto observer = std::make_unique<ReplicatedIdentDropObserver>();
+        _observer = observer.get();
+        opObserverRegistry()->addObserver(std::move(observer));
+    }
+
+    SchemaEpochPersistenceProvider* _provider = nullptr;
+    ReplicatedIdentDropObserver* _observer = nullptr;
+};
+
+TEST_F(StorageEngineReconcileWithSchemaEpochsTest,
+       OrphanedBuildIdentsAreDropPendingUntilReapedThroughReplicatedPrimaryPath) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+    auto opCtx = cc().makeOperationContext();
+    const Timestamp stableTs(10, 0);
+
+    BSONObj indexSpec;
+    auto indexIdent = prepareIndexBuild(opCtx.get(), indexSpec);
+    auto keptIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(), IndexBuildInfo(indexSpec, indexIdent, *_storageEngine), buildUUID);
+
+    // Tables left behind by a build which completed before the checkpoint but whose drops were
+    // not reaped before shutdown
+    auto orphanedIdents = createPrimaryDrivenBuildTables(
+        opCtx.get(),
+        IndexBuildInfo(indexSpec,
+                       *_storageEngine,
+                       DatabaseName::createDatabaseName_forTest(boost::none, "db")),
+        UUID::gen());
+    orphanedIdents.push_back(std::string{makeInternalTable(opCtx.get())->getIdent()});
+
+    auto reconcileResult = unittest::assertGet(reconcile(opCtx.get(), stableTs));
+    EXPECT_EQ(1UL, reconcileResult.indexBuildsToRestart.size());
+
+    auto assertOrphansStillPending = [&] {
+        for (auto&& ident : keptIdents) {
+            EXPECT_TRUE(identExists(opCtx.get(), ident)) << ident;
+        }
+        for (auto&& ident : orphanedIdents) {
+            EXPECT_TRUE(identExists(opCtx.get(), ident)) << ident;
+        }
+        EXPECT_EQ(orphanedIdents.size(), _storageEngine->getNumDropPendingIdents());
+        EXPECT_TRUE(_observer->replicatedDrops.empty());
+    };
+    assertOrphansStillPending();
+
+    const Timestamp later(20, 0);
+
+    // Not yet past the stable timestamp the drops were queued at
+    dropIdentsOlderThan(opCtx.get(), {.checkpoint = later, .oldest = later, .stable = stableTs});
+    assertOrphansStillPending();
+
+    // Stable has advanced but no checkpoint has been taken after the drop timestamp
+    dropIdentsOlderThan(opCtx.get(), {.checkpoint = stableTs, .oldest = later, .stable = later});
+    assertOrphansStillPending();
+
+    dropIdentsOlderThan(opCtx.get(), {.checkpoint = later, .oldest = later, .stable = later});
+
+    for (auto&& ident : keptIdents) {
+        EXPECT_TRUE(identExists(opCtx.get(), ident)) << ident;
+    }
+    for (auto&& ident : orphanedIdents) {
+        EXPECT_FALSE(identExists(opCtx.get(), ident)) << ident;
+    }
+    EXPECT_EQ(0UL, _storageEngine->getNumDropPendingIdents());
+
+    std::ranges::sort(orphanedIdents);
+    auto replicatedDrops = _observer->replicatedDrops;
+    std::ranges::sort(replicatedDrops);
+    EXPECT_EQ(orphanedIdents, replicatedDrops);
+    EXPECT_EQ(orphanedIdents.size(), _provider->requestedEpochTimestamps.size());
 }
 
 void createTempFile(const boost::filesystem::path& path) {
@@ -1606,6 +1882,46 @@ TEST_F(StorageEngineTest, ReconcileFailsForUnfinishedSinglePhaseIndexWithEmptyId
     auto status = reconcile(opCtx.get()).getStatus();
     ASSERT_EQ(ErrorCodes::DataCorruptionDetected, status.code());
     ASSERT_STRING_CONTAINS(status.reason(), indexName);
+}
+
+TEST_F(StorageEngineRepairTest, ReconcileSkipsMalformedIdentForPrimaryDrivenBuild) {
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+    auto opCtx = cc().makeOperationContext();
+    const NamespaceString ns = NamespaceString::createNamespaceString_forTest("db.coll1");
+    const std::string indexName("a_1");
+    const auto buildUUID = UUID::gen();
+
+    Lock::GlobalLock lk(opCtx.get(), MODE_X);
+
+    auto collInfo = createCollection(opCtx.get(), ns);
+    {
+        WriteUnitOfWork wuow(opCtx.get());
+        ASSERT_OK(startIndexBuild(opCtx.get(), ns, indexName, buildUUID));
+        wuow.commit();
+    }
+
+    const auto buildIdent = ident::generateNewIndexBuildIdent(buildUUID);
+    {
+        auto& provider = rss::ReplicatedStorageService::get(opCtx.get()).getPersistenceProvider();
+        WriteUnitOfWork wuow(opCtx.get());
+        ASSERT_OK(_storageEngine->getEngine()->createRecordStore(
+            provider,
+            *shard_role_details::getRecoveryUnit(opCtx.get()),
+            NamespaceString{},
+            buildIdent,
+            RecordStore::Options{}));
+        wuow.commit();
+    }
+
+    rewriteIdxIdent(opCtx.get(), collInfo.catalogId, BSON(indexName << "garbage"));
+    ASSERT_FALSE(ident::isIndexIdent("garbage"));
+
+    auto reconcileResult = unittest::assertGet(reconcile(opCtx.get()));
+    ASSERT_EQ(1UL, reconcileResult.indexBuildsToRestart.size());
+    ASSERT_EQ(buildUUID, reconcileResult.indexBuildsToRestart.begin()->first);
+    EXPECT_TRUE(identExists(opCtx.get(), buildIdent));
+
+    StorageRepairObserver::get(getGlobalServiceContext())->onRepairDone(opCtx.get(), callbackMock);
 }
 
 StorageEngine* reconfigureStorageEngine(OperationContext* opCtx, auto fn) {

@@ -193,7 +193,7 @@ public:
     void dropIdent(RecoveryUnit& ru, std::string_view ident) override;
     void addDropPendingIdent(const DropTime& dropTime, std::shared_ptr<Ident> ident) override;
     void dropUnknownIdent(RecoveryUnit& ru,
-                          const Timestamp& stableTimestamp,
+                          const DropTime& dropTime,
                           std::string_view ident) override;
 
     void dropIdentTimestamped(OperationContext* opCtx,

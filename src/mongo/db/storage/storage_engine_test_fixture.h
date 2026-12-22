@@ -134,12 +134,13 @@ public:
         return _storageEngine->getEngine()->dropIdent(ru, ident, identHasSizeInfo);
     }
 
-    StatusWith<StorageEngine::ReconcileResult> reconcile(OperationContext* opCtx) {
+    StatusWith<StorageEngine::ReconcileResult> reconcile(OperationContext* opCtx,
+                                                         Timestamp stableTs = Timestamp::min()) {
         Lock::GlobalLock globalLock{opCtx, MODE_IX};
         return catalog_repair::reconcileCatalogAndIdents(
             opCtx,
             _storageEngine,
-            Timestamp::min(),
+            stableTs,
             StorageEngine::LastShutdownState::kClean,
             reinterpret_cast<StorageEngineImpl*>(_storageEngine)->_options.forRepair);
     }
@@ -152,6 +153,12 @@ public:
             Timestamp::min(),
             StorageEngine::LastShutdownState::kUnclean,
             reinterpret_cast<StorageEngineImpl*>(_storageEngine)->_options.forRepair);
+    }
+
+    void dropIdentsOlderThan(OperationContext* opCtx,
+                             const StorageEngine::TimestampMonitor::Timestamps& timestamps) {
+        reinterpret_cast<StorageEngineImpl*>(_storageEngine)
+            ->_dropPendingIdentReaper.dropIdentsOlderThan(opCtx, timestamps);
     }
 
     bool lockFileCreatedByUncleanShutdown() {

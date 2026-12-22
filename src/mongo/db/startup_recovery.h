@@ -36,7 +36,8 @@ void repairAndRecoverDatabases(OperationContext* opCtx,
  */
 void runStartupRecovery(OperationContext* opCtx,
                         StorageEngine::LastShutdownState lastShutdownState,
-                        bool afterDataReady = false);
+                        bool afterDataReady = false,
+                        boost::optional<Timestamp> checkpointStableTimestamp = boost::none);
 
 /**
  * Ensures data on the change stream collections is consistent on startup. Only after unclean

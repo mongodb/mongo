@@ -600,12 +600,12 @@ public:
 
     /**
      * Drops the data for the given ident which is not present in the catalog, but whose exact drop
-     * time is unknown. If stableTimestamp is null this is equivalent to dropIdent(). If it is
-     * non-null and the ident is already pending drop the drop time may be updated, and otherwise it
-     * will be added to the drop-pending list.
+     * time is unknown. If dropTime is Immediate this is equivalent to dropIdent(). Otherwise, if
+     * the ident is already pending drop the drop time may be updated, and otherwise it will be
+     * added to the drop-pending list.
      */
     virtual void dropUnknownIdent(RecoveryUnit& ru,
-                                  const Timestamp& stableTimestamp,
+                                  const DropTime& dropTime,
                                   std::string_view ident) = 0;
 
     /**

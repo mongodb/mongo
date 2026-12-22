@@ -43,18 +43,7 @@ std::vector<std::string> getIndexBuildIdents(const std::vector<IndexBuildInfo>& 
                                              const boost::optional<std::string>& indexBuildIdent) {
     std::vector<std::string> idents;
     for (auto& index : indexes) {
-        if (index.sorterIdent) {
-            idents.push_back(*index.sorterIdent);
-        }
-        if (index.sideWritesIdent) {
-            idents.push_back(*index.sideWritesIdent);
-        }
-        if (index.skippedRecordsIdent) {
-            idents.push_back(*index.skippedRecordsIdent);
-        }
-        if (index.constraintViolationsIdent) {
-            idents.push_back(*index.constraintViolationsIdent);
-        }
+        index.getInternalIdents(idents);
     }
     if (indexBuildIdent) {
         idents.push_back(*indexBuildIdent);

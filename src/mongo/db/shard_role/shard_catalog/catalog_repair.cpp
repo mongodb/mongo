@@ -5,14 +5,20 @@
 
 #include "mongo/db/index_builds/primary_driven/enabled.h"
 #include "mongo/db/index_builds/resumable_index_builds_common.h"
+#include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/durable_catalog.h"
 #include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/storage/ident.h"
 #include "mongo/db/storage/kv/kv_engine.h"
 #include "mongo/db/storage/mdb_catalog.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/stdx/unordered_set.h"
+
+#include <algorithm>
+
+#include <boost/iterator/function_output_iterator.hpp>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
@@ -23,23 +29,27 @@ namespace mongo {
 namespace {
 /**
  * Returns whether the given ident is an internal ident and if it should be dropped or used to
- * resume an index build. We always return false for idents used by replicated fastcount, regardless
- * of shutdown state.
+ * resume an index build. Idents used by replicated fastcount are never dropped, regardless of
+ * shutdown state.
  */
-bool identHandler(StorageEngine* engine,
-                  OperationContext* opCtx,
-                  const std::string& ident,
-                  StorageEngine::LastShutdownState lastShutdownState,
-                  StorageEngine::ReconcileResult* reconcileResult,
-                  stdx::unordered_set<std::string>& internalIdentsToKeep,
-                  stdx::unordered_set<std::string>& allInternalIdents) {
-    if (!ident::isInternalIdent(ident) || ident::isReplicatedFastCountIdent(ident)) {
-        // We don't need to insert replicated fastcount idents to allInternalIdents since that is
-        // just used to drop idents that aren't also in internalIdentsToKeep.
+bool checkInternalIdent(StorageEngine* engine,
+                        OperationContext* opCtx,
+                        const std::string& ident,
+                        StorageEngine::LastShutdownState lastShutdownState,
+                        StorageEngine::ReconcileResult* reconcileResult,
+                        std::vector<std::string>& internalIdentsToKeep,
+                        std::vector<std::string>& allInternalIdents) {
+    if (!ident::isInternalIdent(ident)) {
         return false;
     }
 
-    allInternalIdents.insert(ident);
+    // Replicated fastcount idents must never be dropped. Cleanup drops allInternalIdents minus
+    // internalIdentsToKeep, so leave them out of allInternalIdents entirely.
+    if (ident::isReplicatedFastCountIdent(ident)) {
+        return true;
+    }
+
+    allInternalIdents.push_back(ident);
 
     // When starting up after an unclean shutdown, we do not attempt to recover any state from the
     // internal idents. Thus, we drop them in this case.
@@ -54,17 +64,16 @@ bool identHandler(StorageEngine* engine,
     // When starting up after a clean shutdown and resumable index builds are supported, find the
     // internal idents that contain the relevant information to resume each index build and recover
     // the state.
-    auto resumeInfo = index_builds::readAndParseResumeIndexInfo(engine, opCtx, ident);
-    if (resumeInfo) {
+    if (auto resumeInfo = index_builds::readAndParseResumeIndexInfo(engine, opCtx, ident)) {
         // Keep the tables that are needed to rebuild this index.
         // Note: the table that stores the rebuild metadata itself (i.e. |ident|) isn't kept.
         for (const mongo::IndexStateInfo& idx : resumeInfo->getIndexes()) {
-            internalIdentsToKeep.insert(std::string{idx.getSideWritesTable()});
+            internalIdentsToKeep.emplace_back(idx.getSideWritesTable());
             if (idx.getDuplicateKeyTrackerTable()) {
-                internalIdentsToKeep.insert(std::string{*idx.getDuplicateKeyTrackerTable()});
+                internalIdentsToKeep.emplace_back(*idx.getDuplicateKeyTrackerTable());
             }
             if (idx.getSkippedRecordTrackerTable()) {
-                internalIdentsToKeep.insert(std::string{*idx.getSkippedRecordTrackerTable()});
+                internalIdentsToKeep.emplace_back(*idx.getSkippedRecordTrackerTable());
             }
         }
 
@@ -134,8 +143,8 @@ StatusWith<StorageEngine::ReconcileResult> reconcileCatalogAndIdents(
             catalogIdents.insert(std::move(elem));
         }
     }
-    stdx::unordered_set<std::string> internalIdentsToKeep;
-    stdx::unordered_set<std::string> allInternalIdents;
+    std::vector<std::string> internalIdentsToKeep;
+    std::vector<std::string> allInternalIdents;
 
     // Drop all idents in the storage engine that are not known to the catalog. This can happen in
     // the case of a collection or index creation being rolled back.
@@ -145,13 +154,13 @@ StatusWith<StorageEngine::ReconcileResult> reconcileCatalogAndIdents(
             continue;
         }
 
-        if (identHandler(engine,
-                         opCtx,
-                         it,
-                         lastShutdownState,
-                         &reconcileResult,
-                         internalIdentsToKeep,
-                         allInternalIdents)) {
+        if (checkInternalIdent(engine,
+                               opCtx,
+                               it,
+                               lastShutdownState,
+                               &reconcileResult,
+                               internalIdentsToKeep,
+                               allInternalIdents)) {
             continue;
         }
 
@@ -166,11 +175,12 @@ StatusWith<StorageEngine::ReconcileResult> reconcileCatalogAndIdents(
         invariant(!(ident::isCollectionIdent(it) && forRepair));
 
         const auto& toRemove = it;
-        const Timestamp identDropTs = stableTs;
         LOGV2_PROD_ONLY(
-            22251, "Dropping unknown ident", "ident"_attr = toRemove, "ts"_attr = identDropTs);
-        engine->dropUnknownIdent(
-            *shard_role_details::getRecoveryUnit(opCtx), identDropTs, toRemove);
+            22251, "Dropping unknown ident", "ident"_attr = toRemove, "ts"_attr = stableTs);
+        const StorageEngine::DropTime dropTime = stableTs.isNull()
+            ? StorageEngine::DropTime{StorageEngine::Immediate{}}
+            : StorageEngine::DropTime{StorageEngine::OldestTimestamp{stableTs}};
+        engine->dropUnknownIdent(*shard_role_details::getRecoveryUnit(opCtx), dropTime, toRemove);
     }
 
     // Scan all collections in the catalog and make sure their ident is known to the storage
@@ -286,9 +296,11 @@ StatusWith<StorageEngine::ReconcileResult> reconcileCatalogAndIdents(
                 // Insert in the map if a build has not already been registered.
                 auto existingIt = reconcileResult.indexBuildsToRestart.find(buildUUID);
                 if (existingIt == reconcileResult.indexBuildsToRestart.end()) {
-                    reconcileResult.indexBuildsToRestart.insert(
-                        {buildUUID, {.dbName = entry.nss.dbName(), .collUUID = *collUUID}});
-                    existingIt = reconcileResult.indexBuildsToRestart.find(buildUUID);
+                    existingIt =
+                        reconcileResult.indexBuildsToRestart
+                            .insert(
+                                {buildUUID, {.dbName = entry.nss.dbName(), .collUUID = *collUUID}})
+                            .first;
                 }
 
                 existingIt->second.indexSpecsAndIdents.emplace_back(indexMetaData.spec, indexIdent);
@@ -328,19 +340,42 @@ StatusWith<StorageEngine::ReconcileResult> reconcileCatalogAndIdents(
         }
     }
 
+    // When using PDIB keep all of the internal tables for in-progress builds
     if (index_builds::primary_driven::enabled(
             opCtx, serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
-        return reconcileResult;
+        for (auto&& [buildUUID, build] : reconcileResult.indexBuildsToRestart) {
+            internalIdentsToKeep.push_back(ident::generateNewIndexBuildIdent(buildUUID));
+            for (auto&& [spec, indexIdent] : build.indexSpecsAndIdents) {
+                if (!ident::isIndexIdent(indexIdent)) {
+                    continue;
+                }
+                IndexBuildInfo(spec, indexIdent, *engine).getInternalIdents(internalIdentsToKeep);
+            }
+        }
     }
 
-    // Drop any internal ident that we won't need.
-    for (auto&& temp : allInternalIdents) {
-        if (internalIdentsToKeep.contains(temp)) {
-            continue;
-        }
-        LOGV2(22257, "Dropping internal ident", "ident"_attr = temp);
-        engine->dropIdent(*shard_role_details::getRecoveryUnit(opCtx), temp);
-    }
+    // We don't perform PIT reads on internal idents so we don't need to use OldestTimestamp, but we
+    // do still need to perform timestamped drops on them when schema epochs are in use. It should
+    // be impossible for stableTs to be null when schema epochs are in use, as we start from a
+    // checkpoint or a completely clean state.
+    bool usesSchemaEpochs =
+        rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider().usesSchemaEpochs();
+    invariant(!usesSchemaEpochs || !stableTs.isNull());
+    const StorageEngine::DropTime internalDropTime = usesSchemaEpochs
+        ? StorageEngine::DropTime{StorageEngine::StableTimestamp{stableTs}}
+        : StorageEngine::DropTime{StorageEngine::Immediate{}};
+    auto dropInternalIdent = [&](const std::string& ident) {
+        LOGV2(22257, "Dropping internal ident", "ident"_attr = ident);
+        engine->dropUnknownIdent(
+            *shard_role_details::getRecoveryUnit(opCtx), internalDropTime, ident);
+    };
+
+    // Drop all internal idents which we don't need to keep
+    std::ranges::sort(allInternalIdents);
+    std::ranges::sort(internalIdentsToKeep);
+    std::ranges::set_difference(allInternalIdents,
+                                internalIdentsToKeep,
+                                boost::make_function_output_iterator(std::ref(dropInternalIdent)));
 
     return reconcileResult;
 }

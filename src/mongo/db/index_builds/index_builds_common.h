@@ -54,6 +54,11 @@ struct IndexBuildInfo {
                            boost::optional<std::string> skippedRecordsIdent,
                            boost::optional<std::string> constraintViolationsIdent);
 
+    /**
+     * Adds the idents of all internal tables used by this index build to the given output vector.
+     */
+    void getInternalIdents(std::vector<std::string>& idents) const;
+
     BSONObj toBSON() const;
 
     BSONObj spec;

@@ -193,7 +193,7 @@ public:
                               Timestamp timestamp) final {}
     void addDropPendingIdent(const DropTime& dropTime, std::shared_ptr<Ident> ident) final {}
     void dropUnknownIdent(RecoveryUnit& ru,
-                          const Timestamp& stableTimestamp,
+                          const DropTime& dropTime,
                           std::string_view ident) final {}
     std::shared_ptr<Ident> markIdentInUse(std::string_view ident) final {
         return nullptr;

@@ -58,14 +58,14 @@ public:
     void addDropPendingIdent(const StorageEngine::DropTime& dropTime, std::shared_ptr<Ident> ident);
 
     /**
-     * Adds an ident with an unknown drop time that is no later than `stableTimestamp`.
+     * Adds an ident with an unknown drop time that is no later than `dropTime`.
      *
      * When opening the catalog, all idents found in the storage engine but not the catalog are
      * dropped. The exact drop time is unknown, but as it is known to be missing at the stable
      * timestamp it must either be no greater than that or be an ident *created* after the stable
      * timestamp.
      */
-    void dropUnknownIdent(const Timestamp& stableTimestamp, std::string_view ident);
+    void dropUnknownIdent(const StorageEngine::DropTime& dropTime, std::string_view ident);
 
     /**
      * Marks the ident as in use and prevents the reaper from dropping the ident.
@@ -192,6 +192,9 @@ private:
     // the same drop optime.
     template <typename Field>
     using DropPendingIdents = std::multiset<IdentInfo*, CompareByDropTime<Field>>;
+
+    // Adds `info` to the drop set matching its drop time. Must be called with `_mutex` held.
+    void _insertIntoDropSet(WithLock, IdentInfo& info);
 
     // Used to access the KV engine for the purposes of dropping the ident.
     KVEngine* const _engine;

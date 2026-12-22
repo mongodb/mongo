@@ -241,7 +241,7 @@ DEATH_TEST_F(KVDropPendingIdentReaperTestDeathTest,
              "invariant") {
     const std::string identName = "ident";
     KVDropPendingIdentReaper reaper(nullptr);
-    reaper.dropUnknownIdent(Timestamp(1, 0), identName);
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(1, 0)}, identName);
     dropIdentAtOldest(reaper, Timestamp(1, 0), identName);
 }
 
@@ -250,7 +250,7 @@ DEATH_TEST_F(KVDropPendingIdentReaperTestDeathTest,
              "invariant") {
     const std::string identName = "ident";
     KVDropPendingIdentReaper reaper(nullptr);
-    reaper.dropUnknownIdent(Timestamp(1, 0), identName);
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(1, 0)}, identName);
     dropIdentAtStable(reaper, Timestamp(1, 0), identName);
 }
 
@@ -264,10 +264,10 @@ TEST_F(KVDropPendingIdentReaperTest, DropUnknownIdentOnDropPendingIdent) {
 
     // Simulate RTS and catalog reconciliation at timestamp 20. Drops with timestamps after that
     // are converted to immediate, and drops before are left unchanged.
-    reaper.dropUnknownIdent(Timestamp(25, 0), "oldest-10");
-    reaper.dropUnknownIdent(Timestamp(25, 0), "stable-20");
-    reaper.dropUnknownIdent(Timestamp(25, 0), "oldest-30");
-    reaper.dropUnknownIdent(Timestamp(25, 0), "stable-40");
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(25, 0)}, "oldest-10");
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(25, 0)}, "stable-20");
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(25, 0)}, "oldest-30");
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(25, 0)}, "stable-40");
 
     auto opCtx = makeOpCtx();
 
@@ -302,7 +302,7 @@ TEST_F(KVDropPendingIdentReaperTest, DropUnknownIdentWithMultipleDropsAtTheSameT
     // catalog. This doesn't actually happen in practice (it would mean that tables created at
     // different timestamps were dropped at the same timestamp), but the reaper should stay
     // internally consistent.
-    reaper.dropUnknownIdent(Timestamp(9, 0), "oldest-10-2");
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(9, 0)}, "oldest-10-2");
 
     auto opCtx = makeOpCtx();
 
@@ -315,6 +315,17 @@ TEST_F(KVDropPendingIdentReaperTest, DropUnknownIdentWithMultipleDropsAtTheSameT
     reaper.dropIdentsOlderThan(opCtx.get(), makeTimestamps(11));
     EXPECT_EQ(engine->getDroppedIdentNames(),
               (std::vector<std::string>{"oldest-10-1", "stable-10"}));
+}
+
+TEST_F(KVDropPendingIdentReaperTest, DropUnknownIdentImmediate) {
+    auto engine = getEngine();
+    KVDropPendingIdentReaper reaper(engine);
+    reaper.dropUnknownIdent(StorageEngine::Immediate{}, "ident");
+
+    auto opCtx = makeOpCtx();
+    reaper.dropIdentsOlderThan(opCtx.get(), Timestamps{});
+    EXPECT_EQ(engine->getDroppedIdentNames(), std::vector<std::string>{"ident"});
+    EXPECT_EQ(reaper.getNumIdents(), 0UL);
 }
 
 DEATH_TEST_F(KVDropPendingIdentReaperTestDeathTest,
@@ -883,7 +894,7 @@ TEST_F(KVDropPendingIdentReaperTest, ImmediatelyDropImpreciseTimestamp) {
     const std::string identName = "ident";
     auto engine = getEngine();
     KVDropPendingIdentReaper reaper(engine);
-    reaper.dropUnknownIdent(Timestamp(50, 50), identName);
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(50, 50)}, identName);
 
     auto opCtx = makeOpCtx();
     ASSERT_OK(reaper.immediatelyCompletePendingDrop(opCtx.get(), identName));
@@ -895,7 +906,7 @@ TEST_F(KVDropPendingIdentReaperTest, ImmediatelyDropIdentNotInCatalog) {
     const std::string identName = "ident";
     auto engine = getEngine();
     KVDropPendingIdentReaper reaper(engine);
-    reaper.dropUnknownIdent(Timestamp(50, 50), identName);
+    reaper.dropUnknownIdent(StorageEngine::OldestTimestamp{Timestamp(50, 50)}, identName);
 
     auto opCtx = makeOpCtx();
     ASSERT_OK(reaper.immediatelyCompletePendingDrop(opCtx.get(), identName));
