@@ -69,25 +69,38 @@ class test_prefetch06(wttest.WiredTigerTestCase):
         self.session.checkpoint()
 
     def conn_stat(self, stat):
-        c = self.conn.open_session().open_cursor('statistics:')
+        s = self.conn.open_session()
+        c = s.open_cursor('statistics:')
         value = c[stat][2]
         c.close()
+        s.close()
         return value
 
     # The pre-fetch server drains its queue in the background, so a read can complete after the
-    # scan that wanted it has moved on. Waiting for the queue to empty makes the connection's
-    # read total a measure of which pages were queued, however slow the server is.
+    # scan that wanted it has moved on. Waiting for reads to stop progressing makes the
+    # connection's read total a measure of which pages were queued, however slow the server is.
+    # A queued page is not always read: the server skips refs that stop qualifying by the time
+    # they are dequeued, without counting a read, so the counts never have to meet.
+    drain_poll_secs = 0.1
+    # Seconds without a completed pre-fetch read after which the queue is as drained as it
+    # will get: long against scheduling hiccups, short against the drain timeout.
+    drain_quiet_secs = 5.0
+
     def wait_prefetch_drain(self, timeout=60):
         deadline = time.time() + timeout
-        queued = read = 0
+        last_read = 0
+        quiet_secs = 0.0
         while time.time() < deadline:
-            queued = self.conn_stat(wiredtiger.stat.conn.prefetch_pages_queued)
             read = self.conn_stat(wiredtiger.stat.conn.prefetch_pages_read)
-            if queued == read:
-                return
-            time.sleep(0.1)
-        self.fail(f'pre-fetch queue did not drain in {timeout}s: '
-                  f'{queued} queued, {read} read')
+            if read == last_read:
+                quiet_secs += self.drain_poll_secs
+                if quiet_secs >= self.drain_quiet_secs:
+                    return
+            else:
+                quiet_secs = 0.0
+                last_read = read
+            time.sleep(self.drain_poll_secs)
+        self.fail(f'pre-fetch queue did not drain in {timeout}s: {last_read} pages read')
 
     def session_stat(self, session, stat):
         c = session.open_cursor('statistics:session')
