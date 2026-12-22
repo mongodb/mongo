@@ -169,8 +169,13 @@ public:
 
     /**
      * Creates the initial oplog, errors if it exists.
+     *
+     * If 'commitTimestamp' is set, the oplog's catalog-creation write commits at that timestamp.
+     * Layered tables to not support untimestamped writes.
      */
-    virtual Status createOplog(OperationContext* opCtx, const NamespaceString& nss) = 0;
+    virtual Status createOplog(OperationContext* opCtx,
+                               const NamespaceString& nss,
+                               boost::optional<Timestamp> commitTimestamp = boost::none) = 0;
 
     /**
      * Returns the configured maximum size of the oplog.

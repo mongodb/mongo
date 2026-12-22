@@ -515,8 +515,10 @@ Status StorageInterfaceImpl::dropReplicatedDatabases(OperationContext* opCtx) {
     return Status::OK();
 }
 
-Status StorageInterfaceImpl::createOplog(OperationContext* opCtx, const NamespaceString& nss) {
-    mongo::repl::createOplog(opCtx, nss, true);
+Status StorageInterfaceImpl::createOplog(OperationContext* opCtx,
+                                         const NamespaceString& nss,
+                                         boost::optional<Timestamp> commitTimestamp) {
+    mongo::repl::createOplog(opCtx, nss, true, commitTimestamp);
     return Status::OK();
 }
 

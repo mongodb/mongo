@@ -86,7 +86,8 @@ public:
     using InsertDocumentsFn = std::function<Status(
         OperationContext*, const NamespaceStringOrUUID&, const std::vector<InsertStatement>&)>;
     using DropUserDatabasesFn = std::function<Status(OperationContext*)>;
-    using CreateOplogFn = std::function<Status(OperationContext*, const NamespaceString&)>;
+    using CreateOplogFn = std::function<Status(
+        OperationContext*, const NamespaceString&, boost::optional<Timestamp>)>;
     using CreateCollectionFn =
         std::function<Status(OperationContext*, const NamespaceString&, const CollectionOptions&)>;
     using CreateIndexesOnEmptyCollectionFn = std::function<Status(
@@ -155,8 +156,10 @@ public:
         return dropUserDBsFn(opCtx);
     };
 
-    Status createOplog(OperationContext* opCtx, const NamespaceString& nss) override {
-        return createOplogFn(opCtx, nss);
+    Status createOplog(OperationContext* opCtx,
+                       const NamespaceString& nss,
+                       boost::optional<Timestamp> commitTimestamp = boost::none) override {
+        return createOplogFn(opCtx, nss, commitTimestamp);
     };
 
     StatusWith<size_t> getOplogMaxSize(OperationContext* opCtx) override {
@@ -410,9 +413,10 @@ public:
     DropUserDatabasesFn dropUserDBsFn = [](OperationContext* opCtx) {
         return Status{ErrorCodes::IllegalOperation, "DropUserDatabasesFn not implemented."};
     };
-    CreateOplogFn createOplogFn = [](OperationContext* opCtx, const NamespaceString& nss) {
-        return Status{ErrorCodes::IllegalOperation, "CreateOplogFn not implemented."};
-    };
+    CreateOplogFn createOplogFn =
+        [](OperationContext* opCtx, const NamespaceString& nss, boost::optional<Timestamp>) {
+            return Status{ErrorCodes::IllegalOperation, "CreateOplogFn not implemented."};
+        };
     CreateCollectionFn createCollFn =
         [](OperationContext* opCtx, const NamespaceString& nss, const CollectionOptions& options) {
             return Status{ErrorCodes::IllegalOperation, "CreateCollectionFn not implemented."};

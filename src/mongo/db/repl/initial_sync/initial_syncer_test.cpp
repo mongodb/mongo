@@ -354,7 +354,8 @@ protected:
         executor::ThreadPoolExecutorTest::setUp();
         _storageInterface = std::make_unique<StorageInterfaceMock>();
         _storageInterface->createOplogFn = [this](OperationContext* opCtx,
-                                                  const NamespaceString& nss) {
+                                                  const NamespaceString& nss,
+                                                  boost::optional<Timestamp> commitTimestamp) {
             LockGuard lock(_storageInterfaceWorkDoneMutex);
             _storageInterfaceWorkDone.createOplogCalled = true;
             return Status::OK();
