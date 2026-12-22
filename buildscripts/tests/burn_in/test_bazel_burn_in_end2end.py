@@ -1,5 +1,6 @@
 """End-to-end tests for buildscripts/bazel_burn_in.py."""
 
+import ast
 import json
 import os
 import platform
@@ -294,28 +295,31 @@ class TestBazelBurnInEnd2End(unittest.TestCase):
 
 class TestListComprehensionRuleParser(unittest.TestCase):
     """Validates that _read_rule_from_list_comprehension can parse every list-comprehension
-    resmoke_suite_test target defined in jstests/suites/.
+    resmoke_suite_test target defined in jstests/suites/ or buildscripts/modules/atlas/suites/.
 
     Any new suite added with a format the parser cannot handle will cause this test to fail,
     surfacing the problem before burn-in breaks in CI.  No Bazel invocation is needed.
     """
 
-    def _find_list_comprehension_targets(self) -> dict[str, list[str]]:
-        """Return {build_file: [target_name, ...]} for all list-comprehension targets."""
+    def _find_list_comprehension_targets(self) -> dict[str, dict[str, str]]:
+        """Return each BUILD file's mapping from suite names to multiversion strings."""
         import glob
 
-        results: dict[str, list[str]] = {}
-        for build_file in glob.glob("jstests/suites/**/BUILD.bazel", recursive=True):
+        results: dict[str, dict[str, str]] = {}
+        build_files = glob.glob("jstests/suites/**/BUILD.bazel", recursive=True) + glob.glob(
+            "buildscripts/modules/atlas/suites/**/BUILD.bazel", recursive=True
+        )
+        for build_file in build_files:
             with open(build_file) as f:
                 content = f.read()
-            targets: list[str] = []
+            targets = {}
             for m in re.finditer(
-                r"for\s+suite_name\s*,\s*\w+\s+in\s*\{([^}]+)\}\.items\s*\(\)",
+                r"for\s+suite_name\s*,\s*\w+\s+in\s*(\{[^}]+\})\.items\s*\(\)",
                 content,
             ):
-                targets.extend(re.findall(r'"([^"]+)"\s*:', m.group(1)))
+                targets.update(ast.literal_eval(m.group(1)))
             if targets:
-                results[build_file] = targets
+                results[os.path.normpath(build_file)] = targets
         return results
 
     def test_all_targets_parseable(self):
@@ -323,9 +327,12 @@ class TestListComprehensionRuleParser(unittest.TestCase):
 
         all_targets = self._find_list_comprehension_targets()
         self.assertTrue(all_targets, "No list-comprehension targets found; check glob path")
+        atlas_build = os.path.normpath("buildscripts/modules/atlas/suites/BUILD.bazel")
+        if os.path.isfile(atlas_build):
+            self.assertIn(atlas_build, all_targets, "No Atlas suite targets discovered")
 
         for build_file, targets in all_targets.items():
-            for name in targets:
+            for name, version in targets.items():
                 with self.subTest(build_file=build_file, name=name):
                     rule = under_test._read_rule_from_list_comprehension(build_file, name)
                     self.assertIsNotNone(
@@ -337,6 +344,8 @@ class TestListComprehensionRuleParser(unittest.TestCase):
                         rule,
                         f"Instantiated rule for '{name}' does not contain the expected name",
                     )
+                    self.assertIn(f'matrix_suites/generated_suites/{name}.yml"', rule)
+                    self.assertIn(f'"//bazel/resmoke/multiversion:{version}"', rule)
 
 
 class TestBazelCommandConfiguration(unittest.TestCase):
