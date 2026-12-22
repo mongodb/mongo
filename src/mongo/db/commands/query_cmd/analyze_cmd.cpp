@@ -663,7 +663,7 @@ void runSample(OperationContext* opCtx, const NamespaceString& nss) {
     const ce::SampleSpec spec =
         ce::makePersistentSampleRequestSpec(nss, collUuid, requestedSampleSize);
 
-    // TODO SERVER-127210: Investigate if this is the right yield policy to ensure we sample
+    // TODO SERVER-140996: Investigate if this is the right yield policy to ensure we sample
     // from a consistent snapshot.
     ce::SampleManager sampleManager(PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY,
                                     nullptr /*customerQueryExpCtx*/,
