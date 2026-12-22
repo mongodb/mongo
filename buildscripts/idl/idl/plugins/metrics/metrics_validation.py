@@ -89,7 +89,6 @@ def _validate_key(ctxt: errors.ParserContext, node: metrics_model.MetricsNode) -
 def _is_well_formed_leaf(node: metrics_model.MetricsNode) -> bool:
     """
     A well-formed leaf declares both 'kind' and 'cpp_type'; leaf validation skips partial forms.
-    TODO(SERVER-138594): the binder enforces that a node carries exactly one form's keys.
     """
     return node.kind is not None and node.cpp_type is not None
 
@@ -249,11 +248,6 @@ def _validate_fragments(
     """
     Disallow two fragments sharing a section root in the same file as well as a fragment-derived
     struct name conflicting with a declared metrics_struct name or a previous fragment's.
-
-    TODO(SERVER-138594): resolve a mount's struct_type target against the declared structs and
-    a fragment's section root against the declared sections, make fragment root naming
-    consistent across the mount and fields forms, and check member names against their
-    enclosing struct's name.
     """
     fragment_roots: set[str] = set()
     for fragment in fragments:

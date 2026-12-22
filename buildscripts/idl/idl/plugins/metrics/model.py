@@ -66,7 +66,7 @@ class MetricsSection(common.SourceLocation):
 
         self.name: str
         self.description: str | None = None
-        self.include_by_default: bool | None = None
+        self.include_by_default: bool = False
 
         # Internal property: cpp_namespace from globals section
         self.cpp_namespace: str | None = None

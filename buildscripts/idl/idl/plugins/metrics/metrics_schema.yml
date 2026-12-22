@@ -120,7 +120,6 @@ properties:
     description: >
       A metrics node. It is one of three forms: a leaf (`kind` + `cpp_type`), a mount
       (`struct_type`), or a group (`fields`).
-      TODO(SERVER-138594): enforce that a node carries exactly one form's keys.
     type: object
     additionalProperties: false
     properties:

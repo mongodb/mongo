@@ -30,6 +30,27 @@ def unsupported(ctxt: errors.ParserContext, node: yaml.nodes.Node, msg: str) -> 
     _add_node(ctxt, node, msg)
 
 
+def unsupported_ast(ctxt: errors.ParserContext, location: common.SourceLocation, msg: str) -> None:
+    """Add an error about an unsupported metrics construct, from an idl.ast node location."""
+    _add(ctxt, location, msg)
+
+
+def bad_form(
+    ctxt: errors.ParserContext, location: common.SourceLocation, node_name: str, msg: str
+) -> None:
+    """Add an error about a metrics node that does not match a valid node form."""
+    _add(ctxt, location, f"Metrics node '{node_name}' does not match a valid node form: {msg}")
+
+
+def unknown_struct(
+    ctxt: errors.ParserContext, location: common.SourceLocation, node_name: str, struct_name: str
+) -> None:
+    """Add an error about a metrics mount referring to an unknown metrics struct."""
+    _add(
+        ctxt, location, f"Metrics node '{node_name}' mounts unknown metrics struct '{struct_name}'"
+    )
+
+
 def bad_file_name(ctxt: errors.ParserContext, node: yaml.nodes.Node, file_name: str) -> None:
     """Add an error about metrics definitions declared in a mis-named file."""
     _add_node(

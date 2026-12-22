@@ -1,13 +1,10 @@
 # Copyright (c) MongoDB, Inc.
 # SPDX-License-Identifier: SSPL-1.0
 """
-Metrics IDL plugin's parser.
+Metrics IDL plugin.
 
 Parses the `metrics_section`, `metrics_structs`, and `metrics` blocks into the metrics syntax
-tree, reports framework-owned blocks that are not supported yet, enforces that metrics
-definitions live in `*_metrics.idl` files, and manages the parsed entries' symbols. Also holds
-the globals propagation helper and the `MetricsPlugin` class that wires it all into the
-compiler's pipeline.
+tree and binds them into the bound spec.
 """
 
 import os
@@ -23,6 +20,98 @@ from ..plugin import BlockDesc, IDLPlugin
 from . import errors as metrics_errors
 from . import metrics_validation
 from . import model as metrics_model
+
+# ============================================================================
+# Bound entries
+# ============================================================================
+
+
+class BoundMetricsEntries:
+    """The metrics entries bound for one IDL file."""
+
+    def __init__(self) -> None:
+        """Construct empty entries."""
+        self.fragments: list[BoundMetricsFragment] = []
+        self.sections: list[BoundMetricsSection] = []
+        self.structs: list[BoundMetricsStruct] = []
+
+
+def _bound_entries(spec: idl_ast.IDLAST) -> BoundMetricsEntries:
+    """The metrics plugin's bound entries of a bound spec, created on first use."""
+    return spec.plugins.setdefault(metrics_model.PLUGIN_NAME, BoundMetricsEntries())
+
+
+class BoundMetricsNode(common.SourceLocation):
+    """
+    A bound node in a metrics struct or metrics fragment.
+
+    A node is one of three forms: a leaf (a metric with a `kind` and `cpp_type`), a mount (a
+    `struct_type` reference to another metrics struct), or a group (a `fields` container of
+    children).
+    """
+
+    def __init__(self, file_name: str, line: int, column: int) -> None:
+        """Construct a BoundMetricsNode."""
+        super().__init__(file_name, line, column)
+
+        self.name: str
+        self.description: str | None = None
+        self.kind: str | None = None
+        self.cpp_type: str | None = None
+        self.cpp_name: str | None = None
+        self.unit: str | None = None
+        self.optional: bool = False
+        self.cache_exclusive: bool = False
+        self.buckets: list[float] | None = None
+        self.export: dict[str, bool] = dict(metrics_model.DEFAULT_EXPORT)
+        self.version: str | None = None
+        self.fields: list[BoundMetricsNode] = []
+        # `struct_type` holds the bound BoundMetricsStruct the mount refers to.
+        self.struct_type: BoundMetricsStruct | None = None
+        self.cpp_accessor: str | None = None
+
+
+class BoundMetricsStruct(common.SourceLocation):
+    """
+    A metrics struct bound from an IDL file, either declared in a `metrics_struct` block or
+    imported from another file. An imported struct is bound only for `struct_type` resolution:
+    no code is generated for it and its fields are not bound.
+    """
+
+    def __init__(self, file_name: str, line: int, column: int) -> None:
+        """Construct a BoundMetricsStruct."""
+        super().__init__(file_name, line, column)
+
+        self.name: str
+        self.description: str | None = None
+        self.cpp_namespace: str | None = None
+        self.imported: bool = False
+        self.fields: list[BoundMetricsNode] = []
+
+
+class BoundMetricsFragment(common.SourceLocation):
+    """A bound metrics fragment that attaches a group of nodes to a section root."""
+
+    def __init__(self, file_name: str, line: int, column: int) -> None:
+        """Construct a BoundMetricsFragment."""
+        super().__init__(file_name, line, column)
+
+        self.section_root: str
+        self.description: str | None = None
+        self.nodes: list[BoundMetricsNode] = []
+
+
+class BoundMetricsSection(common.SourceLocation):
+    """A bound metrics section declared in a `metrics_section` block."""
+
+    def __init__(self, file_name: str, line: int, column: int) -> None:
+        """Construct a BoundMetricsSection."""
+        super().__init__(file_name, line, column)
+
+        self.name: str
+        self.description: str | None = None
+        self.include_by_default: bool = False
+
 
 # ============================================================================
 # Parser
@@ -486,8 +575,12 @@ def _add_imported_metrics_structs(
 
     Duplicates against already-merged names are caught by validation at bind time.
     """
+    imported_namespace = imported_spec.globals.cpp_namespace if imported_spec.globals else None
     for metrics_struct in metrics_model.entries(imported_spec).structs:
+        declared_in_imported_file = not metrics_struct.imported
         metrics_struct.imported = True
+        if declared_in_imported_file:
+            metrics_struct.cpp_namespace = imported_namespace
         metrics_model.entries(root_spec).structs.append(metrics_struct)
 
 
@@ -516,7 +609,227 @@ def _propagate_globals(spec: idl_syntax.IDLSpec) -> None:
         metrics_section.cpp_namespace = cpp_namespace
 
     for metrics_struct in metrics_entries.structs:
+        # Skip imported structs: they keep the cpp_namespace of the file that declares them.
+        if metrics_struct.imported:
+            continue
         metrics_struct.cpp_namespace = cpp_namespace
+
+
+# ============================================================================
+# Binder
+# ============================================================================
+
+
+def _reject_wrapper_keys(
+    ctxt: errors.ParserContext,
+    node: metrics_model.MetricsNode,
+    ast_node: BoundMetricsNode,
+    form: str,
+) -> None:
+    """Report 'optional', 'cache_exclusive', and 'unit', which only a leaf may carry."""
+    for key, present in (
+        ("optional", node.optional is not None),
+        ("cache_exclusive", node.cache_exclusive is not None),
+        ("unit", node.unit is not None),
+    ):
+        if present:
+            metrics_errors.bad_form(
+                ctxt, ast_node, node.name, f"'{key}' is not allowed on a {form} node"
+            )
+
+
+def _bind_mount(
+    ctxt: errors.ParserContext,
+    node: metrics_model.MetricsNode,
+    ast_node: BoundMetricsNode,
+    metrics_structs: dict[str, BoundMetricsStruct],
+    allow_mount: bool,
+) -> None:
+    """Resolve a mount's `struct_type` to its target metrics struct."""
+    if not allow_mount:
+        # TODO(SERVER-138534): support nested mounts.
+        metrics_errors.unsupported_ast(
+            ctxt,
+            ast_node,
+            "Mounts inside metrics structs are not supported by the metrics framework yet; "
+            "a mount is only allowed at the top level of a metrics fragment",
+        )
+    elif node.kind is not None or node.cpp_type is not None or node.fields is not None:
+        metrics_errors.bad_form(
+            ctxt,
+            ast_node,
+            node.name,
+            "a mount ('struct_type') forbids 'kind', 'cpp_type', and 'fields'",
+        )
+    else:
+        struct_type_name = node.struct_type
+        assert struct_type_name is not None  # Implied by the mount form.
+        target = metrics_structs.get(struct_type_name)
+        if target is None:
+            metrics_errors.unknown_struct(ctxt, ast_node, node.name, struct_type_name)
+        else:
+            ast_node.struct_type = target
+    _reject_wrapper_keys(ctxt, node, ast_node, "mount")
+
+
+def _bind_leaf(
+    ctxt: errors.ParserContext,
+    node: metrics_model.MetricsNode,
+    ast_node: BoundMetricsNode,
+) -> None:
+    """Check a leaf's form: 'kind' + 'cpp_type' are required, 'fields' is forbidden."""
+    if node.fields is not None:
+        metrics_errors.bad_form(
+            ctxt, ast_node, node.name, "a leaf ('kind' + 'cpp_type') forbids 'fields'"
+        )
+    if node.kind is None or node.cpp_type is None:
+        metrics_errors.bad_form(
+            ctxt, ast_node, node.name, "a leaf requires both 'kind' and 'cpp_type'"
+        )
+
+
+def _bind_group(
+    ctxt: errors.ParserContext,
+    node: metrics_model.MetricsNode,
+    ast_node: BoundMetricsNode,
+    metrics_structs: dict[str, BoundMetricsStruct],
+    enclosing_type_names: list[str],
+) -> None:
+    """Bind a group's children, which may not themselves be mounts."""
+    fields = node.fields
+    assert fields is not None  # Implied by the group form.
+    ast_node.fields = _bind_metrics_fields(
+        ctxt,
+        fields,
+        metrics_structs,
+        False,
+        enclosing_type_names + [metrics_model.upper_camel_case(node.name)],
+    )
+    _reject_wrapper_keys(ctxt, node, ast_node, "group")
+
+
+def _bind_metrics_node(
+    ctxt: errors.ParserContext,
+    node: metrics_model.MetricsNode,
+    metrics_structs: dict[str, BoundMetricsStruct],
+    allow_mount: bool,
+    # Holds the type names of the enclosing structs and groups to prevent name collisions for
+    # nested groups.
+    enclosing_type_names: list[str],
+) -> BoundMetricsNode:
+    """Bind a metrics node from the parsed tree and resolve its form."""
+    ast_node = BoundMetricsNode(node.file_name, node.line, node.column)
+    ast_node.name = node.name
+    ast_node.description = node.description
+    ast_node.kind = node.kind
+    ast_node.cpp_type = node.cpp_type
+    ast_node.cpp_name = node.cpp_name
+    ast_node.unit = node.unit
+    ast_node.optional = bool(node.optional)
+    ast_node.cache_exclusive = bool(node.cache_exclusive)
+    ast_node.buckets = node.buckets
+    ast_node.export = node.export
+    ast_node.version = node.version
+    ast_node.cpp_accessor = node.cpp_accessor
+
+    if node.cpp_accessor is not None:
+        # TODO(SERVER-138333): support `cpp_accessor`.
+        metrics_errors.unsupported_ast(
+            ctxt,
+            ast_node,
+            "State binding override ('cpp_accessor') is not supported by the metrics framework yet",
+        )
+
+    # A node is one of three forms: a mount ('struct_type'), a leaf ('kind' + 'cpp_type'), or a
+    # group ('fields').
+    if node.struct_type is not None:
+        _bind_mount(ctxt, node, ast_node, metrics_structs, allow_mount)
+    elif node.kind is not None or node.cpp_type is not None:
+        _bind_leaf(ctxt, node, ast_node)
+    elif node.fields is not None:
+        _bind_group(ctxt, node, ast_node, metrics_structs, enclosing_type_names)
+    else:
+        metrics_errors.bad_form(
+            ctxt,
+            ast_node,
+            node.name,
+            "a node must be a leaf ('kind' + 'cpp_type'), a mount ('struct_type'), or a "
+            "group ('fields')",
+        )
+
+    return ast_node
+
+
+def _bind_metrics_fields(
+    ctxt: errors.ParserContext,
+    nodes: list[metrics_model.MetricsNode],
+    metrics_structs: dict[str, BoundMetricsStruct],
+    allow_mount: bool,
+    enclosing_type_names: list[str],
+) -> list[BoundMetricsNode]:
+    """Bind a list of sibling metrics nodes. Mounts are only legal when `allow_mount` is set."""
+    return [
+        _bind_metrics_node(ctxt, node, metrics_structs, allow_mount, enclosing_type_names)
+        for node in nodes
+    ]
+
+
+def _bind_metrics(
+    ctxt: errors.ParserContext, parsed_spec: idl_syntax.IDLSpec, bound_spec: idl_ast.IDLAST
+) -> None:
+    """Bind metrics structs, fragments, and sections from the parsed tree."""
+    metrics_structs: dict[str, BoundMetricsStruct] = {}
+    struct_shells: list[tuple[metrics_model.MetricsStruct, BoundMetricsStruct]] = []
+    for syntax_struct in metrics_model.entries(parsed_spec).structs:
+        # Create a shell of the metrics struct to allow for forward references and imports.
+        ast_struct = BoundMetricsStruct(
+            syntax_struct.file_name, syntax_struct.line, syntax_struct.column
+        )
+        ast_struct.name = syntax_struct.name
+        ast_struct.description = syntax_struct.description
+        ast_struct.cpp_namespace = syntax_struct.cpp_namespace
+        ast_struct.imported = syntax_struct.imported
+        struct_shells.append((syntax_struct, ast_struct))
+        metrics_structs[syntax_struct.name] = ast_struct
+
+    # Bind the fields of each non-imported metrics struct.
+    for syntax_struct, ast_struct in struct_shells:
+        if syntax_struct.imported:
+            continue
+        ast_struct.fields = _bind_metrics_fields(
+            ctxt, syntax_struct.fields or [], metrics_structs, False, [ast_struct.name]
+        )
+
+    # Append all non-imported metrics structs to the bound spec's entries.
+    for syntax_struct, ast_struct in struct_shells:
+        if not syntax_struct.imported:
+            _bound_entries(bound_spec).structs.append(ast_struct)
+
+    # Bind the metrics fragments to the bound spec's entries.
+    for syntax_fragment in metrics_model.entries(parsed_spec).fragments:
+        ast_fragment = BoundMetricsFragment(
+            syntax_fragment.file_name, syntax_fragment.line, syntax_fragment.column
+        )
+        ast_fragment.section_root = syntax_fragment.section_root
+        ast_fragment.description = syntax_fragment.description
+        ast_fragment.nodes = _bind_metrics_fields(
+            ctxt,
+            syntax_fragment.nodes or [],
+            metrics_structs,
+            True,
+            [metrics_model.fragment_struct_name(syntax_fragment.section_root)],
+        )
+        _bound_entries(bound_spec).fragments.append(ast_fragment)
+
+    # Bind the metrics sections to the bound spec's entries.
+    for syntax_section in metrics_model.entries(parsed_spec).sections:
+        ast_section = BoundMetricsSection(
+            syntax_section.file_name, syntax_section.line, syntax_section.column
+        )
+        ast_section.name = syntax_section.name
+        ast_section.description = syntax_section.description
+        ast_section.include_by_default = syntax_section.include_by_default
+        _bound_entries(bound_spec).sections.append(ast_section)
 
 
 # ============================================================================
@@ -559,10 +872,10 @@ class MetricsPlugin(IDLPlugin):
         parsed_spec: idl_syntax.IDLSpec,
         bound_spec: idl_ast.IDLAST,
     ) -> None:
-        """Propagate globals into the parsed entries, then validate them.
+        """Propagate globals into the parsed entries, then validate and bind them.
 
-        The plugin generates no code of its own yet, so there is nothing to lower into the
-        bound spec.
+        Binding lowers the parsed entries into the bound spec, resolving node forms and mounts.
         """
         _propagate_globals(parsed_spec)
         metrics_validation.validate_spec(ctxt, parsed_spec)
+        _bind_metrics(ctxt, parsed_spec, bound_spec)

@@ -172,7 +172,7 @@ class TestMetricsParser(MetricsTestcase):
 
     def test_parse_metrics_struct(self) -> None:
         """Test parsing a metrics_structs block with a leaf, a group, and a mount."""
-        spec = self.assert_metrics_bind(
+        spec = self.assert_metrics_parse(
             textwrap.dedent("""
             global:
                 cpp_namespace: "mongo::observability"
@@ -203,7 +203,6 @@ class TestMetricsParser(MetricsTestcase):
         metrics_struct = metrics_structs[0]
         self.assertEqual(metrics_struct.name, "ConnectionMetrics")
         self.assertEqual(metrics_struct.description, "Connection metrics")
-        self.assertEqual(metrics_struct.cpp_namespace, "mongo::observability")
 
         fields = metrics_struct.fields
         assert fields is not None  # Parsed above.
@@ -955,8 +954,8 @@ class TestMetricsImports(MetricsTestcase):
             self.assertEqual(len(structs), 1)
             self.assertEqual(structs[0].name, "SessionMetrics")
             self.assertTrue(structs[0].imported)
-            # Propagation stamps the root file's globals onto the merged struct.
-            self.assertEqual(structs[0].cpp_namespace, "mongo::observability")
+            # The struct keeps the declaring file's namespace, not the importer's.
+            self.assertEqual(structs[0].cpp_namespace, "mongo::telemetry")
 
         with self.subTest("local struct duplicating an import"):
             doc = textwrap.dedent("""
