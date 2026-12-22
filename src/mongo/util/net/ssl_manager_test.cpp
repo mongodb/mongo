@@ -19,6 +19,8 @@
 #include "mongo/util/net/ssl_options.h"
 #include "mongo/util/net/ssl_types.h"
 #include "mongo/util/scopeguard.h"
+#include "mongo/util/str.h"
+#include "mongo/util/time_support.h"
 
 #include <fstream>
 #include <string_view>
@@ -2192,6 +2194,108 @@ private:
 #endif
 };
 
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+// Number of certificates the server sent in its Certificate message; 0 if the query fails.
+size_t certificatesSentByServer(SSLTestFixture& tf) {
+    PCCERT_CONTEXT cert = nullptr;
+    if (QueryContextAttributes(tf.clientConn->sslSocket->native_handle(),
+                               SECPKG_ATTR_REMOTE_CERT_CONTEXT,
+                               &cert) != SEC_E_OK ||
+        !cert) {
+        return 0;
+    }
+    size_t n = 0;
+    for (PCCERT_CONTEXT c = nullptr; (c = CertEnumCertificatesInStore(cert->hCertStore, c));) {
+        ++n;
+    }
+    CertFreeCertificateContext(cert);
+    return n;
+}
+
+// Schannel reads the per-user "CA" store when a handshake starts, and its view can lag the
+// install and removal of intermediates between fixtures, so the server may send a shorter chain
+// than the test configured. Retries the handshake until the server sends `expectedCerts`
+// certificates.
+//
+// Only a handshake that succeeds with the wrong chain is retried; a failed first handshake is
+// returned as is. Handshaking again on the same fixture can be aborted by the client
+// (WSAECONNABORTED, surfaced as SSLHandshakeFailed), so that error alone is tolerated on retries.
+Status handshakeUntilServerSends(SSLTestFixture& tf,
+                                 size_t expectedCerts,
+                                 Milliseconds timeout = Seconds(5)) {
+    const Date_t start = Date_t::now();
+    int failedHandshakes = 0;
+    for (int attempt = 1;; ++attempt) {
+        size_t sent = 0;
+        Status handshake = Status::OK();
+        try {
+            tf.doHandshake();
+            sent = certificatesSentByServer(tf);
+        } catch (const DBException& ex) {
+            handshake = ex.toStatus();
+            if (attempt == 1 || handshake.code() != ErrorCodes::SSLHandshakeFailed) {
+                return handshake.withContext(str::stream()
+                                             << "Handshake attempt " << attempt << " failed");
+            }
+            ++failedHandshakes;
+        }
+        const auto waited = Date_t::now() - start;
+        if (handshake.isOK() && sent == expectedCerts) {
+            if (attempt > 1) {
+                LOGV2_WARNING(14780106,
+                              "The server sent the expected chain only after retrying",
+                              "expectedCerts"_attr = expectedCerts,
+                              "attempts"_attr = attempt,
+                              "failedHandshakes"_attr = failedHandshakes,
+                              "waited"_attr = waited);
+            }
+            return Status::OK();
+        }
+        if (waited >= timeout) {
+            return {ErrorCodes::OperationFailed,
+                    str::stream() << "The server did not send " << expectedCerts
+                                  << " certificate(s) in " << attempt << " handshakes over "
+                                  << waited << "; last attempt sent " << sent
+                                  << ", handshake status: " << handshake};
+        }
+        LOGV2_WARNING(14780109,
+                      "The server did not send the expected chain, retrying",
+                      "expectedCerts"_attr = expectedCerts,
+                      "certificatesSent"_attr = sent,
+                      "handshake"_attr = handshake,
+                      "attempt"_attr = attempt,
+                      "waited"_attr = waited);
+        sleepmillis(50);
+    }
+}
+#endif  // MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+
+#if MONGO_CONFIG_SSL_PROVIDER != MONGO_CONFIG_SSL_PROVIDER_APPLE
+// Handshakes with a server that presents an intermediate, which only Windows can fail to send.
+void handshakeExpectingServerChain(SSLTestFixture& tf, [[maybe_unused]] size_t expectedCerts) {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+    ASSERT_OK(handshakeUntilServerSends(tf, expectedCerts));
+#else
+    tf.doHandshake();
+#endif
+}
+#endif  // MONGO_CONFIG_SSL_PROVIDER != MONGO_CONFIG_SSL_PROVIDER_APPLE
+
+// Handshakes for one intermediate CA test case. On Windows, a server keyed with only an
+// intermediate-signed leaf must send just the leaf. Schannel's view of the per-user CA store can
+// lag the previous case's removal of that leaf's intermediate, so wait until it sends exactly one
+// certificate.
+void handshakeForIntermediateCACase(SSLTestFixture& tf,
+                                    [[maybe_unused]] const std::string& serverKeyFile) {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+    if (serverKeyFile == intermediateALeafKeyFile || serverKeyFile == intermediateBLeafKeyFile) {
+        ASSERT_OK(handshakeUntilServerSends(tf, /*expectedCerts=*/1));
+        return;
+    }
+#endif
+    tf.doHandshake();
+}
+
 // Tests that SSL validation can build its chain of trust given different CAFile & peer certificate
 // configurations that include intermediate CA certificates.
 // Caveats:
@@ -2293,7 +2397,7 @@ TEST(SSLManager, intermediateCATests) {
         intermediateB.assertAbsent("before this case");
 
         SSLTestFixture tf(serverParams, clientParams);
-        tf.doHandshake();
+        handshakeForIntermediateCACase(tf, test.serverKeyFile);
         auto result = tf.runIngressEgressValidation();
         checkValidationResults(result, /*expectIngressPass=*/true, test.clientPass);
     }
@@ -2649,10 +2753,11 @@ TEST(SSLManager, revocationWithCRLsIntermediateTests) {
     serverParams.sslPEMKeyFile = intermediateBLeafWithIssuerCertKeyFile;
 
     SSLTestFixture tf(serverParams, clientParams);
-    tf.doHandshake();
+    handshakeExpectingServerChain(tf, /*expectedCerts=*/2);
     auto result = tf.runIngressEgressValidation();
     checkValidationResults(result, true, false);
-    ASSERT_NE(result.egress.getStatus().reason().find("revoked"), std::string::npos);
+    ASSERT_NE(result.egress.getStatus().reason().find("revoked"), std::string::npos)
+        << "Egress validation status: " << result.egress.getStatus();
 }
 
 #endif  // MONGO_CONFIG_SSL_PROVIDER != MONGO_CONFIG_SSL_PROVIDER_APPLE
@@ -2969,7 +3074,7 @@ TEST(SSLManager, intermediateCATestsTLS13Only) {
         intermediateB.assertAbsent("before this case");
 
         SSLTestFixture tf(serverParams, clientParams);
-        tf.doHandshake();
+        handshakeForIntermediateCACase(tf, test.serverKeyFile);
         auto result = tf.runIngressEgressValidation();
         checkValidationResults(result, /*expectIngressPass=*/true, test.clientPass);
     }
@@ -3146,10 +3251,11 @@ TEST(SSLManager, revocationWithCRLsIntermediateTestsTLS13Only) {
     enableOnlyTLS13(serverParams);
 
     SSLTestFixture tf(serverParams, clientParams);
-    tf.doHandshake();
+    handshakeExpectingServerChain(tf, /*expectedCerts=*/2);
     auto result = tf.runIngressEgressValidation();
     checkValidationResults(result, true, false);
-    ASSERT_NE(result.egress.getStatus().reason().find("revoked"), std::string::npos);
+    ASSERT_NE(result.egress.getStatus().reason().find("revoked"), std::string::npos)
+        << "Egress validation status: " << result.egress.getStatus();
 }
 
 #endif  // (MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_OPENSSL &&
