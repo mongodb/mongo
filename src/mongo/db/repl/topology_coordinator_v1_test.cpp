@@ -4254,6 +4254,148 @@ TEST_F(TopoCoordTest, NodeDoesNotGrantVoteWhenReplSetNameDoesNotMatch) {
     ASSERT_FALSE(response.getVoteGranted());
 }
 
+TEST_F(TopoCoordTest, NodeInStartup2DoesNotGrantVote) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    // Fully up-to-date candidate: the only disqualifier is our own STARTUP2 state.
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 1LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 1LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL)))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_STRING_CONTAINS(response.getReason(), "STARTUP2");
+    ASSERT_FALSE(response.getVoteGranted());
+}
+
+TEST_F(TopoCoordTest, NodeInStartup2DoesNotGrantDryRunVote) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 1LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 1LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "dryRun" << true))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_STRING_CONTAINS(response.getReason(), "STARTUP2");
+    ASSERT_FALSE(response.getVoteGranted());
+}
+
+TEST_F(TopoCoordTest, NodeInStartup2GrantsVoteWhenParameterEnabled) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    // Enable voting from initial sync via the initialSyncingNodesCanVote server parameter and
+    // restore the default when the test ends.
+    ScopeGuard resetGuard([&] { initialSyncingNodesCanVote.store(false); });
+    initialSyncingNodesCanVote.store(true);
+
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 1LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 1LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL)))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_EQUALS("", response.getReason());
+    ASSERT_TRUE(response.getVoteGranted());
+}
+
+// A newly initiated replica set runs its first election as a dry run at kInitialTerm followed by a
+// real election at kInitialTerm + 1. Members other than the initiating node may still be in
+// STARTUP2 at that point, and must still vote: with chainingAllowed: false they cannot finish
+// initial sync without a primary to sync from.
+TEST_F(TopoCoordTest, NodeInStartup2GrantsDryRunVoteInFirstElectionOfNewReplicaSet) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "term" << 0LL << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 0LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 0LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "dryRun" << true))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_EQUALS("", response.getReason());
+    ASSERT_TRUE(response.getVoteGranted());
+}
+
+TEST_F(TopoCoordTest, NodeInStartup2GrantsVoteInFirstElectionOfNewReplicaSet) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "term" << 0LL << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 1LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 0LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL)))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_EQUALS("", response.getReason());
+    ASSERT_TRUE(response.getVoteGranted());
+}
+
+TEST_F(TopoCoordTest, NodeInStartup2DoesNotGrantVoteInLaterElectionsOfNewReplicaSet) {
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "term" << 0LL << "members"
+                            << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
+                                          << BSON("_id" << 20 << "host" << "h2")
+                                          << BSON("_id" << 30 << "host" << "h3"))),
+                 0);
+    setSelfMemberState(MemberState::RS_STARTUP2);
+
+    ReplSetRequestVotesArgs args;
+    args.initialize(BSON("replSetRequestVotes"
+                         << 1 << "setName" << "rs0" << "term" << 2LL << "candidateIndex" << 0LL
+                         << "configVersion" << 1LL << "configTerm" << 0LL << "lastWrittenOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL) << "lastAppliedOpTime"
+                         << BSON("ts" << Timestamp(10, 0) << "t" << 0LL)))
+        .transitional_ignore();
+    ReplSetRequestVotesResponse response;
+
+    getTopoCoord().processReplSetRequestVotes(args, &response);
+    ASSERT_STRING_CONTAINS(response.getReason(), "STARTUP2");
+    ASSERT_FALSE(response.getVoteGranted());
+}
+
 class ConfigTermAndVersionVoteTest : public TopoCoordTest {
 public:
     auto testWithArbiter(bool useArbiter,

@@ -3863,7 +3863,30 @@ void TopologyCoordinator::processReplSetRequestVotes(const ReplSetRequestVotesAr
         return;
     }
 
-    if (args.getConfigVersionAndTerm() < _rsConfig.getConfigVersionAndTerm()) {
+    // Allow votes from a node still in STARTUP2 only for the first election of a newly initiated
+    // replica set, where every member other than the initiating node may still be running initial
+    // sync. Refusing those votes could leave the set without a primary: with chainingAllowed:
+    // false, members cannot finish initial sync without a primary to sync from, and a failed dry
+    // run does not advance the term, so the set would deadlock. The first election consists of a
+    // dry run at kInitialTerm followed by a real election at kInitialTerm + 1. Config terms may
+    // also be kUninitializedTerm, which is what configurations without a term field (e.g. from
+    // pre-term releases) default to.
+    const auto isInitialConfigTerm = [](long long configTerm) {
+        return configTerm == OpTime::kInitialTerm || configTerm == OpTime::kUninitializedTerm;
+    };
+    const bool isFirstElectionOfNewReplicaSet = isInitialConfigTerm(_rsConfig.getConfigTerm()) &&
+        isInitialConfigTerm(args.getConfigTerm()) && args.getTerm() <= OpTime::kInitialTerm + 1;
+    if (getMemberState().startup2() && !initialSyncingNodesCanVote.load() &&
+        !isFirstElectionOfNewReplicaSet) {
+        // A node in initial sync may be arbitrarily behind, so its freshness check cannot be
+        // trusted. Refuse to vote so it cannot help elect a node that is behind the rest of the
+        // set. The check applies to dry-run elections as well, so that a candidate does not stand
+        // based on a dry-run win it can never convert into a real election win. Controlled by the
+        // initialSyncingNodesCanVote server parameter so the behavior can be turned off if needed.
+        response->setVoteGranted(false);
+        response->setReason(
+            "voter is in STARTUP2 (initial sync) and does not grant votes in elections");
+    } else if (args.getConfigVersionAndTerm() < _rsConfig.getConfigVersionAndTerm()) {
         response->setVoteGranted(false);
         response->setReason(fmt::format("candidate's config with {} is older than mine with {}",
                                         fmt::streamed(args.getConfigVersionAndTerm()),

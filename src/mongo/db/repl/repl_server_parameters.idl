@@ -165,6 +165,19 @@ server_parameters:
         default: true
         redact: false
 
+    initialSyncingNodesCanVote:
+        description: >-
+            Whether a node in STARTUP2 (initial sync) may vote in replica set elections. By
+            default it may not: such a node may be arbitrarily behind, so it cannot tell whether
+            the candidate is behind the rest of the set, and helping elect such a candidate could
+            roll back majority-committed data. Enabling this restores the previous behavior where
+            nodes in initial sync grant votes.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<bool>
+        cpp_varname: initialSyncingNodesCanVote
+        default: false
+        redact: false
+
     oplogBatchDelayMillis:
         description: >-
             How long, in milliseconds, to wait for more data when an oplog application batch is

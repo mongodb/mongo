@@ -28,7 +28,10 @@ const rst = new ReplSetTest({
     name: name,
     nodes: [{}, {}, {rsConfig: {priority: 0}}],
     useBridge: true,
-    settings: {chainingAllowed: false, catchupTimeoutMillis: 0 /* disable primary catchup */},
+    settings: {
+        chainingAllowed: false,
+        catchupTimeoutMillis: 0 /* disable primary catchup */,
+    },
 });
 rst.startSet();
 rst.initiate();
@@ -45,7 +48,7 @@ assert.commandWorked(
     }),
 );
 rst.awaitReplication();
-assert.commandWorked(primaryColl.insert({"starting": "doc", writeConcern: {w: 3}}));
+assert.commandWorked(primaryColl.insert({starting: "doc", writeConcern: {w: 3}}));
 
 /**
  * Node 1: is primary, will roll back (included in the majority)
@@ -66,7 +69,7 @@ for (const replicaConnection of [rst.getPrimary(), ...rst.getSecondaries()]) {
 stopServerReplication(syncSource);
 
 const disappearingDoc = {
-    "harry": "houdini",
+    harry: "houdini",
 };
 assert.commandWorked(primaryColl.insert(disappearingDoc, {writeConcern: {w: "majority"}}));
 
@@ -81,9 +84,9 @@ resyncNode = rst.restart(resyncNode, {
         "failpoint.initialSyncHangBeforeFinish": tojson({mode: "alwaysOn"}),
         "failpoint.forceSyncSourceCandidate": tojson({
             mode: "alwaysOn",
-            data: {"hostAndPort": syncSource.host},
+            data: {hostAndPort: syncSource.host},
         }),
-        "numInitialSyncAttempts": 1,
+        numInitialSyncAttempts: 1,
     },
 });
 
@@ -95,13 +98,27 @@ assert.commandWorked(
     }),
 );
 assert.commandWorked(
-    resyncNode.adminCommand({configureFailPoint: "initialSyncHangBeforeFinish", mode: "off"}),
+    resyncNode.adminCommand({
+        configureFailPoint: "initialSyncHangBeforeFinish",
+        mode: "off",
+    }),
 );
 
 assert.commandWorked(
-    rollbackNode.adminCommand({replSetStepDown: ReplSetTest.kForeverSecs, force: true}),
+    rollbackNode.adminCommand({
+        replSetStepDown: ReplSetTest.kForeverSecs,
+        force: true,
+    }),
 );
 rst.awaitSecondaryNodes(null, [rollbackNode]);
+
+// The resyncing node must finish initial sync and reach SECONDARY before the election below as a
+// node in STARTUP2 does not vote in elections, and the step-up of node 2 needs its vote to form a
+// majority.
+assert.soon(
+    () => resyncNode.adminCommand({replSetGetStatus: 1}).myState === ReplSetTest.State.SECONDARY,
+    "resyncing node did not finish initial sync",
+);
 
 restartServerReplication(syncSource);
 
@@ -112,7 +129,7 @@ assert.commandWorked(
     syncSource
         .getDB(dbName)
         .getCollection(collName)
-        .insert({"new": "data"}, {writeConcern: {w: "majority"}}),
+        .insert({new: "data"}, {writeConcern: {w: "majority"}}),
 );
 
 // This failpoint will only be hit if the node's rollback common point is before the replication
