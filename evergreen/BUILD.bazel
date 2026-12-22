@@ -194,6 +194,16 @@ sh_test(
 )
 
 sh_test(
+    name = "devprod_ecr_login_test",
+    srcs = ["devprod_ecr_login_test.sh"],
+    data = [
+        "devprod_ecr_login.sh",
+        "external_auth_ecr_login.sh",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+sh_test(
     name = "external_auth_gcp_test",
     srcs = ["external_auth_gcp_test.sh"],
     data = [
