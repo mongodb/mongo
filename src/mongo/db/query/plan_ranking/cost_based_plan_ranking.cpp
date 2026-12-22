@@ -152,7 +152,6 @@ StatusWith<PlanRankingResult> getBestCBRPlan(OperationContext* opCtx,
     return result;
 }
 
-// TODO SERVER-117372. Populate explains output.
 StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerData& plannerData,
                                                                       RankingContext& rctx) {
     OperationContext* opCtx = plannerData.opCtx;
