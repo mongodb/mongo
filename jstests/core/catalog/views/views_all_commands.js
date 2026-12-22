@@ -518,6 +518,7 @@ let viewsCommandTests = {
     },
     getParameter: {skip: isUnrelated},
     getQueryableEncryptionCountInfo: {skip: isAnInternalCommand},
+    getSessionTable: {skip: isAnInternalCommand},
     getShardMap: {skip: isUnrelated},
     getShardVersion: {skip: isUnrelated},
     getTrafficRecordingStatus: {skip: isUnrelated},

@@ -640,6 +640,7 @@ let testCases = {
     getMore: {skip: "does not accept read or write concern"},
     getParameter: {skip: "does not accept read or write concern"},
     getQueryableEncryptionCountInfo: {skip: "not profiled or logged"},
+    getSessionTable: {skip: "internal command"},
     getShardMap: {skip: "internal command"},
     getShardVersion: {skip: "internal command"},
     getTrafficRecordingStatus: {skip: "does not accept read or write concern"},

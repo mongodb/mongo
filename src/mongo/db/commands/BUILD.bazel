@@ -901,6 +901,8 @@ mongo_cc_library(
         "//src/mongo/db/shard_role/ddl:rename_collection_cmd.cpp",
         "//src/mongo/db/shard_role/lock_manager:lock_info.cpp",
         "//src/mongo/db/shard_role/shard_catalog:validate_db_metadata_cmd.cpp",
+        "//src/mongo/db/transaction:get_session_table_command.cpp",
+        "//src/mongo/db/transaction:get_session_table_gen",
     ],
     no_undefined_ref_DO_NOT_USE = False,
     deps = [
@@ -1004,6 +1006,7 @@ mongo_cc_library(
         "//src/mongo/db/timeseries:timeseries_options",
         "//src/mongo/db/timeseries:timeseries_write_util",
         "//src/mongo/db/transaction",
+        "//src/mongo/db/transaction:session_table_manager",
         "//src/mongo/db/transaction:transaction_operations",
         "//src/mongo/db/validate:collection_validation",
         "//src/mongo/db/views:pipeline_resolver",

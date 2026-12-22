@@ -957,6 +957,7 @@ const allCommands = {
     },
     getParameter: {isAdminCommand: true, command: {getParameter: 1, logLevel: 1}},
     getQueryableEncryptionCountInfo: {skip: isAnInternalCommand},
+    getSessionTable: {skip: isAnInternalCommand},
     getShardMap: {
         isAdminCommand: true,
         command: {getShardMap: 1},

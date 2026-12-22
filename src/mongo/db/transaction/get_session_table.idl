@@ -1,0 +1,28 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    cpp_namespace: "mongo"
+
+imports:
+    - "mongo/db/basic_types.idl"
+
+structs:
+    getSessionTableReply:
+        description: "A node's in-memory session records and whether it maintains the table."
+        strict: false
+        fields:
+            enabled: bool
+            entries:
+                description: "SessionTxnRecord BSON documents, with the same fields as config.transactions."
+                type: array<object>
+
+commands:
+    getSessionTable:
+        description: "Returns a node's in-memory session table for end-of-test checks."
+        command_name: getSessionTable
+        cpp_name: GetSessionTable
+        namespace: ignored
+        api_version: ""
+        strict: true
+        reply_type: getSessionTableReply

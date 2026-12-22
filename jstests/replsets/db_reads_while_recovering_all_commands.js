@@ -337,6 +337,7 @@ const allCommands = {
     },
     getQueryableEncryptionCountInfo: {skip: isPrimaryOnly},
     getParameter: {skip: isNotAUserDataRead},
+    getSessionTable: {skip: isNotAUserDataRead},
     getShardMap: {skip: isNotAUserDataRead},
     getShardVersion: {skip: isPrimaryOnly},
     getTrafficRecordingStatus: {skip: isNotAUserDataRead},

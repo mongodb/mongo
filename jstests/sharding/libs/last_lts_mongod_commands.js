@@ -73,4 +73,5 @@ export const commandsAddedToMongodSinceLastLTS = [
     "updateMetricsFilteringAllowlist",
     "clearJoinPlanCache",
     "repairReplicatedMetadata",
+    "getSessionTable",
 ];

@@ -132,6 +132,34 @@ protected:
     SessionTable _table;
 };
 
+TEST_F(SessionTableTest, GetAllRecordsIncludesEveryStateAndRetainsRemovedRecords) {
+    ASSERT_TRUE(_table.getAllRecords().empty());
+    std::vector<SessionTable::Record> expected;
+    for (unsigned i = 1; i <= 100; ++i) {
+        auto record = makeRecord(makeLogicalSessionIdForTest(), 1, opTime(i));
+        _table.upsert(record);
+        expected.push_back(record);
+    }
+    auto prepared = makePreparedRecord(makeLogicalSessionIdForTest(), 2, opTime(101));
+    _table.upsert(prepared);
+    expected.push_back(prepared);
+    for (const auto state : {DurableTxnStateEnum::kInProgress,
+                             DurableTxnStateEnum::kCommitted,
+                             DurableTxnStateEnum::kAborted}) {
+        auto record = makeTxnRecord(makeLogicalSessionIdForTest(), 3, opTime(102), state);
+        _table.upsert(record);
+        expected.push_back(record);
+    }
+    auto records = _table.getAllRecords();
+    ASSERT_EQ(expected.size(), records.size());
+    for (const auto& record : expected) {
+        ASSERT_TRUE(contains(records, record));
+    }
+    _table.remove(expected.front()->getSessionId());
+    ASSERT_TRUE(contains(records, expected.front()));
+    ASSERT_EQ(expected.size() - 1, _table.getAllRecords().size());
+}
+
 TEST_F(SessionTableTest, EmptyTable) {
     const auto lsid = makeLogicalSessionIdForTest();
     ASSERT_FALSE(_table.get(lsid));

@@ -6372,6 +6372,18 @@ export const authCommandsLib = {
             ],
         },
         {
+            testname: "getSessionTable",
+            command: {getSessionTable: 1},
+            skipSharded: true,
+            testcases: [
+                {
+                    runOnDb: adminDbName,
+                    roles: {__system: 1},
+                    privileges: [{resource: {cluster: true}, actions: ["internal"]}],
+                },
+            ],
+        },
+        {
             testname: "getShardMap",
             command: {getShardMap: "x"},
             testcases: [

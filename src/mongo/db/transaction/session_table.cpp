@@ -191,6 +191,17 @@ std::vector<SessionTable::Record> SessionTable::getOpenTransactions() const {
     return openTransactions;
 }
 
+std::vector<SessionTable::Record> SessionTable::getAllRecords() const {
+    std::vector<Record> records;
+    for (const auto& partition : _partitions) {
+        LockedPartition lk(partition->mutex);
+        for (const auto& [lsid, entry] : partition->entries) {
+            records.push_back(entry.record);
+        }
+    }
+    return records;
+}
+
 bool SessionTable::remove(const LogicalSessionId& lsid) {
     // Destroyed after the partition is unlocked.
     Record removed;

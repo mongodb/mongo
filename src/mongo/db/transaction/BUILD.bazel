@@ -152,6 +152,15 @@ mongo_cc_library(
 )
 
 idl_generator(
+    name = "get_session_table_gen",
+    src = "get_session_table.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
+        "//src/mongo/idl:generic_argument_gen",
+    ],
+)
+
+idl_generator(
     name = "session_table_gen",
     src = "session_table.idl",
 )

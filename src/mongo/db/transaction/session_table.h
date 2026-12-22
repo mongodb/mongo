@@ -85,6 +85,12 @@ public:
     std::vector<Record> getOpenTransactions() const;
 
     /**
+     * Returns every entry, in no particular order. Locks one partition at a time, so callers that
+     * need a consistent cut must prevent concurrent updates.
+     */
+    std::vector<Record> getAllRecords() const;
+
+    /**
      * Removes the entry for 'lsid'. Returns whether there was one.
      */
     bool remove(const LogicalSessionId& lsid);
