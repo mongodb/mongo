@@ -100,10 +100,10 @@ class TestPluginInteractions(testcase.IDLTestcase):
         )
 
     def test_emission_follows_registry_order(self) -> None:
-        """Each stage visits the plugins in `REGISTRY` order: flags, then parameters, then configs."""
+        """Each stage visits the plugins in `REGISTRY` order: flags, metrics, parameters, configs."""
         self.assertEqual(
             [plugin.name for plugin in idl.plugins.registry.REGISTRY],
-            ["feature_flags", "server_parameters", "configs"],
+            ["feature_flags", "metrics", "server_parameters", "configs"],
         )
 
         header, source = self.assert_generate(self.all_plugins_idl)

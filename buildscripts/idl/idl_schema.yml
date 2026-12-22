@@ -213,6 +213,15 @@ description: Schema for IDL files in the mongo codebase.
 type: object
 additionalProperties: false
 properties:
+  metrics_section:
+    description: Metrics sections for the metrics framework.
+    "$ref": "idl/plugins/metrics/metrics_schema.yml#/$defs/section"
+  metrics_structs:
+    description: Named metrics struct definitions for the metrics framework.
+    "$ref": "idl/plugins/metrics/metrics_schema.yml#/$defs/structs"
+  metrics:
+    description: Metrics fragments attached to metrics section roots.
+    "$ref": "idl/plugins/metrics/metrics_schema.yml#/$defs/metrics"
   structs:
     description: List of BSON documents to deserialize/serialize to C++ classes.
     type: object

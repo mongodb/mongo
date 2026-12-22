@@ -4,14 +4,15 @@
 """
 Test cases for IDL Schema validation.
 
-This file exists to verify that all of the IDL files validates against the IDL Schema.
+This file exists to verify that all of the IDL files validate against the IDL schema.
 """
 
 import os
 import unittest
+from typing import Any
 
 import yaml
-from jsonschema import SchemaError, ValidationError, validate
+from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
 # import package so that it works regardless of whether we run as a module or file
 if __package__ is None:
@@ -24,7 +25,7 @@ else:
 
 
 class TestJSONSchema(testcase.IDLTestcase):
-    """Test the IDL Generator."""
+    """Test that IDL files validate against the IDL schema."""
 
     @property
     def _base_dir(self):
@@ -56,11 +57,13 @@ class TestJSONSchema(testcase.IDLTestcase):
         with open(file_path, "r", encoding="utf8") as f:
             return yaml.safe_load(f)
 
-    def validate_yaml_file(self, file_path, schema):
-        """Validate a JSON file against a given schema."""
+    def validate_yaml_file(self, file_path: str, schema: dict[str, Any]) -> bool:
+        """Validate a YAML file against a given schema."""
         try:
             data = self.load_yaml_file(file_path)
-            validate(instance=data, schema=schema)
+            Draft202012Validator(schema, registry=testcase.load_idl_schema_registry()).validate(
+                data
+            )
         except (ValidationError, SchemaError) as e:
             print(f"{file_path}: Validation error - {e.message}")
             return False
@@ -69,7 +72,7 @@ class TestJSONSchema(testcase.IDLTestcase):
             raise
         return True
 
-    def test_validate_all_idl_files(self):
+    def test_validate_all_idl_files(self) -> None:
         """Validate all .idl files in a directory against a given schema."""
         idl_schema = self.load_yaml_file(os.path.join(self._idl_buildscripts_dir, "idl_schema.yml"))
 

@@ -16,6 +16,7 @@ from typing import Any
 from .. import ast, errors, generator_common, parse_common, syntax
 from .configs import ConfigsPlugin
 from .feature_flags import FeatureFlagsPlugin
+from .metrics import MetricsPlugin
 from .plugin import BlockDesc, IDLPlugin, sorted_registry
 from .server_parameters import ServerParametersPlugin
 
@@ -24,6 +25,7 @@ REGISTRY: list[IDLPlugin] = sorted_registry(
     [
         ConfigsPlugin(),
         FeatureFlagsPlugin(),
+        MetricsPlugin(),
         ServerParametersPlugin(),
     ]
 )
@@ -90,12 +92,6 @@ def merge_imported_specs(root_spec: syntax.IDLSpec, imported_spec: syntax.IDLSpe
     """For each plugin, merge an imported file's parsed entries into the importing file's spec."""
     for plugin in REGISTRY:
         plugin.merge_imported_entries(root_spec, imported_spec)
-
-
-def validate_file(ctxt: errors.ParserContext, file_name: str) -> None:
-    """Run each plugin's end-of-file validation, for file-naming policy."""
-    for plugin in REGISTRY:
-        plugin.validate_file(ctxt, file_name)
 
 
 def has_mod_visibility(spec: ast.IDLAST) -> bool:

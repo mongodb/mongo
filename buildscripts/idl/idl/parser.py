@@ -727,8 +727,6 @@ def parse_file(
 
         field_name_set.add(first_name)
 
-    plugins.validate_file(ctxt, error_file_name)
-
     if ctxt.errors.has_errors():
         return syntax.IDLParsedSpec(None, ctxt.errors)
 

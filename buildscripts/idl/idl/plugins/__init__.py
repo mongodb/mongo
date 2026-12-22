@@ -20,7 +20,6 @@ from .registry import (
     merge_imported_specs,
     parse_top_level_block,
     source_includes,
-    validate_file,
 )
 
 __all__ = [
@@ -39,5 +38,4 @@ __all__ = [
     "parse_top_level_block",
     "source_includes",
     "sorted_registry",
-    "validate_file",
 ]

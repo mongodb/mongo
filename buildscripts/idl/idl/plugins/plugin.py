@@ -101,9 +101,6 @@ class IDLPlugin(ABC):
         """Return True if this plugin handled a top-level block name that no plugin claimed."""
         return False
 
-    def validate_file(self, ctxt: errors.ParserContext, file_name: str) -> None:
-        """Enforce file-naming policy at the end of parsing a file."""
-
     def bind_entries(
         self, ctxt: errors.ParserContext, parsed_spec: syntax.IDLSpec, bound_spec: ast.IDLAST
     ) -> None:

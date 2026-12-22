@@ -15,3 +15,9 @@ filters:
   - "test_compatibility.py":
     approvers:
       - 10gen/query-optimization
+  - "idl/plugins/metrics/**":
+    approvers:
+      - 10gen/query-integration-observability
+  - "tests/plugins/test_metrics*":
+    approvers:
+      - 10gen/query-integration-observability

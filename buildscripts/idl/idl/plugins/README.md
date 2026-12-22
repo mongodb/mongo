@@ -204,13 +204,11 @@ A plugin imports another plugin only for a type the other one owns. `feature_fla
 
 ## Reserved methods
 
-Three more methods exist for grammars that need more than the built-in plugins use:
+Two more methods exist for grammars that need more than the built-in plugins use:
 
 - `dispatch_fallback(ctxt, name, node) -> bool`: called from the top-level dispatch for unclaimed
   block names. Return True after handling (for example, reporting a recognized but unsupported
   block).
-- `validate_file(ctxt, file_name)`: runs at the end of parsing a file, for file-naming policy (the
-  metrics grammar enforces its `*_metrics.idl` suffix here).
 - `has_mod_visibility(spec) -> bool`: called from the generator's module-tag scan over the bound
   spec, for plugins whose bound entries can carry a module visibility tag. Defaults to False.
 

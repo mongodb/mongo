@@ -118,6 +118,7 @@ ERROR_ID_FEATURE_FLAG_ENABLED_ON_TRANSITIONAL_FCV_MISSING_SAFETY_EXPLANATION = "
 ERROR_ID_SERIALIZE_ON_OUTGOING_REQUESTS_ON_NON_IFR_FLAG = "ID111"
 ERROR_ID_SERIALIZE_ON_OUTGOING_REQUESTS_MISSING_VERSION = "ID112"
 ERROR_ID_STRICT_REPLY_NOT_ALLOWED = "ID113"
+ERROR_ID_INVALID_DOCUMENT = "ID0114"
 
 
 class IDLError(Exception):
@@ -403,6 +404,14 @@ class ParserContext:
     def get_required_bool(
         self, node: yaml.nodes.MappingNode | yaml.nodes.ScalarNode | yaml.nodes.SequenceNode
     ) -> bool:
+        """Convert a required scalar to a bool."""
+        if not isinstance(node, yaml.nodes.ScalarNode):
+            self._add_node_error(
+                node,
+                ERROR_ID_IS_NODE_TYPE,
+                "Illegal YAML node type '%s', expected a scalar boolean." % (node.id),
+            )
+            return False
         boolean_value = yaml.safe_load(node.value)
         if not isinstance(boolean_value, bool):
             self._add_node_error(

@@ -19,6 +19,8 @@ import idl.plugins.configs.model  # noqa: F401
 import idl.plugins.configs.stages  # noqa: F401
 import idl.plugins.feature_flags.model  # noqa: F401
 import idl.plugins.feature_flags.stages  # noqa: F401
+import idl.plugins.metrics.model  # noqa: F401
+import idl.plugins.metrics.stages  # noqa: F401
 import idl.plugins.server_parameters.model  # noqa: F401
 import idl.plugins.server_parameters.stages  # noqa: F401
 import idl.syntax  # noqa: F401

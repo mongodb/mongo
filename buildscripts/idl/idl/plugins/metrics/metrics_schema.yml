@@ -1,0 +1,207 @@
+title: Metrics IDL Schema
+"$schema": https://json-schema.org/draft/2020-12/schema
+description: >
+  Schema for metrics IDL files in the mongo codebase. Reference this schema from a metrics .idl
+  file with a modeline comment on the first line, for example from src/mongo/observability:
+
+  # yaml-language-server: $schema=../../../buildscripts/idl/idl/plugins/metrics/metrics_schema.yml
+
+  The general IDL schema (buildscripts/idl/idl_schema.yml) references these "$defs" so that every
+  .idl file in the tree validates against it too. Keep the definitions here; do not duplicate them.
+type: object
+additionalProperties: false
+properties:
+  global:
+    description: Global settings that affect code generation.
+    type: object
+    additionalProperties: false
+    properties:
+      cpp_namespace:
+        type: string
+        description: >
+          The C++ namespace for all generated metrics structs to belong to. Must start with mongo.
+        pattern: "^mongo.*$"
+      cpp_includes:
+        description: >
+          A list of C++ headers to include in the generated .h file.
+        oneOf:
+          - type: array
+            items:
+              type: string
+            uniqueItems: true
+          - type: string
+      mod_visibility:
+        description: The module visibility tag applied to the generated types.
+        "$ref": "../../../idl_schema.yml#/$defs/mod_visibility"
+      configs:
+        description: Config options global settings, shared with the core grammar.
+        "$ref": "../../../idl_schema.yml#/properties/global/properties/configs"
+  imports:
+    description: >
+      Other metrics IDL files that this file imports. Importing pulls in the imported file's
+      metrics structs, and adds the imported file's header to the includes. Only
+      metrics IDL files should be imported; for all others, use `cpp_includes`.
+      TODO(SERVER-138450): the header is not yet added to the includes for a metrics-only
+      import (one whose file has no core structs or enums).
+    type: array
+    items:
+      type: string
+    minItems: 1
+    uniqueItems: true
+  metrics_section:
+    "$ref": "#/$defs/section"
+  metrics_structs:
+    "$ref": "#/$defs/structs"
+  metrics:
+    "$ref": "#/$defs/metrics"
+"$defs":
+  section:
+    description: >
+      Metrics sections. Each entry becomes a section-level root that metrics fragments attach to
+      and should be declared in metrics_sections.idl.
+    type: object
+    patternProperties:
+      "^.*$":
+        type: object
+        additionalProperties: false
+        properties:
+          description:
+            type: string
+            description: A comment to add to the generated C++.
+          include_by_default:
+            type: boolean
+            description: Whether the section is included in the default metrics view.
+        required:
+          - description
+          - include_by_default
+  structs:
+    description: >
+      Metrics structs to generate. Each struct becomes a C++ struct whose members are metrics
+      primitives. Struct names must be unique across the file and its imports.
+    type: object
+    patternProperties:
+      "^.*$":
+        type: object
+        additionalProperties: false
+        properties:
+          description:
+            type: string
+            description: A comment to add to the generated C++.
+          fields:
+            "$ref": "#/$defs/fields"
+        required:
+          - description
+          - fields
+  metrics:
+    description: >
+      Metrics fragments. Each key is the section root the fragment's nodes attach to.
+    type: object
+    patternProperties:
+      "^.*$":
+        anyOf:
+          - "$ref": "#/$defs/node"
+          - type: object
+            additionalProperties: false
+            required:
+              - fields
+              - description
+            properties:
+              fields:
+                "$ref": "#/$defs/fields"
+              description:
+                type: string
+  fields:
+    description: A mapping of metrics node names to their definitions.
+    type: object
+    patternProperties:
+      "^.*$":
+        "$ref": "#/$defs/node"
+  node:
+    description: >
+      A metrics node. It is one of three forms: a leaf (`kind` + `cpp_type`), a mount
+      (`struct_type`), or a group (`fields`).
+      TODO(SERVER-138594): enforce that a node carries exactly one form's keys.
+    type: object
+    additionalProperties: false
+    properties:
+      description:
+        type: string
+        description: A comment to add to the generated C++.
+      kind:
+        type: string
+        description: The kind of primitive that stores a leaf's value.
+        enum:
+          - counter
+          - updowncounter
+          - gauge
+          - high_water_mark
+          - atomic_histogram
+          - histogram
+          - value
+      cpp_type:
+        type: string
+        description: >
+          The C++ type of a leaf's value. Must be compatible with `kind` (for example, `value`
+          accepts only std::string or BSONObj; the numeric kinds accept int32_t, int64_t, or
+          double; `gauge` also accepts bool).
+      cpp_name:
+        type: string
+        description: >
+          The C++ member name to use instead of the IDL key. Must be a valid C++ identifier and
+          must not collide with a sibling IDL key.
+      unit:
+        type: string
+        description: The unit of measure for a leaf.
+        enum:
+          - count
+          - bytes
+          - operations
+          - connections
+          - events
+          - microseconds
+          - milliseconds
+          - seconds
+          - ratio
+          - boolean
+      version:
+        type: string
+        description: The MongoDB version in which the metric was introduced.
+      struct_type:
+        type: string
+        description: The name of a metrics struct this node mounts.
+      cpp_accessor:
+        type: string
+        description: A custom C++ accessor name for the node.
+      optional:
+        type: boolean
+        description: >
+          Wrap the node so it renders only after it has been written at least once.
+      cache_exclusive:
+        type: boolean
+        description: Place the node on its own cache line.
+      buckets:
+        type: array
+        description: >
+          The histogram bucket boundaries (inclusive lower bounds). Required for the histogram
+          kinds and forbidden elsewhere.
+        items:
+          type: number
+      export:
+        type: object
+        description: Which consumers the node is exported to.
+        additionalProperties: false
+        properties:
+          server_status:
+            type: boolean
+            description: Whether the node renders in serverStatus.
+          ftdc:
+            type: boolean
+            description: Whether the node is exported to FTDC.
+          otel:
+            type: boolean
+            description: >
+              Whether the node is exported to OTel.
+      fields:
+        "$ref": "#/$defs/fields"
+    required:
+      - description
