@@ -54,6 +54,11 @@ Command 1: {"aggregate":"foo","pipeline":[{"$match":{"$expr":{"$eq":["$a","$$var
 Command 2: {"aggregate":"foo","pipeline":[{"$match":{"$expr":{"$eq":["$a","$$var2"]}}},{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}],"let":{"var2":2}}  
 Hash 1: FF7975EF  
 Hash 2: FF7975EF  
+### Identical keys with allowDiskUse: true and false
+Command 1: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}],"allowDiskUse":true}  
+Command 2: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}],"allowDiskUse":false}  
+Hash 1: 756E89DF  
+Hash 2: 756E89DF  
 ## Queries where different join plan cache keys are expected
 ### Different keys for different base collections
 Command 1: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}]}  
@@ -108,13 +113,6 @@ Hash 2: 41B06D4A
 ### TODO(SERVER-121078): Different keys with $limit and no $limit
 Command 1: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}]}  
 Command 2: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"},{"$limit":1}]}  
-Hash 1: 756E89DF  
-Hash 2: 756E89DF  
-> [!WARNING]
-> Hash keys were expected to be different but were not!
-### TODO(SERVER-131472): Different keys with allowDiskUse: true and false
-Command 1: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}],"allowDiskUse":true}  
-Command 2: {"aggregate":"foo","pipeline":[{"$lookup":{"from":"bar","localField":"a","foreignField":"a","as":"bar"}},{"$unwind":"$bar"}],"allowDiskUse":false}  
 Hash 1: 756E89DF  
 Hash 2: 756E89DF  
 > [!WARNING]

@@ -450,6 +450,40 @@ const identicalHashesExpected = [
             let: {var2: 2},
         },
     },
+
+    {
+        case: "Identical keys with allowDiskUse: true and false",
+        command1: {
+            "aggregate": "foo",
+            "pipeline": [
+                {
+                    $lookup: {
+                        from: "bar",
+                        localField: "a",
+                        foreignField: "a",
+                        as: "bar",
+                    },
+                },
+                {$unwind: "$bar"},
+            ],
+            allowDiskUse: true,
+        },
+        command2: {
+            "aggregate": "foo",
+            "pipeline": [
+                {
+                    $lookup: {
+                        from: "bar",
+                        localField: "a",
+                        foreignField: "a",
+                        as: "bar",
+                    },
+                },
+                {$unwind: "$bar"},
+            ],
+            allowDiskUse: false,
+        },
+    },
 ];
 
 /*
@@ -818,40 +852,6 @@ const differentHashesExpected = [
                 {$unwind: "$bar"},
                 {$limit: 1},
             ],
-        },
-    },
-
-    {
-        case: "TODO(SERVER-131472): Different keys with allowDiskUse: true and false",
-        command1: {
-            "aggregate": "foo",
-            "pipeline": [
-                {
-                    $lookup: {
-                        from: "bar",
-                        localField: "a",
-                        foreignField: "a",
-                        as: "bar",
-                    },
-                },
-                {$unwind: "$bar"},
-            ],
-            allowDiskUse: true,
-        },
-        command2: {
-            "aggregate": "foo",
-            "pipeline": [
-                {
-                    $lookup: {
-                        from: "bar",
-                        localField: "a",
-                        foreignField: "a",
-                        as: "bar",
-                    },
-                },
-                {$unwind: "$bar"},
-            ],
-            allowDiskUse: false,
         },
     },
 
