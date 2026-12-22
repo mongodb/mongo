@@ -27,6 +27,11 @@ const JSFunctionSpec RegExpInfo::methods[2] = {
 const char* const RegExpInfo::className = "RegExp";
 
 void RegExpInfo::Functions::toJSON::call(JSContext* cx, JS::CallArgs args) {
+    // This is attached over the native RegExp prototype, so it can't use the constrained method
+    // dispatcher. Reject non-object receivers before ObjectWrapper treats them as a JSObject*.
+    uassert(
+        ErrorCodes::BadValue, "Cannot call \"toJSON\" on a non-object", args.thisv().isObject());
+
     ObjectWrapper o(cx, args.thisv());
 
     auto regex_string = o.getString(InternedString::source);
