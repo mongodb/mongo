@@ -5,10 +5,44 @@ import tempfile
 import unittest
 from unittest import mock
 
-from bazel.wrapper_hook import compiledb
+from bazel.wrapper_hook import compiledb, compiledb_postprocess
+from bazel.wrapper_hook.compiledb_windows import WINDOWS_REPLAY_MANIFEST
 
 
 class CompiledbPosthookTest(unittest.TestCase):
+    def test_windows_manifest_deduplicates_inputs_and_preserves_their_roots(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = pathlib.Path(temp_dir)
+            bazel_out = output / "execroot" / "_main" / "bazel-out"
+            sidecar = bazel_out / "bin" / "target.replay_inputs"
+            sidecar.parent.mkdir(parents=True)
+            sidecar.write_text(
+                "src/example.cc\n"
+                "src/example.cc\n"
+                "bazel-out/bin/_virtual_includes/generated.h\n"
+                "external/sdk/sdk.h\n",
+                encoding="utf-8",
+            )
+            entries = [{"replay_inputs": "bazel-out/bin/target.replay_inputs"}] * 2
+            workspace, external = str(output / "workspace"), str(output / "external")
+            compiledb_postprocess.write_windows_replay_manifest(
+                entries, output, workspace, str(bazel_out), external
+            )
+            self.assertEqual(
+                json.loads((output / WINDOWS_REPLAY_MANIFEST).read_text(encoding="utf-8")),
+                {
+                    workspace: ["src/example.cc"],
+                    str(bazel_out): ["bin/_virtual_includes/generated.h"],
+                    external: ["sdk/sdk.h"],
+                },
+            )
+
+            sidecar.write_text("bazel-out/../outside.h\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid compiledb replay input path"):
+                compiledb_postprocess.write_windows_replay_manifest(
+                    entries, output, workspace, str(bazel_out), external
+                )
+
     def test_clang_tidy_targets_are_built_with_compiledb(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_root = pathlib.Path(temp_dir)

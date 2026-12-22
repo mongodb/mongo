@@ -231,6 +231,8 @@ def _response_arguments(
     inputs: Mapping[str, pathlib.Path | None],
     tokenize: Callable[[str], Sequence[str]],
     seen: frozenset[str] = frozenset(),
+    *,
+    encoding: str | None = None,
 ) -> Iterator[str]:
     for argument in args:
         if not argument.startswith("@"):
@@ -245,11 +247,11 @@ def _response_arguments(
             if source is None:
                 raise ValueError("empty response file input")
             data = source.read_bytes()
-            encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-            tokens = tokenize(data.decode(encoding))
+            detected = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            tokens = tokenize(data.decode(encoding or detected))
         except (KeyError, ValueError, FileNotFoundError) as exc:
             raise UnsupportedSandbox(f"unsupported response file {argument!r}") from exc
-        yield from _response_arguments(tokens, inputs, tokenize, seen | {name})
+        yield from _response_arguments(tokens, inputs, tokenize, seen | {name}, encoding=encoding)
 
 
 def _check_arguments(
@@ -536,8 +538,24 @@ def _is_msvc_archiver(tool: str) -> bool:
     return pathlib.PurePosixPath(tool).name.lower() in {"llvm-lib", "llvm-lib.cmd"}
 
 
+def _is_rustc(tool: str) -> bool:
+    return tool.endswith("/rust_toolchain/bin/rustc")
+
+
+def _is_rust_wrapper(tool: str) -> bool:
+    return tool.endswith(
+        (
+            "/util/process_wrapper/process_wrapper",
+            "/util/process_wrapper/bootstrap_process_wrapper.sh",
+        )
+    )
+
+
 def should_stage(tool: str, manifest: BazelManifest, args: Sequence[str] = ()) -> bool:
-    if manifest.output_directories and manifest.mnemonic != "WheelInstall":
+    if manifest.output_directories and manifest.mnemonic not in {
+        "WheelInstall",
+        "CargoBuildScriptRun",
+    }:
         return False
     name = pathlib.PurePosixPath(tool).name
     match manifest.mnemonic:
@@ -551,6 +569,10 @@ def should_stage(tool: str, manifest: BazelManifest, args: Sequence[str] = ()) -
             )
         case "WheelInstall":
             return tool.endswith("/pycross/private/tools/wheel_installer")
+        case "Rustc" | "RustcMetadata":
+            return _is_rustc(tool) or _is_rust_wrapper(tool)
+        case "CargoBuildScriptRun":
+            return tool.endswith("/cargo/private/cargo_build_script_runner/runner")
         case _:
             return False
 
@@ -623,6 +645,213 @@ def _check_archive_arguments(tool: str, args: Sequence[str], manifest: BazelMani
         raise UnsupportedSandbox("archive output is not a declared file")
 
 
+def _rust_input(name: str, manifest: BazelManifest) -> pathlib.Path:
+    source = manifest.inputs.get(name)
+    if source is None:
+        raise UnsupportedSandbox(f"Rust or Cargo input {name!r} is not a declared file")
+    return source
+
+
+def _rust_lines(data: str) -> list[str]:
+    # Rust's str::lines splits LF and CRLF, without treating other whitespace as separators.
+    return [line.removesuffix("\r") for line in data.removesuffix("\n").split("\n")] if data else []
+
+
+def _rust_input_lines(name: str, manifest: BazelManifest) -> list[str]:
+    source = _rust_input(name, manifest)
+    try:
+        return _rust_lines(source.read_bytes().decode("utf-8"))
+    except (UnicodeError, FileNotFoundError) as exc:
+        raise UnsupportedSandbox(f"unreadable Rust or Cargo input {name!r}") from exc
+
+
+def _check_rust_environment(environment: Mapping[str, str]) -> None:
+    _check_helper_paths((), environment)
+    for key in (
+        "CARGO_MANIFEST_DIR",
+        "CARGO",
+        "RUSTC",
+        "RUSTDOC",
+        "AR",
+        "CC",
+        "CXX",
+        "LD",
+        "OUT_DIR",
+        "LD_LIBRARY_PATH",
+    ):
+        value = environment.get(key, "")
+        paths = value.split(":") if key == "LD_LIBRARY_PATH" else [value]
+        if _DRIVE.search(value) or not all(
+            _inside_execroot(path.removeprefix("${pwd}/")) for path in paths
+        ):
+            raise UnsupportedSandbox(f"{key} contains a path outside the execroot")
+
+
+def _check_rust_arguments(
+    tool: str, args: Sequence[str], environment: Mapping[str, str], manifest: BazelManifest
+) -> None:
+    child_environment = dict(environment)
+    compiler_args = list(args)
+    extra_args = []
+    if _is_rust_wrapper(tool):
+        wrapper = iter(args)
+        for option in wrapper:
+            if option == "--":
+                break
+            value = next(wrapper, "")
+            if not value or value.startswith("--"):
+                raise UnsupportedSandbox(f"missing Rust wrapper argument for {option!r}")
+            if option in {"--env-file", "--arg-file"}:
+                lines = _rust_input_lines(value, manifest)
+                if option == "--arg-file":
+                    extra_args.extend(lines)
+                else:
+                    for line in lines:
+                        key, separator, val = line.partition("=")
+                        if not separator:
+                            raise UnsupportedSandbox(f"invalid Rust environment file {value!r}")
+                        child_environment[key] = val
+            elif option in {"--stable-status-file", "--volatile-status-file"}:
+                # Stamp expansion can change environment paths. Keep it on the mounted layout.
+                raise UnsupportedSandbox("stamped Rust actions use the mounted execroot")
+            elif option == "--copy-output":
+                if not _inside_execroot(value) or next(wrapper, "") not in manifest.output_files:
+                    raise UnsupportedSandbox("unsupported Rust wrapper copy output")
+            elif option in {"--touch-file", "--stdout-file", "--stderr-file", "--output-file"}:
+                if value not in manifest.output_files:
+                    raise UnsupportedSandbox(f"undeclared Rust wrapper output {value!r}")
+            elif option not in {
+                "--rustc-quit-on-rmeta",
+                "--rustc-output-format",
+                "--require-explicit-unstable-features",
+            } and (option, value) != ("--subst", "pwd=${pwd}"):
+                raise UnsupportedSandbox(f"unsupported Rust wrapper option {option!r}")
+        compiler = next(wrapper, "")
+        if not _is_rustc(compiler):
+            raise UnsupportedSandbox("Rust wrapper has no supported compiler command")
+        _rust_input(compiler, manifest)
+        compiler_args = list(wrapper)
+
+    _check_rust_environment(child_environment)
+    for arg in _response_arguments(
+        [*compiler_args, *extra_args], manifest.inputs, _rust_lines, encoding="utf-8"
+    ):
+        if re.match(r"^(?:--codegen=|-C=?)?link-args(?:=|$)", arg):
+            # rustc splits this value into multiple linker operands. Keep this
+            # form on the mounted layout rather than treating it as one path.
+            raise UnsupportedSandbox("Rust link-args requires the mounted execroot")
+        if arg.startswith(("--remap-path-prefix=", "--codegen=link-arg=-ffile-prefix-map=")):
+            continue  # These paths are only strings in the resulting debug information.
+        # Path operands also appear in --extern=name=path, -Lnative=path and linker flags.
+        if _DRIVE.search(arg):
+            raise UnsupportedSandbox(f"unsupported Rust argument {arg!r}")
+        for part in re.split(r"[=,]", arg):
+            if arg.startswith(("--codegen=link-arg=", "-Clink-arg=")):
+                # lld-link uses slash switches, including switches with path operands.
+                if re.fullmatch(r"/[A-Z][A-Z0-9_-]*", part):
+                    continue
+                part = re.sub(r"^/[A-Za-z][A-Za-z0-9_-]*:", "", part)
+            part = re.sub(r"^-[BFLIT]", "", part)
+            if part.startswith("@") or not _inside_execroot(part.removeprefix("${pwd}/")):
+                raise UnsupportedSandbox(f"unsupported Rust argument {arg!r}")
+
+
+def _check_cargo_compiler_environment(environment: Mapping[str, str]) -> None:
+    # Cargo expands ${pwd} to its working execroot before invoking the script.
+    def relative(value: str) -> str:
+        return value.replace("${pwd}/", "")
+
+    _check_compiler_environment({key: relative(value) for key, value in environment.items()})
+    separate = _SEPARATE_PATH_OPTIONS | {
+        "-B",
+        "-imacros",
+        "-cxx-isystem",
+        "--sysroot",
+        "-fmodules-cache-path",
+    }
+    for key, value in environment.items():
+        # cc-rs also accepts HOST_, TARGET_, and target-triple variants.
+        if not value or not re.fullmatch(r"(?:(?:HOST|TARGET)_)?(?:CFLAGS|CXXFLAGS)(?:_.+)?", key):
+            continue
+        if "\\" in value:
+            raise UnsupportedSandbox(f"unsupported quoting or path in {key}")
+        try:
+            driver, clang, frontend = _compiler_argument_groups(shlex.split(value))
+        except ValueError as exc:
+            raise UnsupportedSandbox(f"unsupported flags in {key}") from exc
+        for arguments, cc1 in ((driver, False), (clang, False), (frontend, True)):
+            path_option = ""
+            for flag in arguments:
+                if path_option:
+                    if not flag.startswith(("-", "@")) and _inside_execroot(relative(flag)):
+                        path_option = ""
+                        continue
+                elif flag in separate and not flag.startswith("-iwithprefix"):
+                    path_option = flag
+                    continue
+                elif not flag.startswith(("@", "-iwithprefix", "-Wl,")):
+                    # Some Cargo scripts use clang's Unix-style joined options,
+                    # which are not all recognized by the clang-cl path checker.
+                    match = _WASI_JOINED_PATH_OPTION.match(flag)
+                    if match:
+                        if _inside_execroot(relative(flag[match.end() :].removeprefix("="))):
+                            continue
+                    elif (
+                        not cc1 or flag.startswith(_DEBUG_PATH_OPTIONS)
+                    ) and _path_argument_supported(relative(flag)):
+                        continue
+                raise UnsupportedSandbox(f"unsupported compiler flag in {key}: {flag!r}")
+            if path_option:
+                raise UnsupportedSandbox(f"missing compiler operand for {path_option!r} in {key}")
+
+
+def _check_cargo_arguments(
+    args: Sequence[str], environment: Mapping[str, str], manifest: BazelManifest
+) -> None:
+    _check_rust_environment(environment)
+    _check_cargo_compiler_environment(environment)
+    _rust_input(environment.get("RUSTC", ""), manifest)
+    for argument in args:
+        option, separator, value = argument.partition("=")
+        if not separator:
+            raise UnsupportedSandbox(f"unsupported Cargo runner argument {argument!r}")
+        if option in {"--script", "--input_dep_env_path"}:
+            _rust_input(value, manifest)
+        elif option == "--cargo_manifest_args" and value.startswith("@"):
+            if environment.get("RULES_RUST_CARGO_MANIFEST_COPY") != "1":
+                raise UnsupportedSandbox("Cargo manifest trees must copy their runfiles")
+            lines = _rust_input_lines(value[1:], manifest)
+            if len(lines) < 3 or lines[0] not in manifest.output_directories:
+                raise UnsupportedSandbox("Cargo manifest tree is not a declared output")
+            for line in lines[2:]:
+                source, _, destination = line.strip("'").partition("=")
+                _rust_input(source, manifest)
+                try:
+                    _relative(destination)
+                except ValueError as exc:
+                    raise UnsupportedSandbox(f"unsupported Cargo runfile {destination!r}") from exc
+        elif option == "--out_dir" and value in manifest.output_directories:
+            continue
+        elif (
+            option
+            in {
+                "--env_out",
+                "--flags_out",
+                "--link_flags",
+                "--link_search_paths",
+                "--dep_env_out",
+                "--stdout",
+                "--stderr",
+            }
+            and value in manifest.output_files
+        ):
+            continue
+        elif option == "--links" or (option == "--rundir" and _inside_execroot(value)):
+            continue
+        else:
+            raise UnsupportedSandbox(f"unsupported Cargo runner argument {argument!r}")
+
+
 def prepare(
     action_dir: pathlib.Path,
     pack_root: pathlib.Path,
@@ -657,6 +886,10 @@ def prepare(
         )
     elif manifest.mnemonic == "CppArchive":
         _check_archive_arguments(tool, args, manifest)
+    elif manifest.mnemonic in {"Rustc", "RustcMetadata"}:
+        _check_rust_arguments(tool, args, environment, manifest)
+    elif manifest.mnemonic == "CargoBuildScriptRun":
+        _check_cargo_arguments(args, environment, manifest)
     else:
         if manifest.mnemonic == "IdlcGenerator" and files.get(_IDL_SCRIPT) is None:
             raise UnsupportedSandbox("the IDL generator script is not a declared input")
@@ -761,8 +994,44 @@ def _materialize(
         empty.chmod(0o444)
 
 
+def _resolve_cargo_output_link(path: pathlib.Path, tree: pathlib.Path) -> pathlib.Path:
+    # Check each hop, including symlinks used as intermediate path components.
+    # A checked directory is the starting point for the next component.
+    current = path.parent
+    pending = [path.name]
+    remaining_links = 40
+    try:
+        while pending:
+            part = pending.pop()
+            if part == "..":
+                if current == tree:
+                    raise ValueError(f"Cargo output symlink escapes its tree: {path}")
+                current = current.parent
+                continue
+            candidate = current / part
+            mode = candidate.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = candidate.readlink()
+                if target.is_absolute() or not remaining_links:
+                    raise ValueError(f"invalid Cargo output symlink: {path}")
+                remaining_links -= 1
+                pending.extend(reversed(target.parts))
+            else:
+                if pending and not stat.S_ISDIR(mode):
+                    raise ValueError(f"invalid Cargo output symlink target: {path}")
+                current = candidate
+    except OSError as exc:
+        raise ValueError(f"could not resolve Cargo output symlink: {path}") from exc
+    return current
+
+
 def _archive_outputs(
-    workspace: pathlib.Path, files: Iterable[str], trees: Iterable[str], archive: pathlib.Path
+    workspace: pathlib.Path,
+    files: Iterable[str],
+    trees: Iterable[str],
+    archive: pathlib.Path,
+    *,
+    copy_tree_symlinks: bool = False,
 ) -> None:
     with tarfile.open(archive, "w", dereference=True, copybufsize=1024 * 1024) as bundle:
 
@@ -770,8 +1039,10 @@ def _archive_outputs(
             path: pathlib.Path,
             relative: pathlib.PurePosixPath,
             *,
-            directory: bool,
+            directory: bool | None = None,
             missing_ok: bool = False,
+            tree: pathlib.Path | None = None,
+            ancestors: frozenset[pathlib.Path] = frozenset(),
         ) -> None:
             try:
                 mode = path.lstat().st_mode
@@ -779,16 +1050,28 @@ def _archive_outputs(
                 if missing_ok:
                     return
                 raise
-            if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+            if stat.S_ISLNK(mode) and tree is not None and path != tree:
+                # Return ordinary files and directories so Windows can restore them.
+                path = _resolve_cargo_output_link(path, tree)
+                mode = path.lstat().st_mode
+                if path in ancestors:
+                    raise ValueError(f"Cargo output symlink creates a directory cycle: {relative}")
+            is_directory = stat.S_ISDIR(mode)
+            if (directory is not None and directory != is_directory) or not (
+                is_directory or stat.S_ISREG(mode)
+            ):
                 raise ValueError(f"action produced an invalid output: {relative}")
             bundle.add(path, arcname=relative.as_posix(), recursive=False)
-            if directory:
+            if is_directory:
+                if tree is not None:
+                    ancestors = ancestors | {path}
                 with os.scandir(path) as entries:
                     for entry in entries:
                         add(
-                            path / entry.name,
+                            pathlib.Path(entry.path),
                             relative / _relative(entry.name),
-                            directory=entry.is_dir(follow_symlinks=False),
+                            tree=tree,
+                            ancestors=ancestors,
                         )
 
         def add_root(name: str, *, directory: bool) -> None:
@@ -802,7 +1085,14 @@ def _archive_outputs(
             except FileNotFoundError:
                 # Bazel applies its normal policy for a missing declared output.
                 return
-            add(workspace / relative, relative, directory=directory, missing_ok=True)
+            path = workspace / relative
+            add(
+                path,
+                relative,
+                directory=directory,
+                missing_ok=True,
+                tree=path if directory and copy_tree_symlinks else None,
+            )
 
         for name in sorted(files):
             add_root(name, directory=False)
@@ -891,7 +1181,11 @@ def _run_staged(argv: Sequence[str]) -> int:
         if result.returncode == 0:
             archive = workspace.parent / _OUTPUTS
             _archive_outputs(
-                workspace, instructions["output_files"], instructions["output_directories"], archive
+                workspace,
+                instructions["output_files"],
+                instructions["output_directories"],
+                archive,
+                copy_tree_symlinks=instructions["mnemonic"] == "CargoBuildScriptRun",
             )
             shutil.copyfile(archive, action / _OUTPUTS)
         if trace == "1":

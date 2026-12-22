@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import json
 import os
@@ -256,6 +257,22 @@ class ValidateCompileCommandsTest(unittest.TestCase):
             ]
             entry = {"arguments": args, "directory": workspace, "file": "src/mongo/foo.cpp"}
             completed = subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            overlay = "/tmp/snapshot/overlay.json"
+            stages = []
+
+            @contextlib.contextmanager
+            def stage(selected, workspace_dir):
+                self.assertEqual((selected, workspace_dir), ([entry], workspace))
+                stages.append("start")
+                try:
+                    yield overlay
+                finally:
+                    stages.append("stop")
+
+            def compile(*args):
+                self.assertEqual(stages, ["start"])
+                return completed
+
             with (
                 mock.patch.dict(
                     os.environ,
@@ -266,22 +283,27 @@ class ValidateCompileCommandsTest(unittest.TestCase):
                 mock.patch.object(validator, "_ensure_compiledb_exists"),
                 mock.patch.object(validator, "_validate_clang_tidy_setup"),
                 mock.patch.object(
-                    validator, "_parse_args", return_value=mock.Mock(run_all=False, sample_size=1)
+                    validator,
+                    "_parse_args",
+                    return_value=mock.Mock(run_all=False, sample_size=1, stage_windows_inputs=True),
                 ),
+                mock.patch.object(validator, "stage_validation_inputs", side_effect=stage),
                 mock.patch.object(
                     validator, "_select_entries_for_test_compile", return_value=(1000, [entry])
                 ),
                 mock.patch.object(validator, "_validation_output_dir") as output_dir,
                 mock.patch.object(validator, "_maybe_add_windows_toolchain_env") as native_env,
                 mock.patch.object(validator, "_ensure_parent_dirs_exist_for_outputs"),
-                mock.patch.object(
-                    validator, "_spawn_replay_compile", return_value=completed
-                ) as spawn,
+                mock.patch.object(validator, "_spawn_replay_compile", side_effect=compile) as spawn,
             ):
                 self.assertEqual(validator.main(), 0)
             output_dir.assert_not_called()
             native_env.assert_not_called()
-            self.assertEqual(spawn.call_args.args[0], [*args[:2], "--validate", *args[2:]])
+            self.assertEqual(stages, ["start", "stop"])
+            self.assertEqual(
+                spawn.call_args.args[0],
+                [*args[:2], "--validate", "--staged-overlay", overlay, *args[2:]],
+            )
             self.assertEqual(spawn.call_args.args[1], workspace)
 
 

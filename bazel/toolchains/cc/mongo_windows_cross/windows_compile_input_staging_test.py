@@ -342,6 +342,223 @@ class WindowsCompileInputStagingTest(unittest.TestCase):
             staging.prepare(self.exchange, self.pack, tool, [], {}, manifest)
         self.assertFalse(self.pack.exists())
 
+    def test_rust_stages_wrapper_and_cargo_inputs_for_compile_and_metadata(self) -> None:
+        tool = "bazel-out/exec/bin/external/rules_rust+/util/process_wrapper/process_wrapper"
+        rustc = "external/rust_linux/rust_toolchain/bin/rustc"
+        inputs = {
+            tool: self._input("wrapper", ""),
+            rustc: self._input("rustc", ""),
+            "src/lib.rs": self._input("lib", ""),
+            "out/dep.rlib": self._input("dep", ""),
+            "out/cargo/header.rs": self._input("header", ""),
+            "externs.params": self._input("externs", "--extern=dep=out/dep.rlib\n"),
+            "rust.params": self._input(
+                "params",
+                "src/lib.rs\n@externs.params\n--out-dir=out\n"
+                "--remap-path-prefix=${pwd}=.\n"
+                "--codegen=link-arg=/MACHINE:X64\n"
+                "--codegen=link-arg=/LIBPATH:out/cargo\n"
+                "--codegen=link-arg=-ffile-prefix-map=/proc/self/cwd=.\n",
+            ),
+            "cargo.flags": self._input("flags", "-Lnative=${pwd}/out/cargo\n"),
+            "cargo.env": self._input("env", "OUT_DIR=${pwd}/out/cargo\n"),
+        }
+        args = [
+            "--env-file",
+            "cargo.env",
+            "--arg-file",
+            "cargo.flags",
+            "--subst",
+            "pwd=${pwd}",
+            "--",
+            rustc,
+            "@rust.params",
+        ]
+        for mnemonic in ("Rustc", "RustcMetadata"):
+            with self.subTest(mnemonic=mnemonic):
+                manifest = self._manifest(inputs, ["out/lib.rmeta"], mnemonic=mnemonic)
+                self.assertTrue(staging.should_stage(tool, manifest, args))
+                self.assertIsNone(
+                    staging.prepare(self.exchange, self.pack, tool, args, {}, manifest)
+                )
+                packed = json.loads((self.exchange / staging._MANIFEST).read_text(encoding="utf-8"))
+                self.assertEqual(packed["files"].keys(), inputs.keys())
+
+    def test_rust_unsupported_wrapper_layouts_fall_back_before_packing(self) -> None:
+        tool = "bazel-out/exec/bin/external/rules_rust+/util/process_wrapper/process_wrapper"
+        rustc = "external/rust_linux/rust_toolchain/bin/rustc"
+        inputs = {
+            tool: self._input("wrapper", ""),
+            rustc: self._input("rustc", ""),
+            "empty.params": None,
+            "cargo.env": self._input("env", "OUT_DIR=${pwd}/../sibling\n"),
+            "cargo.flags": self._input("flags", "-Lnative=/mnt/z/lib\n"),
+        }
+        manifest = self._manifest(inputs, ["out/lib.rlib"], mnemonic="Rustc")
+        for args in (
+            ["--"],
+            ["--", "custom/rustc"],
+            ["--arg-file", "--", rustc],
+            ["--subst", "pwd=/mnt/z/old", "--", rustc],
+            ["--env-file", "cargo.env", "--", rustc],
+            ["--arg-file", "cargo.flags", "--", rustc],
+            ["--", rustc, "@empty.params"],
+            ["--", rustc, "@undeclared.params"],
+            ["--", rustc, "--extern=dep=../sibling/dep.rlib"],
+            ["--", rustc, "--codegen=link-arg=/LIBPATH:/mnt/z/lib"],
+            ["--", rustc, "--codegen=link-arg=@out/link.params"],
+            ["--", rustc, "--codegen=link-args=-Lout/lib /mnt/z/foo.o"],
+            ["--", rustc, "-C", "link-args=-Lout/lib /mnt/z/foo.o"],
+            ["--", rustc, "-Clink-args=-Lout/lib /mnt/z/foo.o"],
+        ):
+            with self.subTest(args=args), self.assertRaises(staging.UnsupportedSandbox):
+                staging.prepare(self.exchange, self.pack, tool, args, {}, manifest)
+        self.assertFalse(self.pack.exists())
+
+    @unittest.skipIf(os.name == "nt", "The staged runner runs in the Linux container")
+    def test_cargo_build_script_restores_declared_trees_and_files(self) -> None:
+        tool = (
+            "bazel-out/exec/bin/external/rules_rust+/cargo/private/cargo_build_script_runner/runner"
+        )
+        rustc = "external/rust_linux/rust_toolchain/bin/rustc"
+        runner = self._input(
+            "runner",
+            "#!/bin/sh\nset -eu\n"
+            'script="${1#--script=}"\nout="${2#--out_dir=}"\nflags="${3#--flags_out=}"\n'
+            'params="${5#--cargo_manifest_args=@}"\n'
+            'test -f "${4#--input_dep_env_path=}"\n'
+            'tree="$(head -1 "$params")"\n'
+            'mkdir -p "$tree/repo" "$out/src"\n'
+            'cat "$script" > "$tree/repo/input"\n'
+            'cat "$tree/repo/input" > "$out/src/generated.rs"\n'
+            'ln -s src/generated.rs "$out/generated.rs"\n'
+            'ln -s src "$out/alias"\n'
+            'printf "%s\\n" "-Lnative=$out" > "$flags"\n'
+            "printf scratch > out/scratch\n",
+        )
+        runner.chmod(0o755)
+        inputs = {
+            tool: runner,
+            rustc: self._input("rustc", ""),
+            "script": self._input("script", "generated source"),
+            "dep.env": self._input("dep", ""),
+            "manifest.params": self._input("runfiles", "out/runfiles\n\n'script=repo/input'\n"),
+        }
+        args = [
+            "--script=script",
+            "--out_dir=out/generated",
+            "--flags_out=out/flags",
+            "--input_dep_env_path=dep.env",
+            "--cargo_manifest_args=@manifest.params",
+        ]
+        environment = {
+            "CARGO_MANIFEST_DIR": "out/runfiles/repo",
+            "RUSTC": rustc,
+            "RULES_RUST_CARGO_MANIFEST_COPY": "1",
+            "INCLUDE": "${pwd}/external/include;src",
+            "CFLAGS": "-Xclang -ivfsoverlay -Xclang external/vfs.yaml -resource-dir external/clang "
+            '-isystem "${pwd}/external/include with spaces" /clang:-ffile-prefix-map=/proc/self/cwd=.',
+            "CXXFLAGS": "-B${pwd}/external/bin /Iexternal/include",
+        }
+        manifest = self._manifest(
+            inputs, ["out/flags"], ["out/generated", "out/runfiles"], mnemonic="CargoBuildScriptRun"
+        )
+        self.assertTrue(staging.should_stage(tool, manifest, args))
+        self.assertFalse(
+            staging.should_stage(tool, manifest._replace(mnemonic="CargoBuildScriptCopy"))
+        )
+        with self.assertRaisesRegex(staging.UnsupportedSandbox, "copy their runfiles"):
+            staging.prepare(self.exchange, self.pack, tool, args, {"RUSTC": rustc}, manifest)
+        with self.assertRaisesRegex(staging.UnsupportedSandbox, "not a declared file"):
+            staging.prepare(
+                self.exchange,
+                self.pack,
+                tool,
+                [*args, "--input_dep_env_path=missing"],
+                environment,
+                manifest,
+            )
+        self.assertFalse(self.pack.exists())
+        self.assertIsNone(
+            staging.prepare(self.exchange, self.pack, tool, args, environment, manifest)
+        )
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        with (
+            mock.patch.object(staging, "_CACHE_ROOT", self.cache),
+            mock.patch.dict(os.environ, TMPDIR=str(scratch)),
+        ):
+            self.assertEqual(
+                staging._run_staged(
+                    [str(self.exchange), str(self.pack), "a" * 32, "/mnt/z/_main", "0", tool, *args]
+                ),
+                0,
+            )
+        staging.restore_outputs(self.sandbox, self.exchange, manifest)
+        for name in (
+            "out/generated/generated.rs",
+            "out/generated/alias/generated.rs",
+            "out/runfiles/repo/input",
+        ):
+            self.assertEqual((self.sandbox / name).read_text(encoding="utf-8"), "generated source")
+            self.assertFalse((self.sandbox / name).is_symlink())
+        self.assertFalse((self.sandbox / "out/generated/alias").is_symlink())
+        self.assertEqual(
+            (self.sandbox / "out/flags").read_text(encoding="utf-8"), "-Lnative=out/generated\n"
+        )
+        self.assertFalse((self.sandbox / "out/scratch").exists())
+
+    def test_cargo_rejects_compiler_flags_that_require_the_mounted_sandbox(self) -> None:
+        tool = "bazel-out/bin/external/rules_rust+/cargo/private/cargo_build_script_runner/runner"
+        rustc = "external/rust_linux/rust_toolchain/bin/rustc"
+        manifest = self._manifest(
+            {name: self._input(name, "") for name in (tool, rustc, "script")},
+            directories=["out/generated"],
+            mnemonic="CargoBuildScriptRun",
+        )
+        args = ["--script=script", "--out_dir=out/generated"]
+        for key, value in (
+            ("INCLUDE", "src;/mnt/z/include"),
+            ("INCLUDE", "${pwd}/../sibling"),
+            ("CL", "/Isrc"),
+            ("CFLAGS", '-isystem "/mnt/z/include with spaces"'),
+            ("CFLAGS", "-isystem../sibling"),
+            ("CFLAGS", "-include/mnt/z/config.h"),
+            ("CXXFLAGS", "/I/mnt/z/include"),
+            ("CXXFLAGS", "-B${pwd}/../tools"),
+            ("TARGET_CXXFLAGS", "@flags.params"),
+            ("CXXFLAGS_x86_64_pc_windows_msvc", "/clang:-isystem /clang:/mnt/z/include"),
+            ("CFLAGS", "-I"),
+            ("CFLAGS", '-isystem "unterminated'),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(staging.UnsupportedSandbox):
+                staging.prepare(
+                    self.exchange, self.pack, tool, args, {"RUSTC": rustc, key: value}, manifest
+                )
+        self.assertFalse(self.pack.exists())
+
+    @unittest.skipIf(os.name == "nt", "The staged outputs are archived in the Linux container")
+    def test_cargo_output_links_cannot_escape_or_cycle(self) -> None:
+        tree = self.sandbox / "out/tree"
+        tree.mkdir(parents=True)
+        other = tree.parent / "other"
+        other.write_text("undeclared", encoding="utf-8")
+        link = tree / "link"
+        for target in ("../other", str(other), "missing", "link", "."):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(ValueError, "Cargo output"):
+                        staging._archive_outputs(
+                            self.sandbox,
+                            [],
+                            ["out/tree"],
+                            self.exchange / staging._OUTPUTS,
+                            copy_tree_symlinks=True,
+                        )
+                finally:
+                    link.unlink()
+
     def test_manifest_rejects_relative_sources_and_windows_path_aliases(self) -> None:
         source = self._input("header", "source")
         for inputs in (

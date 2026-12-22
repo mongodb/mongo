@@ -10,9 +10,144 @@ import unittest
 from unittest import mock
 
 from bazel.wrapper_hook import compiledb_windows as wrapper
+from bazel.wrapper_hook.compiledb_windows_staging import stage_inputs
 
 
 class WindowsCompileCommandTest(unittest.TestCase):
+    def test_validation_stages_once_and_cleans_up_on_failure(self):
+        for setup_fails in (False, True):
+            with self.subTest(setup_fails=setup_fails), tempfile.TemporaryDirectory() as temp:
+                workspace, compiler, config = self._fixture(pathlib.Path(temp))
+                output_base = compiler.parents[3]
+                config_path = output_base / wrapper.WINDOWS_CONTAINER_ACTIONS_CONFIG_FILENAME
+                config_path.write_text(
+                    json.dumps(dict(config, docker_host_mode="wsl")), encoding="utf-8"
+                )
+                manifest = {str(workspace): ["foo.cpp"], str(output_base / "external"): []}
+                (output_base / wrapper.WINDOWS_REPLAY_MANIFEST).write_text(
+                    json.dumps(manifest), encoding="utf-8"
+                )
+                entries = [
+                    {
+                        "arguments": [
+                            sys.executable,
+                            str(workspace / "compiledb_windows.py"),
+                            str(config_path),
+                            str(compiler),
+                            "/c",
+                            file,
+                        ]
+                    }
+                    for file in ("foo.cpp", "bar.cpp")
+                ]
+                invocations = []
+
+                def run(command, **kwargs):
+                    invocations.append(command)
+                    if len(invocations) == 1:
+                        spec = json.loads(pathlib.Path(command[-1]).read_text(encoding="utf-8"))
+                        self.assertEqual(spec["files"], manifest)
+                        self.assertEqual(
+                            spec["include_dirs"], [str(compiler.parents[1] / "include")]
+                        )
+                        if setup_fails:
+                            raise subprocess.CalledProcessError(1, command)
+
+                with (
+                    mock.patch.object(wrapper.platform, "system", return_value="Windows"),
+                    mock.patch.object(wrapper.WindowsContainerCompile, "translate", lambda _, p: p),
+                    mock.patch.object(wrapper.subprocess, "run", side_effect=run),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "validation stopped"):
+                        with wrapper.stage_validation_inputs(entries, str(workspace)) as overlay:
+                            self.assertEqual(len(invocations), 1)
+                            if setup_fails:
+                                self.assertIsNone(overlay)
+                            else:
+                                session = invocations[0][-2]
+                                self.assertEqual(
+                                    overlay, f"/tmp/mongo-compiledb-{session}/overlay.json"
+                                )
+                            raise RuntimeError("validation stopped")
+                self.assertEqual(invocations, [invocations[0], invocations[0][:-1]])
+
+    @unittest.skipIf(os.name == "nt" or shutil.which("clang") is None, "needs POSIX Clang")
+    def test_clang_replay_resolves_misses_in_the_snapshot_and_preserves_sdk_aliases(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp).resolve()
+            workspace, sdk = root / "src", root / "external" / "sdk"
+            workspace.mkdir()
+            sdk.mkdir(parents=True)
+            first = workspace / "first"
+            first.mkdir()
+            (first / "staged.h").touch()
+            # Validation writes the SDK overlay after staging, in an unexpanded
+            # directory analogous to the writable shared install mount.
+            overlay_dir = root / "shared"
+            overlay_dir.mkdir()
+            (workspace / "test.cpp").write_text(
+                '#include <alias.h>\n#include "fallback.h"\n#include "duplicate.h"\n'
+                'static_assert(staged == 2 && fallback == 3, "replay inputs");\n',
+                encoding="utf-8",
+            )
+            (workspace / "fallback.h").write_text("constexpr int fallback = 3;\n")
+            header = sdk / "actual.h"
+            header.write_text("#pragma once\nconstexpr int staged = 2;\n")
+            (workspace / "duplicate.h").symlink_to(header)
+            snapshot = root / "snapshot"
+            copied, _, skipped = stage_inputs(
+                snapshot,
+                {
+                    str(workspace): ["test.cpp", "duplicate.h", "missing.h", "first/staged.h"],
+                    str(sdk.parent): [],
+                },
+                [str(sdk)],
+            )
+            self.assertEqual((copied, skipped), (4, 1))
+            # Poison the mounted inputs after staging to prove Clang used the copies.
+            (workspace / "test.cpp").write_text("#error mounted source\n")
+            header.write_text("#error mounted SDK header\n")
+            # If Clang probes the mount again on a miss, this new file shadows
+            # the SDK alias further down the search order.
+            (first / "alias.h").write_text("#error checked the mount after a miss\n")
+            alias = overlay_dir / "alias.json"
+            alias.write_text(
+                json.dumps(
+                    {
+                        "version": 0,
+                        "roots": [
+                            {
+                                "type": "file",
+                                "name": str(sdk / "alias.h"),
+                                "external-contents": str(header),
+                            }
+                        ],
+                    }
+                )
+            )
+            result = subprocess.run(
+                [
+                    "clang",
+                    "--driver-mode=cl",
+                    "-Xclang",
+                    "-ivfsoverlay",
+                    "-Xclang",
+                    str(snapshot / "overlay.json"),
+                    "-Xclang",
+                    "-ivfsoverlay",
+                    "-Xclang",
+                    str(alias),
+                    "/I" + str(first),
+                    "/I" + str(sdk),
+                    "/Zs",
+                    "test.cpp",
+                ],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_response_file_contents_preserves_and_quotes_arguments(self):
         args = [
             "-I/z/b/b/execroot/_main/bazel-out/x64/bin",
@@ -196,8 +331,9 @@ class WindowsCompileCommandTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 record = json.loads(pathlib.Path(config["record"]).read_text())
-                self.assertEqual(record["cwd"], str(workspace))
+                self.assertEqual(record["cwd"], os.path.realpath(workspace))
                 self.assertEqual(record["args"][0], str(compiler))
+                self.assertNotIn("-ivfsoverlay", record["args"])
                 self.assertIn(r'-DTEXT="a\nb"', record["args"])
                 self.assertIn(
                     "/Fo" + wrapper._container_replay_arg(entries[0]["output"], "/mnt"),
@@ -214,12 +350,19 @@ class WindowsCompileCommandTest(unittest.TestCase):
                     self.assertIn("/I/mnt/c/Program Files/SDK/include", record["args"])
                 # The same wrapper also exposes output redirection to validation.
                 validate_output = root / "temporary outputs"
-                validation = wrapper.validation_command(command, str(validate_output))
+                overlay = "/tmp/mongo-compiledb-test/overlay.json"
+                # The fake runner records the command; a real overlay is exercised separately.
+                config["real_compiler"] = None
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                validation = wrapper.validation_command(command, str(validate_output), overlay)
                 result = subprocess.run(
                     validation, cwd=workspace, env=environment, capture_output=True, text=True
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 record = json.loads(pathlib.Path(config["record"]).read_text())
+                self.assertEqual(
+                    record["args"][1:5], ["-Xclang", "-ivfsoverlay", "-Xclang", overlay]
+                )
                 self.assertTrue(
                     any(
                         a.startswith(
@@ -284,8 +427,10 @@ class WindowsCompileCommandTest(unittest.TestCase):
             config_path.write_text(json.dumps(config), encoding="utf-8")
             toolchain = compiler.parents[1]
             headers = toolchain / "include"
-            headers.mkdir()
-            (headers / "Actual.h").write_text("constexpr int value = 1;\n", encoding="utf-8")
+            (headers / "original").mkdir(parents=True)
+            (headers / "original" / "Actual.h").write_text(
+                "constexpr int value = 1;\n", encoding="utf-8"
+            )
             relative = "external/" + toolchain.name + "/include"
             overlay = {
                 "version": 0,
@@ -297,7 +442,7 @@ class WindowsCompileCommandTest(unittest.TestCase):
                             {
                                 "type": "file",
                                 "name": "actual.h",
-                                "external-contents": relative + "/Actual.h",
+                                "external-contents": relative + "/original/Actual.h",
                             }
                         ],
                     }

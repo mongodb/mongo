@@ -1,6 +1,6 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("//bazel:mongo_src_rules.bzl", "mongo_cc_fuzztest")
-load(":compiledb_aspect.bzl", "CompileCommandInfo", "compiledb_aspect", "is_msvc_compiler")
+load(":compiledb_aspect.bzl", "CompileCommandInfo", "compiledb_aspect", "is_msvc_compiler", "is_windows_cross_compiler")
 
 def _is_msvc_compiler_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -17,6 +17,16 @@ def _is_msvc_compiler_test_impl(ctx):
     return unittest.end(env)
 
 is_msvc_compiler_test = unittest.make(_is_msvc_compiler_test_impl)
+
+def _windows_cross_compiler_test_impl(ctx):
+    env = unittest.begin(ctx)
+    repo = "external/+mongo_windows_cross_toolchain_extension+mongo_windows_cross_toolchain_files/"
+    asserts.true(env, is_windows_cross_compiler(repo + "tools/clang-cl"))
+    asserts.true(env, is_windows_cross_compiler(repo + "wrappers/clang-cl.cmd"))
+    asserts.false(env, is_windows_cross_compiler("C:/Program Files/LLVM/bin/clang-cl.exe"))
+    return unittest.end(env)
+
+windows_cross_compiler_test = unittest.make(_windows_cross_compiler_test_impl)
 
 def _fuzztest_compile_commands_test_impl(ctx):
     env = analysistest.begin(ctx)

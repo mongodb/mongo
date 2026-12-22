@@ -985,7 +985,6 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
         config = {
             "docker_host_mode": "wsl",
             "sandbox_base": "Z:/sandbox",
-            "wsl_docker_supervision": True,
         }
         with (
             mock.patch.dict(
@@ -1015,16 +1014,16 @@ class WindowsContainerActionWrapperTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["action_environment"]["INCLUDE"], "one;two")
 
     def test_wsl_supervision_leaves_other_docker_routes_on_the_cli(self):
-        enabled = {"docker_host_mode": "wsl", "wsl_docker_supervision": True}
+        wsl = {"docker_host_mode": "wsl"}
         default_env = {"DOCKER_HOST": "tcp://127.0.0.1:2375"}
         for config, command, environment in (
-            ({"docker_host_mode": "wsl"}, ["docker.exe"], default_env),
-            (enabled, ["docker.exe"], {"DOCKER_HOST": "tcp://engine.example:2375"}),
-            (enabled, ["docker.exe"], {"DOCKER_HOST": "tcp://localhost:2375"}),
-            (enabled, ["docker.exe"], {**default_env, "DOCKER_TLS": "1"}),
-            (enabled, ["docker.exe"], {**default_env, "DOCKER_TLS_VERIFY": "1"}),
-            (enabled, ["docker.exe"], {**default_env, "DOCKER_CONTEXT": "custom"}),
-            (enabled, ["wsl.exe", "docker"], default_env),
+            ({}, ["docker.exe"], default_env),
+            (wsl, ["docker.exe"], {"DOCKER_HOST": "tcp://engine.example:2375"}),
+            (wsl, ["docker.exe"], {"DOCKER_HOST": "tcp://localhost:2375"}),
+            (wsl, ["docker.exe"], {**default_env, "DOCKER_TLS": "1"}),
+            (wsl, ["docker.exe"], {**default_env, "DOCKER_TLS_VERIFY": "1"}),
+            (wsl, ["docker.exe"], {**default_env, "DOCKER_CONTEXT": "custom"}),
+            (wsl, ["wsl.exe", "docker"], default_env),
         ):
             with self.subTest(config=config, command=command, environment=environment):
                 with mock.patch.dict(os.environ, environment, clear=True):

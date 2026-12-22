@@ -8,15 +8,19 @@ handing the compile to the existing persistent-container runner.
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
+import pathlib
 import platform
 import re
 import subprocess
 import sys
 import tempfile
+import uuid
+from collections.abc import Iterator
 from typing import Any
 
 CONTAINER_SHARED_INSTALL_SUFFIX = "-mongo-shared-install"
@@ -58,6 +62,7 @@ _EMBEDDED_WINDOWS_DRIVE_PATH_RE = re.compile(r"(?<=[=\"'])([A-Za-z]):[\\/][^\"']
 # Replaying compile commands through the same runner executes the cross compiler in the
 # same container the build used.
 WINDOWS_CONTAINER_ACTIONS_CONFIG_FILENAME = "mongo_linux_container_actions.json"
+WINDOWS_REPLAY_MANIFEST = "mongo_windows_compiledb_inputs.json"
 WINDOWS_CONTAINER_ACTION_RUNNER = os.path.join(
     "bazel", "toolchains", "cc", "mongo_windows_cross", "windows_container_action_wrapper.py"
 )
@@ -498,10 +503,107 @@ def is_wrapped_command(args: list[str]) -> bool:
     return len(args) >= 4 and os.path.basename(args[1]) == "compiledb_windows.py"
 
 
-def validation_command(args: list[str], output_dir: str | None = None) -> list[str]:
+def validation_command(
+    args: list[str], output_dir: str | None = None, staged_overlay: str | None = None
+) -> list[str]:
     """Request temporary outputs through the recorded wrapper's public CLI."""
     options = ["--output-dir", output_dir] if output_dir is not None else ["--validate"]
+    if staged_overlay is not None:
+        options.extend(["--staged-overlay", staged_overlay])
     return [*args[:2], *options, *args[2:]]
+
+
+@contextlib.contextmanager
+def stage_validation_inputs(
+    entries: list[dict[str, Any]], workspace_dir: str
+) -> Iterator[str | None]:
+    """Prepare one snapshot in the container shared by this run's compiler commands."""
+    if platform.system() != "Windows":
+        yield None
+        return
+    commands = [
+        args
+        for entry in entries
+        if isinstance(args := entry.get("arguments"), list) and is_wrapped_command(args)
+    ]
+    if not commands:
+        yield None
+        return
+
+    def warn(reason: str) -> None:
+        print(f"WARNING: using mounted Windows compile database inputs: {reason}", file=sys.stderr)
+
+    configs = {args[2] for args in commands}
+    if len(configs) != 1:
+        warn("the selected compiler commands use different containers")
+        yield None
+        return
+
+    config_path = configs.pop()
+    output_base = os.path.dirname(os.path.abspath(config_path))
+    try:
+        config = json.loads(pathlib.Path(config_path).read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("invalid container configuration")
+        if str(config.get("docker_host_mode") or "").lower() not in ("wsl", "wsl-local"):
+            raise ValueError("the action container is not running on WSL2")
+        manifest = pathlib.Path(output_base, WINDOWS_REPLAY_MANIFEST)
+        files = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(files, dict):
+            raise ValueError("invalid compile database input manifest")
+        toolchains = {
+            args[3].replace("\\", "/").split("/external/", 1)[1].split("/", 1)[0]
+            for args in commands
+        }
+        include_dirs = set()
+        for toolchain in toolchains:
+            toolchain_dir = os.path.join(output_base, "external", toolchain)
+            replay = WindowsContainerCompile(
+                workspace_dir, output_base, config_path, config, toolchain_dir
+            )
+            includes, _ = _windows_cross_toolchain_env_dirs(toolchain_dir)
+            include_dirs.update(replay.container_path(path) for path in includes)
+        spec = {
+            "files": {replay.translate(root): paths for root, paths in files.items()},
+            "include_dirs": sorted(include_dirs),
+        }
+        helper = os.path.join(
+            workspace_dir, "bazel", "wrapper_hook", "compiledb_windows_staging.py"
+        )
+        session = uuid.uuid4().hex
+        command = replay.command(["/usr/bin/python3", "-I", helper, session])
+        environment = replay.environment(dict(os.environ))
+        scratch = pathlib.Path(replay.shared_install_dir)
+        scratch.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError, RuntimeError, IndexError, TypeError) as exc:
+        warn(str(exc))
+        yield None
+        return
+
+    attempted = False
+    overlay = None
+    try:
+        try:
+            with tempfile.TemporaryDirectory(dir=scratch, prefix="compiledb-stage-") as exchange:
+                spec_path = os.path.join(exchange, "inputs.json")
+                with open(spec_path, "w", encoding="utf-8") as handle:
+                    json.dump(spec, handle, separators=(",", ":"))
+                print("Staging Windows compile database inputs in WSL2...", flush=True)
+                attempted = True
+                subprocess.run([*command, replay.translate(spec_path)], check=True, env=environment)
+            overlay = f"/tmp/mongo-compiledb-{session}/overlay.json"
+        except (OSError, subprocess.CalledProcessError) as exc:
+            warn(str(exc))
+        yield overlay
+    finally:
+        if attempted:
+            try:
+                subprocess.run(command, check=True, env=environment)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(
+                    f"WARNING: could not clean Windows compile database snapshot: {exc}",
+                    file=sys.stderr,
+                )
 
 
 def wrap_windows_compile_commands(
@@ -584,6 +686,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Write validation outputs under the container's writable shared directory",
     )
+    parser.add_argument("--staged-overlay", help=argparse.SUPPRESS)
     parser.add_argument("config")
     parser.add_argument("compiler")
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -611,6 +714,11 @@ def main(argv: list[str] | None = None) -> int:
         if output_dir is not None:
             args = _rewrite_output_paths_to_writable_dir(args, os.getcwd(), output_dir)
         args = replay.replay_overlay_args(args)
+        if options.staged_overlay is not None:
+            if output_dir is None:
+                parser.error("--staged-overlay requires validation output redirection")
+            # The SDK alias overlay must sit on top so its redirects can see the staged SDK.
+            args[1:1] = ["-Xclang", "-ivfsoverlay", "-Xclang", options.staged_overlay]
         _ensure_output_directories(args[1:])
         environment = replay.environment(dict(os.environ))
         command = replay.command(args)

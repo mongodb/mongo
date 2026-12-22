@@ -401,7 +401,10 @@ py_test(
 
 py_library(
     name = "compiledb_windows",
-    srcs = ["compiledb_windows.py"],
+    srcs = [
+        "compiledb_windows.py",
+        "compiledb_windows_staging.py",
+    ],
 )
 
 py_test(

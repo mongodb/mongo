@@ -191,8 +191,7 @@ def _wsl_action_engine_address(
 ) -> tuple[str, int] | None:
     # Keep custom commands, DNS names, contexts, and TLS on the Docker CLI.
     if (
-        config.get("wsl_docker_supervision") is not True
-        or config.get("docker_host_mode") != engine.WSL_DOCKER_HOST_MODE
+        config.get("docker_host_mode") != engine.WSL_DOCKER_HOST_MODE
         or len(docker) != 1
         or pathlib.PureWindowsPath(docker[0]).name.lower() not in {"docker", "docker.exe"}
         or any(

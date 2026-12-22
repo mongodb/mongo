@@ -136,7 +136,15 @@ WINDOWS_CONTAINER_ACTION_WRAPPER_SCRIPT = (
 WINDOWS_CONTAINER_ACTIONS_LAYOUT_VERSION = "v1"
 WINDOWS_CROSS_UNIX_ROOT = "C:/bazel-linux"
 WINDOWS_LOCAL_CONTAINER_MNEMONICS = ("CppLink", "PackageZip")
-WINDOWS_STAGED_ACTION_MNEMONICS = ("CppCompile", "CppArchive", "IdlcGenerator", "WheelInstall")
+WINDOWS_STAGED_ACTION_MNEMONICS = (
+    "CppCompile",
+    "CppArchive",
+    "IdlcGenerator",
+    "WheelInstall",
+    "Rustc",
+    "RustcMetadata",
+    "CargoBuildScriptRun",
+)
 # Actions using tools built for the Linux execution platform cannot run on the
 # Windows client. In local mode they all use the same persistent container.
 WINDOWS_CROSS_CONTAINER_MNEMONICS = (
@@ -1068,7 +1076,6 @@ def _windows_container_actions_config(
         "container_prefix": _windows_cross_action_container_prefix(distro, image),
         "host_system": "Windows",
         "docker_host_mode": env.get("MONGO_HERMETIC_CONTAINER_DOCKER_HOST_MODE", ""),
-        "wsl_docker_supervision": _env_is_true(env.get("MONGO_WINDOWS_WSL_DOCKER_SUPERVISION")),
         "drive_mount_prefix": env.get(WSL_DRIVE_MOUNT_PREFIX_ENV, "/mnt"),
         "mount_paths": [
             selection_env[name] for name in WINDOWS_CROSS_PATH_ENVS if selection_env.get(name)
@@ -1111,10 +1118,7 @@ def _prepare_windows_container_actions(
     except (OSError, subprocess.TimeoutExpired, SystemExit):
         _info("could not select a Linux engine for Windows cross actions")
         return host_args, 1
-    manifest_staging = _env_is_true(env.get("MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST"))
-    if manifest_staging and not windows_action_runner._uses_wsl_engine(config):
-        _info("Windows compile input staging requires a WSL2 Docker engine")
-        return host_args, 1
+    manifest_staging = windows_action_runner._uses_wsl_engine(config)
     if not container_actions.ensure_container_image(
         str(config["docker_command"]), str(config["image"])
     ):
@@ -1168,6 +1172,7 @@ def _prepare_windows_container_actions(
         "Windows cross actions selected for local execution."
     )
     if manifest_staging:
+        _info("WSL2 action input staging is enabled.")
         host_args = _append_bazel_command_options_last(
             host_args,
             [

@@ -2,6 +2,7 @@ import errno
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from bazel.wrapper_hook.compiledb_postprocess import (
     load_compile_command_fragments,
     load_compile_command_fragments_from_paths,
     write_compile_commands,
+    write_windows_replay_manifest,
 )
 from bazel.wrapper_hook.compiledb_windows import wrap_windows_compile_commands
 from bazel.wrapper_hook.write_wrapper_hook_bazelrc import write_wrapper_hook_bazelrc
@@ -29,7 +31,7 @@ COMPILEDB_POSTHOOK_STATE_ENV = "MONGO_COMPILEDB_POSTHOOK_STATE"
 COMPILEDB_BUILD_TAG_FILTERS = "--build_tag_filters=mongo_compiledb"
 COMPILEDB_REQUIRED_OUTPUT_REGEX = (
     r".*(_virtual_includes|_virtual_imports)/.*"
-    r"|.*\.(compile_command\.json|h|hh|hpp|hxx|inc|ipp|c|cc|cpp|cxx)$"
+    r"|.*\.(compile_command\.json|replay_inputs|h|hh|hpp|hxx|inc|ipp|c|cc|cpp|cxx)$"
 )
 WITH_DEBUG_SUFFIX = "_with_debug"
 SETUP_CLANG_TIDY_BUILD_TARGETS = [
@@ -995,6 +997,14 @@ def _generate_compiledb_via_aspect(
             )
 
         output_json = wrap_windows_compile_commands(output_json, repo_root_resolved)
+        if platform.system() == "Windows":
+            write_windows_replay_manifest(
+                raw_entries,
+                output_base,
+                repo_root_resolved,
+                real_out_root_str,
+                real_external_root_str,
+            )
         output_json.sort(key=compile_command_sort_key)
         write_compile_commands(output_json, REPO_ROOT / "compile_commands.json")
         if setup_clang_tidy and extra_build_targets:

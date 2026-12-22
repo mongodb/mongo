@@ -1,5 +1,6 @@
 import argparse
 import concurrent.futures
+import contextlib
 import errno
 import hashlib
 import heapq
@@ -17,6 +18,7 @@ from typing import Any, Iterator
 from bazel.wrapper_hook.compiledb_windows import (
     _rewrite_output_paths_to_writable_dir,
     is_wrapped_command,
+    stage_validation_inputs,
     validation_command,
 )
 
@@ -494,6 +496,11 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         help="Validate a fixed number of compile_commands entries.",
     )
+    parser.add_argument(
+        "--stage-windows-inputs",
+        action="store_true",
+        help="Share a Linux filesystem snapshot across Windows WSL2 replays.",
+    )
     return parser.parse_args()
 
 
@@ -747,6 +754,18 @@ def main() -> int:
     else:
         print(f"Selected {len(selected)} compile_commands entries for validation.", flush=True)
 
+    staging = (
+        stage_validation_inputs(selected, workspace_dir)
+        if cli_args.stage_windows_inputs
+        else contextlib.nullcontext()
+    )
+    with staging as overlay:
+        return _run_selected_entries(selected, workspace_dir, compdb_path, overlay)
+
+
+def _run_selected_entries(
+    selected: list[dict[str, Any]], workspace_dir: str, compdb_path: str, overlay: str | None
+) -> int:
     out_root = None
 
     def _prep_entry(entry: dict[str, Any]) -> tuple[str, str, list[str]]:
@@ -768,7 +787,9 @@ def main() -> int:
             return (
                 file_name,
                 directory,
-                validation_command(args, os.environ.get("VALIDATE_COMPILE_COMMANDS_OUT_DIR")),
+                validation_command(
+                    args, os.environ.get("VALIDATE_COMPILE_COMMANDS_OUT_DIR"), overlay
+                ),
             )
         if out_root is None:
             out_root = _validation_output_dir(workspace_dir, compdb_path)

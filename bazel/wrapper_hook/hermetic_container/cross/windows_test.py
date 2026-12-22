@@ -2431,7 +2431,6 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                     "SYSTEMROOT": "C:/Windows",
                     "PATH": "host-tools",
                     "MONGO_WINDOWS_CROSS_SYSROOT_PATH": "C:/sysroot",
-                    "MONGO_WINDOWS_WSL_DOCKER_SUPERVISION": "1",
                 },
                 self.containers,
                 pathlib.Path(temp_dir),
@@ -2439,7 +2438,6 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
         self.assertEqual(config["image"], "example.com/override@sha256:def")
         self.assertEqual(config["runner_environment"]["SYSTEMROOT"], "C:/Windows")
         self.assertEqual(config["host_path"], "host-tools")
-        self.assertTrue(config["wsl_docker_supervision"])
         self.assertIn("C:/sysroot", config["mount_paths"])
         self.assertEqual(
             config["sandbox_base"],
@@ -2540,10 +2538,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
             ):
                 args, rc = cross_windows._prepare_windows_container_actions(
                     [f"--output_base={temp_dir}/output", "build", "//target"],
-                    {
-                        "MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST": "1",
-                        "MONGO_WINDOWS_CROSS_STAGE_TRACE": "1",
-                    },
+                    {"MONGO_WINDOWS_CROSS_STAGE_TRACE": "1"},
                     resources,
                 )
                 prefix = "--experimental_persistent_container_input_manifest_mnemonic="
@@ -2559,6 +2554,9 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                                 "CppArchive",
                                 "IdlcGenerator",
                                 "WheelInstall",
+                                "Rustc",
+                                "RustcMetadata",
+                                "CargoBuildScriptRun",
                             )
                         ],
                     )
@@ -2566,9 +2564,10 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                     self.assertRegex(config["compile_input_stage_id"], r"^[0-9a-f]{32}$")
                     self.assertTrue(config["compile_input_stage_trace"])
                 else:
-                    self.assertEqual(rc, 1)
+                    self.assertEqual(rc, 0)
                     self.assertEqual(flags, [])
-                    preflight.assert_not_called()
+                    config = json.loads(preflight.call_args.args[0].read_text())
+                    self.assertNotIn("compile_input_stage_id", config)
 
     def test_staging_config_survives_another_preflight_for_the_same_output_base(self):
         mode = cross_windows.windows_action_runner.engine.WSL_DOCKER_HOST_MODE
@@ -2593,7 +2592,6 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
             canonical = output_base / container_actions.CONTAINER_ACTIONS_CONFIG_FILENAME
             option = "--experimental_persistent_container_config="
             args = [f"--output_base={output_base}", "build", option + str(canonical), "//target"]
-            env = {"MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST": "1"}
 
             def run(_bazel, actual_args):
                 # The last config option is the one Bazel uses.
@@ -2608,10 +2606,12 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
                 self.assertNotEqual(snapshot, canonical)
                 config = json.loads(snapshot.read_text(encoding="utf-8"))
                 self.assertIn("compile_input_stage_id", config)
+                self.assertFalse(config["compile_input_stage_trace"])
                 with ExitStack() as resources:
                     _, rc = cross_windows._prepare_windows_container_actions(args, {}, resources)
                     self.assertEqual(rc, 0)
-                    self.assertEqual(preflight.call_args.args[0], canonical)
+                    other_snapshot = preflight.call_args.args[0]
+                    self.assertNotIn(other_snapshot, (canonical, snapshot))
                     self.assertNotIn(
                         "compile_input_stage_id", json.loads(canonical.read_text(encoding="utf-8"))
                     )
@@ -2620,7 +2620,7 @@ class WindowsPersistentContainerPlanningTest(CrossPlanningTestCase):
 
             with mock.patch.object(runner, "_run_direct", side_effect=run):
                 self.assertEqual(
-                    runner._run_windows_cross_host_actions("bazel", args, env, "Windows"), 0
+                    runner._run_windows_cross_host_actions("bazel", args, {}, "Windows"), 0
                 )
             self.assertTrue(canonical.is_file())
             self.assertFalse(list(output_base.glob("mongo_windows_compile_staging_*.json")))

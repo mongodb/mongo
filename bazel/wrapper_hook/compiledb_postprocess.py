@@ -4,6 +4,8 @@ import pathlib
 import tempfile
 from urllib.parse import unquote, urlparse
 
+from bazel.wrapper_hook.compiledb_windows import WINDOWS_REPLAY_MANIFEST
+
 COMPILE_COMMAND_FRAGMENT_EXT = ".compile_command.json"
 
 
@@ -179,3 +181,41 @@ def write_compile_commands(entries, output_path):
 
     os.replace(tmp_path, output)
     return True
+
+
+def _replay_exec_path(path: str) -> tuple[str, str]:
+    """Split a Bazel exec path without interpreting it as a host path."""
+    if any(part in ("", ".", "..") for part in path.split("/")) or any(
+        char in path for char in ("\\", ":", "\0")
+    ):
+        raise ValueError(f"invalid compiledb replay input path: {path!r}")
+    root, _, relative = path.partition("/")
+    if root in ("bazel-out", "external"):
+        if not relative:
+            raise ValueError(f"missing path below compiledb replay root: {path!r}")
+        return root, relative
+    return "workspace", path
+
+
+def write_windows_replay_manifest(
+    entries: list[dict], output_base: pathlib.Path, workspace: str, bazel_out: str, external: str
+) -> None:
+    """Publish a deduplicated manifest separately from the public compilation database."""
+    destination = output_base / WINDOWS_REPLAY_MANIFEST
+    sidecars = {entry["replay_inputs"] for entry in entries if "replay_inputs" in entry}
+    if not sidecars:
+        destination.unlink(missing_ok=True)
+        return
+    roots = {"workspace": workspace, "bazel-out": bazel_out, "external": external}
+    files: dict[str, set[str]] = {root: set() for root in roots}
+    for sidecar in sorted(sidecars):
+        root, relative = _replay_exec_path(sidecar)
+        if root != "bazel-out":
+            raise ValueError(f"compiledb replay sidecar is outside bazel-out: {sidecar!r}")
+        with open(_path_for_open(os.path.join(bazel_out, relative)), encoding="utf-8") as handle:
+            for line in handle:
+                root, relative = _replay_exec_path(line.rstrip("\n"))
+                files[root].add(relative)
+    write_compile_commands(
+        {roots[root]: sorted(paths) for root, paths in files.items()}, destination
+    )

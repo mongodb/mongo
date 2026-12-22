@@ -11,6 +11,7 @@ _COMPILEDB_WORKAROUND_FEATURES = [
 ]
 
 _MONGO_LINUX_TOOLCHAIN_MARKER = "mongo_linux_toolchain_marker"
+_WINDOWS_CROSS_TOOLCHAIN_REPO_MARKER = "mongo_windows_cross_toolchain"
 
 _SOURCE_EXTENSIONS = {
     "c": True,
@@ -22,9 +23,9 @@ _SOURCE_EXTENSIONS = {
 }
 
 CompileCommandInfo = provider(
-    "Transitive compile_commands fragment files.",
+    "Transitive compile_commands fragments and replay metadata.",
     fields = {
-        "files": "depset of compile command fragments",
+        "files": "depset of compile command fragments and replay input sidecars",
         "required_inputs": "depset of generated compile inputs that must be materialized",
     },
 )
@@ -230,6 +231,11 @@ def is_msvc_compiler(compiler):
         compiler.endswith("clang-cl")
     )
 
+def is_windows_cross_compiler(compiler):
+    # Windows CI can select the Linux execution toolchain for remote compilation.
+    # The replay wrapper runs both that clang-cl and the Windows host's .cmd wrapper.
+    return _WINDOWS_CROSS_TOOLCHAIN_REPO_MARKER in compiler
+
 def _should_materialize_artifact(path):
     return path.startswith("bazel-out/")
 
@@ -369,18 +375,37 @@ def _command_line_args(target, src, compiler, is_msvc, toolchain_flags, compilat
 
     return args, output_path
 
-def _emit_compile_command(ctx, target, src, command_line, output_path):
+def _emit_compile_command(ctx, target, src, command_line, output_path, replay_inputs):
     file_id = _fragment_file_id(target, src)
     output = ctx.actions.declare_file("compiledb/" + file_id + ".compile_command.json")
+    fragment = {
+        "file": src.path,
+        "arguments": command_line,
+        "output": output_path,
+        "target": str(target.label),
+    }
+    if replay_inputs != None:
+        fragment["replay_inputs"] = replay_inputs.path
     ctx.actions.write(
         output = output,
-        content = json.encode({
-            "file": src.path,
-            "arguments": command_line,
-            "output": output_path,
-            "target": str(target.label),
-        }),
+        content = json.encode(fragment),
     )
+    return output
+
+def _emit_replay_inputs(ctx, target, compilation_context, srcs, required_inputs):
+    # These commands are synthesized from CcInfo, so there is no CppCompile input
+    # manifest. Share one candidate list across all translation units of the rule.
+    direct = list(srcs)
+    for attr_name in ["srcs", "hdrs", "textual_hdrs", "additional_compiler_inputs"]:
+        direct.extend(getattr(ctx.rule.files, attr_name, []))
+    paths = ctx.actions.args()
+    paths.set_param_file_format("multiline")
+    paths.add_all(
+        depset(direct, transitive = [compilation_context.headers, required_inputs]),
+        expand_directories = False,
+    )
+    output = ctx.actions.declare_file("compiledb/" + _fragment_file_id(target, srcs[0]) + ".replay_inputs")
+    ctx.actions.write(output = output, content = paths)
     return output
 
 def _compiledb_aspect_impl(target, ctx):
@@ -441,7 +466,12 @@ def _compiledb_aspect_impl(target, ctx):
     is_msvc = is_msvc_compiler(compiler)
     c_toolchain_flags = None
     cpp_toolchain_flags = None
-    outputs = []
+    rule_required_inputs = _required_compile_inputs(ctx, compilation_context, srcs)
+    replay_inputs = None
+    if is_windows_cross_compiler(compiler):
+        replay_inputs = _emit_replay_inputs(ctx, target, compilation_context, srcs, rule_required_inputs)
+
+    outputs = [replay_inputs] if replay_inputs != None else []
     for src in srcs:
         if src.extension == "c":
             if c_toolchain_flags == None:
@@ -476,13 +506,14 @@ def _compiledb_aspect_impl(target, ctx):
                 src,
                 command_line,
                 output_path,
+                replay_inputs,
             ),
         )
     all_outputs = depset(direct = outputs, transitive = [dep_outputs])
     required_inputs = depset(
         transitive = [
             dep_required_inputs,
-            _required_compile_inputs(ctx, compilation_context, srcs),
+            rule_required_inputs,
         ],
     )
 

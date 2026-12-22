@@ -133,6 +133,14 @@ explicit `VALIDATE_COMPILE_COMMANDS_OUT_DIR` uses the wrapper's `--output-dir DI
 that directory must also be writable inside the container. The validator does not supply the
 container environment or translate the compiler command.
 
+The `full_bazel_compiledb` task stages the declared sources and headers, including SDK headers, once
+on the Linux filesystem of the WSL2 container. Replays share a filesystem view that answers missing
+header lookups on Linux in the directories it stages. Links preserve access to existing files and
+subtrees that weren't copied. The validator logs how much it staged and removes the snapshot after
+the workers finish. To try staging with a smaller run, use
+`bazel run //evergreen:validate_compile_commands -- --sample-size 100 --stage-windows-inputs`.
+Direct replay and editor commands continue to read live files.
+
 This replay mode requires the Windows persistent-container runner integration. A cross database
 generation fails with a setup error if its runner or configuration is absent, rather than emitting
 commands that depend on validator-only setup.
@@ -278,27 +286,21 @@ state as if `MONGO_HERMETIC_CONTAINER_DOCKER_HOST_MODE=wsl` were provided, using
 than the WSL Docker daemon, override the default Docker API with
 `MONGO_HERMETIC_CONTAINER_WSL_DOCKER_API_VERSION`.
 
-To opt in to Docker Engine supervision for persistent-container actions, set
-`MONGO_WINDOWS_WSL_DOCKER_SUPERVISION=1` in the environment before starting Bazel. This works with
-the existing mounted sandbox and a WSL2 Docker endpoint at `tcp://127.0.0.1:<port>`. The runner
-confirms completion through Docker's exec status and can renew the action's heartbeat when archive
-writes stall. Other Docker routes, including `tcp://localhost:<port>`, continue to use the CLI.
+The runner supervises persistent-container actions through the Docker Engine API when using the
+standard Docker client with a WSL2 endpoint at `tcp://127.0.0.1:<port>` without TLS or a custom
+context. It confirms completion through Docker's exec status and can renew the action's heartbeat
+when archive writes stall. Other Docker routes, including `tcp://localhost:<port>`, use the CLI.
 
 ### Action input staging
 
-The pinned Bazel includes [manifest support](https://github.com/mongodb-forks/bazel/pull/31). To try
-staging, set `MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST=1` and run a local cross build on WSL2:
-
-```powershell
-$env:MONGO_WINDOWS_CROSS_COMPILE_INPUT_MANIFEST="1"
-bazel build --config=local //src/mongo/stdx:stdx
-```
-
-Eligible local Windows and WASI C/C++ compiles, static archives, IDL generation, and Python wheel
-installations read their declared inputs from the WSL filesystem. Each action has its own Linux
-execroot and shares input bytes with other actions in the same build. The runner copies declared
-file outputs and wheel output directories back to Bazel. Thin archives and unsupported input or
-output layouts use the mounted Windows sandbox.
+When the wrapper selects a WSL2 Docker engine, eligible local actions automatically stage their
+declared inputs on the WSL2 filesystem using the pinned Bazel's
+[manifest support](https://github.com/mongodb-forks/bazel/pull/31). This covers Windows and WASI
+C/C++ compiles, static archives, IDL generation, Python wheel installations, Rust compiles and
+metadata actions, and Cargo build scripts. Each action has its own Linux execroot and shares input
+bytes with other actions in the same build. The runner copies declared files and output directories
+back to Bazel, including Cargo's generated sources and copied runfiles. Other Docker engines, thin
+archives, and unsupported input or output layouts use the mounted Windows sandbox.
 
 Set `MONGO_WINDOWS_CROSS_STAGE_TRACE=1` to have staged actions emit timings for Linux input setup,
 compilation, and output archiving. Bazel may suppress action output on successful builds.
