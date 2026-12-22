@@ -9,6 +9,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   multiversion_incompatible,
  *   assumes_unsharded_collection,
  *   uses_change_streams,
@@ -22,7 +23,10 @@ import {
     assertGetMoreFailsWithExpectedError,
     canonicalizeEventForTesting,
     ChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 describe("showErrorsAsEvents pre-/post-image lookup failures", function () {
     const collName = "test";

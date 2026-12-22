@@ -5,6 +5,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   # Clusterwide streams do not emit invalidate events, so a whole-cluster passthrough cannot
  *   # exercise this scenario.
  *   do_not_run_in_whole_cluster_passthrough,
@@ -16,7 +17,12 @@
  */
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {beforeEach, describe, it} from "jstests/libs/mochalite.js";
-import {withChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {
+    withChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
+} from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 describe("showErrorsAsEvents invalidate attribution", function () {
     let testDB;

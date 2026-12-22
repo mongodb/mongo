@@ -620,6 +620,23 @@ export function failOnOperationType(operationType) {
 export const kErrorsAsEventsOptIn = {showErrorsAsEvents: true};
 
 /**
+ * Skips the test if 'showErrorsAsEvents' is not available on 'conn', i.e. if
+ * featureFlagChangeStreamEmitErrorEvents is not enabled at the current FCV. Runs 'teardown', if
+ * given, before quitting.
+ */
+export function skipTestIfErrorsAsEventsDisabled(conn, teardown) {
+    if (!FeatureFlagUtil.isPresentAndEnabled(conn, "ChangeStreamEmitErrorEvents")) {
+        jsTest.log.info(
+            "Skipping test: featureFlagChangeStreamEmitErrorEvents is not enabled at the current FCV",
+        );
+        if (teardown) {
+            teardown();
+        }
+        quit();
+    }
+}
+
+/**
  * Values of the 'name' field of a document: it fails in the pipelines of
  * 'kFailingUserStagePipelines' if it is a string, and does not if it is an object.
  */

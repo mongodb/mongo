@@ -7,6 +7,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   multiversion_incompatible,
  *   assumes_read_preference_unchanged,
  *   change_stream_does_not_expect_txns,
@@ -25,7 +26,10 @@ import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util
 import {
     canonicalizeEventForTesting,
     ChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 const kCounters = [
     "userPipeline",

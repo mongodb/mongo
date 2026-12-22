@@ -9,7 +9,7 @@
  *   featureFlagChangeStreamEmitErrorEvents,
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   featureFlagChangeStreamReaderV2,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_change_streams,
  *   assumes_balancer_off,
@@ -25,7 +25,11 @@ import {
     readShardTargetingDelta,
     ServerStatusMetrics,
 } from "jstests/libs/query/change_stream_metrics_util.js";
-import {ChangeStreamTest, withBalancerEnabled} from "jstests/libs/query/change_stream_util.js";
+import {
+    ChangeStreamTest,
+    withBalancerEnabled,
+    skipTestIfErrorsAsEventsDisabled,
+} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {removeShard} from "jstests/sharding/libs/remove_shard_util.js";
 
@@ -52,6 +56,7 @@ describe("An opted-in v2 change stream resumed through a degraded segment", func
             rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
             other: {enableBalancer: false},
         });
+        skipTestIfErrorsAsEventsDisabled(st.s, () => st.stop());
         testDB = st.s.getDB(jsTestName());
         coll = testDB.test;
         assert.commandWorked(

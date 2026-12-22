@@ -7,6 +7,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_change_streams,
  *   do_not_wrap_aggregations_in_facets,
@@ -23,6 +24,7 @@ import {
     kFailingName,
     kGoodName,
     kErrorsAsEventsOptIn,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
@@ -39,6 +41,7 @@ describe("A failing user stage on a change stream across two shards", function (
             rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
             other: {enableBalancer: false},
         });
+        skipTestIfErrorsAsEventsDisabled(st.s, () => st.stop());
         mongosDB = st.s.getDB(jsTestName());
         assert.commandWorked(
             mongosDB.adminCommand({

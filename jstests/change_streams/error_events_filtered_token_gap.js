@@ -5,6 +5,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   assumes_unsharded_collection,
  *   do_not_wrap_aggregations_in_facets,
  *   uses_change_streams,
@@ -23,7 +24,10 @@ import {
     kFailingUserStagePipelines,
     kKeepOnRouter,
     kErrorsAsEventsOptIn,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 const testDB = db.getSiblingDB(jsTestName());
 const collName = "test";

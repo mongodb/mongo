@@ -7,6 +7,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   featureFlagChangeStreamOptimizedUpdateLookup,
  *   multiversion_incompatible,
  *   uses_change_streams,
@@ -18,6 +19,7 @@
  *   assumes_unsharded_collection,
  * ]
  */
+import {skipTestIfErrorsAsEventsDisabled} from "jstests/libs/query/change_stream_util.js";
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {withFailPointForAllShardsAndMongos} from "jstests/libs/fail_point_util.js";
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
@@ -27,6 +29,8 @@ import {
     ServerStatusMetrics,
     UpdateLookupExecutor,
 } from "jstests/libs/query/change_stream_metrics_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 describe("showErrorsAsEvents with two failures pending in one updateLookup batch", function () {
     const testDB = db.getSiblingDB(jsTestName());

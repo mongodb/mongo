@@ -9,6 +9,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   assumes_against_mongod_not_mongos,
  *   do_not_run_in_whole_cluster_passthrough,
  *   do_not_run_in_whole_db_passthrough,
@@ -28,7 +29,10 @@ import {
     kGoodName,
     kErrorsAsEventsOptIn,
     setUpChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 const testDB = db.getSiblingDB(jsTestName());
 const collName = "test";

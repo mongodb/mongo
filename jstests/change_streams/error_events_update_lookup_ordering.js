@@ -6,6 +6,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   multiversion_incompatible,
  *   requires_replication,
  *   uses_change_streams,
@@ -16,7 +17,10 @@ import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js"
 import {
     canonicalizeEventForTesting,
     ChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 describe("showErrorsAsEvents batched updateLookup ordering", function () {
     const collName = "test";

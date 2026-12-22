@@ -6,6 +6,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   do_not_wrap_aggregations_in_facets,
  *   uses_change_streams,
  *   requires_replication,
@@ -23,7 +24,10 @@ import {
     kErrorsAsEventsOptIn,
     setUpChangeStreamTest,
     watchModeToString,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 const testDB = db.getSiblingDB(jsTestName());
 const collName = "test";

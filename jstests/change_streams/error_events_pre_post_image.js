@@ -5,6 +5,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   multiversion_incompatible,
  *   assumes_unsharded_collection,
  *   uses_change_streams,
@@ -16,7 +17,10 @@ import {after, afterEach, before, beforeEach, describe, it} from "jstests/libs/m
 import {
     assertGetMoreFailsWithExpectedError,
     ChangeStreamTest,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 describe("showErrorsAsEvents required-image carve-outs", function () {
     const collName = "test";

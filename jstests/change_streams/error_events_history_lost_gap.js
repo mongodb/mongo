@@ -36,8 +36,11 @@ import {
     rollOplogPast,
     waitForOplogTruncationToSettle,
     watchModeToString,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
 import {getFirstOplogEntry, getLatestOp} from "jstests/replsets/rslib.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 // This test relies on marker-based oplog truncation, which may be disabled in disagg.
 // TODO(SERVER-125068) remove this once this feature flag is deleted

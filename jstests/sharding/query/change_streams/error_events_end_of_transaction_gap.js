@@ -10,7 +10,7 @@
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   featureFlagChangeStreamReaderV2,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sharding,
  *   uses_change_streams,
  *   uses_end_of_transaction_events,
@@ -28,6 +28,7 @@ import {
     kFailingUserStagePipelines,
     kKeepOnRouter,
     withSession,
+    skipTestIfErrorsAsEventsDisabled,
 } from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
@@ -59,6 +60,7 @@ describe("An opted-in change stream with endOfTransaction events", function () {
             rs: {nodes: 1, setParameter: {writePeriodicNoops: false}},
             other: {configOptions: {setParameter: {writePeriodicNoops: false}}},
         });
+        skipTestIfErrorsAsEventsDisabled(st.s, () => st.stop());
         st.stopBalancer();
         mongos = st.s;
         // Each database is pinned to a different shard, so a transaction writing to both commits

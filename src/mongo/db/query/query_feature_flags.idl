@@ -33,7 +33,8 @@ feature_flags:
             "Feature flag to allow the $changeStream 'showErrorsAsEvents' option, which reports
             recoverable errors as operationType 'error' events instead of closing the cursor."
         cpp_varname: gFeatureFlagChangeStreamEmitErrorEvents
-        default: false
+        default: true
+        version: 9.1
         fcv_gated: true
 
     featureFlagChangeStreamReaderV2:

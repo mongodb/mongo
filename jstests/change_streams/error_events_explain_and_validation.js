@@ -4,6 +4,7 @@
  *
  * @tags: [
  *   featureFlagChangeStreamEmitErrorEvents,
+ *   requires_fcv_91,
  *   assumes_unsharded_collection,
  *   do_not_wrap_aggregations_in_facets,
  *   uses_change_streams,
@@ -11,8 +12,11 @@
  *   assumes_against_mongod_not_mongos,
  * ]
  */
+import {skipTestIfErrorsAsEventsDisabled} from "jstests/libs/query/change_stream_util.js";
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
+
+skipTestIfErrorsAsEventsDisabled(db);
 
 const testDB = db.getSiblingDB(jsTestName());
 const collName = "test";

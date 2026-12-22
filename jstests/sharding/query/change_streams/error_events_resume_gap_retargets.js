@@ -24,7 +24,7 @@
  *   featureFlagChangeStreamEmitErrorEvents,
  *   featureFlagChangeStreamPreciseShardTargeting,
  *   featureFlagChangeStreamReaderV2,
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_majority_read_concern,
  *   requires_sharding,
  *   uses_change_streams,
