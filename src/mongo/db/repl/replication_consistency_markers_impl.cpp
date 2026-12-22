@@ -619,7 +619,29 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
     invariant(ru->getTimestamp() == foundingOpTime.getTimestamp(),
               "setRecordIdsGroupId must be called within a WriteUnitOfWork timestamped at the "
               "fencing entry's OpTime");
+    _insertRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+}
 
+void ReplicationConsistencyMarkersImpl::adoptRecordIdsGroupId(OperationContext* opCtx,
+                                                              const UUID& groupId,
+                                                              const OpTime& foundingOpTime) {
+    // Document writes to this collection must always be timestamped. Adoption happens after the
+    // group was founded, so this write commits at or after the founding timestamp.
+    invariant(shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork(),
+              "adoptRecordIdsGroupId must be called within a WriteUnitOfWork so that the write is "
+              "timestamped");
+    auto ru = shard_role_details::getRecoveryUnit(opCtx);
+    invariant(ru->isTimestamped(),
+              "adoptRecordIdsGroupId must be called within a timestamped WriteUnitOfWork");
+    invariant(ru->getTimestamp() >= foundingOpTime.getTimestamp(),
+              "adoptRecordIdsGroupId must be called within a WriteUnitOfWork timestamped at or "
+              "after the group's foundingOpTime");
+    _insertRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+}
+
+void ReplicationConsistencyMarkersImpl::_insertRecordIdsGroupId(OperationContext* opCtx,
+                                                                const UUID& groupId,
+                                                                const OpTime& foundingOpTime) {
     RecordIdsGroupIdDocument doc;
     doc.set_id(kRecordIdsGroupIdDocId);
     doc.setGroupId(groupId);
@@ -638,8 +660,8 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
                                      AcquisitionPrerequisites::kWrite),
         MODE_IX);
     invariant(collection.exists(),
-              "setRecordIdsGroupId requires the recordIdsGroupId collection to have been created "
-              "first, see initInternalCollections");
+              "Writing a recordIdsGroupId requires the recordIdsGroupId collection to have been "
+              "created first, see initInternalCollections");
 
     // A groupId is only ever written while groupless: minted by a groupless primary, or adopted at
     // initial sync completion onto an empty (or cleared) collection. A node that already holds a
@@ -651,7 +673,8 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
         auto cursor = collection.getCollectionPtr()->getRecordStore()->getCursor(
             opCtx, *shard_role_details::getRecoveryUnit(opCtx));
         invariant(!cursor->next(),
-                  "setRecordIdsGroupId must not overwrite an existing recordIdsGroupId document");
+                  "Writing a recordIdsGroupId must not overwrite an existing recordIdsGroupId "
+                  "document");
     }
     // An insert failure is an unexpected storage error status, e.g. a DuplicateKey from a
     // racing writer that got past the emptiness check above.

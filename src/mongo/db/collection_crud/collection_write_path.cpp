@@ -473,12 +473,18 @@ Status insertDocumentForBulkLoader(OperationContext* opCtx,
     dassert(shard_role_details::getLocker(opCtx)->isCollectionLockedForMode(nss, MODE_IX) ||
             (nss.isOplog() && shard_role_details::getLocker(opCtx)->isWriteLocked()));
 
-    // The replicatedRecordId must be provided if the collection has recordIdsReplicated:true and it
-    // must not be provided if the collection has recordIdsReplicated:false
-    invariant(collection->areRecordIdsReplicated() != replicatedRecordId.isNull(),
-              str::stream() << "Unexpected recordId value for collection with ns: '"
+    // A collection with recordIdsReplicated:true always takes the replicated recordId. Any other
+    // non-clustered collection takes one when initial sync clones it with its sync source's
+    // recordIds. A clustered collection derives its recordId from the document instead.
+    invariant(!collection->areRecordIdsReplicated() || !replicatedRecordId.isNull(),
+              str::stream() << "A replicated recordId must be provided for collection with ns: '"
                             << collection->ns().toStringForErrorMsg() << "', uuid: '"
-                            << collection->uuid());
+                            << collection->uuid() << "'");
+    invariant(!collection->isClustered() || replicatedRecordId.isNull(),
+              str::stream() << "A replicated recordId must not be provided for clustered "
+                               "collection with ns: '"
+                            << collection->ns().toStringForErrorMsg() << "', uuid: '"
+                            << collection->uuid() << "'");
 
     RecordId recordId = replicatedRecordId;
     if (collection->isClustered()) {

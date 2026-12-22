@@ -13,6 +13,22 @@
 
 namespace mongo {
 namespace repl {
+std::string_view toString(RecordIdsGroupGrouplessReason reason) {
+    switch (reason) {
+        case RecordIdsGroupGrouplessReason::kFeatureDisabled:
+            return "featureDisabled";
+        case RecordIdsGroupGrouplessReason::kSourceGroupless:
+            return "sourceGroupless";
+        case RecordIdsGroupGrouplessReason::kFoundedAfterBeginFetchingTxnTimestamp:
+            return "foundedAfterBeginFetchingTxnTimestamp";
+        case RecordIdsGroupGrouplessReason::kSourceMembershipChanged:
+            return "sourceMembershipChanged";
+        case RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch:
+            return "newPrimaryNoopMismatch";
+    }
+    MONGO_UNREACHABLE;
+}
+
 int InitialSyncSharedData::incrementRetryingOperations(WithLock lk) {
     if (_retryingOperationsCount++ == 0) {
         _syncSourceUnreachableSince = getClock()->now();

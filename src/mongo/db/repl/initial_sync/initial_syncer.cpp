@@ -20,6 +20,7 @@
 #include "mongo/db/repl/initial_sync/collection_cloner.h"
 #include "mongo/db/repl/initial_sync/database_cloner.h"
 #include "mongo/db/repl/initial_sync/fast_count_initial_sync_aggregator.h"
+#include "mongo/db/repl/initial_sync/initial_sync_base_cloner.h"
 #include "mongo/db/repl/initial_sync/initial_sync_state.h"
 #include "mongo/db/repl/initial_sync/initial_syncer_common_stats.h"
 #include "mongo/db/repl/initial_sync/initial_syncer_factory.h"
@@ -43,15 +44,18 @@
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_manager.h"
 #include "mongo/db/replicated_fast_count/size_count_timestamp_store_oplog.h"
+#include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/session/session_txn_record_gen.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
+#include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/ident.h"
 #include "mongo/db/storage/kv/kv_engine.h"
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/storage_engine.h"
+#include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/idl/idl_parser.h"
@@ -72,6 +76,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #include <boost/move/utility_core.hpp>
 #include <boost/none.hpp>
@@ -184,6 +189,39 @@ void pauseAtInitialSyncFuzzerSyncronizationPoints(std::string msg) {
     if (MONGO_unlikely(initialSyncFuzzerSynchronizationPoint2.shouldFail())) {
         LOGV2(21160, "initialSyncFuzzerSynchronizationPoint2 fail point enabled");
         initialSyncFuzzerSynchronizationPoint2.pauseWhileSet();
+    }
+}
+
+/**
+ * Returns whether 'entry' is a new-primary no-op that contradicts membership in 'group': one after
+ * the group's founding that announces a different group, or none.
+ */
+bool contradictsRecordIdsGroup(const OplogEntry& entry, const RecordIdsGroupMembership& group) {
+    return entry.isNewPrimaryNoop() && entry.getTimestamp() > group.foundingOpTime.getTimestamp() &&
+        entry.getNewPrimaryRecordIdsGroup() != group;
+}
+
+/**
+ * Returns the membership in the sync source's 'local.replset.recordIdsGroupId' find 'response', or
+ * none if it found no document. A document that does not parse is logged and also returns none,
+ * so the sync treats that source as groupless.
+ */
+boost::optional<RecordIdsGroupMembership> parseSourceRecordIdsGroup(
+    const Fetcher::QueryResponse& response) {
+    if (response.documents.empty()) {
+        return boost::none;
+    }
+    const auto& doc = response.documents.front();
+    try {
+        auto parsed = RecordIdsGroupIdDocument::parse(doc, IDLParserContext("recordIdsGroupId"));
+        return RecordIdsGroupMembership{parsed.getGroupId(), parsed.getFoundingOpTime()};
+    } catch (const DBException& e) {
+        LOGV2_WARNING(13823100,
+                      "Treating the sync source as groupless because its recordIdsGroupId "
+                      "document does not parse",
+                      "document"_attr = doc,
+                      "error"_attr = e);
+        return boost::none;
     }
 }
 
@@ -364,6 +402,7 @@ void InitialSyncer::_cancelRemainingWork(WithLock lk) {
     }
     _shutdownComponent(lk, _applier);
     _shutdownComponent(lk, _fCVFetcher);
+    _shutdownComponent(lk, _recordIdsGroupIdFetcher);
     _shutdownComponent(lk, _lastOplogEntryFetcher);
     _shutdownComponent(lk, _beginFetchingOpTimeFetcher);
     _shutdownComponent(lk, _oldestOplogEntryFetcher);
@@ -561,6 +600,25 @@ void InitialSyncer::_setUp(WithLock lk,
     _replicationProcess->getConsistencyMarkers()->setInitialSyncFlag(opCtx);
     _replicationProcess->getConsistencyMarkers()->clearInitialSyncId(opCtx);
 
+    // Start without a Replicated RecordIds group, so that only this sync's completion can give this
+    // node one.
+    auto consistencyMarkers = _replicationProcess->getConsistencyMarkers();
+    if (consistencyMarkers->getRecordIdsGroupId(opCtx)) {
+        writeConflictRetry(
+            opCtx,
+            "clearRecordIdsGroupId",
+            NamespaceString::kDefaultRecordIdsGroupIdNamespace,
+            [&] {
+                WriteUnitOfWork wuow(opCtx);
+                consistencyMarkers->clearRecordIdsGroupId(
+                    opCtx, ReplicationConsistencyMarkers::RecordIdsGroupIdClearMode::kUnfenced);
+                wuow.commit();
+            });
+        // The unfenced clear dropped the collection. Recreate it empty, as replication startup
+        // does, for this sync's join or a later mint to write into.
+        fassert(13823105, consistencyMarkers->initInternalCollections(opCtx));
+    }
+
     auto serviceCtx = opCtx->getServiceContext();
     _storage->setInitialDataTimestamp(serviceCtx, Timestamp::kAllowUnstableCheckpointsSentinel);
     invariant(serviceCtx->getStorageEngine()->getStableTimestamp().isNull());
@@ -625,6 +683,10 @@ void InitialSyncer::_tearDown(WithLock lk,
     // clearInitialSyncFlag.
     _storage->setInitialDataTimestamp(opCtx->getServiceContext(), initialDataTimestamp);
 
+    // This must precede the first stable checkpoint, which the initial sync flag clear and the
+    // stable timestamp below allow, so that the checkpoint holds the membership with the data.
+    _joinRecordIdsGroupOrLogWhyNot(lk, opCtx, initialDataTimestamp);
+
     _replicationProcess->getConsistencyMarkers()->clearInitialSyncFlag(opCtx);
 
     auto currentLastAppliedOpTime = _opts.getMyLastOptime();
@@ -652,6 +714,45 @@ void InitialSyncer::_tearDown(WithLock lk,
               duration_cast<Seconds>(_stats.initialSyncEnd - _stats.initialSyncStart));
     initial_sync_common_stats::incrementInitialSyncCompleteMetric(
         initial_sync_common_stats::InitialSyncKind::kLogical);
+}
+
+void InitialSyncer::_joinRecordIdsGroupOrLogWhyNot(WithLock lk,
+                                                   OperationContext* opCtx,
+                                                   Timestamp initialDataTimestamp) {
+    invariant(_sharedData);
+    boost::optional<RecordIdsGroupMembership> group;
+    boost::optional<RecordIdsGroupGrouplessReason> grouplessReason;
+    Timestamp grouplessAt;
+    {
+        std::lock_guard<InitialSyncSharedData> sharedDataLock(*_sharedData);
+        group = _sharedData->getRecordIdsGroup(sharedDataLock);
+        grouplessReason = _sharedData->getRecordIdsGrouplessReason(sharedDataLock);
+        grouplessAt = _sharedData->getRecordIdsGrouplessAt(sharedDataLock);
+    }
+
+    if (!group) {
+        LOGV2(13823104,
+              "Initial sync completed without joining a Replicated RecordIds group",
+              "reason"_attr = grouplessReason ? toString(*grouplessReason) : "unknown"sv,
+              "timestamp"_attr = grouplessAt);
+        return;
+    }
+
+    auto consistencyMarkers = _replicationProcess->getConsistencyMarkers();
+
+    // The membership becomes visible with the data, at the initialDataTimestamp.
+    writeConflictRetry(
+        opCtx, "joinRecordIdsGroup", NamespaceString::kDefaultRecordIdsGroupIdNamespace, [&] {
+            WriteUnitOfWork wuow(opCtx);
+            uassertStatusOK(
+                shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(initialDataTimestamp));
+            consistencyMarkers->adoptRecordIdsGroupId(opCtx, group->groupId, group->foundingOpTime);
+            wuow.commit();
+        });
+    LOGV2(13823106,
+          "Initial sync joined the sync source's Replicated RecordIds group",
+          "groupId"_attr = group->groupId,
+          "foundingOpTime"_attr = group->foundingOpTime);
 }
 
 void InitialSyncer::_startInitialSyncAttemptCallback(
@@ -707,6 +808,7 @@ void InitialSyncer::_startInitialSyncAttemptCallback(
     _lastApplied = {OpTime(), Date_t()};
     _lastFetched = {};
     _attemptRewoundToInitiatingSet = false;
+    _transactionsBeginFetchingTimestamp = Timestamp();
 
     LOGV2_DEBUG(
         21167, 2, "Resetting the oldest timestamp before starting this initial sync attempt");
@@ -1107,6 +1209,7 @@ void InitialSyncer::_getBeginFetchingOpTimeCallback(
             beginFetchingOpTime = optime.value();
         }
     }
+    _transactionsBeginFetchingTimestamp = beginFetchingOpTime.getTimestamp();
 
     std::string logMsg = str::stream()
         << "Initial Syncer got the beginFetchingTimestamp: " << beginFetchingOpTime.toString();
@@ -1552,6 +1655,115 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
             "initialSyncSourceFCV"sv);
     }
 
+    invariant(!result.getValue().documents.empty());
+    _scheduleRecordIdsGroupRead(lock, onCompletionGuard, lastOpTime, beginFetchingOpTime);
+}
+
+void InitialSyncer::_scheduleRecordIdsGroupRead(
+    std::unique_lock<std::mutex>& lock,
+    std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+    const OpTime& lastOpTime,
+    OpTime beginFetchingOpTime) {
+    // The in-memory FCV is the sync source's, which _fcvFetcherCallback just installed.
+    if (!gFeatureFlagRecordIdsReplicated.isEnabled(
+            kNoVersionContext, serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
+        _startCloningAndFetching(lock,
+                                 onCompletionGuard,
+                                 lastOpTime,
+                                 beginFetchingOpTime,
+                                 RecordIdsGroupGrouplessReason::kFeatureDisabled);
+        return;
+    }
+
+    _setPhase(lock, Phase::kFetchingRecordIdsGroupId);
+
+    // This read follows the beginApplyingTimestamp read of the sync source's oplog, which saw the
+    // sync source's lastApplied. So any change to the sync source's membership at or before the
+    // beginApplyingTimestamp is visible here. A later change either has an oplog entry that this
+    // attempt applies (see _checkBatchAgainstRecordIdsGroup) or, if it happens during cloning, is
+    // seen by the recheck after cloning (see _scheduleRecordIdsGroupRecheck).
+    auto scheduleStatus = _scheduleRecordIdsGroupIdFetcher(
+        lock,
+        [=, this](const StatusWith<mongo::Fetcher::QueryResponse>& response,
+                  mongo::Fetcher::NextAction*,
+                  mongo::BSONObjBuilder*) {
+            _recordIdsGroupReadCallback(
+                response, onCompletionGuard, lastOpTime, beginFetchingOpTime);
+        },
+        std::make_unique<DefaultRetryStrategy>(numInitialSyncOplogFindAttempts.load()));
+    if (!scheduleStatus.isOK()) {
+        onCompletionGuard->setResultAndCancelRemainingWork(lock, scheduleStatus);
+        return;
+    }
+}
+
+Status InitialSyncer::_scheduleRecordIdsGroupIdFetcher(
+    WithLock, Fetcher::CallbackFn callback, std::unique_ptr<RetryStrategy> retryStrategy) {
+    BSONObj query = BSON("find" << NamespaceString::kDefaultRecordIdsGroupIdNamespace.coll()
+                                << "filter" << BSON("_id" << kRecordIdsGroupIdDocId)
+                                << ReadConcernArgs::kReadConcernFieldName
+                                << ReadConcernArgs::kLocal.toBSONInner());
+    _recordIdsGroupIdFetcher =
+        std::make_unique<Fetcher>(*_attemptExec,
+                                  _syncSource,
+                                  NamespaceString::kDefaultRecordIdsGroupIdNamespace.dbName(),
+                                  query,
+                                  std::move(callback),
+                                  ReadPreferenceSetting::secondaryPreferredMetadata(),
+                                  RemoteCommandRequest::kNoTimeout /* find network timeout */,
+                                  RemoteCommandRequest::kNoTimeout /* getMore network timeout */,
+                                  std::move(retryStrategy));
+    Status scheduleStatus = _recordIdsGroupIdFetcher->schedule();
+    if (!scheduleStatus.isOK()) {
+        _recordIdsGroupIdFetcher.reset();
+    }
+    return scheduleStatus;
+}
+
+void InitialSyncer::_recordIdsGroupReadCallback(
+    const StatusWith<Fetcher::QueryResponse>& result,
+    std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+    const OpTime& lastOpTime,
+    OpTime beginFetchingOpTime) {
+    std::unique_lock<std::mutex> lock(_mutex);
+    auto status = _checkForShutdownAndConvertStatus(
+        lock,
+        result.getStatus(),
+        "error while getting the sync source's Replicated RecordIds group");
+    if (!status.isOK()) {
+        onCompletionGuard->setResultAndCancelRemainingWork(lock, status);
+        return;
+    }
+
+    const auto sourceGroup = [&]() -> SourceRecordIdsGroup {
+        const auto group = parseSourceRecordIdsGroup(result.getValue());
+        if (!group) {
+            return RecordIdsGroupGrouplessReason::kSourceGroupless;
+        }
+        // Transactions this attempt reconstructs or applies from before the beginApplyingTimestamp
+        // may predate the group, so their writes would not carry the group's recordIds.
+        // TODO SERVER-140071: Once a group cannot be founded while prepared transactions are
+        // outstanding, consider comparing against the beginApplyingTimestamp instead.
+        if (group->foundingOpTime.getTimestamp() > _transactionsBeginFetchingTimestamp) {
+            LOGV2(13823103,
+                  "Initial sync will not join the sync source's Replicated RecordIds group because "
+                  "it was founded after this attempt's beginFetchingTimestamp",
+                  "groupId"_attr = group->groupId,
+                  "foundingOpTime"_attr = group->foundingOpTime,
+                  "beginFetchingTimestamp"_attr = _transactionsBeginFetchingTimestamp);
+            return RecordIdsGroupGrouplessReason::kFoundedAfterBeginFetchingTxnTimestamp;
+        }
+        return *group;
+    }();
+
+    _startCloningAndFetching(lock, onCompletionGuard, lastOpTime, beginFetchingOpTime, sourceGroup);
+}
+
+void InitialSyncer::_startCloningAndFetching(std::unique_lock<std::mutex>& lock,
+                                             std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+                                             const OpTime& lastOpTime,
+                                             OpTime beginFetchingOpTime,
+                                             const SourceRecordIdsGroup& sourceGroup) {
     if (MONGO_unlikely(initialSyncHangBeforeSplittingControlFlow.shouldFail())) {
         lock.unlock();
         LOGV2(5032000,
@@ -1575,6 +1787,16 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
         lastOpTime.getTimestamp(),
         _allowedOutageDuration,
         getGlobalServiceContext()->getFastClockSource());
+    {
+        // The cloners read this when they are constructed, so it must be set before them.
+        std::lock_guard<InitialSyncSharedData> sharedDataLock(*_sharedData);
+        if (const auto* group = std::get_if<RecordIdsGroupMembership>(&sourceGroup)) {
+            _sharedData->setRecordIdsGroup(sharedDataLock, *group);
+        } else {
+            _sharedData->markRecordIdsGroupless(
+                sharedDataLock, std::get<RecordIdsGroupGrouplessReason>(sourceGroup));
+        }
+    }
     _client = _createClientFn();
     auto fastCountAggregator = std::make_shared<FastCountInitialSyncAggregator>();
     _initialSyncState =
@@ -1614,7 +1836,6 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
                             << " beginFetchingTimestamp: "
                             << _initialSyncState->beginFetchingTimestamp.toBSON());
 
-    invariant(!result.getValue().documents.empty());
     LOGV2_DEBUG(4431600,
                 2,
                 "Setting begin applying timestamp and begin fetching timestamp",
@@ -1623,7 +1844,7 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
                 "beginFetchingTimestamp"_attr = _initialSyncState->beginFetchingTimestamp);
 
     const auto configResult = _dataReplicatorExternalState->getCurrentConfig();
-    status = configResult.getStatus();
+    auto status = configResult.getStatus();
     if (!status.isOK()) {
         onCompletionGuard->setResultAndCancelRemainingWork(lock, status);
         _initialSyncState.reset();
@@ -1809,7 +2030,7 @@ void InitialSyncer::_allDatabaseClonerCallback(
                                              onCompletionGuard,
                                              [this](const std::lock_guard<std::mutex>& lock,
                                                     std::shared_ptr<OnCompletionGuard> guard) {
-                                                 _scheduleStopTimestampFetcher(lock, guard);
+                                                 _scheduleRecordIdsGroupRecheck(lock, guard);
                                              });
         if (!status.isOK()) {
             onCompletionGuard->setResultAndCancelRemainingWork(lock, status);
@@ -1817,7 +2038,7 @@ void InitialSyncer::_allDatabaseClonerCallback(
         return;
     }
 
-    _scheduleStopTimestampFetcher(lock, onCompletionGuard);
+    _scheduleRecordIdsGroupRecheck(lock, onCompletionGuard);
 }
 
 void InitialSyncer::_cleanShutdownCheckCallback(
@@ -1846,6 +2067,78 @@ void InitialSyncer::_cleanShutdownCheckCallback(
     }
 
     continuation(lock, onCompletionGuard);
+}
+
+void InitialSyncer::_scheduleRecordIdsGroupRecheck(
+    const std::lock_guard<std::mutex>& lock, std::shared_ptr<OnCompletionGuard> onCompletionGuard) {
+    const bool joining = [&] {
+        std::lock_guard<InitialSyncSharedData> sharedDataLock(*_sharedData);
+        return _sharedData->getRecordIdsGroup(sharedDataLock).has_value();
+    }();
+    if (!joining) {
+        _scheduleStopTimestampFetcher(lock, onCompletionGuard);
+        return;
+    }
+
+    // Like the stopTimestamp fetch, this comes after all the cloning work, so this class retries
+    // it for 'initialSyncTransientErrorRetryPeriodSeconds'.
+    auto status = _scheduleRecordIdsGroupIdFetcher(
+        lock,
+        [=, this](const StatusWith<mongo::Fetcher::QueryResponse>& response,
+                  mongo::Fetcher::NextAction*,
+                  mongo::BSONObjBuilder*) {
+            _recordIdsGroupRecheckCallback(response, onCompletionGuard);
+        },
+        std::make_unique<NoRetryStrategy>());
+    if (!status.isOK()) {
+        onCompletionGuard->setResultAndCancelRemainingWork(lock, status);
+    }
+}
+
+void InitialSyncer::_recordIdsGroupRecheckCallback(
+    const StatusWith<Fetcher::QueryResponse>& result,
+    std::shared_ptr<OnCompletionGuard> onCompletionGuard) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto status = _checkForShutdownAndConvertStatus(
+        lock,
+        result.getStatus(),
+        "error while rechecking the sync source's Replicated RecordIds group");
+    if (_shouldRetryError(lock, status)) {
+        // A fetcher cannot be replaced from within its own callback, so schedule the retry.
+        auto scheduleStatus = (*_attemptExec)
+                                  ->scheduleWork([this, onCompletionGuard](
+                                                     executor::TaskExecutor::CallbackArgs args) {
+                                      std::lock_guard<std::mutex> lock(_mutex);
+                                      _scheduleRecordIdsGroupRecheck(lock, onCompletionGuard);
+                                  });
+        if (scheduleStatus.isOK()) {
+            return;
+        }
+        // Scheduling fails only when shutting down, so fail with the original status.
+    }
+    if (!status.isOK()) {
+        onCompletionGuard->setResultAndCancelRemainingWork(lock, status);
+        return;
+    }
+
+    const auto sourceGroup = parseSourceRecordIdsGroup(result.getValue());
+    {
+        std::lock_guard<InitialSyncSharedData> sharedDataLock(*_sharedData);
+        const auto group = _sharedData->getRecordIdsGroup(sharedDataLock);
+        if (group && sourceGroup != group) {
+            const auto& docs = result.getValue().documents;
+            LOGV2(13823102,
+                  "Initial sync will not join a Replicated RecordIds group because the sync "
+                  "source's membership changed during cloning",
+                  "groupId"_attr = group->groupId,
+                  "foundingOpTime"_attr = group->foundingOpTime,
+                  "sourceDocument"_attr = docs.empty() ? BSONObj() : docs.front());
+            _sharedData->markRecordIdsGroupless(
+                sharedDataLock, RecordIdsGroupGrouplessReason::kSourceMembershipChanged);
+        }
+    }
+
+    _scheduleStopTimestampFetcher(lock, onCompletionGuard);
 }
 
 void InitialSyncer::_scheduleStopTimestampFetcher(
@@ -2087,6 +2380,7 @@ void InitialSyncer::_getNextApplierBatchCallback(
     // Schedule MultiApplier if we have operations to apply.
     const auto& ops = batchResult.getValue().getBatch();
     if (!ops.empty()) {
+        _checkBatchAgainstRecordIdsGroup(lock, ops);
         _fetchCount.store(0);
         MultiApplier::MultiApplyFn applyBatchOfOperationsFn = [this](OperationContext* opCtx,
                                                                      std::vector<OplogEntry> ops) {
@@ -2159,6 +2453,33 @@ void InitialSyncer::_getNextApplierBatchCallback(
     // Report exception as an initial syncer failure.
     std::unique_lock<std::mutex> lock(_mutex);
     onCompletionGuard->setResultAndCancelRemainingWork(lock, exceptionToStatus());
+}
+
+void InitialSyncer::_checkBatchAgainstRecordIdsGroup(WithLock, const std::vector<OplogEntry>& ops) {
+    std::lock_guard<InitialSyncSharedData> sharedDataLock(*_sharedData);
+    const auto group = _sharedData->getRecordIdsGroup(sharedDataLock);
+    if (!group) {
+        return;
+    }
+
+    // A new primary that announces a different group, or none, has fenced this group off, so a
+    // node that applies its writes cannot join this group.
+    auto contradiction = std::find_if(ops.begin(), ops.end(), [&](const OplogEntry& op) {
+        return contradictsRecordIdsGroup(op, *group);
+    });
+    if (contradiction == ops.end()) {
+        return;
+    }
+    LOGV2(13823107,
+          "Initial sync will not join a Replicated RecordIds group because a new primary "
+          "announced a different one",
+          "groupId"_attr = group->groupId,
+          "foundingOpTime"_attr = group->foundingOpTime,
+          "newPrimaryNoopOpTime"_attr = contradiction->getOpTime(),
+          "newPrimaryNoop"_attr = contradiction->getObject());
+    _sharedData->markRecordIdsGroupless(sharedDataLock,
+                                        RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch,
+                                        contradiction->getTimestamp());
 }
 
 void InitialSyncer::_multiApplierCallback(const Status& multiApplierStatus,
@@ -2941,6 +3262,8 @@ std::string_view InitialSyncer::phaseToString(Phase phase) {
             return "determiningStartOpTime"sv;
         case Phase::kFetchingFCV:
             return "fetchingFCV"sv;
+        case Phase::kFetchingRecordIdsGroupId:
+            return "fetchingRecordIdsGroupId"sv;
         case Phase::kCloningData:
             return "cloningData"sv;
         case Phase::kDeterminingStopTimestamp:

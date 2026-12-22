@@ -315,11 +315,23 @@ public:
      * groupId re-announces it without rewriting it, so writing over an existing document is a
      * logic error and invariants rather than silently overwriting the membership marker.
      *
-     * An insert failure from the storage layer fasserts.
+     * An insert failure from the storage layer fasserts. Initial sync adopts its sync source's
+     * groupId with adoptRecordIdsGroupId instead.
      */
     virtual void setRecordIdsGroupId(OperationContext* opCtx,
                                      const UUID& groupId,
                                      const OpTime& foundingOpTime) = 0;
+
+    /**
+     * Inserts the recordIdsGroupId document for a groupId that logical initial sync adopts from
+     * its sync source at completion. This must be called within an active WriteUnitOfWork
+     * timestamped at or after 'foundingOpTime' (initial sync uses its initialDataTimestamp, which
+     * the oldest timestamp has already reached), and the collection must already exist and be
+     * empty. Otherwise this behaves like setRecordIdsGroupId.
+     */
+    virtual void adoptRecordIdsGroupId(OperationContext* opCtx,
+                                       const UUID& groupId,
+                                       const OpTime& foundingOpTime) = 0;
 
     /**
      * Returns the recordIdsGroupId document, or boost::none if the node holds no groupId (the
@@ -409,9 +421,9 @@ public:
         // rollback-to-stable reverts them together.
         kFenced,
         // The clear stands alone (the flag-off startup clear, the standalone first-write clear,
-        // or an FCV downgrade on a standalone): the collection is dropped, untimestamped like
-        // its creation, and replication startup can recreate it (see initInternalCollections)
-        // when the feature flag is on.
+        // an FCV downgrade on a standalone, or the start of logical initial sync): the collection
+        // is dropped, untimestamped like its creation, and replication startup can recreate it
+        // (see initInternalCollections) when the feature flag is on.
         kUnfenced,
     };
 

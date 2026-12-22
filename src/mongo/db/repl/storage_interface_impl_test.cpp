@@ -40,6 +40,7 @@
 #include "mongo/platform/compiler.h"
 #include "mongo/stdx/thread.h"
 #include "mongo/transport/transport_layer_mock.h"
+#include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
@@ -811,6 +812,75 @@ TEST_F(StorageInterfaceImplTest, CreateCollectionWithIDIndexCommits) {
     auto idIdxEntry = collIdxCat->findIdIndex(opCtx);
     auto count = getIndexKeyCount(opCtx, collIdxCat, idIdxEntry);
     ASSERT_EQ(count, 2LL);
+}
+
+std::pair<RecordId, BSONObj> parseRecordIdEnvelope(const BSONObj& doc) {
+    return {RecordId(doc["r"].Long()), doc["d"].Obj()};
+}
+
+TEST_F(StorageInterfaceImplTest,
+       CreateCollectionForBulkLoadingKeepsSuppliedRecordIdsWithoutRecordIdsReplicated) {
+    auto opCtx = getOperationContext();
+    auto nss = makeNamespace();
+    {
+        StorageInterfaceImpl storage;
+        auto loader = unittest::assertGet(
+            storage.createCollectionForBulkLoading(nss,
+                                                   generateOptionsWithUuid(),
+                                                   makeIdIndexSpec(nss),
+                                                   {},
+                                                   /*recordIdsReplicated=*/false));
+        BSONObj docs[] = {BSON("r" << 7LL << "d" << BSON("_id" << 1)),
+                          BSON("r" << 42LL << "d" << BSON("_id" << 2))};
+        ASSERT_OK(loader->insertDocuments(docs, parseRecordIdEnvelope));
+        ASSERT_OK(loader->commit());
+    }
+
+    const auto coll = getCollectionForRead(opCtx, nss);
+    const auto& collPtr = coll.getCollectionPtr();
+    ASSERT_FALSE(collPtr->areRecordIdsReplicated());
+    auto cursor = collPtr->getCursor(opCtx);
+    auto first = cursor->next();
+    ASSERT(first);
+    ASSERT_EQ(RecordId(7), first->id);
+    ASSERT_BSONOBJ_EQ(BSON("_id" << 1), first->data.toBson());
+    auto second = cursor->next();
+    ASSERT(second);
+    ASSERT_EQ(RecordId(42), second->id);
+    ASSERT_BSONOBJ_EQ(BSON("_id" << 2), second->data.toBson());
+    ASSERT_FALSE(cursor->next());
+}
+
+using StorageInterfaceImplDeathTest = StorageInterfaceImplTest;
+
+DEATH_TEST_F(StorageInterfaceImplDeathTest,
+             CreateCollectionForBulkLoadingWithRecordIdsReplicatedRequiresRecordIds,
+             "must be provided") {
+    auto nss = makeNamespace();
+    StorageInterfaceImpl storage;
+    auto loader =
+        unittest::assertGet(storage.createCollectionForBulkLoading(nss,
+                                                                   generateOptionsWithUuid(),
+                                                                   makeIdIndexSpec(nss),
+                                                                   {},
+                                                                   /*recordIdsReplicated=*/true));
+    BSONObj docs[] = {BSON("_id" << 1)};
+    std::ignore = loader->insertDocuments(docs);
+}
+
+DEATH_TEST_F(StorageInterfaceImplDeathTest,
+             CreateCollectionForBulkLoadingOfAClusteredCollectionRejectsRecordIds,
+             "must not be provided") {
+    auto nss = makeNamespace();
+    StorageInterfaceImpl storage;
+    auto loader = unittest::assertGet(
+        storage.createCollectionForBulkLoading(nss,
+                                               generateOptionsWithUuidClustered(),
+                                               /*idIndexSpec=*/BSONObj(),
+                                               {},
+                                               /*recordIdsReplicated=*/false));
+    BSONObj docs[] = {BSON("r" << 7LL << "d" << BSON("_id" << 1))};
+    std::ignore = loader->insertDocuments(docs, parseRecordIdEnvelope);
 }
 
 void _testDestroyUncommitedCollectionBulkLoader(

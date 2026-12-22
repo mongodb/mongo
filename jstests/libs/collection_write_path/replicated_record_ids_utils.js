@@ -299,3 +299,13 @@ export function testPreservingRecordIdsDuringInitialSync(
 
     replTest.stopSet();
 }
+
+/**
+ * Drops 'node''s Replicated RecordIds group marker and restarts it, so that it comes back up
+ * groupless: a node loads its membership from the marker only at startup. Returns the restarted
+ * node.
+ */
+export function restartGroupless(rst, node) {
+    assert.commandWorked(node.getDB("local").runCommand({drop: "replset.recordIdsGroupId"}));
+    return rst.restart(node);
+}

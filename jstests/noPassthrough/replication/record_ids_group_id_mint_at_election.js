@@ -10,6 +10,7 @@
  *   requires_persistence,
  * ]
  */
+import {restartGroupless} from "jstests/libs/collection_write_path/replicated_record_ids_utils.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
@@ -109,10 +110,11 @@ describe("Replicated RecordIds groupId mint and announcement at election", funct
     });
 
     it("re-founds the group when a groupless secondary is elected", function () {
-        // Oplog application never persists an announced groupId, and initial sync does not yet
-        // join the group, so the secondary holds no groupId and mints its own when elected.
-        // TODO SERVER-138231: once logical initial sync joins the group, the secondary holds the
-        // primary's groupId and re-announces it instead.
+        // The secondary joined the group in its initial sync. Oplog application never acquires a
+        // groupId, so once the secondary loses its own it stays groupless and mints when elected.
+        assertHoldsGroup(this.secondary, this.mintedGroup);
+        this.secondary = restartGroupless(this.rst, this.secondary);
+        this.rst.awaitSecondaryNodes(null, [this.secondary]);
         assert.eq(getGroupIdDoc(this.secondary), null, "secondary unexpectedly holds a groupId");
 
         const config = this.rst.getReplSetConfigFromNode();

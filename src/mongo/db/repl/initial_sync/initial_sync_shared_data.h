@@ -5,6 +5,7 @@
 
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/repl/initial_sync/repl_sync_shared_data.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/util/clock_source.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/duration.h"
@@ -12,10 +13,33 @@
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
 
+#include <string_view>
+
 #include <boost/optional/optional.hpp>
 
 namespace mongo {
 namespace repl {
+
+/**
+ * Why an initial sync attempt will complete without joining its sync source's Replicated
+ * RecordIds group.
+ */
+enum class RecordIdsGroupGrouplessReason {
+    // featureFlagRecordIdsReplicated is disabled at the sync source's FCV.
+    kFeatureDisabled,
+    // The sync source holds no groupId.
+    kSourceGroupless,
+    // The source's group was founded after the beginFetchingTimestamp that the sync source's active
+    // transactions require, so the attempt would apply entries from before the founding.
+    kFoundedAfterBeginFetchingTxnTimestamp,
+    // The sync source no longer held the group when the attempt rechecked it after cloning.
+    kSourceMembershipChanged,
+    // A new-primary noop inside the application window announced a different group, or none.
+    kNewPrimaryNoopMismatch,
+};
+
+std::string_view toString(RecordIdsGroupGrouplessReason reason);
+
 class InitialSyncSharedData final : public ReplSyncSharedData {
 private:
     class RetryingOperation;
@@ -72,6 +96,46 @@ public:
      */
     boost::optional<UUID> getInitialSyncSourceId(WithLock) {
         return _initialSyncSourceId;
+    }
+
+    /**
+     * Records the sync source's Replicated RecordIds group as the one this attempt will join at
+     * completion. An attempt never joins after it has gone groupless.
+     */
+    void setRecordIdsGroup(WithLock, const RecordIdsGroupMembership& membership) {
+        invariant(!_recordIdsGrouplessReason);
+        _recordIdsGroup = membership;
+    }
+
+    /**
+     * Makes this attempt complete without joining a group. Only the first reason is kept: later
+     * events cannot change the outcome and would hide the cause. 'at' is the timestamp of the
+     * triggering oplog entry, or null when the reason has none.
+     */
+    void markRecordIdsGroupless(WithLock,
+                                RecordIdsGroupGrouplessReason reason,
+                                Timestamp at = Timestamp()) {
+        _recordIdsGroup = boost::none;
+        if (!_recordIdsGrouplessReason) {
+            _recordIdsGrouplessReason = reason;
+            _recordIdsGrouplessAt = at;
+        }
+    }
+
+    /**
+     * Returns the group this attempt will join at completion, or boost::none if it will complete
+     * groupless.
+     */
+    boost::optional<RecordIdsGroupMembership> getRecordIdsGroup(WithLock) const {
+        return _recordIdsGroup;
+    }
+
+    boost::optional<RecordIdsGroupGrouplessReason> getRecordIdsGrouplessReason(WithLock) const {
+        return _recordIdsGrouplessReason;
+    }
+
+    Timestamp getRecordIdsGrouplessAt(WithLock) const {
+        return _recordIdsGrouplessAt;
     }
 
     /**
@@ -213,6 +277,14 @@ private:
 
     // The initial sync ID on the source at the start of data cloning.
     boost::optional<UUID> _initialSyncSourceId;
+
+    // The Replicated RecordIds group this attempt will join at completion, if any.
+    boost::optional<RecordIdsGroupMembership> _recordIdsGroup;
+
+    // Why this attempt went groupless, and the timestamp of the oplog entry that caused it (null
+    // when the reason has none). Unset while the attempt still holds a group.
+    boost::optional<RecordIdsGroupGrouplessReason> _recordIdsGrouplessReason;
+    Timestamp _recordIdsGrouplessAt;
 };
 }  // namespace repl
 }  // namespace mongo

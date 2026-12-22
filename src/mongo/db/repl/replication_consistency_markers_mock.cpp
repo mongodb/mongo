@@ -96,6 +96,8 @@ OpTime ReplicationConsistencyMarkersMock::getAppliedThrough(OperationContext* op
 }
 
 Status ReplicationConsistencyMarkersMock::initInternalCollections(OperationContext* opCtx) {
+    std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);
+    _recordIdsGroupIdCollectionExists = true;
     return Status::OK();
 }
 
@@ -129,6 +131,9 @@ void ReplicationConsistencyMarkersMock::setRecordIdsGroupId(OperationContext* op
     RecordIdsGroupMembership membership{groupId, foundingOpTime};
 
     std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);
+    invariant(_recordIdsGroupIdCollectionExists,
+              "Writing a recordIdsGroupId requires the recordIdsGroupId collection to have been "
+              "created first, see initInternalCollections");
     // A groupId is only ever written while groupless, and writing over an existing one is always
     // a bug.
     invariant(!_recordIdsGroupId.has_value(),
@@ -137,6 +142,13 @@ void ReplicationConsistencyMarkersMock::setRecordIdsGroupId(OperationContext* op
     // The mock has no WriteUnitOfWork, so the effective membership changes immediately rather
     // than on commit.
     _effectiveRecordIdsGroupId = membership;
+}
+
+void ReplicationConsistencyMarkersMock::adoptRecordIdsGroupId(OperationContext* opCtx,
+                                                              const UUID& groupId,
+                                                              const OpTime& foundingOpTime) {
+    // The mock has no timestamps, so adopting is the same as setting.
+    setRecordIdsGroupId(opCtx, groupId, foundingOpTime);
 }
 
 boost::optional<RecordIdsGroupIdDocument> ReplicationConsistencyMarkersMock::getRecordIdsGroupId(
@@ -176,6 +188,16 @@ void ReplicationConsistencyMarkersMock::clearRecordIdsGroupId(OperationContext* 
     std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);
     _recordIdsGroupId = boost::none;
     _effectiveRecordIdsGroupId = boost::none;
+    // Like the Impl's, an unfenced clear drops the collection, and a fenced one deletes only the
+    // document.
+    if (mode == RecordIdsGroupIdClearMode::kUnfenced) {
+        _recordIdsGroupIdCollectionExists = false;
+    }
+}
+
+bool ReplicationConsistencyMarkersMock::recordIdsGroupIdCollectionExists_forTest() const {
+    std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);
+    return _recordIdsGroupIdCollectionExists;
 }
 
 void ReplicationConsistencyMarkersMock::replaceStoredRecordIdsGroupId_forTest(

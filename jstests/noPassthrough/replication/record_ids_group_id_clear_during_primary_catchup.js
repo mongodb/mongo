@@ -13,10 +13,6 @@
  *   another once writable. A restart with the feature flag off makes C groupless.
  * - If C is a member, its no-op re-announces the group. B keeps the group and re-announces it.
  *
- * Initial sync does not yet join a group, so the test seeds membership directly. A seed only works
- * on a node that has never held a group, so each case runs on its own replica set.
- * TODO SERVER-138231: once logical initial sync joins the group, remove seedGroup and its calls.
- *
  * @tags: [
  *   featureFlagRecordIdsReplicated,
  *   requires_persistence,
@@ -66,26 +62,6 @@ function assertHoldsGroup(conn, group) {
 
 function getLogs(conn, id) {
     return checkLog.getFilteredLogMessages(conn, id, {});
-}
-
-/**
- * Makes the secondary 'conn', which has never held a group, a member of 'group', standing in for
- * an initial sync that joined it, and returns the restarted connection. The restart loads the
- * membership from disk.
- * TODO SERVER-141275: remove once logical initial sync joins the group.
- */
-function seedGroup(rst, conn, group) {
-    assert.eq(getGroupIdDoc(conn), null, "node already holds a groupId", {host: conn.host});
-    assert.commandWorked(
-        conn
-            .getDB("local")
-            .getCollection(kGroupIdCollName)
-            .insert({_id: "recordIdsGroupId", ...group}),
-    );
-    conn = rst.restart(conn);
-    rst.awaitSecondaryNodes(null, [conn]);
-    assertHoldsGroup(conn, group);
-    return conn;
 }
 
 /**
@@ -193,12 +169,11 @@ describe("Replicated RecordIds groupId across primary catch-up", function () {
         [this.a, this.b, this.c] = this.rst.nodes;
         assert.eq(this.rst.getPrimary(), this.a);
 
-        // The first primary founded a group. The secondaries are groupless: initial sync does not yet
-        // join the group, and applying the founding no-op never does. Seed B into the group.
-        // TODO SERVER-138231: remove the seed once logical initial sync joins the group.
+        // The first primary founded a group, and the secondaries joined it in initial sync.
         this.groupA = announcedGroup(getLastNewPrimaryNoop(this.a));
-        assertHoldsGroup(this.a, this.groupA);
-        this.b = seedGroup(this.rst, this.b, this.groupA);
+        for (const node of this.rst.nodes) {
+            assertHoldsGroup(node, this.groupA);
+        }
     });
 
     afterEach(function () {
@@ -242,8 +217,6 @@ describe("Replicated RecordIds groupId across primary catch-up", function () {
     it("keeps the group during catch-up and re-announces it once writable", function () {
         // C is a member of A's group, so it re-announces that group when elected in the missed
         // term.
-        // TODO SERVER-138231: remove the seed once logical initial sync joins the group.
-        this.c = seedGroup(this.rst, this.c, this.groupA);
         const {missedNoop, missedLastOpTime} = electAfterCatchingUpThroughMissedTerm(this.rst, {
             voter: this.a,
             missedPrimary: this.c,

@@ -455,6 +455,31 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
 }
 
+TEST_F(ReplicationConsistencyMarkersRecordIdsTest, AdoptRecordIdsGroupIdAfterTheFoundingOpTime) {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+    consistencyMarkers.reloadEffectiveRecordIdsGroupId(opCtx);
+
+    // Initial sync adopts its sync source's groupId at its initialDataTimestamp, after the
+    // fencing entry that founded the group.
+    auto groupId = UUID::gen();
+    OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    inTimestampedWriteUnitOfWork(opCtx, Timestamp(Seconds(200), 0), [&] {
+        consistencyMarkers.adoptRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+    });
+    auto doc = consistencyMarkers.getRecordIdsGroupId(opCtx);
+    ASSERT_TRUE(doc);
+    ASSERT_EQ(doc->getGroupId(), groupId);
+    ASSERT_EQ(doc->getFoundingOpTime(), foundingOpTime);
+    ASSERT_EQ((RecordIdsGroupMembership{groupId, foundingOpTime}),
+              consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
+}
+
 TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdCacheCoherence) {
     ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
                                                          kMinValidNss,
@@ -857,6 +882,55 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
     WriteUnitOfWork wuow(opCtx);
     ASSERT_OK(shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(100), 1)));
     consistencyMarkers.setRecordIdsGroupId(opCtx, UUID::gen(), OpTime({Seconds(123), 4}, 1LL));
+}
+
+DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
+             SetRecordIdsGroupIdRejectsTimestampAfterTheFencingEntry,
+             "timestamped at the fencing entry's OpTime") {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+
+    // A mint rides on its fencing entry's WriteUnitOfWork, so a later timestamp is a programming
+    // error too. Only adoption may commit after the fencing entry.
+    WriteUnitOfWork wuow(opCtx);
+    ASSERT_OK(shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(200), 0)));
+    consistencyMarkers.setRecordIdsGroupId(opCtx, UUID::gen(), OpTime({Seconds(123), 4}, 1LL));
+}
+
+DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
+             AdoptRecordIdsGroupIdRequiresTimestampedWriteUnitOfWork,
+             "adoptRecordIdsGroupId must be called within a timestamped WriteUnitOfWork") {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+
+    WriteUnitOfWork wuow(opCtx);
+    consistencyMarkers.adoptRecordIdsGroupId(opCtx, UUID::gen(), OpTime({Seconds(123), 4}, 1LL));
+}
+
+DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
+             AdoptRecordIdsGroupIdRejectsTimestampBeforeTheFoundingOpTime,
+             "timestamped at or after the group's foundingOpTime") {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+
+    WriteUnitOfWork wuow(opCtx);
+    ASSERT_OK(shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(100), 1)));
+    consistencyMarkers.adoptRecordIdsGroupId(opCtx, UUID::gen(), OpTime({Seconds(123), 4}, 1LL));
 }
 
 DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,

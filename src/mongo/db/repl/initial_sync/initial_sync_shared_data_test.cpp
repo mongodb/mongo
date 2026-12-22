@@ -3,6 +3,7 @@
 
 #include "mongo/db/repl/initial_sync/initial_sync_shared_data.h"
 
+#include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/clock_source_mock.h"
 
@@ -226,6 +227,103 @@ TEST(InitialSyncSharedDataTest, OperationTimesOut) {
     // No outage in progress (because all operations have failed).
     ASSERT_EQ(0, data.getRetryingOperationsCount(lk));
     ASSERT_EQ(Milliseconds::min(), data.getCurrentOutageDuration(lk));
+}
+
+InitialSyncSharedData makeSharedDataForRecordIdsGroupTest(ClockSource* clock) {
+    return InitialSyncSharedData(/*rollBackId=*/1,
+                                 /*cleanShutdownCheckEnabled=*/false,
+                                 /*baseCleanShutdownId=*/-1,
+                                 /*beginApplyingTimestamp=*/Timestamp(),
+                                 Days(1),
+                                 clock);
+}
+
+const RecordIdsGroupMembership kTestMembership{UUID::gen(), OpTime(Timestamp(10, 1), 1)};
+
+TEST(InitialSyncSharedDataTest, RecordIdsGroupStartsWithNeitherMembershipNorReason) {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    ASSERT_FALSE(data.getRecordIdsGroup(lk));
+    ASSERT_FALSE(data.getRecordIdsGrouplessReason(lk));
+    ASSERT_EQ(Timestamp(), data.getRecordIdsGrouplessAt(lk));
+}
+
+TEST(InitialSyncSharedDataTest, RecordIdsGroupHoldsTheSetMembership) {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    data.setRecordIdsGroup(lk, kTestMembership);
+
+    ASSERT_EQ(kTestMembership, data.getRecordIdsGroup(lk));
+    ASSERT_FALSE(data.getRecordIdsGrouplessReason(lk));
+}
+
+TEST(InitialSyncSharedDataTest, MarkingGrouplessDropsTheMembershipAndRecordsTheReason) {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    data.setRecordIdsGroup(lk, kTestMembership);
+    data.markRecordIdsGroupless(
+        lk, RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch, Timestamp(20, 1));
+
+    ASSERT_FALSE(data.getRecordIdsGroup(lk));
+    ASSERT_EQ(RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch,
+              data.getRecordIdsGrouplessReason(lk));
+    ASSERT_EQ(Timestamp(20, 1), data.getRecordIdsGrouplessAt(lk));
+}
+
+TEST(InitialSyncSharedDataTest, MarkingGrouplessWithoutATimestampLeavesItNull) {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    data.markRecordIdsGroupless(lk, RecordIdsGroupGrouplessReason::kSourceGroupless);
+
+    ASSERT_FALSE(data.getRecordIdsGroup(lk));
+    ASSERT_EQ(RecordIdsGroupGrouplessReason::kSourceGroupless,
+              data.getRecordIdsGrouplessReason(lk));
+    ASSERT_EQ(Timestamp(), data.getRecordIdsGrouplessAt(lk));
+}
+
+TEST(InitialSyncSharedDataTest, MarkingGrouplessAgainKeepsTheFirstReason) {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    data.setRecordIdsGroup(lk, kTestMembership);
+    data.markRecordIdsGroupless(
+        lk, RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch, Timestamp(20, 1));
+    data.markRecordIdsGroupless(lk, RecordIdsGroupGrouplessReason::kSourceMembershipChanged);
+
+    ASSERT_EQ(RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch,
+              data.getRecordIdsGrouplessReason(lk));
+    ASSERT_EQ(Timestamp(20, 1), data.getRecordIdsGrouplessAt(lk));
+}
+
+DEATH_TEST(InitialSyncSharedDataDeathTest,
+           SettingAMembershipAfterGoingGrouplessInvariants,
+           "Invariant failure") {
+    ClockSourceMock clock;
+    auto data = makeSharedDataForRecordIdsGroupTest(&clock);
+    std::lock_guard<InitialSyncSharedData> lk(data);
+
+    data.markRecordIdsGroupless(lk, RecordIdsGroupGrouplessReason::kSourceGroupless);
+    data.setRecordIdsGroup(lk, kTestMembership);
+}
+
+TEST(InitialSyncSharedDataTest, EveryGrouplessReasonHasAName) {
+    ASSERT_EQ("featureDisabled", toString(RecordIdsGroupGrouplessReason::kFeatureDisabled));
+    ASSERT_EQ("sourceGroupless", toString(RecordIdsGroupGrouplessReason::kSourceGroupless));
+    ASSERT_EQ("foundedAfterBeginFetchingTxnTimestamp",
+              toString(RecordIdsGroupGrouplessReason::kFoundedAfterBeginFetchingTxnTimestamp));
+    ASSERT_EQ("sourceMembershipChanged",
+              toString(RecordIdsGroupGrouplessReason::kSourceMembershipChanged));
+    ASSERT_EQ("newPrimaryNoopMismatch",
+              toString(RecordIdsGroupGrouplessReason::kNewPrimaryNoopMismatch));
 }
 
 }  // namespace repl

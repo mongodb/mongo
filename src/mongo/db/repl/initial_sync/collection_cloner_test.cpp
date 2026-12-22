@@ -14,6 +14,7 @@
 #include "mongo/db/repl/initial_sync/initial_syncer.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/storage_interface_mock.h"
+#include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/dbtests/mock/mock_remote_db_server.h"
 #include "mongo/logv2/log.h"
@@ -1161,6 +1162,99 @@ TEST_F(CollectionClonerTestResumable, RecordIdsReplicatedFindProjects) {
 
     auto stats = cloner->getStats();
     ASSERT_EQUALS(3u, stats.receivedBatches);
+}
+
+class CollectionClonerRecordIdsGroupTest : public CollectionClonerTestResumable {
+protected:
+    struct ClonedCollection {
+        // The recordIdsReplicated value the collection was created with.
+        bool createdWithRecordIdsReplicated = false;
+        // Whether the query asked for the {r: <recordId>, d: <document>} envelope.
+        bool projectedRecordIds = false;
+        // The recordId the parse function extracted from a sample envelope, when projected.
+        RecordId parsedRecordId;
+    };
+
+    void joinRecordIdsGroup() {
+        std::lock_guard<InitialSyncSharedData> lk(*getSharedData());
+        getSharedData()->setRecordIdsGroup(
+            lk, RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(10, 1), 1)});
+    }
+
+    // Clones a two-document collection created with 'options' and reports how it was cloned.
+    ClonedCollection cloneCollection(CollectionOptions options, bool recordIdsReplicated) {
+        setMockServerReplies(BSON("size" << 10),
+                             createCountResponse(2),
+                             createCursorResponse(_nss.ns_forTest(), BSON_ARRAY(_idIndexSpec)));
+        _mockServer->insert(_nss, BSON("_id" << 1));
+        _mockServer->insert(_nss, BSON("_id" << 2));
+
+        ClonedCollection cloned;
+        _storageInterface.createCollectionForBulkFn =
+            [&](const NamespaceString& theNss,
+                const CollectionOptions& theOptions,
+                const BSONObj idIndexSpec,
+                const std::vector<BSONObj>& nonIdIndexSpecs,
+                bool theRecordIdsReplicated) {
+                cloned.createdWithRecordIdsReplicated = theRecordIdsReplicated;
+                auto loader = _standardCreateCollectionFn(
+                    theNss, theOptions, idIndexSpec, nonIdIndexSpecs, theRecordIdsReplicated);
+                // The mock server cannot produce $meta recordId, so a projected document arrives
+                // as {d: <document>}; an unprojected one arrives as the document itself.
+                _loader->insertDocsFn = [&](std::span<BSONObj> docs,
+                                            CollectionBulkLoader::ParseRecordIdAndDocFunc fn) {
+                    for (auto&& doc : docs) {
+                        cloned.projectedRecordIds = doc.hasField("d");
+                    }
+                    if (cloned.projectedRecordIds) {
+                        cloned.parsedRecordId =
+                            fn(BSON("r" << 10LL << "d" << BSON("_id" << 42))).first;
+                    }
+                    return Status::OK();
+                };
+                return loader;
+            };
+
+        auto cloner = makeCollectionCloner(std::move(options), recordIdsReplicated);
+        ASSERT_OK(cloner->run());
+        return cloned;
+    }
+};
+
+TEST_F(CollectionClonerRecordIdsGroupTest, JoiningProjectsRecordIdsWithoutRecordIdsReplicated) {
+    joinRecordIdsGroup();
+
+    auto cloned = cloneCollection(CollectionOptions(), /*recordIdsReplicated=*/false);
+
+    ASSERT_FALSE(cloned.createdWithRecordIdsReplicated);
+    ASSERT_TRUE(cloned.projectedRecordIds);
+    ASSERT_EQ(RecordId(10), cloned.parsedRecordId);
+}
+
+TEST_F(CollectionClonerRecordIdsGroupTest, JoiningDoesNotProjectRecordIdsForClusteredCollection) {
+    joinRecordIdsGroup();
+    CollectionOptions options;
+    options.clusteredIndex = clustered_util::makeDefaultClusteredIdIndex();
+
+    auto cloned = cloneCollection(std::move(options), /*recordIdsReplicated=*/false);
+
+    ASSERT_FALSE(cloned.createdWithRecordIdsReplicated);
+    ASSERT_FALSE(cloned.projectedRecordIds);
+}
+
+TEST_F(CollectionClonerRecordIdsGroupTest, GrouplessDoesNotProjectRecordIds) {
+    auto cloned = cloneCollection(CollectionOptions(), /*recordIdsReplicated=*/false);
+
+    ASSERT_FALSE(cloned.createdWithRecordIdsReplicated);
+    ASSERT_FALSE(cloned.projectedRecordIds);
+}
+
+TEST_F(CollectionClonerRecordIdsGroupTest, GrouplessStillProjectsRecordIdsWithRecordIdsReplicated) {
+    auto cloned = cloneCollection(CollectionOptions(), /*recordIdsReplicated=*/true);
+
+    ASSERT_TRUE(cloned.createdWithRecordIdsReplicated);
+    ASSERT_TRUE(cloned.projectedRecordIds);
+    ASSERT_EQ(RecordId(10), cloned.parsedRecordId);
 }
 
 class CollectionClonerMultitenancyTest : public CollectionClonerTestResumable {

@@ -253,6 +253,13 @@ private:
     const NamespaceString _sourceNss;            // (R)
     const CollectionOptions _collectionOptions;  // (R)
     bool _recordIdsReplicated;                   // (R)
+    // Whether documents are cloned with their sync source recordIds: always when the collection
+    // has recordIdsReplicated:true, and for any other in-scope collection when this attempt is
+    // joining the sync source's Replicated RecordIds group. Fixed at construction so that every
+    // query and resumed query of this collection agrees.
+    // TODO SERVER-138242: Remove once the per-collection option is retired and a single flag,
+    // keyed off group membership, covers both.
+    const bool _cloneRecordIds;  // (R)
     // Despite the type name, this member must always contain a UUID.
     NamespaceStringOrUUID _sourceDbAndUuid;  // (R)
     // The size of the batches of documents returned in collection cloning.

@@ -66,6 +66,9 @@ public:
     void setRecordIdsGroupId(OperationContext* opCtx,
                              const UUID& groupId,
                              const OpTime& foundingOpTime) override;
+    void adoptRecordIdsGroupId(OperationContext* opCtx,
+                               const UUID& groupId,
+                               const OpTime& foundingOpTime) override;
     boost::optional<RecordIdsGroupIdDocument> getRecordIdsGroupId(OperationContext* opCtx) override;
     boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupId(
         OperationContext* opCtx) const override;
@@ -82,6 +85,12 @@ public:
     void replaceStoredRecordIdsGroupId_forTest(
         const boost::optional<RecordIdsGroupMembership>& membership);
 
+    /**
+     * Whether the recordIdsGroupId collection exists. Like the Impl's, it is created by
+     * initInternalCollections, as at replication startup, and dropped by an unfenced clear.
+     */
+    bool recordIdsGroupIdCollectionExists_forTest() const;
+
 private:
     mutable std::mutex _initialSyncFlagMutex;
     bool _initialSyncFlag = false;
@@ -94,7 +103,9 @@ private:
 
     // Guards both the stored document and the effective membership below.
     mutable std::mutex _recordIdsGroupIdMutex;
-    // Stands in for the on-disk recordIdsGroupId document.
+    // Stands in for the on-disk recordIdsGroupId collection, which replication startup has
+    // created, and its document.
+    bool _recordIdsGroupIdCollectionExists = true;
     boost::optional<RecordIdsGroupIdDocument> _recordIdsGroupId;
     // Stands in for ReplicationConsistencyMarkersImpl's in-memory effective membership
     // (boost::none: not a member). It is kept separate from the stored document only so that
@@ -103,7 +114,7 @@ private:
     // cache:
     //  - It starts loaded, as not a member, matching the empty stored document, so reading it
     //    before any reload does not tassert as the Impl does.
-    //  - There is no WriteUnitOfWork, so setRecordIdsGroupId and clearRecordIdsGroupId update it
+    //  - There is no WriteUnitOfWork, so the set, adopt and clear methods update it
     //    immediately rather than on commit, and nothing models an aborted write.
     //  - It ignores the persistence provider, so it never reports the sentinel membership that the
     //    Impl returns when the provider requires replicated RecordIds.

@@ -52,6 +52,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <boost/move/utility_core.hpp>
@@ -137,6 +138,7 @@ public:
         kCheckingSourceCleanShutdown,
         kDeterminingStartOpTime,
         kFetchingFCV,
+        kFetchingRecordIdsGroupId,
         kCloningData,
         kDeterminingStopTimestamp,
         kApplyingOplog,
@@ -427,11 +429,23 @@ private:
      *    _fcvFetcherCallback()
      *         |
      *         |
+     *         V
+     *    _recordIdsGroupReadCallback()  (if enabled at the sync source's FCV)
+     *         |
+     *         |
+     *         V
+     *    _startCloningAndFetching()
+     *         |
+     *         |
      *         +------------------------------+
      *         |                              |
      *         |                              |
      *         V                              V
      *    _oplogFetcherCallback()         _allDatabaseClonerCallback
+     *         |                              |
+     *         |                              |
+     *         |                              V
+     *         |                          _recordIdsGroupRecheckCallback()  (if joining a group)
      *         |                              |
      *         |                              |
      *         |                              V
@@ -686,6 +700,84 @@ private:
                              std::shared_ptr<OnCompletionGuard> onCompletionGuard,
                              const OpTime& lastOpTime,
                              OpTime& beginFetchingOpTime);
+
+    /**
+     * What this attempt learned about joining the sync source's Replicated RecordIds group: the
+     * source's membership, or the reason this attempt stays groupless.
+     */
+    using SourceRecordIdsGroup =
+        std::variant<RecordIdsGroupMembership, RecordIdsGroupGrouplessReason>;
+
+    /**
+     * Reads the sync source's Replicated RecordIds group membership, once the sync source's FCV is
+     * installed, and then starts cloning and fetching. Skips the read when
+     * featureFlagRecordIdsReplicated is disabled at that FCV.
+     */
+    void _scheduleRecordIdsGroupRead(std::unique_lock<std::mutex>& lock,
+                                     std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+                                     const OpTime& lastOpTime,
+                                     OpTime beginFetchingOpTime);
+
+    /**
+     * Callback for the read. Starts cloning and fetching with the sync source's group, or groupless
+     * if the sync source holds none or founded it after this attempt's beginFetchingTimestamp.
+     */
+    void _recordIdsGroupReadCallback(const StatusWith<Fetcher::QueryResponse>& result,
+                                     std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+                                     const OpTime& lastOpTime,
+                                     OpTime beginFetchingOpTime);
+
+    /**
+     * Schedules '_recordIdsGroupIdFetcher' to find the sync source's
+     * 'local.replset.recordIdsGroupId' document and pass the response to 'callback'.
+     */
+    Status _scheduleRecordIdsGroupIdFetcher(WithLock lk,
+                                            Fetcher::CallbackFn callback,
+                                            std::unique_ptr<RetryStrategy> retryStrategy);
+
+    /**
+     * Once cloning is done, rereads the sync source's Replicated RecordIds group if this attempt is
+     * joining one, and then fetches the stopTimestamp.
+     *
+     * Cloning copies the sync source's own recordIds, and a sync source that left the group, as
+     * some restarts do without an oplog entry, may since have assigned recordIds of its own. A node
+     * cannot get back a group it left without failing this attempt (a rollback or its own initial
+     * sync), so this one read sees any departure during cloning. It comes before oplog
+     * application, so application never runs with a group that the cloned data may not be in.
+     */
+    void _scheduleRecordIdsGroupRecheck(const std::lock_guard<std::mutex>& lock,
+                                        std::shared_ptr<OnCompletionGuard> onCompletionGuard);
+
+    /**
+     * Callback for the recheck. Marks this attempt groupless if the sync source no longer holds the
+     * group that the attempt is joining.
+     */
+    void _recordIdsGroupRecheckCallback(const StatusWith<Fetcher::QueryResponse>& result,
+                                        std::shared_ptr<OnCompletionGuard> onCompletionGuard);
+
+    /**
+     * Creates this attempt's shared data, cloners, oplog applier and oplog fetcher, and starts
+     * the oplog fetcher and the cloners.
+     */
+    void _startCloningAndFetching(std::unique_lock<std::mutex>& lock,
+                                  std::shared_ptr<OnCompletionGuard> onCompletionGuard,
+                                  const OpTime& lastOpTime,
+                                  OpTime beginFetchingOpTime,
+                                  const SourceRecordIdsGroup& sourceGroup);
+
+    /**
+     * Marks this attempt groupless if 'ops' holds a new-primary no-op that contradicts the
+     * Replicated RecordIds group it is joining.
+     */
+    void _checkBatchAgainstRecordIdsGroup(WithLock lk, const std::vector<OplogEntry>& ops);
+
+    /**
+     * At the end of a successful initial sync, persists the Replicated RecordIds group this sync
+     * joined, or logs why it joined none.
+     */
+    void _joinRecordIdsGroupOrLogWhyNot(WithLock lk,
+                                        OperationContext* opCtx,
+                                        Timestamp initialDataTimestamp);
 
     /**
      * Callback for oplog fetcher.
@@ -954,6 +1046,7 @@ private:
     std::unique_ptr<Fetcher> _fastCountTimestampStoreFetcher;    // (S)
     std::unique_ptr<Fetcher> _fastCountOldestOplogEntryFetcher;  // (S)
     std::unique_ptr<Fetcher> _fCVFetcher;                        // (S)
+    std::unique_ptr<Fetcher> _recordIdsGroupIdFetcher;           // (S)
     std::unique_ptr<MultiApplier> _applier;                      // (M)
     HostAndPort _syncSource;                                     // (M)
     std::unique_ptr<DBClientConnection> _client;                 // (M)
@@ -999,6 +1092,12 @@ private:
     // Set when an attempt that rewound fails while handling the extra entries it fetched, so that
     // the remaining attempts of this initial sync keep their original beginFetchingTimestamp.
     bool _skipInitiatingSetRewind = false;  // (M)
+
+    // The current attempt's beginFetchingTimestamp as the sync source's active transactions
+    // require it, before any rewind to the 'initiating set' entry or to the replicated fast count
+    // validAsOf. Entries before it are fetched but neither applied nor used to reconstruct
+    // transactions.
+    Timestamp _transactionsBeginFetchingTimestamp;  // (M)
 
     // Records {phase, entryTime} for each phase in the current attempt. (M)
     std::vector<std::pair<Phase, Date_t>> _phaseTransitions;  // (M)

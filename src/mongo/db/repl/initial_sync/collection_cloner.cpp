@@ -27,6 +27,7 @@
 #include "mongo/db/shard_role/ddl/list_indexes_gen.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
+#include "mongo/db/shard_role/shard_catalog/replicated_record_ids_util.h"
 #include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/logv2/log.h"
@@ -86,6 +87,11 @@ void waitWhileFailPointEnabled(FailPoint* failPoint,
             return fpNss.isEmpty() || fpNss == sourceNss;
         });
 }
+
+bool isJoiningRecordIdsGroup(InitialSyncSharedData* sharedData) {
+    std::lock_guard<InitialSyncSharedData> lk(*sharedData);
+    return sharedData->getRecordIdsGroup(lk).has_value();
+}
 }  // namespace
 
 CollectionCloner::CollectionCloner(const NamespaceString& sourceNss,
@@ -102,6 +108,10 @@ CollectionCloner::CollectionCloner(const NamespaceString& sourceNss,
       _sourceNss(sourceNss),
       _collectionOptions(collectionOptions),
       _recordIdsReplicated(recordIdsReplicated),
+      _cloneRecordIds(
+          recordIdsReplicated ||
+          (isReplicatedRecordIdsInScope(sourceNss, collectionOptions.clusteredIndex.has_value()) &&
+           isJoiningRecordIdsGroup(sharedData))),
       _sourceDbAndUuid(NamespaceString::kEmpty),
       _collectionClonerBatchSize(collectionClonerBatchSize.load()),
       _collStatsStage("collStats", this, &CollectionCloner::collStatsStage),
@@ -428,7 +438,7 @@ void CollectionCloner::runQuery() {
     ExhaustMode exhaustMode =
         collectionClonerUsesExhaust.load() ? ExhaustMode::kOn : ExhaustMode::kOff;
 
-    if (_recordIdsReplicated) {
+    if (_cloneRecordIds) {
         // The below projection returns a stream of documents in the format
         // {r: <recordId>, d: <original document>}.
         auto projection = BSON("_id" << 0 << "r" << BSON("$meta" << "recordId") << "d"
@@ -534,9 +544,9 @@ void CollectionCloner::insertDocumentsCallback(const executor::TaskExecutor::Cal
         _progressMeter.hit(int(docs.size()));
         invariant(_collLoader);
 
-        auto fn = [recordIdsReplicated =
-                       _recordIdsReplicated](const BSONObj& doc) -> std::pair<RecordId, BSONObj> {
-            if (recordIdsReplicated)
+        auto fn = [cloneRecordIds =
+                       _cloneRecordIds](const BSONObj& doc) -> std::pair<RecordId, BSONObj> {
+            if (cloneRecordIds)
                 return {RecordId(doc["r"].Long()), doc["d"].Obj()};
             return {RecordId(0), doc};
         };

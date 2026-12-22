@@ -4,6 +4,7 @@
 
 #include "mongo/db/repl/initial_sync/initial_syncer.h"
 
+#include "mongo/base/checked_cast.h"
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonobj.h"
@@ -29,9 +30,11 @@
 #include "mongo/db/repl/oplog_fetcher.h"
 #include "mongo/db/repl/oplog_fetcher_mock.h"
 #include "mongo/db/repl/optime.h"
+#include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/repl_set_config.h"
 #include "mongo/db/repl/replication_consistency_markers.h"
+#include "mongo/db/repl/replication_consistency_markers_gen.h"
 #include "mongo/db/repl/replication_consistency_markers_impl.h"
 #include "mongo/db/repl/replication_consistency_markers_mock.h"
 #include "mongo/db/repl/replication_coordinator.h"
@@ -49,6 +52,7 @@
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_id.h"
+#include "mongo/db/session/session_txn_record_gen.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/db/storage/ident.h"
@@ -73,6 +77,7 @@
 #include "mongo/rpc/metadata/repl_set_metadata.h"
 #include "mongo/stdx/type_traits.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -159,6 +164,33 @@ struct CollectionCloneInfo {
     std::shared_ptr<CollectionMockStats> stats = std::make_shared<CollectionMockStats>();
     CollectionBulkLoaderMock* loader = nullptr;
     Status status{ErrorCodes::NotYetInitialized, ""};
+};
+
+/**
+ * What the sync source reports when an initial sync attempt picks its beginFetchingTimestamp and
+ * beginApplyingTimestamp.
+ */
+struct SourceOplogBounds {
+    // The sync source's top of oplog, read as the defaultBeginFetchingTimestamp and again as the
+    // beginApplyingTimestamp.
+    int topOfOplog = 1;
+    // If set, the sync source's oldest active transaction started here, which moves the
+    // beginFetchingTimestamp back to it.
+    boost::optional<int> oldestActiveTransactionStart;
+    // If set, the sync source's oplog begins with an 'initiating set' entry here, and the attempt
+    // rewinds its beginFetchingTimestamp to it.
+    boost::optional<int> initiatingSetEntry;
+};
+
+/**
+ * What the sync source's 'local.replset.recordIdsGroupId' returns to each read of it.
+ */
+struct SourceGroupIdReads {
+    // The read before cloning.
+    std::vector<BSONObj> beforeCloning;
+    // The recheck after cloning, which an attempt makes only while it is joining a group. If none,
+    // the attempt must not make it.
+    boost::optional<std::vector<BSONObj>> afterCloning;
 };
 
 class InitialSyncerTest : public executor::ThreadPoolExecutorTest,
@@ -554,6 +586,36 @@ protected:
     void doSuccessfulInitialSyncWithOneBatch();
     OplogEntry doInitialSyncWithOneBatch();
 
+    /**
+     * Drives an attempt through cloning, from a sync source at the latest FCV that reports
+     * 'bounds' and answers the Replicated RecordIds groupId find before cloning with
+     * 'sourceGroupIdDocs'. The oplog fetcher returns 'fetchedOps', which start at the
+     * beginFetchingTimestamp and end at the stopTimestamp. 'beforeAnsweringGroupIdFind' runs while
+     * the groupId find waits for its response. Must run in the network thread.
+     */
+    void runAttemptThroughCloning(
+        std::vector<BSONObj> sourceGroupIdDocs,
+        const std::vector<BSONObj>& fetchedOps,
+        const SourceOplogBounds& bounds = {},
+        const std::function<void()>& beforeAnsweringGroupIdFind = [] {});
+
+    /**
+     * Drives an attempt from its stopTimestamp find to its end, after runAttemptThroughCloning()
+     * with the same 'fetchedOps'. Must run in the network thread.
+     */
+    void finishAttemptAfterCloning(const std::vector<BSONObj>& fetchedOps);
+
+    /**
+     * Runs an initial sync through runAttemptThroughCloning() and finishAttemptAfterCloning(), with
+     * the sync source answering the groupId reads with 'reads'. Fails on any request it does not
+     * expect, including a recheck after cloning that 'reads' does not answer.
+     */
+    void doInitialSyncReadingSourceRecordIdsGroup(
+        const SourceGroupIdReads& reads,
+        std::vector<BSONObj> fetchedOps,
+        const SourceOplogBounds& bounds = {},
+        const std::function<void()>& beforeAnsweringGroupIdFind = [] {});
+
     std::shared_ptr<TaskExecutorMock> _executorProxy;
     std::shared_ptr<executor::ThreadPoolTaskExecutor> _clonerExecutor;
 
@@ -772,6 +834,51 @@ BSONObj makeInitiatingSetOplogEntryObj(int t) {
                      << "ns"
                      << ""
                      << "wall" << Date_t() + Seconds(t) << "o" << BSON("msg" << kInitiatingSetMsg));
+}
+
+BSONObj makeRecordIdsGroupIdDoc(const RecordIdsGroupMembership& group) {
+    return RecordIdsGroupIdDocument(
+               std::string{kRecordIdsGroupIdDocId}, group.groupId, group.foundingOpTime)
+        .toBSON();
+}
+
+/**
+ * The sync source holds 'group' both before and after cloning.
+ */
+SourceGroupIdReads sourceHoldsThroughout(const RecordIdsGroupMembership& group) {
+    return {.beforeCloning = {makeRecordIdsGroupIdDoc(group)},
+            .afterCloning = std::vector{makeRecordIdsGroupIdDoc(group)}};
+}
+
+/**
+ * Asserts that 'request' reads the sync source's 'local.replset.recordIdsGroupId' document.
+ */
+void assertIsRecordIdsGroupIdFind(const executor::RemoteCommandRequest& request) {
+    ASSERT_EQUALS(NamespaceString::kDefaultRecordIdsGroupIdNamespace.dbName(), request.dbname);
+    ASSERT_EQUALS(NamespaceString::kDefaultRecordIdsGroupIdNamespace.coll(),
+                  request.cmdObj.getStringField("find"));
+    ASSERT_BSONOBJ_EQ(BSON("_id" << kRecordIdsGroupIdDocId),
+                      request.cmdObj.getObjectField("filter"));
+    ASSERT_BSONOBJ_EQ(ReadConcernArgs::kLocal.toBSONInner(),
+                      request.cmdObj.getObjectField("readConcern"));
+}
+
+/**
+ * Generates the no-op oplog entry a node writes when it becomes primary, announcing
+ * 'announcedGroup', or no group if none.
+ */
+BSONObj makeNewPrimaryNoopOplogEntryObj(
+    int t, const boost::optional<RecordIdsGroupMembership>& announcedGroup) {
+    NewPrimaryNoopObject o{std::string{kNewPrimaryMsg}};
+    if (announcedGroup) {
+        o.setRecordIdsGroup(
+            NewPrimaryRecordIdsGroup{announcedGroup->groupId, announcedGroup->foundingOpTime});
+    }
+    return BSON("ts" << Timestamp(t, 1) << "t" << 1LL << "v" << OplogEntry::kOplogVersion << "op"
+                     << "n"
+                     << "ns"
+                     << ""
+                     << "wall" << Date_t() + Seconds(t) << "o" << o.toBSON());
 }
 
 void assertFCVRequest(RemoteCommandRequest request) {
@@ -5072,6 +5179,528 @@ TEST_F(InitialSyncerTest,
         "skipRecoverUserWriteCriticalSections");
 
     doSuccessfulInitialSyncWithOneBatch();
+}
+
+void InitialSyncerTest::runAttemptThroughCloning(
+    std::vector<BSONObj> sourceGroupIdDocs,
+    const std::vector<BSONObj>& fetchedOps,
+    const SourceOplogBounds& bounds,
+    const std::function<void()>& beforeAnsweringGroupIdFind) {
+    auto net = getNet();
+
+    // Base rollback ID.
+    net->scheduleSuccessfulResponse(makeRollbackCheckerResponse(1));
+
+    // Oplog entry associated with the defaultBeginFetchingTimestamp.
+    processSuccessfulLastOplogEntryFetcherResponse({makeOplogEntryObj(bounds.topOfOplog)});
+
+    // Without an active transaction, the beginFetchingTimestamp is the
+    // defaultBeginFetchingTimestamp.
+    std::vector<BSONObj> activeTransactions;
+    if (bounds.oldestActiveTransactionStart) {
+        const OpTime start(Timestamp(*bounds.oldestActiveTransactionStart, 1), 1);
+        SessionTxnRecord txnRecord;
+        txnRecord.setSessionId(LogicalSessionId(UUID::gen(), SHA256Block::computeHash({})));
+        txnRecord.setTxnNum(1);
+        txnRecord.setLastWriteOpTime(start);
+        txnRecord.setLastWriteDate(Date_t());
+        txnRecord.setStartOpTime(start);
+        txnRecord.setState(DurableTxnStateEnum::kPrepared);
+        activeTransactions.push_back(txnRecord.toBSON());
+    }
+    auto request = net->scheduleSuccessfulResponse(makeCursorResponse(
+        0LL, NamespaceString::kSessionTransactionsTableNamespace, activeTransactions, true));
+    assertRemoteCommandNameEquals("find", request);
+    net->runReadyNetworkOperations();
+
+    if (bounds.initiatingSetEntry) {
+        processSuccessfulOldestOplogEntryFetcherResponse(
+            {makeInitiatingSetOplogEntryObj(*bounds.initiatingSetEntry)});
+    }
+
+    // Oplog entry associated with the beginApplyingTimestamp.
+    processSuccessfulLastOplogEntryFetcherResponse({makeOplogEntryObj(bounds.topOfOplog)});
+
+    // Hold the cloner until this returns, so the requests that follow cloning wait for the caller.
+    FailPointEnableBlock clonerFailpoint("hangAfterClonerStage", kListDatabasesFailPointData);
+
+    // featureFlagRecordIdsReplicated is enabled at the latest FCV.
+    // (Generic FCV reference): This FCV reference should exist across LTS binary versions.
+    FeatureCompatibilityVersionDocument fcvDoc;
+    fcvDoc.setVersion(multiversion::GenericFCV::kLatest);
+    processSuccessfulFCVFetcherResponse({fcvDoc.toBSON()});
+
+    // The groupId find on the sync source follows the FCV find.
+    verifyNextRequestCommandName("find");
+    assertIsRecordIdsGroupIdFind(net->getFrontOfReadyQueue()->getRequest());
+    beforeAnsweringGroupIdFind();
+    net->scheduleSuccessfulResponse(makeCursorResponse(
+        0LL, NamespaceString::kDefaultRecordIdsGroupIdNamespace, sourceGroupIdDocs));
+    net->runReadyNetworkOperations();
+
+    getOplogFetcher()->receiveBatch(1LL, fetchedOps);
+
+    // Cloning has not finished, so nothing has rechecked the sync source's group yet.
+    ASSERT_FALSE(net->hasReadyRequests());
+}
+
+void InitialSyncerTest::finishAttemptAfterCloning(const std::vector<BSONObj>& fetchedOps) {
+    auto net = getNet();
+
+    // Oplog entry associated with the stopTimestamp.
+    processSuccessfulLastOplogEntryFetcherResponse({fetchedOps.back()});
+
+    auto request = net->scheduleSuccessfulResponse(makeRollbackCheckerResponse(1));
+    assertRemoteCommandNameEquals("replSetGetRBID", request);
+    net->runReadyNetworkOperations();
+
+    // Deliver the cancellation status to _oplogFetcherCallback().
+    net->runReadyNetworkOperations();
+}
+
+void InitialSyncerTest::doInitialSyncReadingSourceRecordIdsGroup(
+    const SourceGroupIdReads& reads,
+    std::vector<BSONObj> fetchedOps,
+    const SourceOplogBounds& bounds,
+    const std::function<void()>& beforeAnsweringGroupIdFind) {
+    // The tearDown() restores the default.
+    initialSyncFetchFromInitiatingSetEntry = bounds.initiatingSetEntry.has_value();
+
+    auto initialSyncer = &getInitialSyncer();
+    auto opCtx = makeOpCtx();
+
+    _syncSourceSelector->setChooseNewSyncSourceResult_forTest(HostAndPort("localhost", 12345));
+    ASSERT_OK(initialSyncer->startup(opCtx.get(), maxAttempts));
+
+    auto net = getNet();
+    {
+        executor::NetworkInterfaceMock::InNetworkGuard guard(net);
+        runAttemptThroughCloning(
+            reads.beforeCloning, fetchedOps, bounds, beforeAnsweringGroupIdFind);
+
+        if (reads.afterCloning) {
+            assertIsRecordIdsGroupIdFind(net->scheduleSuccessfulResponse(makeCursorResponse(
+                0LL, NamespaceString::kDefaultRecordIdsGroupIdNamespace, *reads.afterCloning)));
+            net->runReadyNetworkOperations();
+        }
+
+        finishAttemptAfterCloning(fetchedOps);
+    }
+
+    initialSyncer->join();
+    serverGlobalParams.mutableFCV.reset();
+}
+
+// In these tests a timestamp 't' is Timestamp(t, 1). Unless a test passes SourceOplogBounds, the
+// sync source's top of oplog is 1, so the beginFetchingTimestamp and beginApplyingTimestamp are
+// both 1. The stopTimestamp is the last fetched entry.
+class InitialSyncerRecordIdsGroupTest : public InitialSyncerTest {
+protected:
+    boost::optional<RecordIdsGroupMembership> getStoredRecordIdsGroup() {
+        auto opCtx = makeOpCtx();
+        auto doc = _replicationProcess->getConsistencyMarkers()->getRecordIdsGroupId(opCtx.get());
+        if (!doc) {
+            return boost::none;
+        }
+        return RecordIdsGroupMembership{doc->getGroupId(), doc->getFoundingOpTime()};
+    }
+
+    boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroup() {
+        auto opCtx = makeOpCtx();
+        return _replicationProcess->getConsistencyMarkers()->getEffectiveRecordIdsGroupId(
+            opCtx.get());
+    }
+
+    /**
+     * Asserts that initial sync succeeded without joining a group, for 'reason'.
+     */
+    void assertCompletedGroupless(const unittest::LogCaptureGuard& logs,
+                                  std::string_view reason,
+                                  Timestamp timestamp = Timestamp()) {
+        ASSERT_OK(_lastApplied.getStatus());
+        ASSERT_FALSE(getStoredRecordIdsGroup());
+        ASSERT_FALSE(getEffectiveRecordIdsGroup());
+        ASSERT_EQUALS(1U,
+                      logs.countBSONContainingSubset(
+                          BSON("id" << 13823104 << "attr"
+                                    << BSON("reason" << reason << "timestamp" << timestamp))));
+    }
+
+    void assertJoined(const RecordIdsGroupMembership& group) {
+        ASSERT_OK(_lastApplied.getStatus());
+        ASSERT_EQUALS(group, getStoredRecordIdsGroup());
+        ASSERT_EQUALS(group, getEffectiveRecordIdsGroup());
+    }
+
+    // Reconstructing prepared transactions and recovering critical sections need a
+    // ServiceEntryPoint, which InitialSyncerTest does not construct.
+    FailPointEnableBlock _skipReconstructPreparedTransactions{
+        "skipReconstructPreparedTransactions"};
+    FailPointEnableBlock _skipRecoverUserWriteCriticalSections{
+        "skipRecoverUserWriteCriticalSections"};
+    unittest::ServerParameterGuard _featureFlag{"featureFlagRecordIdsReplicated", true};
+
+    // Founded at the beginFetchingTimestamp, by the new-primary no-op a sync source in the group
+    // returns as its first fetched entry.
+    const RecordIdsGroupMembership _sourceGroup{UUID::gen(), OpTime(Timestamp(1, 1), 1)};
+    const BSONObj _sourceGroupFoundingEntry = makeNewPrimaryNoopOplogEntryObj(1, _sourceGroup);
+    const RecordIdsGroupMembership _otherGroup{UUID::gen(), OpTime(Timestamp(2, 1), 1)};
+};
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       ReadsTheSyncSourceRecordIdsGroupAfterTheBeginApplyingTimestampAndBeforeCloning) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2.
+    // Expect: the groupId find follows the beginApplyingTimestamp and FCV finds and precedes any
+    // cloner request; joins _sourceGroup.
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(_sourceGroup),
+                                             {_sourceGroupFoundingEntry, makeOplogEntryObj(2)},
+                                             {},
+                                             [&] {
+                                                 // No cloner has contacted the sync source yet.
+                                                 ASSERT_EQUALS(0U, _mockServer->getCmdCount());
+                                                 ASSERT_EQUALS(0U, _mockServer->getQueryCount());
+                                             });
+    assertJoined(_sourceGroup);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, JoinsTheSyncSourceRecordIdsGroup) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2.
+    // Expect: joins _sourceGroup and logs 13823106.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(_sourceGroup),
+                                             {_sourceGroupFoundingEntry, makeOplogEntryObj(2)});
+    logs.stop();
+
+    assertJoined(_sourceGroup);
+    ASSERT_EQUALS(1U, logs.countBSONContainingSubset(BSON("id" << 13823106)));
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, CompletesGrouplessFromAGrouplessSyncSource) {
+    // Timestamps: beginFetching = beginApplying = 1; stop 2. The source has no group.
+    // Expect: groupless, "sourceGroupless"; no recheck after cloning.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup({}, {makeOplogEntryObj(1), makeOplogEntryObj(2)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "sourceGroupless");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenTheGroupWasFoundedAfterTheBeginFetchingTimestamp) {
+    // Timestamps: beginFetching = beginApplying = 1; founded 2 = stop.
+    // Expect: groupless, "foundedAfterBeginFetchingTxnTimestamp"; no recheck after cloning.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(
+        {.beforeCloning = {makeRecordIdsGroupIdDoc(_otherGroup)}},
+        {makeOplogEntryObj(1), makeNewPrimaryNoopOplogEntryObj(2, _otherGroup)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "foundedAfterBeginFetchingTxnTimestamp");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenATransactionFromBeforeTheGroupWasFoundedIsStillActive) {
+    // Timestamps: oldest active transaction 1 = beginFetching; founded 2; beginApplying 3; stop 4.
+    // Expect: groupless, "foundedAfterBeginFetchingTxnTimestamp", because committing that
+    // transaction would apply writes from before the group.
+    const RecordIdsGroupMembership group{UUID::gen(), OpTime(Timestamp(2, 1), 1)};
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup({.beforeCloning = {makeRecordIdsGroupIdDoc(group)}},
+                                             {makeOplogEntryObj(1),
+                                              makeNewPrimaryNoopOplogEntryObj(2, group),
+                                              makeOplogEntryObj(3),
+                                              makeOplogEntryObj(4)},
+                                             {.topOfOplog = 3, .oldestActiveTransactionStart = 1});
+    logs.stop();
+
+    ASSERT_EQUALS(
+        1U,
+        logs.countBSONContainingSubset(
+            BSON("id" << 13823103 << "attr" << BSON("beginFetchingTimestamp" << Timestamp(1, 1)))));
+    assertCompletedGroupless(logs, "foundedAfterBeginFetchingTxnTimestamp");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, JoinsWhenFetchingRewindsToBeforeTheGroupWasFounded) {
+    // Timestamps: 'initiating set' entry 1, where fetching rewinds to; founded 2; beginFetching =
+    // beginApplying = 3; stop 4.
+    // Expect: joins, because entries before the beginApplyingTimestamp are only written to the
+    // oplog.
+    const RecordIdsGroupMembership group{UUID::gen(), OpTime(Timestamp(2, 1), 1)};
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(group),
+                                             {makeInitiatingSetOplogEntryObj(1),
+                                              makeNewPrimaryNoopOplogEntryObj(2, group),
+                                              makeOplogEntryObj(3),
+                                              makeOplogEntryObj(4)},
+                                             {.topOfOplog = 3, .initiatingSetEntry = 1});
+
+    assertJoined(group);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       DoesNotReadTheSyncSourceRecordIdsGroupWhenTheFeatureIsDisabledAtItsFCV) {
+    // Timestamps: those of doSuccessfulInitialSyncWithOneBatch(), with the source at last-LTS.
+    // Expect: no groupId find; groupless, "featureDisabled".
+    unittest::LogCaptureGuard logs;
+    doSuccessfulInitialSyncWithOneBatch();
+    logs.stop();
+
+    assertCompletedGroupless(logs, "featureDisabled");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenANewPrimaryAnnouncesADifferentRecordIdsGroup) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; no-op announcing _otherGroup 2; stop
+    // 3.
+    // Expect: groupless, "newPrimaryNoopMismatch" at 2.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(_sourceGroup),
+                                             {_sourceGroupFoundingEntry,
+                                              makeNewPrimaryNoopOplogEntryObj(2, _otherGroup),
+                                              makeOplogEntryObj(3)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "newPrimaryNoopMismatch", Timestamp(2, 1));
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, CompletesGrouplessWhenAGrouplessNewPrimaryIsElected) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; no-op announcing no group 2; stop 3.
+    // Expect: groupless, "newPrimaryNoopMismatch" at 2.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(_sourceGroup),
+                                             {_sourceGroupFoundingEntry,
+                                              makeNewPrimaryNoopOplogEntryObj(2, boost::none),
+                                              makeOplogEntryObj(3)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "newPrimaryNoopMismatch", Timestamp(2, 1));
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, JoinsWhenANewPrimaryReannouncesTheRecordIdsGroup) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; no-op announcing _sourceGroup 2; stop
+    // 3.
+    // Expect: joins _sourceGroup.
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(_sourceGroup),
+                                             {_sourceGroupFoundingEntry,
+                                              makeNewPrimaryNoopOplogEntryObj(2, _sourceGroup),
+                                              makeOplogEntryObj(3)});
+
+    assertJoined(_sourceGroup);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, IgnoresNewPrimaryNoOpsFromBeforeTheGroupWasFounded) {
+    // Timestamps: 'initiating set' entry 1, where fetching rewinds to; groupless primary's no-op 2;
+    // founded 3; beginFetching = beginApplying = 4; stop 5.
+    // Expect: joins, because the no-op at 2 predates the group.
+    const RecordIdsGroupMembership group{UUID::gen(), OpTime(Timestamp(3, 1), 1)};
+    doInitialSyncReadingSourceRecordIdsGroup(sourceHoldsThroughout(group),
+                                             {makeInitiatingSetOplogEntryObj(1),
+                                              makeNewPrimaryNoopOplogEntryObj(2, boost::none),
+                                              makeNewPrimaryNoopOplogEntryObj(3, group),
+                                              makeOplogEntryObj(4),
+                                              makeOplogEntryObj(5)},
+                                             {.topOfOplog = 4, .initiatingSetEntry = 1});
+
+    assertJoined(group);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, StartupClearsAHeldRecordIdsGroup) {
+    // Timestamps: none. The node holds _sourceGroup before startup.
+    // Expect: startup clears the stored and in-memory group; the collection exists, empty.
+    auto opCtx = makeOpCtx();
+    auto consistencyMarkers = checked_cast<ReplicationConsistencyMarkersMock*>(
+        _replicationProcess->getConsistencyMarkers());
+    consistencyMarkers->replaceStoredRecordIdsGroupId_forTest(_sourceGroup);
+    consistencyMarkers->reloadEffectiveRecordIdsGroupId(opCtx.get());
+    ASSERT_EQUALS(_sourceGroup, consistencyMarkers->getEffectiveRecordIdsGroupId(opCtx.get()));
+
+    ASSERT_OK(getInitialSyncer().startup(opCtx.get(), maxAttempts));
+
+    ASSERT_FALSE(consistencyMarkers->getRecordIdsGroupId(opCtx.get()));
+    ASSERT_FALSE(consistencyMarkers->getEffectiveRecordIdsGroupId(opCtx.get()));
+    // The untimestamped clear drops the collection, which startup then recreates empty.
+    ASSERT_TRUE(consistencyMarkers->recordIdsGroupIdCollectionExists_forTest());
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       RecreatesTheRecordIdsGroupIdCollectionWhenCompletingGroupless) {
+    // Timestamps: beginFetching = beginApplying = 1; stop 2. The node holds _sourceGroup before
+    // startup and the source has no group.
+    // Expect: groupless, "sourceGroupless"; the groupId collection exists.
+    auto consistencyMarkers = checked_cast<ReplicationConsistencyMarkersMock*>(
+        _replicationProcess->getConsistencyMarkers());
+    {
+        auto opCtx = makeOpCtx();
+        consistencyMarkers->replaceStoredRecordIdsGroupId_forTest(_sourceGroup);
+        consistencyMarkers->reloadEffectiveRecordIdsGroupId(opCtx.get());
+    }
+
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup({}, {makeOplogEntryObj(1), makeOplogEntryObj(2)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "sourceGroupless");
+    // A mint at this node's first election writes into the collection.
+    ASSERT_TRUE(consistencyMarkers->recordIdsGroupIdCollectionExists_forTest());
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, PassesThroughRecordIdsGroupIdFetcherCallbackError) {
+    // Timestamps: beginFetching = beginApplying = 1. The groupId find before cloning fails.
+    // Expect: the attempt fails with OperationFailed.
+    auto initialSyncer = &getInitialSyncer();
+    auto opCtx = makeOpCtx();
+
+    _syncSourceSelector->setChooseNewSyncSourceResult_forTest(HostAndPort("localhost", 12345));
+    ASSERT_OK(initialSyncer->startup(opCtx.get(), maxAttempts));
+
+    auto net = getNet();
+    {
+        executor::NetworkInterfaceMock::InNetworkGuard guard(net);
+
+        // Base rollback ID.
+        net->scheduleSuccessfulResponse(makeRollbackCheckerResponse(1));
+
+        // Oplog entry associated with the defaultBeginFetchingTimestamp.
+        processSuccessfulLastOplogEntryFetcherResponse({makeOplogEntryObj(1)});
+
+        // No active transactions.
+        net->scheduleSuccessfulResponse(
+            makeCursorResponse(0LL, NamespaceString::kSessionTransactionsTableNamespace, {}, true));
+        net->runReadyNetworkOperations();
+
+        // Oplog entry associated with the beginApplyingTimestamp.
+        processSuccessfulLastOplogEntryFetcherResponse({makeOplogEntryObj(1)});
+
+        // (Generic FCV reference): This FCV reference should exist across LTS binary versions.
+        FeatureCompatibilityVersionDocument fcvDoc;
+        fcvDoc.setVersion(multiversion::GenericFCV::kLatest);
+        processSuccessfulFCVFetcherResponse({fcvDoc.toBSON()});
+
+        auto request = assertRemoteCommandNameEquals(
+            "find",
+            net->scheduleErrorResponse(
+                Status(ErrorCodes::OperationFailed, "find command failed at sync source")));
+        ASSERT_EQUALS(NamespaceString::kDefaultRecordIdsGroupIdNamespace.coll(),
+                      request.cmdObj.getStringField("find"));
+        net->runReadyNetworkOperations();
+    }
+
+    initialSyncer->join();
+    serverGlobalParams.mutableFCV.reset();
+    ASSERT_EQUALS(ErrorCodes::OperationFailed, _lastApplied);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenTheSyncSourceLosesItsRecordIdsGroupDuringCloning) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2. The recheck finds no group.
+    // Expect: groupless, "sourceMembershipChanged"; logs 13823102.
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(
+        {.beforeCloning = {makeRecordIdsGroupIdDoc(_sourceGroup)},
+         .afterCloning = std::vector<BSONObj>{}},
+        {_sourceGroupFoundingEntry, makeOplogEntryObj(2)});
+    logs.stop();
+
+    ASSERT_EQUALS(1U, logs.countBSONContainingSubset(BSON("id" << 13823102)));
+    assertCompletedGroupless(logs, "sourceMembershipChanged");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenTheSyncSourceChangesItsRecordIdsGroupDuringCloning) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; _otherGroup founded 2 = stop. The
+    // recheck finds _otherGroup.
+    // Expect: groupless, "sourceMembershipChanged".
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(
+        {.beforeCloning = {makeRecordIdsGroupIdDoc(_sourceGroup)},
+         .afterCloning = std::vector{makeRecordIdsGroupIdDoc(_otherGroup)}},
+        {_sourceGroupFoundingEntry, makeNewPrimaryNoopOplogEntryObj(2, _otherGroup)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "sourceMembershipChanged");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest,
+       CompletesGrouplessWhenTheSyncSourceRecordIdsGroupDoesNotParseAfterCloning) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2. The recheck finds a document
+    // that does not parse.
+    // Expect: groupless, "sourceMembershipChanged".
+    unittest::LogCaptureGuard logs;
+    doInitialSyncReadingSourceRecordIdsGroup(
+        {.beforeCloning = {makeRecordIdsGroupIdDoc(_sourceGroup)},
+         .afterCloning = std::vector{BSON("_id" << kRecordIdsGroupIdDocId << "groupId" << 1)}},
+        {_sourceGroupFoundingEntry, makeOplogEntryObj(2)});
+    logs.stop();
+
+    assertCompletedGroupless(logs, "sourceMembershipChanged");
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, RetriesTheRecordIdsGroupRecheckAfterANetworkError) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2. The recheck fails with
+    // HostUnreachable, then finds _sourceGroup.
+    // Expect: joins _sourceGroup.
+    const std::vector<BSONObj> fetchedOps{_sourceGroupFoundingEntry, makeOplogEntryObj(2)};
+    auto initialSyncer = &getInitialSyncer();
+    auto opCtx = makeOpCtx();
+
+    _syncSourceSelector->setChooseNewSyncSourceResult_forTest(HostAndPort("localhost", 12345));
+    ASSERT_OK(initialSyncer->startup(opCtx.get(), maxAttempts));
+
+    auto net = getNet();
+    {
+        executor::NetworkInterfaceMock::InNetworkGuard guard(net);
+        runAttemptThroughCloning({makeRecordIdsGroupIdDoc(_sourceGroup)}, fetchedOps);
+
+        // Cloning finishes once runAttemptThroughCloning() returns and releases the cloner, so the
+        // initial syncer's next request is the recheck after cloning.
+        assertIsRecordIdsGroupIdFind(net->scheduleErrorResponse(
+            Status(ErrorCodes::HostUnreachable, "sync source unreachable")));
+        net->runReadyNetworkOperations();
+
+        assertIsRecordIdsGroupIdFind(net->scheduleSuccessfulResponse(
+            makeCursorResponse(0LL,
+                               NamespaceString::kDefaultRecordIdsGroupIdNamespace,
+                               {makeRecordIdsGroupIdDoc(_sourceGroup)})));
+        net->runReadyNetworkOperations();
+
+        finishAttemptAfterCloning(fetchedOps);
+    }
+
+    initialSyncer->join();
+    serverGlobalParams.mutableFCV.reset();
+    // assertJoined() makes its own OperationContext on this client.
+    opCtx.reset();
+    assertJoined(_sourceGroup);
+}
+
+TEST_F(InitialSyncerRecordIdsGroupTest, FailsTheAttemptWhenTheRecordIdsGroupRecheckFails) {
+    // Timestamps: founded 1 = beginFetching = beginApplying; stop 2. The recheck fails with
+    // OperationFailed.
+    // Expect: the attempt fails with OperationFailed.
+    const std::vector<BSONObj> fetchedOps{_sourceGroupFoundingEntry, makeOplogEntryObj(2)};
+    auto initialSyncer = &getInitialSyncer();
+    auto opCtx = makeOpCtx();
+
+    _syncSourceSelector->setChooseNewSyncSourceResult_forTest(HostAndPort("localhost", 12345));
+    ASSERT_OK(initialSyncer->startup(opCtx.get(), maxAttempts));
+
+    auto net = getNet();
+    {
+        executor::NetworkInterfaceMock::InNetworkGuard guard(net);
+        runAttemptThroughCloning({makeRecordIdsGroupIdDoc(_sourceGroup)}, fetchedOps);
+
+        // Cloning finishes once runAttemptThroughCloning() returns and releases the cloner, so the
+        // initial syncer's next request is the recheck after cloning.
+        assertIsRecordIdsGroupIdFind(net->scheduleErrorResponse(
+            Status(ErrorCodes::OperationFailed, "find command failed at sync source")));
+        net->runReadyNetworkOperations();
+
+        // Deliver the cancellation status to _oplogFetcherCallback().
+        net->runReadyNetworkOperations();
+    }
+
+    initialSyncer->join();
+    serverGlobalParams.mutableFCV.reset();
+    ASSERT_EQUALS(ErrorCodes::OperationFailed, _lastApplied);
 }
 
 TEST_F(InitialSyncerTest,

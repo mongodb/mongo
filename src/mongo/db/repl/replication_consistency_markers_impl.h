@@ -77,6 +77,9 @@ public:
     void setRecordIdsGroupId(OperationContext* opCtx,
                              const UUID& groupId,
                              const OpTime& foundingOpTime) override;
+    void adoptRecordIdsGroupId(OperationContext* opCtx,
+                               const UUID& groupId,
+                               const OpTime& foundingOpTime) override;
     boost::optional<RecordIdsGroupIdDocument> getRecordIdsGroupId(OperationContext* opCtx) override;
     boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupId(
         OperationContext* opCtx) const override;
@@ -86,6 +89,14 @@ public:
     void clearRecordIdsGroupId(OperationContext* opCtx, RecordIdsGroupIdClearMode mode) override;
 
 private:
+    /**
+     * Inserts the recordIdsGroupId document into the empty recordIdsGroupId collection and updates
+     * the effective membership when the caller's WriteUnitOfWork commits.
+     */
+    void _insertRecordIdsGroupId(OperationContext* opCtx,
+                                 const UUID& groupId,
+                                 const OpTime& foundingOpTime);
+
     /**
      * Reads the MinValid document from disk.
      * Returns boost::none if not present.

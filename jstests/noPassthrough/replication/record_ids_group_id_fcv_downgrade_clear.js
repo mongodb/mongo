@@ -64,15 +64,15 @@ describe("Replicated RecordIds groupId clear at FCV downgrade", function () {
         this.rst.stopSet();
     });
 
-    it("mints at the first election and at the other node's election", function () {
+    it("mints at the first election, and the secondary joins in initial sync", function () {
         this.group0 = getGroupIdDoc(this.node0);
         assert(this.group0, "the first primary minted no groupId", {host: this.node0.host});
-        assert.eq(getGroupIdDoc(this.node1), null, "secondaries hold no groupId");
+        assert.docEq(this.group0, getGroupIdDoc(this.node1), "the secondary did not join");
 
-        // Elect the other node so that both members hold a marker when the downgrade runs.
+        // Elect the other node, which re-announces the group, so that the downgrade runs on it.
         this.rst.stepUp(this.node1);
         assert.eq(this.rst.getPrimary(), this.node1);
-        assert(getGroupIdDoc(this.node1), "the second election minted no groupId");
+        assert.docEq(this.group0, getGroupIdDoc(this.node1));
     });
 
     it("clears both markers, fenced, at downgrade", function () {
