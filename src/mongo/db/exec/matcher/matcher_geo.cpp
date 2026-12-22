@@ -119,6 +119,12 @@ void MatchesSingleElementEvaluator::visit(const InternalBucketGeoWithinMatchExpr
 
 namespace {
 
+// Margin added to a bucket's bounding rectangle so that floating-point error in the S2Point to
+// S2LatLng round trip can never exclude a point on the rectangle's edge. 1e-16 is typically one ulp
+// here so using 1e-12 to be safe.Over-matching here is always safe: the bucket is unpacked and each
+// measurement is checked exactly. Under-matching drops results.
+constexpr double kBoundingRectMarginRadians = 1e-12;
+
 /**
  * Dereference a path, treating each component of the path as an object field-name.
  *
@@ -242,17 +248,29 @@ bool matchesBSONObj(const InternalBucketGeoWithinMatchExpression* expr, const BS
         // different latitudes. This can flip min > max by the smallest
         // representable amount, which fails R1Interval's validity check.
         // FromPointPair swaps if needed, avoiding the assertion.
-        // Longitude does not have an equivalent precision issue: atan2(y,x) always
-        // returns values in [-pi, pi], and S1Interval permits lo > hi for
-        // antimeridian wrapping. We use the directed S1Interval constructor instead
-        // of FromPointPair because FromPointPair always picks the shorter arc
-        // (<= 180 degrees), which would shrink bounding boxes wider than 180
-        // degrees to their complement.
+        //
+        // Longitude is not recovered exactly either: atan2(y,x) takes inputs that
+        // are both scaled by cos(lat), so the same longitude can come back one ulp
+        // apart at different latitudes. S1Interval permits lo > hi for antimeridian
+        // wrapping, so no swap is needed, but the one-ulp error matters when the
+        // rectangle edge lies on an S2 cube-face boundary (longitude +/-45 or
+        // +/-135 near the equator): the edge and a query point on it can land on
+        // different faces, their cell coverings share no cell, and the bucket is
+        // wrongly pruned. The rectangle is therefore expanded by a
+        // tiny margin below so that points on its boundary always intersect it.
+        //
+        // We use the directed S1Interval constructor instead of FromPointPair
+        // because FromPointPair always picks the shorter arc (<= 180 degrees),
+        // which would shrink bounding boxes wider than 180 degrees to their
+        // complement.
         const S2LatLng minLatLng(minPoint.point);
         const S2LatLng maxLatLng(maxPoint.point);
-        const S2LatLngRect rect(
-            R1Interval::FromPointPair(minLatLng.lat().radians(), maxLatLng.lat().radians()),
-            S1Interval(minLatLng.lng().radians(), maxLatLng.lng().radians()));
+        const S2LatLngRect rect =
+            S2LatLngRect(
+                R1Interval::FromPointPair(minLatLng.lat().radians(), maxLatLng.lat().radians()),
+                S1Interval(minLatLng.lng().radians(), maxLatLng.lng().radians()))
+                .Expanded(
+                    S2LatLng::FromRadians(kBoundingRectMarginRadians, kBoundingRectMarginRadians));
 
         S2RegionCoverer coverer;
         S2CellUnion cellUnionRect;
