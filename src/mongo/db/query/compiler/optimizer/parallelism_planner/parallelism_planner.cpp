@@ -16,16 +16,36 @@ namespace mongo::parallelism_planner {
 
 namespace {
 
-bool isParallelEligible(const QuerySolutionNode& root) {
-    if (!root.isParallelEligible()) {
-        return false;
-    }
-    for (const auto& child : root.children) {
-        if (!isParallelEligible(*child)) {
-            return false;
+/**
+ * For a plan that is a single chain of nodes, returns a pointer to the shallowest node that is
+ * parallelizable and has only parallelizable nodes below it. Returns nullptr if no such node
+ * exists.
+ */
+const QuerySolutionNode* parallelPrefixRoot(const QuerySolutionNode& root) {
+    const QuerySolutionNode* prefix = nullptr;
+    for (const QuerySolutionNode* currNode = &root; currNode;
+         currNode = currNode->children.empty() ? nullptr : currNode->children[0].get()) {
+        // Nodes with multiple children (e.g. index intersection) are not yet supported.
+        if (currNode->children.size() > 1) {
+            return nullptr;
+        }
+
+        switch (currNode->parallelEligibility()) {
+            case ParallelEligibility::kDisallowed:
+                return nullptr;
+            case ParallelEligibility::kSerialOnly:
+                prefix = nullptr;
+                break;
+            case ParallelEligibility::kParallelizable:
+                if (!prefix) {
+                    prefix = currNode;
+                }
+                break;
         }
     }
-    return true;
+    // A serial-only node resets the prefix to nullptr, so it is only set if it reaches down to the
+    // leaf.
+    return prefix;
 }
 
 /**
@@ -60,7 +80,7 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     // The parallel plan cannot yet track where a pipeline extension starts. A non-leading $match
     // is pushed down as an extension and would otherwise look eligible.
     // TODO SERVER-138512 Support for extensions.
-    if (!solution.root() || solution.hasExtension() || !isParallelEligible(*solution.root())) {
+    if (!solution.root() || solution.hasExtension()) {
         return ParallelPlanReason::kUnsupportedNode;
     }
 
@@ -95,27 +115,47 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     return ParallelPlanReason::kPassedHeuristicGates;
 }
 
-std::unique_ptr<QuerySolutionNode> buildParallelPlan(const QuerySolutionNode& serialRoot,
-                                                     const ParallelismPlannerContext& ctx) {
+/**
+ * Returns the parallel plan for 'serialRoot' for the prefix of the plan which is parallelizable.
+ *
+ * Nodes above 'parallelEligiblePrefix' are left unchanged and run serially.
+ */
+std::unique_ptr<QuerySolutionNode> buildParallelPlan(
+    const QuerySolutionNode& serialRoot,
+    const QuerySolutionNode& parallelEligiblePrefix,
+    const ParallelismPlannerContext& ctx) {
     tassert(13623301, "buildParallelPlan() called with a serial context", ctx.maxDoP() > 1);
 
     auto root = serialRoot.clone();
 
+    // Walk the serial plan and its copy together, down to the copy of the prefix.
+    const QuerySolutionNode* serial = &serialRoot;
+    std::unique_ptr<QuerySolutionNode>* slot = &root;
+    while (serial != &parallelEligiblePrefix) {
+        tassert(13797000,
+                "the parallel prefix is not in the plan, or its copy does not have the same shape",
+                serial->children.size() == 1 && (*slot)->children.size() == 1);
+        serial = serial->children[0].get();
+        slot = &(*slot)->children[0];
+    }
+    std::unique_ptr<QuerySolutionNode>& cloneParallelPrefix = *slot;
+
     // Phase 1: Select parallel physical operators.
-    selectPhysicalOperators(root, ctx);
+    selectPhysicalOperators(cloneParallelPrefix, ctx);
 
     // Phase 2: Annotate each node with the distribution it produces, inserting exchange operators
     // wherever a child does not satisfy its parent's requirement.
-    planDistribution(*root, ctx);
+    planDistribution(*cloneParallelPrefix, ctx);
 
-    // The root must be unpartitioned, as the final query result should be gathered into a single
-    // stream.
-    const auto rootType = root->distribution().type;
+    // The prefix must be unpartitioned, as whatever consumes it, whether the serial suffix or the
+    // query result, expects a single stream.
+    const auto prefixType = cloneParallelPrefix->distribution().type;
     tassert(13623103,
             "a replicated plan root cannot be gathered",
-            rootType != DistributionType::Replicated);
-    if (rootType != DistributionType::Unpartitioned) {
-        root = insertExchangeFor(std::move(root), RequiredDistribution::unpartitioned());
+            prefixType != DistributionType::Replicated);
+    if (prefixType != DistributionType::Unpartitioned) {
+        cloneParallelPrefix = insertExchangeFor(std::move(cloneParallelPrefix),
+                                                RequiredDistribution::unpartitioned());
     }
     return root;
 }
@@ -131,10 +171,21 @@ std::unique_ptr<QuerySolution> addParallelPlan(const CanonicalQuery& cq,
         solution->setParallelPlanExplain({ParallelPlanDecision::kSerial, reason});
         return std::move(solution);
     }
+
+    // Extract the eligible parallel prefix if one exists.
+    const auto* prefixRoot = parallelPrefixRoot(*solution->root());
+    if (!prefixRoot) {
+        solution->setParallelPlanExplain(
+            {ParallelPlanDecision::kSerial, ParallelPlanReason::kUnsupportedNode});
+        return std::move(solution);
+    }
     const ParallelismPlannerContext ctx(
         cq.getExpCtx()->getQueryKnobConfiguration().getMaxDegreeOfParallelism());
 
-    solution->setParallelRoot(buildParallelPlan(*solution->root(), ctx));
+    // Copy the serial plan, with its parallelizable prefix planned to run on the workers below a
+    // gather.
+    solution->setParallelRoot(buildParallelPlan(*solution->root(), *prefixRoot, ctx));
+
     // There is no cost model yet to compare the plans, so having passed every gate is the whole
     // case for the parallel plan.
     solution->setParallelPlanExplain({ParallelPlanDecision::kParallel, reason});

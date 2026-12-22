@@ -2944,15 +2944,16 @@ DEATH_TEST_REGEX(QuerySolutionDeathTest, ParallelRootMustBeNonNull, "13623412") 
     solution.setParallelRoot(nullptr);
 }
 
-TEST(QuerySolutionTest, ParallelEligibleNodes) {
+TEST(QuerySolutionTest, ParallelEligibilityOfNodes) {
     const NamespaceString mainNss = NamespaceString::createNamespaceString_forTest("db.main");
     auto scan = [] {
         return std::make_unique<CollectionScanNode>();
     };
 
-    ASSERT_TRUE(scan()->isParallelEligible());
-    ASSERT_TRUE(ShardingFilterNode().isParallelEligible());
-    ASSERT_TRUE(ExchangeNode(scan(), ExchangeRouting::gather(false)).isParallelEligible());
+    ASSERT_EQ(scan()->parallelEligibility(), ParallelEligibility::kParallelizable);
+    ASSERT_EQ(ShardingFilterNode().parallelEligibility(), ParallelEligibility::kParallelizable);
+    ASSERT_EQ(ExchangeNode(scan(), ExchangeRouting::gather(false)).parallelEligibility(),
+              ParallelEligibility::kParallelizable);
 
     const std::vector<std::pair<std::string, std::function<void(CollectionScanNode&)>>> variants{
         {"clusteredIndex",
@@ -2970,6 +2971,22 @@ TEST(QuerySolutionTest, ParallelEligibleNodes) {
         {"reverse",
          [](auto& n) {
              n.direction = -1;
+         }},
+        {"shouldTrackLatestOplogTimestamp",
+         [](auto& n) {
+             n.shouldTrackLatestOplogTimestamp = true;
+         }},
+        {"assertTsHasNotFallenOff",
+         [](auto& n) {
+             n.assertTsHasNotFallenOff = Timestamp(1, 1);
+         }},
+        {"shouldWaitForOplogVisibility",
+         [](auto& n) {
+             n.shouldWaitForOplogVisibility = true;
+         }},
+        {"stopApplyingFilterAfterFirstMatch",
+         [](auto& n) {
+             n.stopApplyingFilterAfterFirstMatch = true;
          }},
         {"tailable",
          [](auto& n) {
@@ -2994,25 +3011,48 @@ TEST(QuerySolutionTest, ParallelEligibleNodes) {
     for (const auto& [name, mutate] : variants) {
         CollectionScanNode node;
         mutate(node);
-        ASSERT_FALSE(node.isParallelEligible()) << name;
+        ASSERT_EQ(node.parallelEligibility(), ParallelEligibility::kSerialOnly) << name;
     }
 
     auto [filter, projection] = createMatchExprAndProjection(BSONObj(), BSON("a" << 1));
-    ASSERT_TRUE(MatchNode(scan(), filter->clone()).isParallelEligible());
+    ASSERT_EQ(MatchNode(scan(), filter->clone()).parallelEligibility(),
+              ParallelEligibility::kParallelizable);
 
-    ASSERT_TRUE(ProjectionNodeDefault(scan(), filter.get(), projection).isParallelEligible());
-    ASSERT_TRUE(ProjectionNodeSimple(scan(), filter.get(), projection).isParallelEligible());
-    // A covered projection reads index keys, so it needs an index scan, which is not supported yet.
-    ASSERT_FALSE(ProjectionNodeCovered(scan(), filter.get(), projection, BSON("a" << 1))
-                     .isParallelEligible());
+    ASSERT_EQ(ProjectionNodeDefault(scan(), filter.get(), projection).parallelEligibility(),
+              ParallelEligibility::kParallelizable);
+    ASSERT_EQ(ProjectionNodeSimple(scan(), filter.get(), projection).parallelEligibility(),
+              ParallelEligibility::kParallelizable);
 
-    // Everything else is opted out by default.
+    // Nodes that are correct above the gather but are not run on the workers. A covered projection
+    // reads index keys, so it needs an index scan, which is not supported yet.
+    ASSERT_EQ(ProjectionNodeCovered(scan(), filter.get(), projection, BSON("a" << 1))
+                  .parallelEligibility(),
+              ParallelEligibility::kSerialOnly);
+    ASSERT_EQ(SortKeyGeneratorNode().parallelEligibility(), ParallelEligibility::kSerialOnly);
+    ASSERT_EQ(ReturnKeyNode(scan(), {}).parallelEligibility(), ParallelEligibility::kSerialOnly);
+    ASSERT_EQ(FetchNode(scan(), mainNss).parallelEligibility(), ParallelEligibility::kSerialOnly);
+
+    // A limit or a skip is disallowed everywhere, even if absorbed into a sort node.
+    ASSERT_EQ(LimitNode(scan(), 1, LimitSkipParameterization::Disabled).parallelEligibility(),
+              ParallelEligibility::kDisallowed);
+    ASSERT_EQ(SkipNode(scan(), 1, LimitSkipParameterization::Disabled).parallelEligibility(),
+              ParallelEligibility::kDisallowed);
+    auto sortWithLimit = [&](size_t limit) {
+        return SortNodeDefault(scan(),
+                               BSON("a" << 1),
+                               limit,
+                               LimitSkipParameterization::Disabled,
+                               /*maxMemoryUsageBytes=*/1024 * 1024)
+            .parallelEligibility();
+    };
+    ASSERT_EQ(sortWithLimit(0), ParallelEligibility::kSerialOnly);
+    ASSERT_EQ(sortWithLimit(10), ParallelEligibility::kDisallowed);
+
+    // Everything else declines by default.
     auto indexScan =
         std::make_unique<IndexScanNode>(mainNss, buildSimpleIndexEntry(BSON("a" << 1)));
-    ASSERT_FALSE(indexScan->isParallelEligible());
-    ASSERT_FALSE(FetchNode(std::move(indexScan), mainNss).isParallelEligible());
-    ASSERT_FALSE(LimitNode(scan(), 1, LimitSkipParameterization::Disabled).isParallelEligible());
-    ASSERT_FALSE(SkipNode(scan(), 1, LimitSkipParameterization::Disabled).isParallelEligible());
+    ASSERT_EQ(indexScan->parallelEligibility(), ParallelEligibility::kDisallowed);
+    ASSERT_EQ(SentinelNode().parallelEligibility(), ParallelEligibility::kDisallowed);
 }
 
 TEST(QuerySolutionTest, GroupNodeCloneKeepsPhysicalProps) {

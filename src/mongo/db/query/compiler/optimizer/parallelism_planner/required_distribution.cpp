@@ -62,7 +62,7 @@ std::vector<RequiredDistribution> childRequirements(const QuerySolutionNode& par
             return std::vector<RequiredDistribution>(parent.children.size(),
                                                      RequiredDistribution::any());
 
-        // Every node type that opts in to isParallelEligible() needs a case above.
+        // Every node type that reports kParallelizable needs a case above.
         default:
             MONGO_UNREACHABLE_TASSERT(13623106);
     }
@@ -116,7 +116,7 @@ void planDistribution(QuerySolutionNode& node, const ParallelismPlannerContext& 
     tassert(13623108,
             str::stream() << "parallelism planner reached a node that is not parallel eligible: "
                           << nodeStageTypeToString(&node),
-            node.isParallelEligible());
+            node.parallelEligibility() == ParallelEligibility::kParallelizable);
 
     const auto reqs = childRequirements(node);
     invariant(reqs.size() == node.children.size());
@@ -154,7 +154,7 @@ void planDistribution(QuerySolutionNode& node, const ParallelismPlannerContext& 
             node.setDistribution(projectionDistribution(static_cast<const ProjectionNode&>(node)));
             break;
 
-        // Every node type that opts in to isParallelEligible() needs a case above.
+        // Every node type that reports kParallelizable needs a case above.
         default:
             MONGO_UNREACHABLE_TASSERT(13623109);
     }

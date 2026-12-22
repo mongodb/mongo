@@ -227,8 +227,8 @@ TEST(ExchangeNodeTest, ForwardsFetchedAndFieldAvailabilityFromChild) {
 // Tests for planDistribution() and insertExchangeFor().
 //
 
-DEATH_TEST_REGEX(PlanDistributionDeathTest, IneligibleNodeIsRejected, "13623108") {
-    IneligibleNode node(scan());
+DEATH_TEST_REGEX(PlanDistributionDeathTest, SerialOnlyNodeIsRejected, "13623108") {
+    SerialOnlyNode node(scan());
     planDistribution(node, kParallelCtx);
 }
 

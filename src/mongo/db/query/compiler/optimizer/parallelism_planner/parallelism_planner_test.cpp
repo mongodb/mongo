@@ -70,6 +70,17 @@ protected:
     }
 
 
+    // The stage types from 'root' down to the leaf of a plan that is a single chain of nodes.
+    static std::vector<StageType> stagesFromRoot(const QuerySolutionNode& root) {
+        std::vector<StageType> stages;
+        for (const QuerySolutionNode* node = &root; node;
+             node = node->children.empty() ? nullptr : node->children[0].get()) {
+            ASSERT_LTE(node->children.size(), 1U) << nodeStageTypeToString(node);
+            stages.push_back(node->getType());
+        }
+        return stages;
+    }
+
     static void assertEveryEdgeSatisfiesItsRequirement(const QuerySolutionNode& node) {
         const auto reqs = childRequirements(node);
         ASSERT_EQ(reqs.size(), node.children.size());
@@ -125,11 +136,21 @@ protected:
         ASSERT(solution.parallelPlanExplain()->reason == reason);
     }
 
-    bool isEligible(std::unique_ptr<QuerySolution> solution,
-                    std::function<void(FindCommandRequest&)> mutateFind = nullptr,
-                    const NamespaceString& nss = kNss) {
+    // Plans 'solution' and asserts that all of it runs on the workers, below a gather at the root.
+    void assertFullyParallelized(std::unique_ptr<QuerySolution> solution,
+                                 std::function<void(FindCommandRequest&)> mutateFind = nullptr,
+                                 const NamespaceString& nss = kNss) {
         solution = addParallelPlan(std::move(solution), std::move(mutateFind), nss);
-        return solution->hasParallelRoot();
+        ASSERT_TRUE(solution->hasParallelRoot());
+        ASSERT_EQ(solution->parallelRoot()->getType(), STAGE_EXCHANGE);
+    }
+
+    // Plans 'solution' and asserts that no part of it is parallelized.
+    void assertNotParallelized(std::unique_ptr<QuerySolution> solution,
+                               std::function<void(FindCommandRequest&)> mutateFind = nullptr,
+                               const NamespaceString& nss = kNss) {
+        solution = addParallelPlan(std::move(solution), std::move(mutateFind), nss);
+        ASSERT_FALSE(solution->hasParallelRoot());
     }
 };
 
@@ -195,111 +216,155 @@ TEST_F(ParallelPlannerTest, ProjectionStaysInsideTheParallelSection) {
     ASSERT_EQ(solution->root()->getType(), STAGE_PROJECTION_SIMPLE);
 }
 
-TEST_F(ParallelPlannerTest, ProjectionOverAnIneligibleNodeStaysSerial) {
+TEST_F(ParallelPlannerTest, ProjectionOverADisallowedNodeStaysSerial) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(
-        isEligible(solutionWithRoot(projectionOver(ineligibleOver(scan()), BSON("a" << 1)))));
+    auto disallowed = std::make_unique<LimitNode>(scan(), 10, LimitSkipParameterization::Disabled);
+    assertNotParallelized(solutionWithRoot(projectionOver(std::move(disallowed), BSON("a" << 1))));
 }
 
 TEST_F(ParallelPlannerTest, PlainCollectionScanPassesEveryGate) {
     auto enabled = defaultPQConfig();
-    ASSERT_TRUE(isEligible(collScanSolution()));
+    assertFullyParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, DisabledByDefault) {
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, RequiresEnableParallelQuery) {
     auto enabled = defaultPQConfig();
     QueryKnobGuardForTest enableOff{operationContext(), "internalQueryEnableParallelQuery", false};
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, RequiresMaxDegreeOfParallelismAboveOne) {
     auto enabled = defaultPQConfig();
     QueryKnobGuardForTest serial{operationContext(), "internalQueryMaxDegreeOfParallelism", 1};
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, AllowsPassThroughNodesAboveTheScan) {
     auto enabled = defaultPQConfig();
-    ASSERT_TRUE(isEligible(solutionWithRoot(matchOver(scan()))));
-    ASSERT_TRUE(isEligible(solutionWithRoot(matchOver(matchOver(scan())))));
+    assertFullyParallelized(solutionWithRoot(matchOver(scan())));
+    assertFullyParallelized(solutionWithRoot(matchOver(matchOver(scan()))));
 }
 
-TEST_F(ParallelPlannerTest, AnyIneligibleNodeMakesTheWholeTreeIneligible) {
+TEST_F(ParallelPlannerTest, SerialOnlyNodesRunAboveTheParallelPrefix) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(isEligible(solutionWithRoot(ineligibleOver(scan()))));
-    // Below an eligible node, and not just at the root.
-    ASSERT_FALSE(isEligible(solutionWithRoot(matchOver(ineligibleOver(scan())))));
+
+    // The serial-only node, a projection here, stays on top of the gather: SERIAL_ONLY -> GATHER ->
+    // COLLSCAN.
+    auto solution = addParallelPlan(solutionWithRoot(serialOnlyOver(scan())));
+    ASSERT_TRUE(solution->hasParallelRoot());
+    ASSERT_EQ(stagesFromRoot(*solution->parallelRoot()),
+              (std::vector<StageType>{STAGE_PROJECTION_SIMPLE, STAGE_EXCHANGE, STAGE_COLLSCAN}));
+    // The gather produces a single stream. The serial suffix above it is not annotated.
+    const auto* gather = solution->parallelRoot()->children[0].get();
+    ASSERT_TRUE(gather->getType() == STAGE_EXCHANGE);
+    ASSERT_EQ(gather->distribution().type, DistributionType::Unpartitioned);
+    ASSERT_FALSE(solution->parallelRoot()->physicalProps.has_value());
+
+    // A parallelizable node above a serial-only one is part of the suffix too, and there is still
+    // a single gather: MATCH -> SERIAL_ONLY -> GATHER -> COLLSCAN.
+    solution = addParallelPlan(solutionWithRoot(matchOver(serialOnlyOver(scan()))));
+    ASSERT_EQ(stagesFromRoot(*solution->parallelRoot()),
+              (std::vector<StageType>{
+                  STAGE_MATCH, STAGE_PROJECTION_SIMPLE, STAGE_EXCHANGE, STAGE_COLLSCAN}));
+}
+
+TEST_F(ParallelPlannerTest, ParallelizesEligiblePrefix) {
+    auto enabled = defaultPQConfig();
+    // SORT -> MATCH -> COLLSCAN: a sort does not care what order its input arrives in, so the
+    // gather goes right below it.
+    auto solution = addParallelPlan(
+        solutionWithRoot(std::make_unique<SortNodeDefault>(matchOver(scan()),
+                                                           BSON("a" << 1),
+                                                           /*limit=*/0,
+                                                           LimitSkipParameterization::Disabled,
+                                                           /*maxMemoryUsageBytes=*/1024 * 1024)));
+    ASSERT_EQ(
+        stagesFromRoot(*solution->parallelRoot()),
+        (std::vector<StageType>{STAGE_SORT_DEFAULT, STAGE_EXCHANGE, STAGE_MATCH, STAGE_COLLSCAN}));
+
+    // The serial plan is untouched.
+    ASSERT_EQ(stagesFromRoot(*solution->root()),
+              (std::vector<StageType>{STAGE_SORT_DEFAULT, STAGE_MATCH, STAGE_COLLSCAN}));
 }
 
 TEST_F(ParallelPlannerTest, DeclinesSolutionsWithoutARoot) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(isEligible(std::make_unique<QuerySolution>()));
+    assertNotParallelized(std::make_unique<QuerySolution>());
 }
 
-TEST_F(ParallelPlannerTest, DeclinesQueriesWithALimit) {
+TEST_F(ParallelPlannerTest, DeclinesQueriesWithALimitOrSkip) {
     auto enabled = defaultPQConfig();
-    // Planning represents a limit as a LimitNode, which is not parallel eligible.
-    ASSERT_FALSE(isEligible(solutionWithRoot(
-        std::make_unique<LimitNode>(scan(), 10, LimitSkipParameterization::Disabled))));
+    assertNotParallelized(solutionWithRoot(
+        std::make_unique<LimitNode>(scan(), 10, LimitSkipParameterization::Disabled)));
+    assertNotParallelized(solutionWithRoot(
+        std::make_unique<SkipNode>(scan(), 5, LimitSkipParameterization::Disabled)));
+    assertNotParallelized(
+        solutionWithRoot(std::make_unique<SortNodeDefault>(scan(),
+                                                           BSON("a" << 1),
+                                                           /*limit=*/10,
+                                                           LimitSkipParameterization::Disabled,
+                                                           /*maxMemoryUsageBytes=*/1024 * 1024)));
 }
 
 TEST_F(ParallelPlannerTest, DeclinesNaturalHint) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(
-        isEligible(collScanSolution(), [](auto& find) { find.setHint(BSON("$natural" << 1)); }));
-    ASSERT_FALSE(
-        isEligible(collScanSolution(), [](auto& find) { find.setHint(BSON("$natural" << -1)); }));
+    assertNotParallelized(collScanSolution(),
+                          [](auto& find) { find.setHint(BSON("$natural" << 1)); });
+    assertNotParallelized(collScanSolution(),
+                          [](auto& find) { find.setHint(BSON("$natural" << -1)); });
 }
 
 TEST_F(ParallelPlannerTest, DeclinesNaturalSort) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(
-        isEligible(collScanSolution(), [](auto& find) { find.setSort(BSON("$natural" << 1)); }));
+    assertNotParallelized(collScanSolution(),
+                          [](auto& find) { find.setSort(BSON("$natural" << 1)); });
 }
 
 TEST_F(ParallelPlannerTest, DeclinesWhenQuerySettingsAreApplied) {
     auto enabled = defaultPQConfig();
     querySettingsApplied = true;
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 
     querySettingsApplied = false;
-    ASSERT_TRUE(isEligible(collScanSolution()));
+    assertFullyParallelized(collScanSolution());
 }
 
-TEST_F(ParallelPlannerTest, DeclinesSortNodes) {
+TEST_F(ParallelPlannerTest, ParallelizesTheScanBelowASimpleSort) {
     auto enabled = defaultPQConfig();
-    // Neither sort node is parallel eligible yet, so a sorted query stays serial.
-    ASSERT_FALSE(isEligible(
-        solutionWithRoot(std::make_unique<SortNodeDefault>(scan(),
-                                                           BSON("a" << 1),
-                                                           /*limit=*/0,
-                                                           LimitSkipParameterization::Disabled,
-                                                           /*maxMemoryUsageBytes=*/1024 * 1024))));
-    ASSERT_FALSE(isEligible(
+    // SORT_SIMPLE -> GATHER -> COLLSCAN, like the default sort in ParallelizesEligiblePrefix.
+    auto sortSimple = addParallelPlan(
         solutionWithRoot(std::make_unique<SortNodeSimple>(scan(),
                                                           BSON("a" << 1),
                                                           /*limit=*/0,
                                                           LimitSkipParameterization::Disabled,
-                                                          /*maxMemoryUsageBytes=*/1024 * 1024))));
+                                                          /*maxMemoryUsageBytes=*/1024 * 1024)));
+    ASSERT_EQ(stagesFromRoot(*sortSimple->parallelRoot()),
+              (std::vector<StageType>{STAGE_SORT_SIMPLE, STAGE_EXCHANGE, STAGE_COLLSCAN}));
 }
 
 TEST_F(ParallelPlannerTest, DeclinesPlansThatAreNotPlainCollectionScans) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(isEligible(
-        collScanSolution([](auto& scan) { scan.clusteredIndex = ClusteredIndexSpec{}; })));
-    ASSERT_FALSE(isEligible(collScanSolution([](auto& scan) { scan.direction = -1; })));
-    ASSERT_FALSE(isEligible(collScanSolution([](auto& scan) { scan.tailable = true; })));
+    assertNotParallelized(
+        collScanSolution([](auto& scan) { scan.clusteredIndex = ClusteredIndexSpec{}; }));
+    assertNotParallelized(collScanSolution([](auto& scan) { scan.direction = -1; }));
+    assertNotParallelized(collScanSolution([](auto& scan) { scan.tailable = true; }));
+}
+
+TEST_F(ParallelPlannerTest, DeclinesPlansWithAMultiChildNode) {
+    auto enabled = defaultPQConfig();
+    // Only single chains of nodes are planned, even when every node is parallelizable.
+    assertNotParallelized(solutionWithRoot(std::make_unique<MockUnionNode>(scan(), scan())));
 }
 
 TEST_F(ParallelPlannerTest, DeclinesCollectionsBelowTheMinimumSize) {
     auto enabled = defaultPQConfig();
     QueryKnobGuardForTest minSize{
         operationContext(), "internalQueryParallelQueryMinCollectionSizeBytes", 1};
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, AcceptsCollectionsAtOrAboveTheMinimumSize) {
@@ -310,7 +375,7 @@ TEST_F(ParallelPlannerTest, AcceptsCollectionsAtOrAboveTheMinimumSize) {
                                                  repl::OpTime::kUninitializedTerm));
     QueryKnobGuardForTest minSize{
         operationContext(), "internalQueryParallelQueryMinCollectionSizeBytes", 1};
-    ASSERT_TRUE(isEligible(collScanSolution()));
+    assertFullyParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, BypassParallelGatesSkipsTheMinimumSize) {
@@ -318,34 +383,35 @@ TEST_F(ParallelPlannerTest, BypassParallelGatesSkipsTheMinimumSize) {
     // The collection is empty, so it is below any non-zero minimum size.
     QueryKnobGuardForTest minSize{
         operationContext(), "internalQueryParallelQueryMinCollectionSizeBytes", 1};
-    ASSERT_FALSE(isEligible(collScanSolution()));
+    assertNotParallelized(collScanSolution());
 
     QueryKnobGuardForTest bypass{operationContext(), "internalQueryBypassParallelGates", true};
-    ASSERT_TRUE(isEligible(collScanSolution()));
+    assertFullyParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, BypassParallelGatesKeepsOtherGate) {
     auto enabled = defaultPQConfig();
     QueryKnobGuardForTest bypass{operationContext(), "internalQueryBypassParallelGates", true};
 
-    ASSERT_FALSE(isEligible(solutionWithRoot(ineligibleOver(scan()))));
-    ASSERT_FALSE(
-        isEligible(collScanSolution(), [](auto& find) { find.setHint(BSON("$natural" << 1)); }));
-    ASSERT_FALSE(isEligible(collScanSolution(), nullptr, kMissingNss));
+    assertNotParallelized(solutionWithRoot(
+        std::make_unique<LimitNode>(scan(), 10, LimitSkipParameterization::Disabled)));
+    assertNotParallelized(collScanSolution(),
+                          [](auto& find) { find.setHint(BSON("$natural" << 1)); });
+    assertNotParallelized(collScanSolution(), nullptr, kMissingNss);
     {
         QueryKnobGuardForTest serial{operationContext(), "internalQueryMaxDegreeOfParallelism", 1};
-        ASSERT_FALSE(isEligible(collScanSolution()));
+        assertNotParallelized(collScanSolution());
     }
     {
         QueryKnobGuardForTest enableOff{
             operationContext(), "internalQueryEnableParallelQuery", false};
-        ASSERT_FALSE(isEligible(collScanSolution()));
+        assertNotParallelized(collScanSolution());
     }
 }
 
 TEST_F(ParallelPlannerTest, DeclinesMissingCollections) {
     auto enabled = defaultPQConfig();
-    ASSERT_FALSE(isEligible(collScanSolution(), nullptr, kMissingNss));
+    assertNotParallelized(collScanSolution(), nullptr, kMissingNss);
 }
 
 TEST_F(ParallelPlannerTest, AttachesAParallelPlanAndKeepsTheSerialRoot) {
@@ -396,7 +462,7 @@ TEST_F(ParallelPlannerTest, DeclinesSolutionsExtendedWithAPipeline) {
     solution->extendWith(std::make_unique<MatchNode>(
         std::make_unique<SentinelNode>(), std::make_unique<AlwaysTrueMatchExpression>()));
     ASSERT_TRUE(solution->hasExtension());
-    ASSERT_FALSE(isEligible(std::move(solution)));
+    assertNotParallelized(std::move(solution));
 }
 
 TEST_F(ParallelPlannerTest, ParallelCollScanIsTheDecisionAfterPassingTheHeuristicGates) {
@@ -443,16 +509,17 @@ TEST_F(ParallelPlannerTest, RecordsWhenSolutionIsExtendedWithAPipeline) {
     assertSerialPlan(*addParallelPlan(std::move(solution)), Reason::kUnsupportedNode);
 }
 
-TEST_F(ParallelPlannerTest, RecordsWhenAPlanNodeIsNotParallelEligible) {
+TEST_F(ParallelPlannerTest, RecordsWhenAPlanNodeDisallowsParallelism) {
     auto enabled = defaultPQConfig();
-    // A limit and a sort are not parallel eligible, so any plan containing one stays serial.
+    // A limit, or a sort that carries one, bounds how much of the collection is read, so any plan
+    // containing one stays serial.
     assertSerialPlan(*addParallelPlan(solutionWithRoot(std::make_unique<LimitNode>(
                          scan(), 10, LimitSkipParameterization::Disabled))),
                      Reason::kUnsupportedNode);
     assertSerialPlan(*addParallelPlan(solutionWithRoot(
                          std::make_unique<SortNodeDefault>(scan(),
                                                            BSON("a" << 1),
-                                                           /*limit=*/0,
+                                                           /*limit=*/10,
                                                            LimitSkipParameterization::Disabled,
                                                            /*maxMemoryUsageBytes=*/1024 * 1024))),
                      Reason::kUnsupportedNode);
@@ -495,7 +562,7 @@ TEST_F(ParallelPlannerTest, RecordsWhenReadConcernIsLinearizable) {
     assertSerialPlan(*addParallelPlan(collScanSolution()), Reason::kLinearizableReadConcern);
 
     repl::ReadConcernArgs::get(operationContext()) = repl::ReadConcernArgs::kMajority;
-    ASSERT_TRUE(isEligible(collScanSolution()));
+    assertFullyParallelized(collScanSolution());
 }
 
 TEST_F(ParallelPlannerTest, RecordsWhenTheCollectionIsCapped) {

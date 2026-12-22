@@ -13,9 +13,9 @@
 namespace mongo::parallelism_planner {
 
 /**
- * Builds the parallel plan for 'solution' and attaches it with QuerySolution::setParallelRoot(),
- * then returns the same solution. The serial plan stays the solution's root, and the solution is
- * returned unchanged if the query is not eligible for parallelization.
+ * Builds the parallel plan for 'solution' and attaches it to 'solution', then returns the same
+ * solution. The serial plan stays the solution's root, and the solution is returned unchanged if
+ * the query is not eligible for parallelization.
  *
  * Every one of these must hold for a parallel plan to be considered:
  *   - enableParallelQuery is true and maxDegreeOfParallelism is greater than 1,
@@ -23,7 +23,8 @@ namespace mongo::parallelism_planner {
  *     settings index hints were applied. (TODO SERVER-139355 Consider allowing certain query
  * settings)
  *   - the find command does not set singleBatch,
- *   - every node of 'solution' reports isParallelEligible(), and
+ *   - 'solution' is a single chain of nodes with a kParallelizable leaf and no kDisallowed nodes,
+ *   - 'solution' is not extended with a pipeline (TODO SERVER-138512), and
  *   - the main collection holds at least internalQueryParallelQueryMinCollectionSizeBytes of data.
  *
  * 'querySettingsApplied' is QueryPlannerParams::querySettingsApplied, i.e. whether query settings

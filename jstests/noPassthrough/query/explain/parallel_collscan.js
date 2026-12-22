@@ -171,9 +171,9 @@ describe("gating of parallel collection scans", function () {
         });
 
         it("reports a backward $natural hint", function () {
-            // A backward scan is not parallel eligible, which is checked before the requested
-            // order.
-            assertSerialPlan(db, {...kFindCmd, hint: {$natural: -1}}, "unsupportedNode");
+            // The requested order is checked before the shape of the plan, so this is reported
+            // even though a backward scan has no parallel prefix either.
+            assertSerialPlan(db, {...kFindCmd, hint: {$natural: -1}}, "requestedNaturalOrder");
         });
 
         it("reports a forward $natural sort", function () {
@@ -181,7 +181,7 @@ describe("gating of parallel collection scans", function () {
         });
 
         it("reports a backward $natural sort", function () {
-            assertSerialPlan(db, {...kFindCmd, sort: {$natural: -1}}, "unsupportedNode");
+            assertSerialPlan(db, {...kFindCmd, sort: {$natural: -1}}, "requestedNaturalOrder");
         });
 
         it("reports a limit, a skip, or a sort with a limit", function () {
@@ -328,7 +328,7 @@ describe("gating of parallel collection scans on a replica set", function () {
     });
 
     it("reports a backward $natural index hint set through query settings", function () {
-        assertSerialWithAllowedIndexes([{$natural: -1}], "unsupportedNode");
+        assertSerialWithAllowedIndexes([{$natural: -1}], "requestedNaturalOrder");
     });
 
     it("reports both $natural directions allowed through query settings", function () {

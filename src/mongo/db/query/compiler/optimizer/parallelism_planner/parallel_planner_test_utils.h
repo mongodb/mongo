@@ -19,8 +19,8 @@ struct MockSortedNode : public QuerySolutionNode {
     MockSortedNode(std::unique_ptr<QuerySolutionNode> child, BSONObj pattern)
         : QuerySolutionNode(std::move(child)), sorts(std::move(pattern)) {}
 
-    bool isParallelEligible() const override {
-        return true;
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kParallelizable;
     }
 
     StageType getType() const override {
@@ -48,19 +48,22 @@ struct MockSortedNode : public QuerySolutionNode {
     ProvidedSortSet sorts;
 };
 
-struct IneligibleNode : public QuerySolutionNode {
-    explicit IneligibleNode(std::unique_ptr<QuerySolutionNode> child)
+/**
+ * A single-child node that is only allowed in the serial suffix of a parallel plan.
+ */
+struct SerialOnlyNode : public QuerySolutionNode {
+    explicit SerialOnlyNode(std::unique_ptr<QuerySolutionNode> child)
         : QuerySolutionNode(std::move(child)) {}
 
-    bool isParallelEligible() const override {
-        return false;
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kSerialOnly;
     }
 
     StageType getType() const override {
-        return STAGE_FETCH;
+        return STAGE_PROJECTION_SIMPLE;
     }
     void appendToString(str::stream* ss, int indent) const override {
-        *ss << "INELIGIBLE\n";
+        *ss << "SERIAL_ONLY\n";
     }
     bool fetched() const override {
         return true;
@@ -75,7 +78,44 @@ struct IneligibleNode : public QuerySolutionNode {
         return kEmptySet;
     }
     std::unique_ptr<QuerySolutionNode> clone() const override {
-        return std::make_unique<IneligibleNode>(children[0]->clone());
+        return std::make_unique<SerialOnlyNode>(children[0]->clone());
+    }
+};
+
+/**
+ * A parallelizable node with two children, for exercising plans that are not a single chain.
+ */
+struct MockUnionNode : public QuerySolutionNode {
+    MockUnionNode(std::unique_ptr<QuerySolutionNode> left,
+                  std::unique_ptr<QuerySolutionNode> right) {
+        children.push_back(std::move(left));
+        children.push_back(std::move(right));
+    }
+
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kParallelizable;
+    }
+
+    StageType getType() const override {
+        return STAGE_OR;
+    }
+    void appendToString(str::stream* ss, int indent) const override {
+        *ss << "MOCK_UNION\n";
+    }
+    bool fetched() const override {
+        return true;
+    }
+    FieldAvailability getFieldAvailability(const std::string&) const override {
+        return FieldAvailability::kFullyProvided;
+    }
+    bool sortedByDiskLoc() const override {
+        return false;
+    }
+    const ProvidedSortSet& providedSorts() const override {
+        return kEmptySet;
+    }
+    std::unique_ptr<QuerySolutionNode> clone() const override {
+        return std::make_unique<MockUnionNode>(children[0]->clone(), children[1]->clone());
     }
 };
 
@@ -89,8 +129,8 @@ inline std::unique_ptr<QuerySolutionNode> matchOver(std::unique_ptr<QuerySolutio
                                        std::make_unique<AlwaysTrueMatchExpression>());
 }
 
-inline std::unique_ptr<QuerySolutionNode> ineligibleOver(std::unique_ptr<QuerySolutionNode> child) {
-    return std::make_unique<IneligibleNode>(std::move(child));
+inline std::unique_ptr<QuerySolutionNode> serialOnlyOver(std::unique_ptr<QuerySolutionNode> child) {
+    return std::make_unique<SerialOnlyNode>(std::move(child));
 }
 
 inline std::unique_ptr<QuerySolution> solutionWithRoot(std::unique_ptr<QuerySolutionNode> root) {

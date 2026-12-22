@@ -79,6 +79,20 @@ enum class FieldAvailability {
 std::ostream& operator<<(std::ostream& os, FieldAvailability value);
 
 /**
+ * Where a node may appear in a plan built by the parallelism planner.
+ */
+enum class ParallelEligibility {
+    // The node is not allowed anywhere in a parallel plan, even the 'serial' suffix.
+    kDisallowed,
+
+    // The node runs correctly above the gather, but is not run on the workers themselves.
+    kSerialOnly,
+
+    // The node may run inside the parallel section.
+    kParallelizable,
+};
+
+/**
  * Represents the set of sort orders satisfied by the data returned from a particular
  * QuerySolutionNode.
  */
@@ -276,11 +290,11 @@ struct [[MONGO_MOD_NEEDS_REPLACEMENT]] QuerySolutionNode {
     }
 
     /**
-     * True if this node type may appear in a plan run by the parallelism planner. Defaults to
-     * false, so a node type has to opt in explicitly.
+     * Where this node may appear in a plan built by the parallelism planner. Defaults to
+     * kDisallowed, so a node type has to opt in explicitly.
      */
-    virtual bool isParallelEligible() const {
-        return false;
+    virtual ParallelEligibility parallelEligibility() const {
+        return ParallelEligibility::kDisallowed;
     }
 
     /**
@@ -698,9 +712,14 @@ struct CollectionScanNode : public QuerySolutionNodeWithSortSet {
         return STAGE_COLLSCAN;
     }
 
-    bool isParallelEligible() const override {
-        return !isClustered && !clusteredIndex && !isOplog && rangeList.isUnbounded() &&
-            !resumeScanPoint && !requestResumeToken && !tailable && direction == 1;
+    ParallelEligibility parallelEligibility() const override {
+        // The oplog-only flags are implied by '!isOplog', but are checked anyway in case they are
+        // ever set on other scans.
+        const bool splittable = !isClustered && !clusteredIndex && !isOplog &&
+            rangeList.isUnbounded() && !resumeScanPoint && !requestResumeToken && !tailable &&
+            direction == 1 && !shouldTrackLatestOplogTimestamp && !assertTsHasNotFallenOff &&
+            !shouldWaitForOplogVisibility && !stopApplyingFilterAfterFirstMatch;
+        return splittable ? ParallelEligibility::kParallelizable : ParallelEligibility::kSerialOnly;
     }
 
     void computeProperties() override;
@@ -959,6 +978,10 @@ struct FetchNode : public QuerySolutionNode {
         return STAGE_FETCH;
     }
 
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kSerialOnly;
+    }
+
     void appendToString(str::stream* ss, int indent) const override;
 
     bool fetched() const override {
@@ -1066,6 +1089,10 @@ struct ReturnKeyNode : public QuerySolutionNode {
         return STAGE_RETURN_KEY;
     }
 
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kSerialOnly;
+    }
+
     void appendToString(str::stream* ss, int indent) const final;
 
     bool fetched() const final {
@@ -1099,8 +1126,8 @@ struct MatchNode : public QuerySolutionNode {
         return STAGE_MATCH;
     }
 
-    bool isParallelEligible() const override {
-        return true;
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kParallelizable;
     }
 
     /**
@@ -1229,6 +1256,11 @@ struct ProjectionNode : public QuerySolutionNodeWithSortSet {
           fullExpression(fullExpression),
           proj(std::move(proj)) {}
 
+    // Only the implementations that are known to be safe to run on the workers opt in.
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kSerialOnly;
+    }
+
     void computeProperties() final;
 
     void appendToString(str::stream* ss, int indent) const final;
@@ -1286,8 +1318,8 @@ struct ProjectionNodeDefault final : ProjectionNode {
         return STAGE_PROJECTION_DEFAULT;
     }
 
-    bool isParallelEligible() const final {
-        return true;
+    ParallelEligibility parallelEligibility() const final {
+        return ParallelEligibility::kParallelizable;
     }
 
     std::unique_ptr<QuerySolutionNode> clone() const final;
@@ -1333,8 +1365,8 @@ struct ProjectionNodeSimple final : ProjectionNode {
         return STAGE_PROJECTION_SIMPLE;
     }
 
-    bool isParallelEligible() const final {
-        return true;
+    ParallelEligibility parallelEligibility() const final {
+        return ParallelEligibility::kParallelizable;
     }
 
     std::unique_ptr<QuerySolutionNode> clone() const final;
@@ -1347,6 +1379,10 @@ struct ProjectionNodeSimple final : ProjectionNode {
 struct SortKeyGeneratorNode : public QuerySolutionNode {
     StageType getType() const override {
         return STAGE_SORT_KEY_GENERATOR;
+    }
+
+    ParallelEligibility parallelEligibility() const final {
+        return ParallelEligibility::kSerialOnly;
     }
 
     bool fetched() const final {
@@ -1395,6 +1431,12 @@ struct SortNode : public QuerySolutionNodeWithSortSet {
     SortNode(const SortNode& other);
 
     ~SortNode() override {}
+
+    ParallelEligibility parallelEligibility() const override {
+        // A sort does not care what order its input arrives in, but a limit carried by the sort
+        // bounds how much of the collection the query reads.
+        return limit > 0 ? ParallelEligibility::kDisallowed : ParallelEligibility::kSerialOnly;
+    }
 
     void appendToString(str::stream* ss, int indent) const override;
 
@@ -1491,6 +1533,12 @@ struct LimitNode : public QuerySolutionNode {
         return STAGE_LIMIT;
     }
 
+    ParallelEligibility parallelEligibility() const override {
+        // A limit changes how much of the collection the query needs to read, which alters the
+        // parallelism gate on the amount of data scanned.
+        return ParallelEligibility::kDisallowed;
+    }
+
     void appendToString(str::stream* ss, int indent) const override;
 
     bool fetched() const override {
@@ -1527,10 +1575,10 @@ struct SkipNode : public QuerySolutionNode {
         return STAGE_SKIP;
     }
 
-    bool isParallelEligible() const override {
-        // The skip stage itself cannot run solely on a worker thread and requires a more complex
-        // approach especially when combined with limit.
-        return false;
+    ParallelEligibility parallelEligibility() const override {
+        // A skip changes how much of the collection the query needs to read, which alters the
+        // parallelism gate on the amount of data scanned.
+        return ParallelEligibility::kDisallowed;
     }
     void appendToString(str::stream* ss, int indent) const override;
 
@@ -1661,8 +1709,8 @@ struct ShardingFilterNode : public QuerySolutionNode {
         return STAGE_SHARDING_FILTER;
     }
 
-    bool isParallelEligible() const override {
-        return true;
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kParallelizable;
     }
     void appendToString(str::stream* ss, int indent) const override;
 
@@ -2512,8 +2560,8 @@ struct ExchangeNode : public QuerySolutionNode {
         return STAGE_EXCHANGE;
     }
 
-    bool isParallelEligible() const override {
-        return true;
+    ParallelEligibility parallelEligibility() const override {
+        return ParallelEligibility::kParallelizable;
     }
 
     void appendToString(str::stream* ss, int indent) const override;
