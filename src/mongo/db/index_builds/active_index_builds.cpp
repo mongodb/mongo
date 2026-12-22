@@ -89,6 +89,20 @@ auto& startedIndexBuildsCounter = otel::metrics::MetricsService::instance().crea
         .serverStatusOptions = otel::metrics::ServerStatusOptions{
             .dottedPath = "indexBuilds.started", .role = ClusterRole::ShardServer}});
 
+auto& resumeStartedCounter =
+    otel::metrics::MetricsService::instance().createInt64Counter<std::string_view>(
+        otel::metrics::MetricNames::kIndexBuildResumeStarted,
+        "Number of index build resume attempts during recovery",
+        otel::metrics::MetricUnit::kOperations,
+        otel::metrics::AttributeDefinition<std::string_view>{
+            .name = "phase",
+            .values = {
+                idl::serialize(IndexBuildPhaseEnum::kInitialized),
+                idl::serialize(IndexBuildPhaseEnum::kCollectionScan),
+                idl::serialize(IndexBuildPhaseEnum::kBulkLoad),
+                idl::serialize(IndexBuildPhaseEnum::kDrainWrites),
+            }});
+
 auto& resumeSucceededCounter =
     otel::metrics::MetricsService::instance().createInt64Counter<std::string_view>(
         otel::metrics::MetricNames::kIndexBuildResumeSucceeded,
@@ -387,6 +401,10 @@ void ActiveIndexBuilds::unregisterIndexBuild(
     indexBuildsManager->tearDownAndUnregisterIndexBuild(replIndexBuildState->buildUUID);
     _indexBuildsCompletedGen++;
     _indexBuildsCondVar.notify_all();
+}
+
+void ActiveIndexBuilds::incrementResumeStarted(IndexBuildPhaseEnum phase) {
+    resumeStartedCounter.add(1, {idl::serialize(phase)});
 }
 
 void ActiveIndexBuilds::incrementResumeSucceeded(IndexBuildPhaseEnum phase) {

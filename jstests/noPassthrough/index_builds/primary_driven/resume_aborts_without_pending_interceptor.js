@@ -7,6 +7,7 @@
  * index missing those keys, so the build has to be aborted instead.
  *
  * @tags: [
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_replication,
  * ]

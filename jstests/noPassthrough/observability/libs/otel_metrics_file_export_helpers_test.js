@@ -92,6 +92,18 @@ const kTime2Ms = Number(BigInt(kTime2Ns) / 1_000_000n);
 const kTime3Ns = "3000000000000000000";
 const kTime3Ms = Number(BigInt(kTime3Ns) / 1_000_000n);
 
+describe("getLatestRawRecord by process", function () {
+    it("ignores newer records from other nodes and reads the latest rotated chunk", function () {
+        const dir = createTestDir("process");
+        const record = (time) => makeRecord([makeSumMetric("counter", [makeDataPoint(1, time)])]);
+        writeMetricsFile(dir, "mongodb-12-20260101-0-metrics.jsonl", [record(kTime1Ns)]);
+        writeMetricsFile(dir, "mongodb-12-20260101-1-metrics.jsonl", [record(kTime2Ns)]);
+        writeMetricsFile(dir, "mongodb-123-20260101-0-metrics.jsonl", [record(kTime3Ns)]);
+        assert.eq(getLatestRawRecord(dir, 12), record(kTime2Ns));
+        assert.eq(getLatestRawRecord(dir, 99), null);
+    });
+});
+
 describe("getLatestMetrics", function () {
     describe("file and record selection", function () {
         it("returns null when no metrics files exist in the directory", function () {

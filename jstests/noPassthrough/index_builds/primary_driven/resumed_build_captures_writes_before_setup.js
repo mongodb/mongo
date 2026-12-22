@@ -8,6 +8,7 @@
  * amount of the collection already processed.
  *
  * @tags: [
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_replication,
  * ]

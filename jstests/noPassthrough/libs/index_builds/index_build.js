@@ -7,7 +7,69 @@ import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {getRawOperationSpec, getTimeseriesCollForRawOps} from "jstests/libs/raw_operation_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
+import {
+    buildSupportsOtel,
+    getFlatMetricsList,
+    getLatestRawRecord,
+    getLatestRecordsByNode,
+    otelFileExportParams,
+} from "jstests/noPassthrough/observability/libs/otel_metrics_file_export_helpers.js";
 import {reconnect} from "jstests/replsets/rslib.js";
+
+export const RESUME_METRICS = Object.freeze({
+    started: "mongodb.serverStatus.indexBuilds.resume.started",
+    succeeded: "mongodb.serverStatus.indexBuilds.resume.succeeded",
+    failed: "mongodb.serverStatus.indexBuilds.resume.failed",
+});
+const kResumeMetricKeys = Object.fromEntries(
+    Object.entries(RESUME_METRICS).map(([key, name]) => [name, key]),
+);
+
+/**
+ * Reads the OTel JSONL exporter files in `metricsDir` and returns the current totals for
+ * index_builds.resume.* counters as:
+ *   {started: {<phase>: <count>, ...}, succeeded: {<phase>: <count>, ...}, failed: <count>}
+ *
+ * Unlike getLatestMetrics() in otel_file_export_helpers.js, this preserves the `phase`
+ * attribute on started and succeeded so we can verify the per-phase breakdown.
+ * getLatestRecordsByNode() reduces the directory to one cumulative snapshot per node, so a
+ * node whose file rotated (midnight UTC or the chunk size limit) is counted exactly once.
+ * Across nodes we SUM, because a step-up resume on node B is not reflected in node A's
+ * counter. If `pid` is given, only that process's latest snapshot is read.
+ *
+ * TODO (SERVER-127030): Use getLatestMetrics or equivalent and remove this function.
+ *
+ * @param {string} metricsDir
+ * @param {number} [pid] - Restricts the read to one process.
+ * @returns {{started: Object<string, number>, succeeded: Object<string, number>, failed: number}}
+ *     Per-phase started and succeeded totals (keyed by the `phase` attribute) and the
+ *     cluster-wide failed total, summed across per-node snapshots.
+ */
+export function readResumeMetrics(metricsDir, pid = undefined) {
+    const records =
+        pid === undefined
+            ? getLatestRecordsByNode(metricsDir)
+            : [getLatestRawRecord(metricsDir, pid)];
+    const result = {started: {}, succeeded: {}, failed: 0};
+    for (const record of records) {
+        if (!record) continue;
+        for (const metric of getFlatMetricsList(record)) {
+            const key = kResumeMetricKeys[metric.name];
+            if (!key) continue;
+            for (const dp of metric.sum?.dataPoints ?? []) {
+                const n = Number(dp.asInt ?? dp.asDouble ?? 0);
+                if (key === "failed") {
+                    result.failed += n;
+                    continue;
+                }
+                // Extract `phase` from attributes[key == "phase"].value.stringValue, if present.
+                const phase = dp.attributes?.find((a) => a.key === "phase")?.value?.stringValue;
+                if (phase) result[key][phase] = (result[key][phase] ?? 0) + n;
+            }
+        }
+    }
+    return result;
+}
 
 export var IndexBuildTest = class {
     /**
@@ -766,6 +828,32 @@ export const kRamLogMaxLines = 4096;
 
 export const ResumableIndexBuildTest = class {
     /**
+     * Returns the OTel file exporter options for resumable index build tests: the metrics
+     * directory and the setParameter fields that point a node at it. Without OTel, returns an
+     * empty setParameter. Exports are slowed so each node's JSONL stays under the shell cat()
+     * 16 MiB cap on long-running variants (e.g. TSAN); readers only need the latest snapshot.
+     */
+    static otelOptions(testName = jsTestName()) {
+        if (!buildSupportsOtel()) return {setParameter: {}};
+        const {metricsDir, otelParams} = otelFileExportParams(testName);
+        return {metricsDir, setParameter: {...otelParams, openTelemetryExportIntervalMillis: 5000}};
+    }
+
+    // Rollback fixtures share a metrics directory among all nodes. Each read looks up the PID of
+    // the process currently behind conn, so the reader follows conn across restarts.
+    static resumeMetricsReader(conn) {
+        if (!buildSupportsOtel()) return null;
+        const {openTelemetryMetricsDirectory} = assert.commandWorked(
+            conn.adminCommand({getParameter: 1, openTelemetryMetricsDirectory: 1}),
+        );
+        assert(openTelemetryMetricsDirectory, "Missing resume metrics directory");
+        return () => {
+            const pid = Number(assert.commandWorked(conn.getDB("admin").serverStatus()).pid);
+            return readResumeMetrics(openTelemetryMetricsDirectory, pid).started;
+        };
+    }
+
+    /**
      * Returns a version of the given array that has been flattened into one dimension.
      */
     static flatten(array) {
@@ -1239,30 +1327,35 @@ export const ResumableIndexBuildTest = class {
         }
     }
 
-    static checkResume(conn, buildUUIDs, expectedResumePhases, resumeChecks) {
+    static checkResume(
+        conn,
+        buildUUIDs,
+        expectedResumePhases,
+        resumeChecks,
+        {before = {}, readMetrics = this.resumeMetricsReader(conn)} = {},
+    ) {
+        const expected = {...before};
         for (let i = 0; i < buildUUIDs.length; i++) {
+            const phase = expectedResumePhases[expectedResumePhases.length === 1 ? 0 : i];
+            const buildUUID = (uuid) => uuid && uuid.uuid.$uuid === buildUUIDs[i];
             // Ensure that the resume info contains the correct phase to resume from.
-            checkLog.containsJson(conn, 4841700, {
-                buildUUID: function (uuid) {
-                    return uuid && uuid["uuid"]["$uuid"] === buildUUIDs[i];
-                },
-                details: function (details) {
-                    return (
-                        details.phase ===
-                        expectedResumePhases[expectedResumePhases.length === 1 ? 0 : i]
-                    );
-                },
-            });
+            if (readMetrics) {
+                expected[phase] = (expected[phase] ?? 0) + 1;
+            } else {
+                // Older binaries and builds without OTel still need this log check.
+                checkLog.containsJson(conn, 4841700, {
+                    buildUUID,
+                    details: (details) => details.phase === phase,
+                });
+            }
 
             const resumeCheck = resumeChecks[resumeChecks.length === 1 ? 0 : i];
-
             if (resumeCheck.numScannedAfterResume) {
                 // Ensure that the resumed index build resumed the collection scan from the correct
-                // location.
+                // location. The docsScanned metric is process-wide and cannot attribute a count to
+                // one build when several resume, so keep this per-build log assertion.
                 checkLog.containsJson(conn, 20391, {
-                    buildUUID: function (uuid) {
-                        return uuid && uuid["uuid"]["$uuid"] === buildUUIDs[i];
-                    },
+                    buildUUID,
                     totalRecords: resumeCheck.numScannedAfterResume,
                 });
             } else if (resumeCheck.skippedPhaseLogID) {
@@ -1270,9 +1363,7 @@ export const ResumableIndexBuildTest = class {
                 // completed before being interrupted for shutdown.
                 assert(
                     !checkLog.checkContainsOnceJson(conn, resumeCheck.skippedPhaseLogID, {
-                        buildUUID: function (uuid) {
-                            return uuid && uuid["uuid"]["$uuid"] === buildUUIDs[i];
-                        },
+                        buildUUID,
                     }),
                     "Found log " +
                         resumeCheck.skippedPhaseLogID +
@@ -1283,6 +1374,16 @@ export const ResumableIndexBuildTest = class {
             } else {
                 assert(false, "Must specify one of numScannedAfterResume and skippedPhaseLogID");
             }
+        }
+
+        if (readMetrics) {
+            // Exports are periodic and may capture only a subset of concurrent resume attempts.
+            let observed;
+            assert.soon(() => {
+                observed = readMetrics();
+                return Object.keys(expected).every((phase) => observed[phase] >= expected[phase]);
+            }, `Waiting for ${RESUME_METRICS.started}`);
+            assert.docEq(observed, expected, "Unexpected resume attempts by phase");
         }
     }
 
@@ -1314,8 +1415,7 @@ export const ResumableIndexBuildTest = class {
      *   'skippedPhaseLogID'. The former is used to verify that the index build scanned the
      *   expected number of documents in the collection scan after resuming. The latter is used for
      *   phases which do not perform a collection scan after resuming, to verify that the index
-     *   index build did not resume from an earlier phase than expected. The log message must
-     *   contain the buildUUID attribute.
+     *   build did not resume from an earlier phase than expected.
      *
      * 'sideWrites' is an array of documents inserted during the initialization phase so that they
      *   are inserted into the side writes table and processed during the drain writes phase.
@@ -1356,6 +1456,19 @@ export const ResumableIndexBuildTest = class {
             {hangBeforeBuildingIndex: true},
         );
 
+        // Only the binary that resumes the build needs to support the metric.
+        const useMetrics =
+            buildSupportsOtel() &&
+            MongoRunner.compareBinVersions(restartOptions?.binVersion, "9.1.0") >= 0;
+        if (useMetrics) {
+            restartOptions = {
+                ...restartOptions,
+                setParameter: {
+                    ...restartOptions?.setParameter,
+                    ...ResumableIndexBuildTest.otelOptions().setParameter,
+                },
+            };
+        }
         const buildUUIDs = ResumableIndexBuildTest.restartWithUpgrade(
             rst,
             upg,
@@ -1379,6 +1492,7 @@ export const ResumableIndexBuildTest = class {
             buildUUIDs,
             expectedResumePhases,
             resumeChecks,
+            {readMetrics: useMetrics ? this.resumeMetricsReader(primary) : null},
         );
 
         ResumableIndexBuildTest.checkIndexes(

@@ -4,6 +4,7 @@
  * progress reset the count.
  *
  * @tags: [
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_replication,
  * ]

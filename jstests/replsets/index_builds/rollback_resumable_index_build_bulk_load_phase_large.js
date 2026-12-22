@@ -3,27 +3,25 @@
  * phase completes properly after being interrupted for rollback during the bulk load phase.
  *
  * @tags: [
- *   # The rollback can be slow on certain build variants (such as macOS and code coverage), which
- *   # can cause the targeted log messages to fall off the log buffer before we search for them.
- *   # TODO SERVER-117062: remove gcov and macos tags once the change to configure ramLogLimits is backported.
- *   incompatible_with_gcov,
- *   incompatible_with_macos,
  *   requires_index_build_resumability,
  *   requires_majority_read_concern,
  *   requires_mongobridge,
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_rollbacks,
+ *   # Each node holds ~100 MB of documents plus index build memory. Parallel copies of this test
+ *   # (e.g. burn-in) exhaust memory on small hosts.
+ *   resource_intensive,
  * ]
  */
 import {RollbackResumableIndexBuildTest} from "jstests/replsets/libs/rollback_resumable_index_build.js";
-import {RollbackTest} from "jstests/replsets/libs/rollback_test.js";
 
 const dbName = "test";
 
 const numDocuments = 200;
 const maxIndexBuildMemoryUsageMB = 50;
 
-const rollbackTest = new RollbackTest(jsTestName());
+const rollbackTest = RollbackResumableIndexBuildTest.createRollbackTest(jsTestName());
 
 // Insert enough data so that the collection scan spills to disk. Keep the size of each document
 // small enough to report for validation, in case there are index inconsistencies.

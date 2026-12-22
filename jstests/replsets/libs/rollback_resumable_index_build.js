@@ -1,23 +1,49 @@
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
-import {ResumableIndexBuildTest} from "jstests/noPassthrough/libs/index_builds/index_build.js";
+import {
+    IndexBuildTest,
+    ResumableIndexBuildTest,
+} from "jstests/noPassthrough/libs/index_builds/index_build.js";
+import {RollbackTest} from "jstests/replsets/libs/rollback_test.js";
 
 export class RollbackResumableIndexBuildTest {
+    // The OTel directory is a startup parameter, so pass it when the fixture starts the nodes.
+    static createRollbackTest(name) {
+        const {setParameter} = ResumableIndexBuildTest.otelOptions();
+        return new RollbackTest(name, undefined, {setParameter});
+    }
+
+    static succeededIndexBuilds(conn) {
+        const serverStatus = assert.commandWorked(conn.getDB("admin").serverStatus());
+        return Number(serverStatus.metrics.indexBuilds.succeeded);
+    }
+
+    /**
+     * Waits for 'colls.length' index builds to complete on 'originalPrimary' since
+     * 'succeededBefore', then checks and drops each collection's indexes.
+     */
     static checkCompletedAndDrop(
         rollbackTest,
         originalPrimary,
         dbName,
         colls,
-        buildUUIDs,
         indexNames,
+        succeededBefore,
     ) {
+        // Use the counter instead of `ResumableIndexBuildTest.assertCompleted`. Sync source retries
+        // after a slow rollback can rotate log 20663 out of the ramlog before it is read.
+        const expected = succeededBefore + colls.length;
+        let succeeded;
+        assert.soon(
+            () => (succeeded = this.succeededIndexBuilds(originalPrimary)) >= expected,
+            "Waiting for index builds to complete",
+        );
+        assert.eq(succeeded, expected, "Unexpected number of completed index builds", {
+            succeededBefore,
+        });
+
         for (let i = 0; i < colls.length; i++) {
-            ResumableIndexBuildTest.assertCompleted(
-                originalPrimary,
-                colls[i],
-                [buildUUIDs[i]],
-                indexNames[i],
-            );
+            IndexBuildTest.assertIndexesIdHelper(colls[i], indexNames[i].length, indexNames[i]);
             ResumableIndexBuildTest.checkIndexes(
                 rollbackTest,
                 dbName,
@@ -62,8 +88,7 @@ export class RollbackResumableIndexBuildTest {
      *   'skippedPhaseLogID'. The former is used to verify that the index build scanned the expected
      *   number of documents in the collection scan after resuming. The latter is used for phases
      *   which do not perform a collection scan after resuming, to verify that the index build did
-     *   not resume from an earlier phase than expected. The log message must contain the buildUUID
-     *   attribute.
+     *   not resume from an earlier phase than expected.
      *
      * 'insertsToBeRolledBack' is documents which are inserted after transitioning to rollback
      *   operations and will be rolled back.
@@ -189,6 +214,10 @@ export class RollbackResumableIndexBuildTest {
             rollbackEndFailPoints,
         );
 
+        // Snapshot the counters before rollback triggers the resumes.
+        const readMetrics = ResumableIndexBuildTest.resumeMetricsReader(originalPrimary);
+        const before = readMetrics?.();
+        const succeededBefore = this.succeededIndexBuilds(originalPrimary);
         rollbackTest.transitionToRollbackOperations();
 
         // Move the index builds forward to points at which their locks are yielded. This allows the
@@ -324,8 +353,8 @@ export class RollbackResumableIndexBuildTest {
                 originalPrimary,
                 dbName,
                 colls,
-                buildUUIDs,
                 indexNames,
+                succeededBefore,
             );
         }
 
@@ -334,6 +363,7 @@ export class RollbackResumableIndexBuildTest {
             buildUUIDs,
             expectedResumePhases,
             resumeChecks,
+            {before, readMetrics},
         );
 
         if (!shouldComplete) {
@@ -350,6 +380,7 @@ export class RollbackResumableIndexBuildTest {
         sideWrites = [],
     ) {
         const originalPrimary = rollbackTest.getPrimary();
+        const succeededBefore = this.succeededIndexBuilds(originalPrimary);
 
         const fp1 = configureFailPoint(originalPrimary, "hangAfterIndexBuildDumpsInsertsFromBulk");
         const fp2 = configureFailPoint(originalPrimary, "hangAfterIndexBuildFirstDrain");
@@ -412,8 +443,8 @@ export class RollbackResumableIndexBuildTest {
             originalPrimary,
             dbName,
             testInfo.colls,
-            testInfo.buildUUIDs,
             testInfo.indexNames,
+            succeededBefore,
         );
     }
 }

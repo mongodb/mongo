@@ -566,6 +566,7 @@ def resmoke_suite_test(
         "//jstests/noPassthrough/libs:server_parameter_helpers.js",
         "//jstests/noPassthrough/libs/index_builds:index_build.js",
         "//jstests/noPassthrough/memory_tracking:all_javascript_files",
+        "//jstests/noPassthrough/observability/libs:otel_metrics_file_export_helpers.js",
         "//jstests/noPassthrough/rs_endpoint/lib:all_subpackage_javascript_files",
         "//jstests/ocsp/lib:all_javascript_files",
         "//jstests/query_golden/libs:all_javascript_files",

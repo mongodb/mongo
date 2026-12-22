@@ -81,6 +81,12 @@ export class CollectionValidator {
                                 // observed in the latest checkpoint but a secondary has not yet applied those writes.
                                 return;
                             }
+                            if (db == "config" && coll == "system.indexBuilds") {
+                                // In-progress index builds update their commit quorum votes here.
+                                // Validation on each node has no common snapshot, so a node that has
+                                // not yet applied a vote update reports a different hash.
+                                return;
+                            }
                             if (!currHashes[db] || !currHashes[db][coll]) {
                                 return;
                             }

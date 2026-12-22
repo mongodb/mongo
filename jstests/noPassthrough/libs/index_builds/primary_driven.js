@@ -25,12 +25,12 @@ import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
-import {IndexBuildTest} from "jstests/noPassthrough/libs/index_builds/index_build.js";
 import {
-    getFlatMetricsList,
-    getLatestRecordsByNode,
-    otelFileExportParams,
-} from "jstests/noPassthrough/observability/libs/otel_metrics_file_export_helpers.js";
+    IndexBuildTest,
+    readResumeMetrics,
+    RESUME_METRICS,
+    ResumableIndexBuildTest,
+} from "jstests/noPassthrough/libs/index_builds/index_build.js";
 
 /**
  * Which phase of the primary-driven index build to pause at before forcing a resume via step-up.
@@ -123,9 +123,6 @@ const DEFAULT_MAX_INDEX_BUILD_MEM_MB = DEFAULT_INDEX_COUNT;
 // 100 gives ~30 checkpoints per index over the default 3k keys — plenty for "multiple writes
 // during load".
 const DEFAULT_LOAD_RESUME_STATE_WRITE_INTERVAL_KEYS = 100;
-
-const RESUME_SUCCEEDED_METRIC = "mongodb.serverStatus.indexBuilds.resume.succeeded";
-const RESUME_FAILED_METRIC = "mongodb.serverStatus.indexBuilds.resume.failed";
 
 // Server-side phase strings emitted as the `phase` attribute on index_builds.resume.succeeded.
 const RESUME_PHASE_SCAN = "collection scan";
@@ -412,7 +409,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
      */
     static setUp({testName, nodes = 2, nodeParams = {}} = {}) {
         const name = testName || jsTestName();
-        const {metricsDir, otelParams} = otelFileExportParams(name);
+        const {metricsDir, setParameter: otelParams} = ResumableIndexBuildTest.otelOptions(name);
 
         // Only collapse to two nodes when neither kind of graceful stepdown is supported.
         // Planned stepdown scenarios can require distinct secondaries across multiple failovers.
@@ -424,8 +421,6 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
         // secondary.
         const nodeConfigs = Array.from({length: nodes}, () => ({rsConfig: {priority: 1}}));
 
-        // Slow down OTel flushes so the per-node JSONL stays under the shell cat() 16 MiB cap on
-        // long-running variants (e.g. TSAN); _readResumeMetrics only needs the latest snapshot.
         const rstOptions = {
             nodes: nodeConfigs,
             // Use a large oplog so the restart failover modes can't lose a node due to it being too
@@ -439,7 +434,6 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
                     operationMemoryPoolBlockMaxSizeKB: 128,
                     ...otelParams,
                     ...nodeParams,
-                    openTelemetryExportIntervalMillis: 5000,
                 },
             },
         };
@@ -719,9 +713,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
 
             // Snapshot metrics so we can assert that this resume incremented
             // succeeded[previousPhase] exactly once.
-            const beforeMetrics = PrimaryDrivenResumableIndexBuildTest._readResumeMetrics(
-                rst._pdibMetricsDir,
-            );
+            const beforeMetrics = readResumeMetrics(rst._pdibMetricsDir);
 
             const oldPrimary = rst.getPrimary();
             jsTest.log.info(
@@ -1208,9 +1200,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
                 sideWrites,
             });
 
-        const beforeMetrics = PrimaryDrivenResumableIndexBuildTest._readResumeMetrics(
-            rst._pdibMetricsDir,
-        );
+        const beforeMetrics = readResumeMetrics(rst._pdibMetricsDir);
 
         // Wait for the index build table's creation (and the side writes) to reach the secondary
         // before the failover: the stepped-up node needs the registry entry and the ident to attempt
@@ -1455,7 +1445,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
      * @param {string} opts.dbName
      * @param {string} opts.collName
      * @param {string[]} opts.indexNames
-     * @param {Object} [opts.beforeMetrics] - The `_readResumeMetrics()` snapshot taken before the
+     * @param {Object} [opts.beforeMetrics] - The `readResumeMetrics()` snapshot taken before the
      *     resume. Required when `expectedPhases` is set.
      * @param {string[]} [opts.expectedPhases] - When set, asserts exactly one resume-succeeded phase
      *     attribute incremented and that it is one of these. Omit when the caller verifies the
@@ -1844,9 +1834,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
 
         // Snapshot the index_builds.resume.* counters before stepdown so we can assert the resume
         // of *this* build incremented succeeded[<phase>] and didn't bump failed.
-        const beforeMetrics = PrimaryDrivenResumableIndexBuildTest._readResumeMetrics(
-            rst._pdibMetricsDir,
-        );
+        const beforeMetrics = readResumeMetrics(rst._pdibMetricsDir);
 
         // For restart modes, wait for the index build resume state to replicate to secondaries
         // before shutting down the primary. Container writes (including resume state) replicate
@@ -2561,57 +2549,6 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
     }
 
     /**
-     * Reads the OTel JSONL exporter files in `metricsDir` and returns the current totals for
-     * index_builds.resume.* counters as:
-     *   {succeeded: {<phase>: <count>, ...}, failed: <count>}
-     *
-     * Unlike getLatestMetrics() in otel_file_export_helpers.js, this preserves the `phase`
-     * attribute on succeeded so we can verify the per-phase breakdown.
-     * getLatestRecordsByNode() reduces the directory to one cumulative snapshot per node, so a
-     * node whose file rotated (midnight UTC or the chunk size limit) is counted exactly once.
-     * Across nodes we SUM, because a step-up resume on node B is not reflected in node A's
-     * counter.
-     *
-     * TODO (SERVER-127030): Use getLatestMetrics or equivalent and remove this function.
-     *
-     * @param {string} metricsDir
-     * @returns {{succeeded: Object<string, number>, failed: number}} Per-phase succeeded totals
-     *     (keyed by the `phase` attribute) and the cluster-wide failed total, summed across
-     *     per-node snapshots.
-     */
-    static _readResumeMetrics(metricsDir) {
-        const result = {succeeded: {}, failed: 0};
-        for (const record of getLatestRecordsByNode(metricsDir)) {
-            for (const metric of getFlatMetricsList(record)) {
-                if (
-                    metric.name !== RESUME_SUCCEEDED_METRIC &&
-                    metric.name !== RESUME_FAILED_METRIC
-                ) {
-                    continue;
-                }
-                for (const dp of metric.sum?.dataPoints ?? []) {
-                    const value = Number(dp.asInt ?? dp.asDouble ?? 0);
-                    if (metric.name === RESUME_FAILED_METRIC) {
-                        result.failed += value;
-                        continue;
-                    }
-                    // succeeded counter: split by phase attribute and sum across nodes.
-                    let phase = null;
-                    for (const kv of dp.attributes ?? []) {
-                        if (kv.key === "phase") {
-                            phase = kv.value?.stringValue;
-                            break;
-                        }
-                    }
-                    if (phase === null) continue;
-                    result.succeeded[phase] = (result.succeeded[phase] ?? 0) + value;
-                }
-            }
-        }
-        return result;
-    }
-
-    /**
      * Asserts the resume counters moved as expected after a single resume:
      *   - failed counter unchanged
      *   - exactly one phase attribute on the succeeded counter incremented by 1
@@ -2622,7 +2559,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
      *
      * @param {string} metricsDir
      * @param {{succeeded: Object<string, number>, failed: number}} before - The snapshot returned
-     *     by `_readResumeMetrics()` before the resume.
+     *     by `readResumeMetrics()` before the resume.
      * @param {string[]} expectedPhases - Server-side phase strings any one of which is acceptable
      *     for the observed increment.
      * @returns {void}
@@ -2631,7 +2568,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
         let last = before;
         assert.soon(
             () => {
-                last = PrimaryDrivenResumableIndexBuildTest._readResumeMetrics(metricsDir);
+                last = readResumeMetrics(metricsDir);
                 if (last.failed !== before.failed) return true; // fail fast below
                 for (const phase of Object.keys(last.succeeded)) {
                     const delta = (last.succeeded[phase] ?? 0) - (before.succeeded[phase] ?? 0);
@@ -2650,7 +2587,7 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
         assert.eq(
             last.failed,
             before.failed,
-            `${RESUME_FAILED_METRIC} unexpectedly incremented. before=${tojson(before)} after=${tojson(last)}`,
+            `${RESUME_METRICS.failed} unexpectedly incremented. before=${tojson(before)} after=${tojson(last)}`,
         );
 
         const incremented = [];
@@ -2665,12 +2602,12 @@ export const PrimaryDrivenResumableIndexBuildTest = class {
         assert.eq(
             totalDelta,
             1,
-            `Expected exactly one ${RESUME_SUCCEEDED_METRIC} increment, got ${tojson(incremented)}`,
+            `Expected exactly one ${RESUME_METRICS.succeeded} increment, got ${tojson(incremented)}`,
         );
         const observedPhase = incremented[0].phase;
         assert(
             expectedPhases.includes(observedPhase),
-            `${RESUME_SUCCEEDED_METRIC} incremented for phase=${observedPhase}, ` +
+            `${RESUME_METRICS.succeeded} incremented for phase=${observedPhase}, ` +
                 `expected one of ${tojson(expectedPhases)}`,
         );
     }

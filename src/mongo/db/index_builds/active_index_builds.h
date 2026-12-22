@@ -104,6 +104,7 @@ public:
                               std::shared_ptr<ReplIndexBuildState> replIndexBuildState,
                               IndexBuildOutcome outcome);
 
+    void incrementResumeStarted(IndexBuildPhaseEnum phase);
     void incrementResumeSucceeded(IndexBuildPhaseEnum phase);
     void incrementResumeFailed();
 

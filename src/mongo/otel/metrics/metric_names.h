@@ -783,6 +783,8 @@ public:
         MetricNameMaker::make("mongodb.serverStatus.indexBuilds.docsScanned");
     static constexpr MetricName kIndexBuildBytesScanned =
         MetricNameMaker::make("mongodb.serverStatus.indexBuilds.bytesScanned");
+    static constexpr MetricName kIndexBuildResumeStarted =
+        MetricNameMaker::make("mongodb.serverStatus.indexBuilds.resume.started");
     static constexpr MetricName kIndexBuildResumeSucceeded =
         MetricNameMaker::make("mongodb.serverStatus.indexBuilds.resume.succeeded");
     static constexpr MetricName kIndexBuildResumeFailed =

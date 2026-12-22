@@ -4,21 +4,18 @@
  * completes.
  *
  * @tags: [
- *   incompatible_with_gcov,
- *   incompatible_with_macos,
  *   requires_index_build_resumability,
  *   requires_majority_read_concern,
  *   requires_mongobridge,
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_rollbacks,
- *   tsan_incompatible,
  * ]
  */
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {RollbackResumableIndexBuildTest} from "jstests/replsets/libs/rollback_resumable_index_build.js";
-import {RollbackTest} from "jstests/replsets/libs/rollback_test.js";
 
 describe("rollback restarting an index build that hits ObjectIsBusy", function () {
     let rollbackTest;
@@ -27,7 +24,7 @@ describe("rollback restarting an index build that hits ObjectIsBusy", function (
     let stopCrashWatcher;
 
     before(function () {
-        rollbackTest = new RollbackTest(jsTestName());
+        rollbackTest = RollbackResumableIndexBuildTest.createRollbackTest(jsTestName());
         originalPrimary = rollbackTest.getPrimary();
 
         // Fail fast if the rollback node crashes, rather than waiting on it until the harness

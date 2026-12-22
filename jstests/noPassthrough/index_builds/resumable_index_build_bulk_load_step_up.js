@@ -79,6 +79,7 @@ describe("Step-up after resumed index bulk loading", function () {
             undefined /* runBeforeStartup */,
             {
                 setParameter: {
+                    ...ResumableIndexBuildTest.otelOptions().setParameter,
                     "failpoint.hangDuringIndexBuildBulkLoadYield": tojson({
                         mode: "alwaysOn",
                         data: {namespace: coll.getFullName()},

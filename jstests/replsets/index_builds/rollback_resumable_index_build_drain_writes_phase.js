@@ -3,22 +3,17 @@
  * the drain writes phase.
  *
  * @tags: [
- *   # The rollback can be slow on certain build variants (such as macOS and code coverage), which
- *   # can cause the targeted log messages to fall off the log buffer before we search for them.
- *   # TODO SERVER-117062: remove gcov and macos tags once the change to configure ramLogLimits is backported
- *   incompatible_with_gcov,
- *   incompatible_with_macos,
  *   requires_index_build_resumability,
  *   requires_majority_read_concern,
  *   requires_mongobridge,
+ *   requires_otel_build,
  *   requires_persistence,
  * ]
  */
 import {RollbackResumableIndexBuildTest} from "jstests/replsets/libs/rollback_resumable_index_build.js";
-import {RollbackTest} from "jstests/replsets/libs/rollback_test.js";
 
 const dbName = "test";
-const rollbackTest = new RollbackTest(jsTestName());
+const rollbackTest = RollbackResumableIndexBuildTest.createRollbackTest(jsTestName());
 
 const runRollbackTo = function (rollbackEndFailPoint) {
     const runTests = function (sideWrites, indexSpecsFlat, collNameSuffix) {

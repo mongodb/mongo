@@ -6,6 +6,7 @@
  * capped roll-off or a user delete), the scan must start at the next surviving record.
  *
  * @tags: [
+ *   requires_otel_build,
  *   requires_persistence,
  *   requires_replication,
  * ]

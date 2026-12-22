@@ -2748,6 +2748,7 @@ void IndexBuildsCoordinator::restartIndexBuildsForRecovery(
               "collectionUUID"_attr = collUUID,
               logAttrs(nss.value()),
               "details"_attr = resumeInfo.toBSON());
+        activeIndexBuilds.incrementResumeStarted(resumeInfo.getPhase());
 
         try {
             // This spawns a new thread and returns immediately. These index builds will resume and

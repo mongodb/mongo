@@ -101,10 +101,13 @@ function latestTime(record) {
 }
 
 /**
- * Returns the most recent raw OTLP JSON record from the metrics directory, or null if none exist.
+ * Returns the most recent raw OTLP JSON record from the metrics directory, optionally restricted to
+ * one process, or null if none exist.
  */
-export function getLatestRawRecord(directory) {
-    const files = findOtelFilesWithSuffix(directory);
+export function getLatestRawRecord(directory, pid = undefined) {
+    const files = findOtelFilesWithSuffix(directory).filter(
+        (file) => pid === undefined || pidFromFileName(file.name) === String(pid),
+    );
     const records = files
         .map((file) => {
             const record = readJsonlFile(file.name);
