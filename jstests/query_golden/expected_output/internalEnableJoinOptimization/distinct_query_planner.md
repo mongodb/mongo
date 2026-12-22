@@ -275,7 +275,7 @@ Execution Engine: sbe
 	"rejectedPlans" : [ ],
 	"winningPlan" : [
 		{
-			"stage" : "GROUP"
+			"stage" : "STREAMING_GROUP"
 		},
 		{
 			"nss" : "test.distinct_query_planner_md",

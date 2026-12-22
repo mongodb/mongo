@@ -2688,7 +2688,7 @@ Execution Engine: sbe
 	"rejectedPlans" : [ ],
 	"winningPlan" : [
 		{
-			"stage" : "GROUP"
+			"stage" : "STREAMING_GROUP"
 		},
 		{
 			"stage" : "PROJECTION_COVERED",
@@ -2787,7 +2787,7 @@ Execution Engine: sbe
 	"rejectedPlans" : [ ],
 	"winningPlan" : [
 		{
-			"stage" : "GROUP"
+			"stage" : "STREAMING_GROUP"
 		},
 		{
 			"memLimit" : 104857600,
@@ -4439,7 +4439,7 @@ Execution Engine: sbe
 	],
 	"winningPlan" : [
 		{
-			"stage" : "GROUP"
+			"stage" : "STREAMING_GROUP"
 		},
 		{
 			"stage" : "PROJECTION_COVERED",
@@ -4635,7 +4635,7 @@ Execution Engine: sbe
 	],
 	"winningPlan" : [
 		{
-			"stage" : "GROUP"
+			"stage" : "STREAMING_GROUP"
 		},
 		{
 			"stage" : "PROJECTION_COVERED",
