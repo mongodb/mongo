@@ -5,18 +5,25 @@
 #include "mongo/s/write_ops/write_cmd_query_stats_registrar.h"
 
 #include "mongo/bson/json.h"
+#include "mongo/crypto/fle_field_schema_gen.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/query_cmd/bulk_write_gen.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/query_stats/mock_key.h"
 #include "mongo/db/query/query_stats/query_stats.h"
+#include "mongo/db/query/write_ops/write_ops_gen.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/s/write_ops/batched_command_request.h"
 #include "mongo/unittest/assert.h"
+#include "mongo/unittest/ensure_fcv.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/fail_point.h"
+#include "mongo/util/version/releases.h"
 
 #include <memory>
+#include <mutex>
 
 namespace mongo::query_stats {
 
@@ -1015,6 +1022,370 @@ TEST_F(WriteCmdQueryStatsRegistrarTest, SetIncludeQueryStatsMetricsForOpIndexIfR
                 opCtx, opIndex, deleteOpEntry);
         ASSERT_FALSE(deleteOpEntry.getIncludeQueryStatsMetricsForOpIndex());
     }
+}
+
+
+class WriteCmdQueryStatsRegistrarBulkWriteTest : public WriteCmdQueryStatsRegistrarTest {
+public:
+    static constexpr auto kMixedOpsCmd = R"({
+        bulkWrite: 1,
+        ops: [
+            { insert: 0, document: { a: 1 } },
+            { insert: 0, document: { a: 2 } },
+            { update: 0, filter: { x: {$eq: 3} }, updateMods: { $set: { y: "baz" } } },
+            { delete: 0, filter: { x: {$eq: 3} }, multi: false }
+        ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv;
+
+    static BulkWriteCommandRequest parseBulkWrite(std::string_view cmd = kMixedOpsCmd) {
+        return BulkWriteCommandRequest::parseOwned(fromjson(cmd));
+    }
+
+    void parseAndRegister(const BulkWriteCommandRequest& request, bool skipRegistration = false) {
+        WriteCmdQueryStatsRegistrar::parseAndRegisterRequest(
+            opCtx, WriteCommandRef{request}, skipRegistration);
+    }
+
+    OpDebug& opDebug() {
+        return CurOp::get(opCtx)->debug();
+    }
+
+    BSONObj keyBson(size_t opIdx) {
+        return opDebug().getQueryStatsInfo(opIdx).key->toBson(
+            opCtx, query_shape::SerializationOptions::kDebugQueryShapeSerializeOptions, {});
+    }
+
+    query_shape::QueryShapeHash keyShapeHash(size_t opIdx) {
+        return opDebug().getQueryStatsInfo(opIdx).key->getQueryShapeHash(
+            opCtx, SerializationContext::stateDefault());
+    }
+
+    // (Generic FCV reference): The feature flag check requires an initialized FCV.
+    unittest::EnsureFCV _fcv{multiversion::GenericFCV::kLatest};
+    unittest::ServerParameterGuard _flag{"featureFlagQueryStatsAdditionalWriteCommands", true};
+};
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, MixedOpsRegisterPerOpIndex) {
+    parseAndRegister(parseBulkWrite());
+
+    // A multi-op bulkWrite has no single shape to report on CurOp.
+    EXPECT_FALSE(opDebug().getQueryShapeHash());
+    for (size_t opIdx = 0; opIdx < 4; ++opIdx) {
+        ASSERT_TRUE(opDebug().hasQueryStatsInfo(opIdx)) << opIdx;
+        ASSERT_TRUE(opDebug().getQueryStatsInfo(opIdx).key) << opIdx;
+    }
+    // Per-batch op counts are not tracked for bulkWrite.
+    EXPECT_FALSE(opDebug().getQueryStatsInfo(2).additiveMetrics.nUpdateOps);
+    EXPECT_FALSE(opDebug().getQueryStatsInfo(3).additiveMetrics.nDeleteOps);
+
+    ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
+        R"({
+            "queryShape": {
+                "cmdNs": {
+                    "db": "testDB",
+                    "coll": "testColl"
+                },
+                "command": "bulkWrite",
+                "op": "insert",
+                "documents": "?array<?object>"
+            },
+            "ordered": true,
+            "bypassDocumentValidation": false,
+            "errorsOnly": false
+        })",
+        keyBson(0));
+    ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
+        R"({
+            "queryShape": {
+                "cmdNs": {
+                    "db": "testDB",
+                    "coll": "testColl"
+                },
+                "command": "bulkWrite",
+                "op": "update",
+                "filter": {
+                    "x": {
+                        "$eq": "?number"
+                    }
+                },
+                "updateMods": {
+                    "$set": {
+                        "y": "?string"
+                    }
+                },
+                "multi": false,
+                "upsert": false
+            },
+            "ordered": true,
+            "bypassDocumentValidation": false,
+            "errorsOnly": false
+        })",
+        keyBson(2));
+    ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
+        R"({
+            "queryShape": {
+                "cmdNs": {
+                    "db": "testDB",
+                    "coll": "testColl"
+                },
+                "command": "bulkWrite",
+                "op": "delete",
+                "filter": {
+                    "x": {
+                        "$eq": "?number"
+                    }
+                },
+                "multi": false
+            },
+            "ordered": true,
+            "bypassDocumentValidation": false,
+            "errorsOnly": false
+        })",
+        keyBson(3));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, InsertOpsAreNotGrouped) {
+    parseAndRegister(parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [
+            { insert: 0, document: { a: 1 } },
+            { insert: 0, document: { b: "x" } },
+            { insert: 0, document: { c: [1, 2] } }
+        ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv));
+
+    for (size_t opIdx = 0; opIdx < 3; ++opIdx) {
+        ASSERT_TRUE(opDebug().hasQueryStatsInfo(opIdx)) << opIdx;
+        ASSERT_TRUE(opDebug().getQueryStatsInfo(opIdx).key) << opIdx;
+    }
+    ASSERT_EQ(keyShapeHash(0), keyShapeHash(1));
+    ASSERT_EQ(keyShapeHash(0), keyShapeHash(2));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, MultiNamespaceOpsUseTheirOwnNamespace) {
+    parseAndRegister(parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [
+            { insert: 1, document: { a: 1 } },
+            { update: 0, filter: { x: 1 }, updateMods: { $set: { y: 2 } } },
+            { delete: 1, filter: { x: 1 }, multi: true }
+        ],
+        nsInfo: [ { ns: "testDB.coll0" }, { ns: "otherDB.coll1" } ],
+        "$db": "admin"
+    })"sv));
+
+    ASSERT_BSONOBJ_EQ(fromjson(R"({db: "otherDB", coll: "coll1"})"),
+                      keyBson(0)["queryShape"]["cmdNs"].Obj());
+    ASSERT_BSONOBJ_EQ(fromjson(R"({db: "testDB", coll: "coll0"})"),
+                      keyBson(1)["queryShape"]["cmdNs"].Obj());
+    ASSERT_BSONOBJ_EQ(fromjson(R"({db: "otherDB", coll: "coll1"})"),
+                      keyBson(2)["queryShape"]["cmdNs"].Obj());
+}
+
+/**
+ * Parametrized on 'skipRegistration'. A single-op bulkWrite reports its query shape hash on CurOp
+ * either way, but registers only when 'skipRegistration' is false.
+ */
+class WriteCmdQueryStatsRegistrarBulkWriteSingleOpTest
+    : public WriteCmdQueryStatsRegistrarBulkWriteTest,
+      public testing::WithParamInterface<bool> {
+public:
+    void runSingleOpTest(std::string_view cmd) {
+        bool skipRegistration = GetParam();
+        parseAndRegister(parseBulkWrite(cmd), skipRegistration);
+
+        ASSERT_TRUE(opDebug().getQueryShapeHash());
+        if (skipRegistration) {
+            EXPECT_FALSE(opDebug().hasQueryStatsInfo(0));
+            return;
+        }
+        ASSERT_TRUE(opDebug().hasQueryStatsInfo(0));
+        ASSERT_EQ(*opDebug().getQueryShapeHash(), keyShapeHash(0));
+    }
+};
+
+TEST_P(WriteCmdQueryStatsRegistrarBulkWriteSingleOpTest, SingleUpdate) {
+    runSingleOpTest(R"({
+        bulkWrite: 1,
+        ops: [ { update: 0, filter: { x: 1 }, updateMods: { $set: { y: 2 } } } ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv);
+}
+
+TEST_P(WriteCmdQueryStatsRegistrarBulkWriteSingleOpTest, SingleDelete) {
+    runSingleOpTest(R"({
+        bulkWrite: 1,
+        ops: [ { delete: 0, filter: { x: 1 }, multi: false } ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv);
+}
+
+TEST_P(WriteCmdQueryStatsRegistrarBulkWriteSingleOpTest, SingleInsert) {
+    runSingleOpTest(R"({
+        bulkWrite: 1,
+        ops: [ { insert: 0, document: { a: 1 } } ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv);
+}
+
+INSTANTIATE_TEST_SUITE_P(BulkWriteSingleOpSuite,
+                         WriteCmdQueryStatsRegistrarBulkWriteSingleOpTest,
+                         testing::Bool());
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipRegistrationRegistersNothing) {
+    parseAndRegister(parseBulkWrite(), /*skipRegistration=*/true);
+    for (size_t opIdx = 0; opIdx < 4; ++opIdx) {
+        EXPECT_FALSE(opDebug().hasQueryStatsInfo(opIdx)) << opIdx;
+    }
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipsWhenFeatureFlagDisabled) {
+    unittest::ServerParameterGuard flag("featureFlagQueryStatsAdditionalWriteCommands", false);
+    parseAndRegister(parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [ { update: 0, filter: { x: 1 }, updateMods: { $set: { y: 2 } } } ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv));
+    EXPECT_FALSE(opDebug().getQueryShapeHash());
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(0));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipsEncryptedNamespace) {
+    auto request = parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [
+            { insert: 0, document: { a: 1 } },
+            { update: 1, filter: { x: 1 }, updateMods: { $set: { y: 2 } } },
+            { delete: 0, filter: { x: 1 }, multi: false }
+        ],
+        nsInfo: [ { ns: "testDB.encrypted" }, { ns: "testDB.plain" } ],
+        "$db": "admin"
+    })"sv);
+    auto nsInfo = request.getNsInfo();
+    nsInfo[0].setEncryptionInformation(EncryptionInformation(fromjson("{schema: {}}")));
+    request.setNsInfo(nsInfo);
+
+    parseAndRegister(request);
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(0));
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(1));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(2));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipsUnsupportedUpdateMods) {
+    auto request = parseBulkWrite();
+    auto ops = request.getOps();
+    get<BulkWriteUpdateOp>(ops[2]).setUpdateMods(
+        write_ops::UpdateModification(fromjson("{i: {y: 2}}"),
+                                      write_ops::UpdateModification::DeltaTag{},
+                                      write_ops::UpdateModification::DiffOptions{}));
+    request.setOps(ops);
+
+    parseAndRegister(request);
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(0));
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(1));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(2));
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(3));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipsUnparseableOpWithoutThrowing) {
+    ASSERT_DOES_NOT_THROW(parseAndRegister(parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [
+            { update: 0, filter: { x: { $notAnOperator: 1 } }, updateMods: { $set: { y: 2 } } },
+            { delete: 0, filter: { x: { $notAnOperator: 1 } }, multi: false },
+            { delete: 0, filter: { x: 1 }, multi: false }
+        ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv)));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(0));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(1));
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(2));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, SkipsMalformedOpSetupWithoutThrowing) {
+    // Building the per-op request throws for 'sort' with 'multi: true' and for an invalid
+    // collation, before parsing. Registration must not abort the batch; execution reports the
+    // error for that op.
+    ASSERT_DOES_NOT_THROW(parseAndRegister(parseBulkWrite(R"({
+        bulkWrite: 1,
+        ops: [
+            { update: 0, filter: { x: 1 }, updateMods: { $set: { y: 2 } },
+              sort: { x: 1 }, multi: true },
+            { update: 0, filter: { x: 1 }, updateMods: { $set: { y: 2 } },
+              collation: { locale: "notALocale" } },
+            { delete: 0, filter: { x: 1 }, collation: { locale: "notALocale" }, multi: false },
+            { delete: 0, filter: { x: 1 }, multi: false }
+        ],
+        nsInfo: [ { ns: "testDB.testColl" } ],
+        "$db": "admin"
+    })"sv)));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(0));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(1));
+    EXPECT_FALSE(opDebug().hasQueryStatsInfo(2));
+    EXPECT_TRUE(opDebug().hasQueryStatsInfo(3));
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, KeyCreationFailureIsNotSwallowed) {
+    // Only op setup and parsing errors are skipped; execution doesn't reproduce a key creation
+    // failure, so it must surface like it does for other commands.
+    unittest::ServerParameterGuard errorsAreFatal("internalQueryStatsErrorsAreCommandFatal", true);
+    FailPointEnableBlock fp("queryStatsFailToSerializeKey");
+    ASSERT_THROWS_CODE(
+        parseAndRegister(parseBulkWrite()), DBException, ErrorCodes::QueryStatsFailedToRecord);
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, RetryDoesNotRegisterAgain) {
+    auto request = parseBulkWrite();
+    parseAndRegister(request);
+    ASSERT_TRUE(opDebug().getQueryStatsInfo(2).key);
+
+    // Collecting query stats moves the key off OpDebug; a retry of the same command must not
+    // register it again.
+    auto key = std::move(opDebug().getQueryStatsInfo(2).key);
+    parseAndRegister(request);
+    EXPECT_FALSE(opDebug().getQueryStatsInfo(2).key);
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, ForwardedFromRouterRegistersNothing) {
+    opCtx->setCommandForwardedFromRouter();
+    parseAndRegister(parseBulkWrite());
+    for (size_t opIdx = 0; opIdx < 4; ++opIdx) {
+        EXPECT_FALSE(opDebug().hasQueryStatsInfo(opIdx)) << opIdx;
+    }
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, FromAggregationRegistersNothing) {
+    {
+        auto curOp = CurOp::get(opCtx);
+        std::lock_guard<Client> lk(*opCtx->getClient());
+        curOp->setOriginatingCommand(lk, fromjson(R"({aggregate: "testColl"})"));
+    }
+    parseAndRegister(parseBulkWrite());
+    for (size_t opIdx = 0; opIdx < 4; ++opIdx) {
+        EXPECT_FALSE(opDebug().hasQueryStatsInfo(opIdx)) << opIdx;
+    }
+}
+
+TEST_F(WriteCmdQueryStatsRegistrarBulkWriteTest, NotSampledWhenWriteRateIsZero) {
+    query_stats::QueryStatsStoreManager::getWriteCmdRateLimiter(getServiceContext())
+        .configureSampleBased(0, 42);
+    auto request = parseBulkWrite();
+    withFreshOpCtx("bulk-write-sampling-client", [&](OperationContext* localOpCtx) {
+        WriteCmdQueryStatsRegistrar::parseAndRegisterRequest(localOpCtx, WriteCommandRef{request});
+        const auto& opDebug = CurOp::get(localOpCtx)->debug();
+        for (size_t opIdx = 0; opIdx < 4; ++opIdx) {
+            EXPECT_FALSE(opDebug.hasQueryStatsInfo(opIdx)) << opIdx;
+        }
+    });
 }
 
 }  // namespace

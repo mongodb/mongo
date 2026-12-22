@@ -3,8 +3,11 @@
 
 #include "mongo/s/write_ops/write_cmd_query_stats_registrar.h"
 
+#include "mongo/db/commands/query_cmd/bulk_write_common.h"
+#include "mongo/db/commands/query_cmd/bulk_write_gen.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/query_shape/bulk_write_cmd_shape.h"
 #include "mongo/db/query/query_shape/delete_cmd_shape.h"
 #include "mongo/db/query/query_shape/insert_cmd_shape.h"
 #include "mongo/db/query/query_shape/shape_helpers.h"
@@ -15,6 +18,7 @@
 #include "mongo/db/query/write_ops/parsed_update.h"
 #include "mongo/db/query/write_ops/update_request.h"
 #include "mongo/db/query/write_ops/write_ops.h"
+#include "mongo/util/overloaded_visitor.h"
 
 namespace mongo::query_stats {
 using namespace std::literals::string_view_literals;
@@ -279,6 +283,200 @@ void parseAndRegisterInsertOp(OperationContext* opCtx,
     });
 }
 
+void parseAndRegisterBulkWriteUpdateOp(OperationContext* opCtx,
+                                       const BulkWriteCommandRequest& request,
+                                       size_t opIdx,
+                                       const NamespaceInfoEntry& nsEntry,
+                                       const BulkWriteUpdateOp& op,
+                                       bool skipRegistration) {
+    boost::optional<UpdateRequest> updateRequest;
+    boost::intrusive_ptr<ExpressionContext> expCtx;
+    ParsedUpdate parsedUpdate;
+    // Building the request (e.g. 'sort' with 'multi: true', invalid collation) and parsing can
+    // throw. Skip registration for this op; execution reports the error.
+    try {
+        // Same UpdateRequest as mongod builds for a bulkWrite update, so both produce the same
+        // shape.
+        updateRequest.emplace(bulk_write_common::makeUpdateRequestFromUpdateOp(
+            opCtx,
+            nsEntry,
+            &op,
+            kUninitializedStmtId,
+            request.getLet(),
+            request.getBypassEmptyTsReplacement()));
+        auto [collatorToUse, expCtxCollationMatchesDefault] =
+            resolveCollator(opCtx, updateRequest->getCollation(), CollectionPtr::null);
+        expCtx = ExpressionContextBuilder{}
+                     .fromRequest(opCtx, *updateRequest)
+                     .collator(std::move(collatorToUse))
+                     .collationMatchesDefault(expCtxCollationMatchesDefault)
+                     .build();
+        auto swParsedUpdate = parsed_update_command::parse(
+            expCtx, &*updateRequest, makeExtensionsCallback<ExtensionsCallbackNoop>());
+        if (!swParsedUpdate.isOK())
+            return;
+        parsedUpdate = std::move(swParsedUpdate.getValue());
+    } catch (const DBException&) {
+        return;
+    }
+
+    query_shape::DeferredQueryShape deferredShape{[&]() {
+        return shape_helpers::tryMakeShape<query_shape::BulkWriteUpdateCmdShape>(
+            request, parsedUpdate, expCtx);
+    }};
+
+    computeHashAndMaybeRegister(
+        opCtx,
+        nsEntry.getNs(),
+        opIdx,
+        request.getOps().size(),
+        expCtx,
+        parsedUpdate.hasParsedFindCommand(),
+        deferredShape,
+        skipRegistration,
+        [&]() {
+            uassertStatusOKWithContext(deferredShape->getStatus(),
+                                       "Failed to compute bulkWrite update query shape");
+            return std::make_unique<query_stats::BulkWriteKey>(
+                opCtx, request, opIdx, std::move(deferredShape->getValue()));
+        });
+}
+
+void parseAndRegisterBulkWriteDeleteOp(OperationContext* opCtx,
+                                       const BulkWriteCommandRequest& request,
+                                       size_t opIdx,
+                                       const NamespaceInfoEntry& nsEntry,
+                                       const BulkWriteDeleteOp& op,
+                                       bool skipRegistration) {
+    boost::optional<DeleteRequest> deleteRequest;
+    boost::intrusive_ptr<ExpressionContext> expCtx;
+    ParsedDelete parsedDelete;
+    // Building the request (e.g. invalid collation) and parsing can throw. Skip registration for
+    // this op; execution reports the error.
+    try {
+        // Same DeleteRequest as mongod builds for a bulkWrite delete, so both produce the same
+        // shape.
+        deleteRequest.emplace(bulk_write_common::makeDeleteRequestFromDeleteOp(
+            opCtx, nsEntry, &op, kUninitializedStmtId, request.getLet()));
+        auto [collatorToUse, expCtxCollationMatchesDefault] =
+            resolveCollator(opCtx, deleteRequest->getCollation(), CollectionPtr::null);
+        expCtx = ExpressionContextBuilder{}
+                     .fromRequest(opCtx, *deleteRequest)
+                     .collator(std::move(collatorToUse))
+                     .collationMatchesDefault(expCtxCollationMatchesDefault)
+                     .build();
+        auto swParsedDelete = parsed_delete_command::parse(
+            expCtx, &*deleteRequest, makeExtensionsCallback<ExtensionsCallbackNoop>());
+        if (!swParsedDelete.isOK())
+            return;
+        parsedDelete = std::move(swParsedDelete.getValue());
+    } catch (const DBException&) {
+        return;
+    }
+
+    query_shape::DeferredQueryShape deferredShape{[&]() {
+        return shape_helpers::tryMakeShape<query_shape::BulkWriteDeleteCmdShape>(
+            request, parsedDelete, expCtx);
+    }};
+
+    computeHashAndMaybeRegister(
+        opCtx,
+        nsEntry.getNs(),
+        opIdx,
+        request.getOps().size(),
+        expCtx,
+        parsedDelete.hasParsedFindCommand(),
+        deferredShape,
+        skipRegistration,
+        [&]() {
+            uassertStatusOKWithContext(deferredShape->getStatus(),
+                                       "Failed to compute bulkWrite delete query shape");
+            return std::make_unique<query_stats::BulkWriteKey>(
+                opCtx, request, opIdx, std::move(deferredShape->getValue()));
+        });
+}
+
+/**
+ * mongod records a run of adjacent inserts on one namespace as one execution, but the router
+ * registers each insert op at its own opIndex, so the run counts one execution per op here.
+ */
+void parseAndRegisterBulkWriteInsertOp(OperationContext* opCtx,
+                                       const BulkWriteCommandRequest& request,
+                                       size_t opIdx,
+                                       const NamespaceString& nss,
+                                       bool skipRegistration) {
+    query_shape::DeferredQueryShape deferredShape{[&]() {
+        return shape_helpers::tryMakeShape<query_shape::BulkWriteInsertCmdShape>(request, nss);
+    }};
+
+    if (request.getOps().size() == 1) {
+        std::ignore = CurOp::get(opCtx)->debug().ensureQueryShapeHash(
+            opCtx, [&]() -> boost::optional<query_shape::QueryShapeHash> {
+                return shape_helpers::computeQueryShapeHash(
+                    opCtx, deferredShape, nss, /*skipInternalClientCheck=*/true);
+            });
+    }
+
+    if (skipRegistration) {
+        return;
+    }
+
+    query_stats::registerWriteRequest(opCtx, nss, opIdx, [&]() {
+        uassertStatusOKWithContext(deferredShape->getStatus(),
+                                   "Failed to compute bulkWrite insert query shape");
+        return std::make_unique<query_stats::BulkWriteKey>(
+            opCtx, request, opIdx, std::move(deferredShape->getValue()));
+    });
+}
+
+void parseAndRegisterBulkWriteRequest(OperationContext* opCtx,
+                                      const BulkWriteCommandRequest& request,
+                                      bool skipRegistration) {
+    if (!feature_flags::gFeatureFlagQueryStatsAdditionalWriteCommands
+             .isEnabledUseLastLTSFCVWhenUninitialized(
+                 VersionContext::getDecoration(opCtx),
+                 serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
+        return;
+    }
+
+    const auto& ops = request.getOps();
+    for (size_t opIdx = 0; opIdx < ops.size(); ++opIdx) {
+        // The router can't tell the collection type without a catalog lookup, so it uses kUnknown.
+        // Ops on time-series collections are therefore recorded here even though mongod skips
+        // them.
+        if (!shouldComputeBulkWriteQueryShape(
+                opCtx, request, opIdx, query_shape::CollectionType::kUnknown)) {
+            continue;
+        }
+        visit(OverloadedVisitor{
+                  [&](const BulkWriteInsertOp& op) {
+                      parseAndRegisterBulkWriteInsertOp(
+                          opCtx,
+                          request,
+                          opIdx,
+                          request.getNsInfo()[op.getNsInfoIdx()].getNs(),
+                          skipRegistration);
+                  },
+                  [&](const BulkWriteUpdateOp& op) {
+                      parseAndRegisterBulkWriteUpdateOp(opCtx,
+                                                        request,
+                                                        opIdx,
+                                                        request.getNsInfo()[op.getNsInfoIdx()],
+                                                        op,
+                                                        skipRegistration);
+                  },
+                  [&](const BulkWriteDeleteOp& op) {
+                      parseAndRegisterBulkWriteDeleteOp(opCtx,
+                                                        request,
+                                                        opIdx,
+                                                        request.getNsInfo()[op.getNsInfoIdx()],
+                                                        op,
+                                                        skipRegistration);
+                  }},
+              ops[opIdx]);
+    }
+}
+
 }  // namespace
 
 bool WriteCmdQueryStatsRegistrar::shouldSetIncludeQueryStatsMetricsField(OperationContext* opCtx,
@@ -317,9 +515,13 @@ void WriteCmdQueryStatsRegistrar::parseAndRegisterRequest(OperationContext* opCt
         return;
     }
 
-    // Only batch writes are supported: inserts, updates, and deletes. bulkWrite and findAndModify
-    // are not supported.
-    if (!cmdRef.isBatchWriteCommand()) {
+    // TODO SERVER-137431 Support findAndModify.
+    if (!cmdRef.isBatchWriteCommand() && !cmdRef.isBulkWriteCommand()) {
+        return;
+    }
+
+    // TODO SERVER-137437 Return shard-side metrics for bulkWrite ops sampled by the router.
+    if (cmdRef.isBulkWriteCommand() && opCtx->isCommandForwardedFromRouter()) {
         return;
     }
 
@@ -333,6 +535,12 @@ void WriteCmdQueryStatsRegistrar::parseAndRegisterRequest(OperationContext* opCt
 
     // Initializes the map to indicate that we have already processed the command.
     opDebug.ensureQueryStatsInfoForBatchWrites();
+
+    if (cmdRef.isBulkWriteCommand()) {
+        parseAndRegisterBulkWriteRequest(
+            opCtx, cmdRef.getBulkWriteCommandRequest(), skipRegistration);
+        return;
+    }
 
     const auto& batchRequest = cmdRef.getBatchedCommandRequest();
     const auto batchType = batchRequest.getBatchType();

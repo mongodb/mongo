@@ -32,7 +32,8 @@ public:
     WriteCmdQueryStatsRegistrar() {}
 
     /**
-     * Entry point to register the write ops inside 'cmdRef' for query stats.
+     * Entry point to register the write ops inside 'cmdRef' for query stats. Supports batched
+     * inserts, updates and deletes, and bulkWrite.
      *
      * @param skipRegistration - If true, parses the write ops in the command and computes the
      * QueryShapeHash, but doesn't register with the query stats store. Used for explains.

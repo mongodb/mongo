@@ -145,6 +145,7 @@ public:
                 replyInfo = unified_write_executor::bulkWrite(opCtx, bulkRequest, uweStats);
                 execStats.markIgnore();
             } else {
+                // TODO SERVER-139525: Record query stats on this path, which registers no ops.
                 // This is used only for the ScopedDebugInfo construction below.
                 stdx::unordered_map<NamespaceString, boost::optional<BSONObj>>
                     shardKeyDiagnosticInfo;

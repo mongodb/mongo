@@ -105,7 +105,7 @@ function testInsert(testDB, coll, collName, expectRecorded) {
     });
 }
 
-function testBulkWriteNotRecorded(testDB, coll, collName) {
+function testBulkWrite(testDB, coll, collName, expectRecorded) {
     assert.commandWorked(
         testDB.adminCommand({
             bulkWrite: 1,
@@ -131,15 +131,21 @@ function testBulkWriteNotRecorded(testDB, coll, collName) {
         }),
     );
 
-    // bulkWrite shouldn't generate any type of query stats entry
     const writeStats = getQueryStatsMultipleCmds(["update", "insert", "bulkWrite"], testDB, {
         collName: collName,
     });
-    assert.eq(
-        0,
-        writeStats.length,
-        "Time-series bulk inserts should NOT be recorded. Found: " + tojson(writeStats),
-    );
+    if (!expectRecorded) {
+        assert.eq(
+            0,
+            writeStats.length,
+            "Time-series bulk inserts should NOT be recorded. Found: " + tojson(writeStats),
+        );
+        return;
+    }
+    assert.eq(1, writeStats.length, writeStats);
+    assert.eq("bulkWrite", writeStats[0].key.queryShape.command, writeStats);
+    assert.eq("insert", writeStats[0].key.queryShape.op, writeStats);
+    assert.eq(2, writeStats[0].metrics.execCount, writeStats);
 }
 
 function testDelete(testDB, coll, collName, expectRecorded) {
@@ -340,8 +346,9 @@ describe("time-series query stats (standalone)", function () {
         testInsert(testDB, coll, collName, false /* expectRecorded */);
     });
 
+    // TODO SERVER-119643 Expect time-series bulkWrite ops to be recorded on mongod.
     it("should not record time-series bulkWrites", function () {
-        testBulkWriteNotRecorded(testDB, coll, collName);
+        testBulkWrite(testDB, coll, collName, false /* expectRecorded */);
     });
 
     it("should not record time-series deletes on mongod", function () {
@@ -405,8 +412,15 @@ describe("time-series query stats (sharded)", function () {
             testInsert(testDB, coll, collName, true /* expectRecorded */);
         });
 
-        it("should not record time-series bulkWrites", function () {
-            testBulkWriteNotRecorded(testDB, coll, collName, false /* expectRecorded */);
+        // Unlike mongod, the router doesn't know the collection is time-series, so it records the
+        // bulkWrite ops.
+        it("should record time-series bulkWrites on mongos", function () {
+            testBulkWrite(
+                testDB,
+                coll,
+                collName,
+                FeatureFlagUtil.isEnabled(testDB, "QueryStatsAdditionalWriteCommands"),
+            );
         });
 
         it("should correctly record time-series deletes on mongos", function () {

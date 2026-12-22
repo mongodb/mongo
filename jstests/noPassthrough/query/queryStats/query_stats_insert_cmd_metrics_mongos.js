@@ -236,7 +236,8 @@ describe("query stats insert command metrics (mongos)", function () {
     });
 
     // Verify parseAndRegisterRequest skips command shapes it does not handle:
-    //   - bulkWrite / findAndModify: not a BatchedCommandRequest, so isBatchWriteCommand() is false.
+    //   - bulkWrite: recorded under the "bulkWrite" command, not as an insert or update.
+    //   - findAndModify: not supported.
     //   - delete: a BatchedCommandRequest, but BatchType_Delete is filtered out.
     // None of these should produce insert or update entries in mongos query stats.
     describe("skip unsupported command types", function () {
