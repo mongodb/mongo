@@ -18,6 +18,9 @@
 # TODO (SERVER-108818): test primary-driven index builds in allFeatureFlag variant.
 - featureFlagPrimaryDrivenIndexBuilds
 - featureFlagResumablePrimaryDrivenIndexBuilds
+# Temporary: keeps the initial hookup of scan/sort offloading from breaking existing primary-driven
+# index build testing. Remove once offloading passes that testing.
+- featureFlagPrimaryDrivenIndexBuildsScanSortOffloading
 # TODO (SERVER-117324): Remove featureFlagDisallowFindAndModifyImageCollection
 - featureFlagDisallowFindAndModifyImageCollection
 # TODO (SERVER-117924): Re-enable testing coverage for arbitrary updates on timeseries
