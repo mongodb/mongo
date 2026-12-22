@@ -396,9 +396,12 @@ class BazelCompileTest(unittest.TestCase):
         self.assertEqual(variant["run_on"], ["macos-15-arm64"])
         self.assertEqual(variant["expansions"]["macos_package_test_arch"], "arm64")
         self.assertEqual(variant["expansions"]["macos_package_test_edition"], "Enterprise")
-        flags = variant["expansions"]["bazel_compile_flags"].split()
-        self.assertIn("--config=macos-cross-arm64", flags)
-        self.assertIn("--config=no-remote-exec", flags)
+        # The macOS cross configs run local actions in a Linux container, and the
+        # Evergreen macOS hosts have no container runtime (BF-47908).
+        flags = variant["expansions"].get("bazel_compile_flags", "").split()
+        self.assertFalse(
+            {"--config=macos-cross-arm64", "--config=no-remote-exec"} & set(flags), flags
+        )
         names = {task["name"] for task in variant["tasks"]}
         self.assertTrue({"compile_test_and_package_serial_TG", "test_packages_macos_TG"} <= names)
         self.assertNotIn("compile_test_serial_TG", names)
