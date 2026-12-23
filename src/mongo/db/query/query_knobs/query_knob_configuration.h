@@ -12,6 +12,7 @@
 #include "mongo/db/query/query_knob_descriptors_join_optimization.h"
 #include "mongo/db/query/query_knob_descriptors_optimization.h"
 #include "mongo/db/query/query_knobs/query_knob.h"
+#include "mongo/db/query/query_knobs/query_knob_plan_cache_hash.h"
 #include "mongo/db/query/query_knobs/query_knob_snapshot.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/db/query/query_settings/query_settings.h"
@@ -87,6 +88,13 @@ public:
      * otherwise.
      */
     bool isForceClassicEngineEnabled() const;
+
+    /**
+     * Returns the component of the plan cache key derived from this configuration's knob values.
+     * Must not be called while query settings are pending resolution, as they may still override
+     * knob values.
+     */
+    [[MONGO_MOD_PARENT_PRIVATE]] QueryKnobPlanCacheHash getPlanCacheHash() const;
 
 private:
     /**

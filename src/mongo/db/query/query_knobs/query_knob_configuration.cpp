@@ -55,6 +55,12 @@ QueryKnobSnapshot makeQueryKnobSnapshot(const query_settings::QuerySettings& que
 }
 }  // namespace
 
+QueryKnobPlanCacheHash QueryKnobConfiguration::getPlanCacheHash() const {
+    dassert(_overrideResult != query_settings::KnobOverrideResult::kPending,
+            "plan cache key knobs read while query settings are pending resolution");
+    return _snapshot.planCacheHash();
+}
+
 QueryKnobConfiguration::QueryKnobConfiguration(const query_settings::QuerySettings& querySettings)
     : _snapshot(makeQueryKnobSnapshot(querySettings)),
       _overrideResult(query_settings::KnobOverrideResult::kApplied) {}

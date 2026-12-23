@@ -5,6 +5,7 @@
 
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_knobs/query_knob.h"
+#include "mongo/db/query/query_knobs/query_knob_registry.h"
 #include "mongo/db/query/query_knobs/query_knob_test_knobs.h"
 #include "mongo/unittest/assert.h"
 #include "mongo/unittest/death_test.h"
@@ -24,12 +25,20 @@
 namespace mongo {
 namespace {
 
-TEST(QueryKnobSnapshotTest, SizeMatchesConstructorArgument) {
-    auto builder = QueryKnobSnapshotBuilder{5};
-    for (QueryKnobId::value_t i = 0; i < 5; i++) {
-        builder.set(QueryKnobId{i}, QueryKnobValue{static_cast<int>(i)}, KnobSource::kDefault);
+size_t knobCount() {
+    return QueryKnobRegistry::instance().knobCount();
+}
+
+QueryKnobSnapshotBuilder registrySizedBuilder() {
+    QueryKnobSnapshotBuilder b{knobCount()};
+    for (QueryKnobId::value_t i = 0; i < knobCount(); ++i) {
+        b.set(QueryKnobId{i}, QueryKnobValue{0}, KnobSource::kDefault);
     }
-    ASSERT_EQ(std::move(builder).build().size(), 5u);
+    return b;
+}
+
+TEST(QueryKnobSnapshotTest, SizeMatchesConstructorArgument) {
+    ASSERT_EQ(std::move(registrySizedBuilder()).build().size(), knobCount());
 }
 
 TEST(QueryKnobSnapshotTest, RoundTripAllQueryKnobValueTypes) {
@@ -41,7 +50,7 @@ TEST(QueryKnobSnapshotTest, RoundTripAllQueryKnobValueTypes) {
     // Slot 4: enum (QueryFrameworkControlEnum stored as int, retrieved via get<EnumT>)
     constexpr auto kEnumVal = QueryFrameworkControlEnum::kTrySbeRestricted;
     auto snap =
-        std::move(QueryKnobSnapshotBuilder{5}
+        std::move(registrySizedBuilder()
                       .set(QueryKnobId{0}, QueryKnobValue{42}, KnobSource::kDefault)
                       .set(QueryKnobId{1}, QueryKnobValue{123456789LL}, KnobSource::kDefault)
                       .set(QueryKnobId{2}, QueryKnobValue{2.718}, KnobSource::kDefault)
@@ -59,33 +68,33 @@ TEST(QueryKnobSnapshotTest, RoundTripAllQueryKnobValueTypes) {
 }
 
 TEST(QueryKnobSnapshotTest, RoundTripInt) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snap = std::move(registrySizedBuilder().set(
                               QueryKnobId{0}, QueryKnobValue{42}, KnobSource::kDefault))
                     .build();
     ASSERT_EQ(snap.get<int>(QueryKnobId{0}), 42);
 }
 
 TEST(QueryKnobSnapshotTest, RoundTripLongLong) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snap = std::move(registrySizedBuilder().set(
                               QueryKnobId{0}, QueryKnobValue{123456789LL}, KnobSource::kDefault))
                     .build();
     ASSERT_EQ(snap.get<long long>(QueryKnobId{0}), 123456789LL);
 }
 
 TEST(QueryKnobSnapshotTest, RoundTripDouble) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snap = std::move(registrySizedBuilder().set(
                               QueryKnobId{0}, QueryKnobValue{2.718}, KnobSource::kDefault))
                     .build();
     ASSERT_APPROX_EQUAL(snap.get<double>(QueryKnobId{0}), 2.718, 1e-9);
 }
 
 TEST(QueryKnobSnapshotTest, RoundTripBool) {
-    auto snapFalse = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snapFalse = std::move(registrySizedBuilder().set(
                                    QueryKnobId{0}, QueryKnobValue{false}, KnobSource::kDefault))
                          .build();
     ASSERT_EQ(snapFalse.get<bool>(QueryKnobId{0}), false);
 
-    auto snapTrue = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snapTrue = std::move(registrySizedBuilder().set(
                                   QueryKnobId{0}, QueryKnobValue{true}, KnobSource::kDefault))
                         .build();
     ASSERT_EQ(snapTrue.get<bool>(QueryKnobId{0}), true);
@@ -93,9 +102,9 @@ TEST(QueryKnobSnapshotTest, RoundTripBool) {
 
 TEST(QueryKnobSnapshotTest, EnumCastRoundTrip) {
     auto enumVal = QueryFrameworkControlEnum::kForceClassicEngine;
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(QueryKnobId{0},
-                                                          QueryKnobValue{static_cast<int>(enumVal)},
-                                                          KnobSource::kDefault))
+    auto snap = std::move(registrySizedBuilder().set(QueryKnobId{0},
+                                                     QueryKnobValue{static_cast<int>(enumVal)},
+                                                     KnobSource::kDefault))
                     .build();
     ASSERT_EQ(snap.get<QueryFrameworkControlEnum>(QueryKnobId{0}), enumVal);
 }
@@ -103,7 +112,7 @@ TEST(QueryKnobSnapshotTest, EnumCastRoundTrip) {
 TEST(QueryKnobSnapshotTest, EnumCastAllValues) {
     auto snap =
         std::move(
-            QueryKnobSnapshotBuilder{3}
+            registrySizedBuilder()
                 .set(QueryKnobId{0},
                      QueryKnobValue{static_cast<int>(QueryFrameworkControlEnum::kTrySbeEngine)},
                      KnobSource::kDefault)
@@ -124,21 +133,21 @@ TEST(QueryKnobSnapshotTest, EnumCastAllValues) {
 }
 
 TEST(QueryKnobSnapshotTest, SourceTrackingSetParameter) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snap = std::move(registrySizedBuilder().set(
                               QueryKnobId{0}, QueryKnobValue{7}, KnobSource::kSetParameter))
                     .build();
     ASSERT_EQ(snap.getSource(QueryKnobId{0}), KnobSource::kSetParameter);
 }
 
 TEST(QueryKnobSnapshotTest, SourceTrackingQuerySettings) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}.set(
+    auto snap = std::move(registrySizedBuilder().set(
                               QueryKnobId{0}, QueryKnobValue{7}, KnobSource::kQuerySettings))
                     .build();
     ASSERT_EQ(snap.getSource(QueryKnobId{0}), KnobSource::kQuerySettings);
 }
 
 TEST(QueryKnobSnapshotTest, MultipleSlotSourcesAreIndependent) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{3}
+    auto snap = std::move(registrySizedBuilder()
                               .set(QueryKnobId{0}, QueryKnobValue{1}, KnobSource::kDefault)
                               .set(QueryKnobId{1}, QueryKnobValue{2}, KnobSource::kSetParameter)
                               .set(QueryKnobId{2}, QueryKnobValue{3}, KnobSource::kQuerySettings))
@@ -150,7 +159,7 @@ TEST(QueryKnobSnapshotTest, MultipleSlotSourcesAreIndependent) {
 
 TEST(QueryKnobSnapshotTest, CopyIsIndependent) {
     auto original =
-        std::move(QueryKnobSnapshotBuilder{2}
+        std::move(registrySizedBuilder()
                       .set(QueryKnobId{0}, QueryKnobValue{10}, KnobSource::kDefault)
                       .set(QueryKnobId{1}, QueryKnobValue{20LL}, KnobSource::kSetParameter))
             .build();
@@ -163,7 +172,7 @@ TEST(QueryKnobSnapshotTest, CopyIsIndependent) {
     ASSERT_EQ(copy.getSource(QueryKnobId{1}), KnobSource::kSetParameter);
 
     // Assigning a new snapshot to copy does not affect original.
-    copy = std::move(QueryKnobSnapshotBuilder{2}
+    copy = std::move(registrySizedBuilder()
                          .set(QueryKnobId{0}, QueryKnobValue{99}, KnobSource::kQuerySettings)
                          .set(QueryKnobId{1}, QueryKnobValue{999LL}, KnobSource::kQuerySettings))
                .build();
@@ -175,7 +184,7 @@ TEST(QueryKnobSnapshotTest, CopyIsIndependent) {
 }
 
 TEST(QueryKnobSnapshotTest, LastWriteWins) {
-    auto snap = std::move(QueryKnobSnapshotBuilder{1}
+    auto snap = std::move(registrySizedBuilder()
                               .set(QueryKnobId{0}, QueryKnobValue{5}, KnobSource::kDefault)
                               .set(QueryKnobId{0}, QueryKnobValue{42}, KnobSource::kSetParameter))
                     .build();
@@ -185,14 +194,15 @@ TEST(QueryKnobSnapshotTest, LastWriteWins) {
 }
 
 DEATH_TEST_REGEX(QueryKnobSnapshotDeathTest, GetOutOfBounds, "12312300") {
-    QueryKnobSnapshotBuilder{0}.build().get<int>(QueryKnobId{2});
+    std::move(registrySizedBuilder())
+        .build()
+        .get<int>(QueryKnobId{static_cast<QueryKnobId::value_t>(knobCount())});
 }
 
 DEATH_TEST_REGEX(QueryKnobSnapshotDeathTest, GetSourceOutOfBounds, "12312301") {
-    std::move(
-        QueryKnobSnapshotBuilder{1}.set(QueryKnobId{0}, QueryKnobValue{0}, KnobSource::kDefault))
+    std::move(registrySizedBuilder())
         .build()
-        .getSource(QueryKnobId{2});
+        .getSource(QueryKnobId{static_cast<QueryKnobId::value_t>(knobCount())});
 }
 
 DEATH_TEST_REGEX(QueryKnobSnapshotDeathTest, SetOutOfBounds, "12312302") {
@@ -211,22 +221,18 @@ DEATH_TEST_REGEX(QueryKnobSnapshotDeathTest,
     std::ignore = QueryKnobSnapshotBuilder(1).build();
 }
 
-// Builds a snapshot of 'n' slots, all set to 0.
-QueryKnobSnapshot makeSnapshot(size_t n) {
-    QueryKnobSnapshotBuilder b{n};
-    for (QueryKnobId::value_t i = 0; i < n; ++i) {
-        b.set(QueryKnobId{i}, QueryKnobValue{0}, KnobSource::kDefault);
-    }
-    return std::move(b).build();
+// Builds a snapshot with every slot set to 0.
+QueryKnobSnapshot makeSnapshot() {
+    return std::move(registrySizedBuilder()).build();
 }
 
 TEST(QueryKnobSnapshotCacheTest, GetSnapshotReturnsInitialValue) {
-    QueryKnobSnapshotCache cache{makeSnapshot(1)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
     ASSERT_EQ(cache.getSnapshot().get<int>(QueryKnobId{0}), 0);
 }
 
 TEST(QueryKnobSnapshotCacheTest, UpdateDoesNotMutateSnapshotAlreadyHeld) {
-    QueryKnobSnapshotCache cache{makeSnapshot(1)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
     auto before = cache.getSnapshot();
     cache.updateKnobValue(QueryKnobId{0}, QueryKnobValue{99}, KnobSource::kSetParameter);
     ASSERT_EQ(before.get<int>(QueryKnobId{0}), 0);
@@ -234,7 +240,7 @@ TEST(QueryKnobSnapshotCacheTest, UpdateDoesNotMutateSnapshotAlreadyHeld) {
 }
 
 TEST(QueryKnobSnapshotCacheTest, SequentialUpdatesCompose) {
-    QueryKnobSnapshotCache cache{makeSnapshot(2)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
 
     cache.updateKnobValue(QueryKnobId{0}, QueryKnobValue{42}, KnobSource::kSetParameter);
     {
@@ -261,7 +267,7 @@ TEST(QueryKnobSnapshotCacheTest, SequentialUpdatesCompose) {
 // lock. After A is released, B reads A's installed snapshot as its base, so both updates are
 // preserved (no lost update).
 TEST(QueryKnobSnapshotCacheTest, WritersAreSerializedByIntentLock) {
-    QueryKnobSnapshotCache cache{makeSnapshot(2)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
 
     boost::optional<FailPointEnableBlock> fp;
     fp.emplace("hangInQueryKnobSnapshotCacheUpdate");
@@ -288,7 +294,7 @@ TEST(QueryKnobSnapshotCacheTest, WritersAreSerializedByIntentLock) {
 }
 
 TEST(QueryKnobSnapshotCacheTest, HeldReadLockBlocksWriterInstall) {
-    QueryKnobSnapshotCache cache{makeSnapshot(1)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
 
     boost::optional<FailPointEnableBlock> fp;
     fp.emplace("hangInQueryKnobSnapshotCacheRead");
@@ -308,7 +314,7 @@ TEST(QueryKnobSnapshotCacheTest, HeldReadLockBlocksWriterInstall) {
 }
 
 TEST(QueryKnobSnapshotCacheTest, WriterBuildPhaseDoesNotBlockReaders) {
-    QueryKnobSnapshotCache cache{makeSnapshot(1)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
     cache.updateKnobValue(QueryKnobId{0}, QueryKnobValue{1}, KnobSource::kSetParameter);
 
     boost::optional<FailPointEnableBlock> fp;
@@ -329,7 +335,7 @@ TEST(QueryKnobSnapshotCacheTest, WriterBuildPhaseDoesNotBlockReaders) {
 }
 
 TEST(QueryKnobSnapshotCacheTest, ConcurrentReadersDontBlockEachOther) {
-    QueryKnobSnapshotCache cache{makeSnapshot(1)};
+    QueryKnobSnapshotCache cache{makeSnapshot()};
 
     boost::optional<FailPointEnableBlock> fp;
     fp.emplace("hangInQueryKnobSnapshotCacheRead");

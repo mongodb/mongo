@@ -5,6 +5,7 @@
 
 #include "mongo/db/query/query_knobs/query_knob.h"
 #include "mongo/db/query/query_knobs/query_knob_change_notifier.h"
+#include "mongo/db/query/query_knobs/query_knob_plan_cache_hash.h"
 #include "mongo/platform/rwmutex.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
@@ -71,8 +72,14 @@ public:
 
     size_t size() const;
 
+    const QueryKnobPlanCacheHash& planCacheHash() const {
+        return _planCacheHash;
+    }
+
 private:
-    QueryKnobSnapshot(std::vector<QueryKnobValue> values, std::vector<KnobSource> sources);
+    QueryKnobSnapshot(std::vector<QueryKnobValue> values,
+                      std::vector<KnobSource> sources,
+                      QueryKnobPlanCacheHash planCacheHash);
 
     struct Storage {
         std::vector<QueryKnobValue> values;
@@ -82,6 +89,8 @@ private:
 
     // Cache a span of values for fast access without dereferencing the shared_ptr.
     std::span<const QueryKnobValue> _values = _storage->values;
+
+    QueryKnobPlanCacheHash _planCacheHash;
 };
 
 /**

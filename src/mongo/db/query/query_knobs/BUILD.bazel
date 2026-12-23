@@ -13,18 +13,22 @@ mongo_cc_library(
     name = "query_knob",
     srcs = [
         "query_knob_change_notifier.cpp",
+        "query_knob_plan_cache_hash.cpp",
         "query_knob_registry.cpp",
         "query_knob_snapshot.cpp",
     ],
     hdrs = [
         "query_knob.h",
         "query_knob_change_notifier.h",
+        "query_knob_plan_cache_hash.h",
         "query_knob_registry.h",
         "query_knob_snapshot.h",
         "with_on_update_util.h",
     ],
     deps = [
         "//src/mongo:base",
+        "//src/mongo/crypto:sha256_block",
+        "//src/mongo/crypto:sha_block",
         "//src/mongo/db:server_base",
         "//src/mongo/idl:idl_parser",
     ],
@@ -100,6 +104,7 @@ mongo_cc_unit_test(
     name = "query_knob_test",
     srcs = [
         "query_knob_listener_test.cpp",
+        "query_knob_plan_cache_hash_test.cpp",
         "query_knob_registry_test.cpp",
         "query_knob_snapshot_test.cpp",
         "query_knob_test.cpp",

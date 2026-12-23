@@ -91,6 +91,7 @@ server_parameters:
         annotations:
             query_knob:
                 wire_name: testLLKnobWire
+                affects_plan_cache_key: false
 
     testEnumKnob:
         set_at: [startup, runtime]

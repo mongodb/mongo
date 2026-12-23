@@ -4,6 +4,7 @@
 #include "mongo/db/query/query_knobs/query_knob_snapshot.h"
 
 #include "mongo/db/query/query_knobs/query_knob_change_notifier.h"
+#include "mongo/db/query/query_knobs/query_knob_plan_cache_hash.h"
 #include "mongo/db/query/query_knobs/query_knob_registry.h"
 #include "mongo/util/fail_point.h"
 #include "mongo/util/static_immortal.h"
@@ -22,11 +23,13 @@ static StaticImmortal<std::unique_ptr<QueryKnobSnapshotCache>> gQueryKnobSnapsho
 };
 
 QueryKnobSnapshot::QueryKnobSnapshot(std::vector<QueryKnobValue> values,
-                                     std::vector<KnobSource> sources)
-    : _storage(std::make_shared<Storage>(std::move(values), std::move(sources))) {}
+                                     std::vector<KnobSource> sources,
+                                     QueryKnobPlanCacheHash planCacheHash)
+    : _storage(std::make_shared<Storage>(std::move(values), std::move(sources))),
+      _planCacheHash(planCacheHash) {}
 
 QueryKnobSnapshot QueryKnobSnapshot::clone() const {
-    return {_storage->values, _storage->sources};
+    return {_storage->values, _storage->sources, _planCacheHash};
 }
 
 KnobSource QueryKnobSnapshot::getSource(QueryKnobId id) const {
@@ -62,7 +65,8 @@ QueryKnobSnapshot QueryKnobSnapshotBuilder::build() && {
             std::all_of(_values.cbegin(), _values.cend(), [](const auto& v) -> bool {
                 return !std::holds_alternative<DeleteQueryKnobOverride>(v);
             }));
-    return QueryKnobSnapshot(std::move(_values), std::move(_sources));
+    const QueryKnobPlanCacheHash planCacheHash{_values};
+    return QueryKnobSnapshot(std::move(_values), std::move(_sources), planCacheHash);
 }
 
 const QueryKnobSnapshotCache& QueryKnobSnapshotCache::instance() {

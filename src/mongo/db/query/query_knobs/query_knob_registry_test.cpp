@@ -13,6 +13,7 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/framework.h"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string_view>
@@ -31,6 +32,7 @@ struct QueryKnobAnnotationArgs {
     boost::optional<std::string_view> wireName;
     boost::optional<bool> pqsSettable;
     boost::optional<std::string_view> minFcv;
+    boost::optional<bool> affectsPlanCacheKey;
 };
 BSONObj annotations(QueryKnobAnnotationArgs args) {
     BSONObjBuilder builder;
@@ -45,6 +47,9 @@ BSONObj annotations(QueryKnobAnnotationArgs args) {
         BSONObjBuilder fcvBuilder(queryKnobBuilder.subobjStart("fcv"));
         fcvBuilder.append("min", *args.minFcv);
         fcvBuilder.doneFast();
+    }
+    if (args.affectsPlanCacheKey) {
+        queryKnobBuilder.append("affects_plan_cache_key", *args.affectsPlanCacheKey);
     }
     queryKnobBuilder.doneFast();
     return builder.obj();
@@ -133,6 +138,27 @@ TEST(QueryKnobRegistryTest, CountsReflectPqsSplitOverTestSubset) {
     ASSERT_EQ(testPqs, 4u);
 }
 
+// testLLKnob is the only test knob annotated 'affects_plan_cache_key: false'.
+TEST(QueryKnobRegistryTest, AffectsPlanCacheKeyParsedFromIdl) {
+    for (auto&& entry : registry().entries()) {
+        ASSERT_EQ(entry.affectsPlanCacheKey, entry.id != test_knobs::testLLKnob.id)
+            << entry.param->name();
+    }
+}
+
+TEST(QueryKnobRegistryTest, PlanCacheKeyKnobIdsAreTheIncludedKnobsSortedByWireName) {
+    const auto ids = registry().planCacheKeyKnobIds();
+    size_t included = 0;
+    for (auto&& entry : registry().entries()) {
+        included += entry.affectsPlanCacheKey;
+        ASSERT_EQ(std::ranges::find(ids, entry.id) != ids.end(), entry.affectsPlanCacheKey)
+            << entry.param->name();
+    }
+    ASSERT_EQ(ids.size(), included);
+    ASSERT_TRUE(std::ranges::is_sorted(
+        ids, {}, [](QueryKnobId id) { return registry().entry(id).wireName; }));
+}
+
 // -----------------------------------------------------------------------------
 // Scenarios against in-test QueryKnobRegistryBuilder.
 // -----------------------------------------------------------------------------
@@ -142,6 +168,27 @@ TEST(QueryKnobRegistryTest, EmptyBuilderBuildsEmptyRegistry) {
     ASSERT_EQ(reg.knobCount(), 0u);
     ASSERT_EQ(reg.knobsExposedToQuerySettingsCount(), 0u);
     ASSERT_EQ(reg.entries().size(), 0u);
+}
+
+TEST(QueryKnobRegistryTest, AffectsPlanCacheKeyDefaultsToTrue) {
+    auto param = createDummyServerParameter<bool>("noAffectsPlanCacheKeyField",
+                                                  annotations({.wireName = "foo"sv}));
+    ASSERT_TRUE(createDummyKnobEntry(param.get()).affectsPlanCacheKey);
+}
+
+TEST(QueryKnobRegistryTest, AffectsPlanCacheKeyParsesExplicitValues) {
+    auto included = createDummyServerParameter<bool>("includedInPlanCacheKey",
+                                                     annotations({
+                                                         .wireName = "included"sv,
+                                                         .affectsPlanCacheKey = true,
+                                                     }));
+    auto excluded = createDummyServerParameter<bool>("excludedFromPlanCacheKey",
+                                                     annotations({
+                                                         .wireName = "excluded"sv,
+                                                         .affectsPlanCacheKey = false,
+                                                     }));
+    ASSERT_TRUE(createDummyKnobEntry(included.get()).affectsPlanCacheKey);
+    ASSERT_FALSE(createDummyKnobEntry(excluded.get()).affectsPlanCacheKey);
 }
 
 // Death tests live in a separate suite because gtest forbids mixing TEST and

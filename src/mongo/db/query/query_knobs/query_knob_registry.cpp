@@ -85,6 +85,8 @@ QueryKnobRegistry::Entry::Entry(QueryKnobId id,
     minFcv = extractMinFcv(wireName, qk);
 
     pqsSettable = qk.hasField("pqs_settable") && qk.getBoolField("pqs_settable");
+    affectsPlanCacheKey =
+        !qk.hasField("affects_plan_cache_key") || qk.getBoolField("affects_plan_cache_key");
     invariant(!pqsSettable || minFcv.has_value(),
               str::stream() << "PQS knob '" << param->name() << "' requires minFcv");
 }
@@ -102,7 +104,15 @@ QueryKnobRegistry::QueryKnobRegistry(std::vector<Entry> entries) : _entries(std:
             invariant(inserted, str::stream() << "duplicate wire name '" << e.wireName << "'");
             ++_knobsExposedToQuerySettingsCount;
         }
+        if (e.affectsPlanCacheKey) {
+            _planCacheKeyKnobIds.push_back(e.id);
+        }
     }
+
+    // Give registered knobs a deterministic order for hashing purposes
+    std::sort(_planCacheKeyKnobIds.begin(), _planCacheKeyKnobIds.end(), [&](auto a, auto b) {
+        return _entries[a.value].wireName < _entries[b.value].wireName;
+    });
 }
 
 QueryKnobRegistry& QueryKnobRegistry::_mutableInstance() {
@@ -141,6 +151,10 @@ const QueryKnobRegistry::Entry& QueryKnobRegistry::entry(QueryKnobId id) const {
 
 std::span<const QueryKnobRegistry::Entry> QueryKnobRegistry::entries() const {
     return {_entries.cbegin(), _entries.cend()};
+}
+
+std::span<const QueryKnobId> QueryKnobRegistry::planCacheKeyKnobIds() const {
+    return _planCacheKeyKnobIds;
 }
 
 size_t QueryKnobRegistry::knobCount() const {

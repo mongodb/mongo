@@ -154,5 +154,31 @@ TEST_F(QueryKnobConfigurationTest, SerializeForExplainShowsQuerySettingsSource) 
     ASSERT_EQ(explain["planRanker"].Obj()["source"].String(), "querySettings");
 }
 
+// ---------------------------------------------------------------------------
+// getPlanCacheHash()
+// ---------------------------------------------------------------------------
+
+TEST_F(QueryKnobConfigurationTest, QueryKnobPlanCacheHashAreEqualForSameKnobValues) {
+    const auto first = makeConfig().getPlanCacheHash();
+    const auto second = makeConfig().getPlanCacheHash();
+    ASSERT_TRUE(first == second);
+    ASSERT_EQ(first.hash(), second.hash());
+}
+
+TEST_F(QueryKnobConfigurationTest, QueryKnobPlanCacheHashReflectAKnobThatAffectsTheKey) {
+    const auto before = makeConfig().getPlanCacheHash();
+    unittest::ServerParameterGuard knobGuard{"internalQueryPlanRanker", "costBased"};
+    const auto after = makeConfig().getPlanCacheHash();
+    ASSERT_FALSE(before == after);
+    ASSERT_NE(before.hash(), after.hash());
+}
+
+TEST_F(QueryKnobConfigurationTest, QueryKnobPlanCacheHashReflectQuerySettingsOverrides) {
+    query_settings::QuerySettings qs;
+    qs.setQueryKnobs(
+        query_settings::QuerySettingsKnobOverrides::fromBSON(BSON("planRanker" << "costBased")));
+    ASSERT_FALSE(QueryKnobConfiguration{qs}.getPlanCacheHash() == makeConfig().getPlanCacheHash());
+}
+
 }  // namespace
 }  // namespace mongo

@@ -109,6 +109,7 @@ public:
         // Non-owning, points into `param`'s annotation BSON (static lifetime).
         std::string_view wireName;
         bool pqsSettable;
+        bool affectsPlanCacheKey;
         // Present for PQS knobs only.
         boost::optional<multiversion::FeatureCompatibilityVersion> minFcv;
     };
@@ -129,6 +130,7 @@ public:
 
     const Entry& entry(QueryKnobId id) const;
     std::span<const Entry> entries() const;
+    std::span<const QueryKnobId> planCacheKeyKnobIds() const;
 
     size_t knobCount() const;
     size_t knobsExposedToQuerySettingsCount() const;
@@ -137,6 +139,7 @@ private:
     static QueryKnobRegistry& _mutableInstance();
 
     std::vector<Entry> _entries;
+    std::vector<QueryKnobId> _planCacheKeyKnobIds;
     StringMap<QueryKnobId> _wireNameIndex;
     size_t _knobsExposedToQuerySettingsCount = 0;
 };
