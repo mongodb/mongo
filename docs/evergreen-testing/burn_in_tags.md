@@ -37,7 +37,7 @@ all of them.
   burn-in of bazel suites, which runs on the variant itself.
 - `burn_in_tags_max_cost_usd`: an estimated cost in dollars. Burn-in is activated from the cheapest
   variant to the most expensive, and a variant that would exceed the limit is skipped whole. A job
-  is counted as $0.05, or as $0.02 if it runs a bazel suite. Compile tasks that burn-in depends on
-  are not counted.
+  is counted as $0.05, or as $0.02 if it runs a bazel suite. Each compile that nothing else in the
+  patch runs is counted as $0.75, once, for the first variant that needs it.
 
 The log of `burn_in_tags_gen` lists the burn-in that was selected and what did not fit the limit.

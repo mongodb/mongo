@@ -338,12 +338,16 @@ class TestBurnInTags(unittest.TestCase):
         self.assertEqual(fake.activated_task_ids, [])
 
 
-def burn_in_build(build_id, jobs, job_name="burn_in:suite_{}", others=()):
+def burn_in_build(build_id, jobs, job_name="burn_in:suite_{}", others=(), depends_on=()):
     """The tasks of a variant with burn-in: the display task, its jobs, and any other tasks."""
     display_id = f"{build_id}_display"
     return MockResponse(
         [
-            {**build_task(job_name.format(i), f"{build_id}_job_{i}"), "parent_task_id": display_id}
+            {
+                **build_task(job_name.format(i), f"{build_id}_job_{i}"),
+                "parent_task_id": display_id,
+                "depends_on": [{"id": task_id, "status": "success"} for task_id in depends_on],
+            }
             for i in range(jobs)
         ]
         + [build_task(name, f"{build_id}_{name}") for name in others]
@@ -438,6 +442,61 @@ class TestBurnInLimits(unittest.TestCase):
         # 100 bazel jobs are estimated at $2.
         self.assertEqual(activated("2"), ["rbe_display"])
         self.assertEqual(activated("1.99"), [])
+
+    def activated_with_compiles(self, builds, dependencies, limit):
+        """Activate with one build per (variant, jobs, dependency ids) entry."""
+        by_path = {f"/builds/{name}/tasks": burn_in_build(name, jobs, depends_on=ids)
+                   for name, jobs, ids in builds}  # fmt: skip
+        by_path["/versions/"] = version_doc(
+            *((f"{name}-generated-by-burn-in-tags", name) for name, _, _ in builds)
+        )
+        for task_id, (display_name, activated) in dependencies.items():
+            by_path[f"/tasks/{task_id}"] = MockResponse(
+                {**build_task(display_name, task_id), "activated": activated}
+            )
+
+        def respond(request, *args, **kwargs):
+            if request.method == "PATCH":
+                return MockResponse({})
+            # Popped, so that asking for the same document twice is an error.
+            return by_path.pop(next(path for path in by_path if path in request.full_url))
+
+        fake = FakeUrlopenWrapper(respond)
+        run(fake, {"task_name": "burn_in_tags_gen", "burn_in_tags_max_cost_usd": limit})
+        return fake.activated_task_ids
+
+    def test_a_compile_that_only_burn_in_needs_counts_against_the_limit(self):
+        builds = [("a", 5, ["compile_a", "generator"])]
+        for activated, limit, expected in (
+            (False, "1", ["a_display"]),
+            (False, "0.99", []),
+            # Something else in the patch already runs the compile.
+            (True, "0.25", ["a_display"]),
+        ):
+            with self.subTest(activated=activated, limit=limit):
+                dependencies = {
+                    "compile_a": ("archive_dist_test", activated),
+                    "generator": ("version_burn_in_gen", False),
+                }
+                self.assertEqual(
+                    self.activated_with_compiles(builds, dependencies, limit), expected
+                )
+
+    def test_a_shared_compile_is_counted_once(self):
+        # "a" costs $0.85 with the shared compile. "c" is then $0.25, cheaper than "b", which needs
+        # a compile of its own.
+        builds = [("a", 2, ["shared"]), ("b", 3, ["own"]), ("c", 5, ["shared"])]
+        dependencies = {
+            "shared": ("archive_dist_test", False),
+            "own": ("archive_dist_test", False),
+        }
+        self.assertEqual(
+            self.activated_with_compiles(builds, dependencies, "1.10"), ["a_display", "c_display"]
+        )
+        self.assertEqual(
+            self.activated_with_compiles(builds, dependencies, "2"),
+            ["a_display", "c_display", "b_display"],
+        )
 
 
 class TestEvgExpansions(unittest.TestCase):

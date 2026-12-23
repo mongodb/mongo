@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 GEN_SUFFIX = "_gen"
 DEFAULT_API_SERVER = "https://evergreen.mongodb.com/api"
@@ -35,6 +35,11 @@ BURN_IN_JOB_COST_CENTS = 5
 # A job of a bazel suite runs remotely. It costs under $0.01 on Evergreen, and at most about $0.01
 # for ten minutes on the largest remote test worker, which Evergreen does not report.
 BURN_IN_BAZEL_JOB_COST_CENTS = 2
+# Burn-in on a variant whose binaries nothing else in the patch needs also starts this task and the
+# debug task it activates. Measured, the two cost $0.64 to $0.80 together on the variants the LLM
+# test selector allows.
+COMPILE_TASK = "archive_dist_test"
+COMPILE_COST_CENTS = 75
 
 
 class EvgExpansions(NamedTuple):
@@ -115,16 +120,27 @@ def _burn_in_job_cost_cents(job: "Task") -> int:
     return BURN_IN_JOB_COST_CENTS
 
 
-def _get_limited_burn_in_tasks(
-    expansions: "EvgExpansions", evg_api: "SimpleEvergreenApi"
-) -> Iterator["Task"]:
-    """
-    Yield the burn-in tasks that fit the patch's burn-in limits, cheapest first.
+class BurnInCandidate(NamedTuple):
+    """One variant's burn-in, with what activating it is estimated to cost."""
 
-    The jobs of every variant are already generated, so they can be counted before any of them runs.
-    A variant's burn-in is activated whole or not at all.
-    """
-    candidates = []
+    build_variant: str
+    task: "Task"
+    jobs: int
+    jobs_cost_cents: int
+    # The compile tasks its jobs depend on that nothing else in the patch has activated.
+    compiles: Set[str]
+
+    def cost_cents(self, paid_compiles: Set[str]) -> int:
+        """Estimate what this burn-in adds to a patch that already runs `paid_compiles`."""
+        return self.jobs_cost_cents + COMPILE_COST_CENTS * len(self.compiles - paid_compiles)
+
+
+def _get_burn_in_candidates(
+    expansions: "EvgExpansions", evg_api: "SimpleEvergreenApi"
+) -> Iterator[BurnInCandidate]:
+    """Yield the burn-in of every variant the patch allows."""
+    # Many jobs depend on the same few tasks, so each one is looked up once.
+    is_new_compile: Dict[str, bool] = {}
     version = evg_api.version_by_id(expansions.version_id)
     for build_variant, build_id in version.build_variants_map.items():
         source_variant = build_variant
@@ -134,21 +150,53 @@ def _get_limited_burn_in_tasks(
             continue
         tasks = list(evg_api.tasks_by_build(build_id))
         for task in tasks:
-            if _is_burn_in_task(build_variant, task):
-                jobs = [job for job in tasks if job.parent_task_id == task.task_id]
-                cost = sum(_burn_in_job_cost_cents(job) for job in jobs)
-                candidates.append((cost, len(jobs), build_variant, task))
+            if not _is_burn_in_task(build_variant, task):
+                continue
+            jobs = [job for job in tasks if job.parent_task_id == task.task_id]
+            dependencies = {task_id for job in jobs for task_id in job.depends_on}
+            for task_id in sorted(dependencies - is_new_compile.keys()):
+                dependency = evg_api.task_by_id(task_id)
+                is_new_compile[task_id] = (
+                    dependency.display_name.startswith(COMPILE_TASK) and not dependency.activated
+                )
+            yield BurnInCandidate(
+                build_variant=build_variant,
+                task=task,
+                jobs=len(jobs),
+                jobs_cost_cents=sum(_burn_in_job_cost_cents(job) for job in jobs),
+                compiles={task_id for task_id in dependencies if is_new_compile[task_id]},
+            )
 
-    total = 0
+
+def _get_limited_burn_in_tasks(
+    expansions: "EvgExpansions", evg_api: "SimpleEvergreenApi"
+) -> Iterator["Task"]:
+    """
+    Yield the burn-in tasks that fit the patch's burn-in limits, cheapest first.
+
+    The jobs of every variant are already generated, so they can be counted before any of them runs.
+    A variant's burn-in is activated whole or not at all. A compile is counted for the first variant
+    that needs it, which makes the other variants that share it cheaper.
+    """
+    candidates = list(_get_burn_in_candidates(expansions, evg_api))
     limit = expansions.burn_in_max_cost_usd
-    for cost, jobs, build_variant, task in sorted(candidates):
-        summary = f"burn-in on {build_variant}: {jobs} jobs, about ${cost / 100:.2f}"
+    total = 0
+    paid_compiles: Set[str] = set()
+    while candidates:
+        candidate = min(candidates, key=lambda c: (c.cost_cents(paid_compiles), c.build_variant))
+        candidates.remove(candidate)
+        cost = candidate.cost_cents(paid_compiles)
+        summary = (
+            f"burn-in on {candidate.build_variant}: {candidate.jobs} jobs and "
+            f"{len(candidate.compiles - paid_compiles)} more compiles, about ${cost / 100:.2f}"
+        )
         if limit is not None and total + cost > round(limit * 100):
             print(f"Skipping {summary}, which would exceed the ${limit:.2f} limit")
             continue
         total += cost
+        paid_compiles |= candidate.compiles
         print(f"Selected {summary}")
-        yield task
+        yield candidate.task
 
 
 def _get_tasks_to_activate(
@@ -227,6 +275,19 @@ class Task(NamedTuple):
     task_id: str
     # The display task this task is part of, if any.
     parent_task_id: str = ""
+    depends_on: Tuple[str, ...] = ()
+    activated: bool = False
+
+    @classmethod
+    def from_json(cls, task: Dict[str, Any]) -> "Task":
+        """Read the fields from an Evergreen REST v2 task document."""
+        return cls(
+            display_name=task["display_name"],
+            task_id=task["task_id"],
+            parent_task_id=task.get("parent_task_id") or "",
+            depends_on=tuple(dependency["id"] for dependency in task.get("depends_on") or []),
+            activated=bool(task.get("activated")),
+        )
 
 
 class Version(NamedTuple):
@@ -341,6 +402,13 @@ class SimpleEvergreenApi:
             }
         )
 
+    def task_by_id(self, task_id: str) -> "Task":
+        """Get one task."""
+        task, _ = self._request_with_retries(
+            f"{self.expansions.api_server}/rest/v2/tasks/{urllib.parse.quote(task_id)}"
+        )
+        return Task.from_json(task)
+
     def tasks_by_build(self, build_id: str) -> Iterator["Task"]:
         """Yield every task in the build, following Evergreen's pagination."""
         url = (
@@ -350,11 +418,7 @@ class SimpleEvergreenApi:
         for _ in range(MAX_PAGES):
             page, next_url = self._request_with_retries(url)
             for task in page or []:
-                yield Task(
-                    display_name=task["display_name"],
-                    task_id=task["task_id"],
-                    parent_task_id=task.get("parent_task_id") or "",
-                )
+                yield Task.from_json(task)
             if not next_url:
                 return
             url = next_url
