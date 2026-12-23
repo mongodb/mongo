@@ -61,6 +61,18 @@ server_parameters:
             gte: 0
         redact: false
 
+    primaryDrivenIndexBuildOffloadNumCollectionPartitions:
+        description:
+            "The number of partitions to split a collection into when offloading the scan and sort
+            of a primary-driven index build."
+        set_at: [startup, runtime]
+        cpp_varname: offloadNumCollectionPartitions
+        cpp_vartype: Atomic<int>
+        default: 1
+        validator:
+            gte: 1
+        redact: false
+
 feature_flags:
     featureFlagPrimaryDrivenIndexBuildsScanSortOffloading:
         description: >-

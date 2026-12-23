@@ -27,6 +27,12 @@ constexpr int64_t metadataKey = 1;
 Registry& registry(ServiceContext* svcCtx);
 
 /**
+ * Returns the number of partitions to split a collection into for an offloaded primary-driven index
+ * build.
+ */
+int numCollectionPartitionsForOffloadedBuild();
+
+/**
  * Handles the start of a primary-driven index build. Adds it to the catalog and the registry,
  * creates its internal tables, and (if primary) writes the oplog entry.
  */

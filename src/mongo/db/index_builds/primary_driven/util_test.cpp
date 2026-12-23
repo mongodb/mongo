@@ -1036,5 +1036,15 @@ INSTANTIATE_TEST_SUITE_P(All,
                          testing::Values(1, 64, 4 * 1024 * 1024),
                          testing::PrintToStringParamName{});
 
+TEST(NumCollectionPartitionsForOffloadedBuildTest, DefaultsToOne) {
+    EXPECT_EQ(numCollectionPartitionsForOffloadedBuild(), 1);
+}
+
+TEST(NumCollectionPartitionsForOffloadedBuildTest, ReturnsServerParameterValue) {
+    unittest::ServerParameterGuard numPartitions{
+        "primaryDrivenIndexBuildOffloadNumCollectionPartitions", 8};
+    EXPECT_EQ(numCollectionPartitionsForOffloadedBuild(), 8);
+}
+
 }  // namespace
 }  // namespace mongo::index_builds::primary_driven

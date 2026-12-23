@@ -88,6 +88,10 @@ std::vector<boost::optional<BSONObj>> multikeyPathsToObjs(
 
 }  // namespace
 
+int numCollectionPartitionsForOffloadedBuild() {
+    return offloadNumCollectionPartitions.load();
+}
+
 Registry& registry(ServiceContext* svcCtx) {
     return _registry(svcCtx);
 }
