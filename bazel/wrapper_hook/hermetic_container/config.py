@@ -94,7 +94,10 @@ def build_hermetic_container_config(
     dockerfile = ""
     if _hermetic_container_git_layer_enabled(env, system):
         docker_image, dockerfile = _hermetic_container_image_with_git_layer(
-            repo_root, docker_image, docker_command=docker_command
+            repo_root,
+            docker_image,
+            docker_command=docker_command,
+            upgrade_brotli=distro == "amazon_linux_2023" and not image_override,
         )
     credential_helper = _hermetic_container_engflow_auth_helper(repo_root, env, system)
 

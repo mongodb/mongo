@@ -357,6 +357,7 @@ def _macos_cross_action_container_env_options(
                 if env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") == "1"
                 else env.get("HERMETIC_CONTAINER_DOCKER_COMMAND", "docker")
             ),
+            upgrade_brotli=distro == "amazon_linux_2023" and not image_override,
         )
 
     image_hash = hashlib.sha256(docker_image.full_name.encode()).hexdigest()[:12]

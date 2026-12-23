@@ -301,8 +301,89 @@ class HermeticContainerConfigTest(unittest.TestCase):
                 dockerfile_text,
             )
             self.assertIn("dnf install -y git", dockerfile_text)
+            self.assertIn('rpm -q "$pkg"', dockerfile_text)
+            self.assertIn('dnf upgrade -y --releasever=latest "$pkg"', dockerfile_text)
             self.assertIn("python3", dockerfile_text)
             self.assertIn("tar --version", dockerfile_text)
+
+    @unittest.skipIf(os.name == "nt", "runs the generated RUN step with a POSIX shell")
+    def test_git_layer_upgrades_each_installed_brotli_package(self):
+        for installed in (["brotli"], ["libbrotli"], ["brotli", "libbrotli"], []):
+            with self.subTest(installed=installed):
+                self.assertEqual(
+                    self._git_layer_upgrade_commands(installed),
+                    [f"upgrade -y --releasever=latest {package}" for package in installed],
+                )
+
+    def test_git_layer_upgrades_brotli_only_on_amazon_linux_2023(self):
+        container = {"container-url": "docker://example.com/image@sha256:abc123"}
+        containers = {"amazon_linux_2023": container, "rhel9": container}
+        for distro, override, expected in (
+            ("amazon_linux_2023", None, True),
+            ("amazon_linux_2023", "example.com/other@sha256:def456", False),
+            ("rhel9", None, False),
+        ):
+            with self.subTest(distro=distro, override=override):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    repo_root = pathlib.Path(temp_dir)
+                    bazel_real = repo_root / "bazel-real"
+                    bazel_real.write_text("#!/bin/sh\n", encoding="utf-8")
+                    env = {
+                        "HOME": str(repo_root),
+                        "MONGO_HERMETIC_CONTAINER_DISTRO": distro,
+                        "MONGO_HERMETIC_CONTAINER_GIT_LAYER": "1",
+                        "MONGO_HERMETIC_CONTAINER_LINUX_BAZEL": str(bazel_real),
+                    }
+                    if override:
+                        env["MONGO_HERMETIC_CONTAINER_IMAGE"] = override
+                    config = config_module.build_hermetic_container_config(
+                        str(bazel_real),
+                        env=env,
+                        repo_root=repo_root,
+                        containers=containers,
+                        system="Windows",
+                    )
+                    dockerfile_text = pathlib.Path(config.dockerfile).read_text(encoding="utf-8")
+                self.assertEqual("brotli" in dockerfile_text, expected)
+
+    def _git_layer_upgrade_commands(self, installed: list[str]) -> list[str]:
+        """Run the git-layer RUN step against stub commands and return the dnf upgrades."""
+        dockerfile = volumes._hermetic_container_git_layer_dockerfile(
+            distro_module.parse_docker_image("docker://example.com/image@sha256:abc123"),
+            upgrade_brotli=True,
+        )
+        script = dockerfile.split("\nRUN ", 1)[1]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bin_dir = pathlib.Path(temp_dir) / "bin"
+            bin_dir.mkdir()
+            log = pathlib.Path(temp_dir) / "dnf.log"
+            rpm = """shift
+for p in "$@"; do
+  case " $INSTALLED " in *" $p "*) ;; *) exit 1 ;; esac
+done"""
+            stubs = {
+                "rpm": rpm,
+                "dnf": 'echo "$@" >> "$LOG"',
+                **dict.fromkeys(("git", "python3", "rm", "tar"), "exit 0"),
+            }
+            for name, body in stubs.items():
+                stub = bin_dir / name
+                stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                stub.chmod(0o755)
+
+            subprocess.run(
+                ["/bin/sh", "-c", script],
+                check=True,
+                capture_output=True,
+                env={
+                    "PATH": str(bin_dir),
+                    "INSTALLED": " ".join(installed),
+                    "LOG": str(log),
+                },
+            )
+            commands = log.read_text(encoding="utf-8").splitlines()
+        return [command for command in commands if command.startswith("upgrade")]
 
     def test_macos_uses_hermetic_container_local_bazel_output_root_by_default(self):
         containers = {

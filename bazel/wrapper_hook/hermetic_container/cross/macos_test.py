@@ -1372,6 +1372,28 @@ class MacOSCrossHostTestTest(unittest.TestCase):
             [str(executable), "--fileNameFilter", "ok_test"],
         )
 
+    def test_macos_cross_actions_upgrade_brotli_only_on_amazon_linux_2023(self):
+        container = {"container-url": "docker://example.com/image@sha256:abc123"}
+        containers = {"amazon_linux_2023": container, "rhel9": container}
+        for distro, override, expected in (
+            ("amazon_linux_2023", None, True),
+            ("amazon_linux_2023", "example.com/other@sha256:def456", False),
+            ("rhel9", None, False),
+        ):
+            env = {"MONGO_HERMETIC_CONTAINER_DISTRO": distro}
+            if override:
+                env["MONGO_HERMETIC_CONTAINER_IMAGE"] = override
+            with (
+                self.subTest(distro=distro, override=override),
+                mock.patch.object(
+                    cross_macos,
+                    "_hermetic_container_image_with_git_layer",
+                    return_value=(distro_module.parse_docker_image("example.com/local:tag"), ""),
+                ) as build_layer,
+            ):
+                cross_macos._macos_cross_action_container_env_options(env, containers)
+                self.assertEqual(build_layer.call_args.kwargs["upgrade_brotli"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

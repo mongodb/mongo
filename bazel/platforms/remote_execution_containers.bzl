@@ -5,9 +5,13 @@ REMOTE_EXECUTION_CONTAINERS = {
         "web-url": "https://gallery.ecr.aws/w3i8j1a8/devprod-build/sha256:f492854bacfd2320361e2a2b4a49fe70b18c9e1b030b1948de6938e17a8af667",
     },
     "amazon_linux_2023": {
-        "container-url": "docker://public.ecr.aws/w3i8j1a8/devprod-build@sha256:b0762df86c5972c666704bc0a359070df62b227736a95a18238c03cfc832ca6a",
+        "container-url": "docker://public.ecr.aws/w3i8j1a8/devprod-build@sha256:83e1addf1f05bb953d8ec4c1286962937360b39ee44021c721397c68dfa7af58",
         "dockerfile": "bazel/remote_execution_container/amazon_linux_2023/Dockerfile",
-        "web-url": "https://gallery.ecr.aws/w3i8j1a8/devprod-build/sha256:b0762df86c5972c666704bc0a359070df62b227736a95a18238c03cfc832ca6a",
+        "sysroot-amd64-sha256": "dd37e6ee196d9d7dc0774be58be3d344073237cee72b66c742e1b6c53eb07d06",
+        "sysroot-amd64-url": "https://mdb-build-public.s3.amazonaws.com/rbe-sysroots/rbe-sysroot-amazon_linux_2023-amd64-dd37e6ee196d9d7dc0774be58be3d344073237cee72b66c742e1b6c53eb07d06.tar.gz",
+        "sysroot-arm64-sha256": "d96f60f998c2452d24b395ec1e31cd0c777daf3ec4c5ad73a1a60857f1c20a72",
+        "sysroot-arm64-url": "https://mdb-build-public.s3.amazonaws.com/rbe-sysroots/rbe-sysroot-amazon_linux_2023-arm64-d96f60f998c2452d24b395ec1e31cd0c777daf3ec4c5ad73a1a60857f1c20a72.tar.gz",
+        "web-url": "https://gallery.ecr.aws/w3i8j1a8/devprod-build/sha256:83e1addf1f05bb953d8ec4c1286962937360b39ee44021c721397c68dfa7af58",
     },
     "amazon_linux_2023_3": {
         "container-url": "docker://public.ecr.aws/w3i8j1a8/devprod-build@sha256:e4bcfd0c7aca4298b6275e469aeb330c967c29961eaaf71196eee9a546634acd",

@@ -44,14 +44,28 @@ def _hermetic_container_git_layer_enabled(env: Mapping[str, str], system: str) -
     return system in {"Darwin", "Windows"}
 
 
-def _hermetic_container_git_layer_dockerfile(base_image: DockerImage) -> str:
+def _hermetic_container_git_layer_dockerfile(
+    base_image: DockerImage, *, upgrade_brotli: bool = False
+) -> str:
+    # AL2023 images only see packages from their own release unless releasever is overridden.
+    brotli_upgrade = (
+        """\
+        for pkg in brotli libbrotli; do \\
+            if rpm -q "$pkg" >/dev/null 2>&1; then \\
+                dnf upgrade -y --releasever=latest "$pkg"; \\
+            fi; \\
+        done; \\
+"""
+        if upgrade_brotli
+        else ""
+    )
     return f"""FROM {base_image.full_name}
 USER root
 RUN set -eux; \\
     if command -v dnf >/dev/null 2>&1; then \\
         dnf install -y git tar gzip unzip patch xz bzip2 ca-certificates python3; \\
         dnf install -y ncurses-compat-libs || true; \\
-        dnf clean all && rm -rf /var/cache/dnf; \\
+{brotli_upgrade}        dnf clean all && rm -rf /var/cache/dnf; \\
     elif command -v yum >/dev/null 2>&1; then \\
         yum install -y git tar gzip unzip patch xz bzip2 ca-certificates python3; \\
         yum install -y ncurses-compat-libs || true; \\
@@ -81,8 +95,12 @@ def _hermetic_container_image_with_git_layer(
     repo_root: pathlib.Path,
     base_image: DockerImage,
     docker_command: str | None = None,
+    *,
+    upgrade_brotli: bool = False,
 ) -> tuple[DockerImage, str]:
-    dockerfile_content = _hermetic_container_git_layer_dockerfile(base_image)
+    dockerfile_content = _hermetic_container_git_layer_dockerfile(
+        base_image, upgrade_brotli=upgrade_brotli
+    )
     layer_hash = hashlib.sha256(dockerfile_content.encode()).hexdigest()[:16]
     dockerfile = (
         _hermetic_container_state_dir(repo_root)
