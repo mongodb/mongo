@@ -44,6 +44,18 @@ constexpr Microseconds kReadAheadMaxThreshold{Milliseconds{5}};
 // the query has been interrupted or if it's time to yield.
 constexpr Microseconds kMaxWaitBeforeYield{Milliseconds{5}};
 
+// Resolves once every job tracked by 'futures' has completed, with the first failure if any. Unlike
+// whenAllSucceed(), it doesn't resolve at the first failure while other jobs are still running.
+Future<void> whenAllDone(std::vector<Future<void>> futures) {
+    return whenAll(std::move(futures))
+        .unsafeToInlineFuture()
+        .then([](std::vector<Status> statuses) {
+            for (auto& status : statuses) {
+                uassertStatusOK(status);
+            }
+        });
+}
+
 // What a producer needs to acquire, on its own OperationContext, i.e. the collections that the
 // consumer acquired.
 struct ProducerAcquisitionRequests {
@@ -391,10 +403,17 @@ void ExchangeGather::open(bool reOpen) {
         // Capture the producer by raw pointer: the objects are heap-allocated with stable
         // addresses and '_producers' outlives this call, since we wait for every future below.
         futures.emplace_back(producer->submitAsPromise([producerPtr = producer.get(), reOpen] {
-            // If the prepare job saved the plan and yielded the worker's resources, bring
-            // both back before opening.
-            producerPtr->unyield(/*close=*/false);
-            producerPtr->plan->open(reOpen);
+            try {
+                // If the prepare job saved the plan and yielded the worker's resources, bring
+                // both back before opening.
+                producerPtr->unyield(/*close=*/false);
+                producerPtr->plan->open(reOpen);
+            } catch (...) {
+                // A producer that failed to open must not keep its locks either: the plan is
+                // closed or reopened later, possibly while the consumer has yielded its own.
+                producerPtr->yieldAfterFailure();
+                throw;
+            }
             // An opened producer must not hold locks while the others open.
             producerPtr->yield();
         }));
@@ -402,6 +421,19 @@ void ExchangeGather::open(bool reOpen) {
 
     // Wait for all the open() calls to finish, propagating the first exception if any.
     uassertStatusOK(waitForProducers(std::move(futures)));
+}
+
+void ExchangeGather::Producer::yieldAfterFailure() {
+    try {
+        yield();
+    } catch (const DBException& ex) {
+        // The job reports its own failure. If the plan couldn't be saved, the resources stay with
+        // the worker's OperationContext until the plan is destroyed.
+        LOGV2_DEBUG(14233500,
+                    2,
+                    "exchange_gather producer failed to yield after a failure",
+                    "error"_attr = redact(ex.toStatus()));
+    }
 }
 
 void ExchangeGather::killProducers(ErrorCodes::Error killCode) {
@@ -418,13 +450,13 @@ Status ExchangeGather::waitForProducers(std::vector<Future<void>> futures) {
     if (!_opCtx) {
         // If we don't have an OperationContext connected we can't be interrupted and we cannot
         // yield to avoid deadlocking other threads, so just wait for the close() calls to finish.
-        return whenAllSucceed(std::move(futures)).getNoThrow();
+        return whenAllDone(std::move(futures)).getNoThrow();
     }
 
     Notification<void> done;
     Status result = Status::OK();
     // The callback only touches locals that outlive it, as we never return before 'done' is set.
-    whenAllSucceed(std::move(futures)).unsafeToInlineFuture().getAsync([&](Status status) {
+    whenAllDone(std::move(futures)).getAsync([&](Status status) {
         result = std::move(status);
         done.set();
     });
@@ -534,6 +566,10 @@ PlanState ExchangeGather::getNext() {
                 producer->yield();
             } catch (...) {
                 ready.exception = std::current_exception();
+                // Nor does a failed one: the consumer may keep the plan around, or yield its own
+                // locks, long before closing it. Yield before pushing, so that the consumer never
+                // sees the failure while the locks are still held.
+                producer->yieldAfterFailure();
             }
             _readyQueue.push(std::move(ready));
         });
@@ -649,19 +685,31 @@ void ExchangeGather::close() {
         // addresses and '_producers' outlives this call, since we wait for every future below.
         futures.emplace_back(producer->submitAsPromise(
             [producerPtr = producer.get(), detachOpCtx = (_opCtx == nullptr)] {
-                // Bring back resources yielded between jobs so close() releases them normally;
-                // if detached, skip re-acquiring locks — ~Producer fails them instead.
-                if (!detachOpCtx) {
-                    producerPtr->unyield(/*close=*/true);
-                }
                 // Don't lock the OperationContext, there is no request for close() to have a lock
                 // available. If the closing operation requires access to the database, it will do
                 // the locking as needed. Also, if the main query has been detached, detach also
-                // this parallel query so that it doesn't attempt to access the storage.
+                // this parallel query so that it doesn't attempt to access the storage, and leave
+                // the resources yielded: ~Producer fails them instead.
                 if (detachOpCtx) {
                     producerPtr->plan->detachFromOperationContext();
+                    producerPtr->plan->close();
+                    return;
                 }
-                producerPtr->plan->close();
+                try {
+                    // Closing the plan may need the storage, so bring back the resources yielded
+                    // between jobs. The plan was saved with them but isn't restored, since it is
+                    // about to drop its cursors anyway.
+                    producerPtr->unyield(/*close=*/true);
+                    producerPtr->plan->close();
+                } catch (...) {
+                    producerPtr->yieldAfterFailure();
+                    throw;
+                }
+                // Closing doesn't release the acquisitions, which the plan's stages keep until
+                // they are destroyed, possibly long after (e.g. with the cursor of a plan at EOF)
+                // and while the consumer has yielded its own locks. So a closed producer must not
+                // hold them any more than an idle one, and a reopen restores them.
+                producerPtr->yield();
             }));
     }
 

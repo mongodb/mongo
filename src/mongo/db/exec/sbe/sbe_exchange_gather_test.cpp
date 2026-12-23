@@ -34,7 +34,9 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/notification.h"
+#include "mongo/util/concurrency/thread_name.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/str.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,37 +53,42 @@ namespace mongo::sbe {
 namespace {
 
 /**
- * Passes its child's rows through. The original prepares normally, but the last of its parallel
- * clones throws from prepare(), so that ExchangeGather's producers fail to prepare their plans.
- * 'failures' counts the clones that threw.
+ * Passes its child's rows through. The original runs normally, but the last of its parallel clones
+ * throws from prepare() or open(), as chosen by 'failIn', so that one of ExchangeGather's producers
+ * fails to prepare or to open its plan. 'failures' counts the clones that threw.
  */
-class FailProducerPrepareStage final : public PlanStage {
+class FailProducerStage final : public PlanStage {
 public:
-    FailProducerPrepareStage(std::unique_ptr<PlanStage> child,
-                             std::shared_ptr<std::atomic<int>> failures,
-                             bool fail = false)
-        : PlanStage("fail_producer_prepare", nullptr, kEmptyPlanNodeId, false),
+    enum class FailIn { kPrepare, kOpen };
+
+    FailProducerStage(std::unique_ptr<PlanStage> child,
+                      std::shared_ptr<std::atomic<int>> failures,
+                      FailIn failIn = FailIn::kPrepare,
+                      bool fail = false)
+        : PlanStage("fail_producer", nullptr, kEmptyPlanNodeId, false),
           _failures(std::move(failures)),
+          _failIn(failIn),
           _fail(fail) {
         _children.emplace_back(std::move(child));
     }
 
     std::unique_ptr<PlanStage> clone() const final {
-        return std::make_unique<FailProducerPrepareStage>(_children[0]->clone(), _failures, _fail);
+        return std::make_unique<FailProducerStage>(
+            _children[0]->clone(), _failures, _failIn, _fail);
     }
 
     std::vector<std::unique_ptr<PlanStage>> cloneForParallelExecution(CompileCtx& ctx,
                                                                       size_t dop) const final {
         auto clones = _children[0]->cloneForParallelExecution(ctx, dop);
         for (size_t i = 0; i < clones.size(); ++i) {
-            clones[i] = std::make_unique<FailProducerPrepareStage>(
-                std::move(clones[i]), _failures, /*fail=*/i + 1 == clones.size());
+            clones[i] = std::make_unique<FailProducerStage>(
+                std::move(clones[i]), _failures, _failIn, /*fail=*/i + 1 == clones.size());
         }
         return clones;
     }
 
     void prepare(CompileCtx& ctx) final {
-        if (_fail) {
+        if (_fail && _failIn == FailIn::kPrepare) {
             _failures->fetch_add(1);
             uasserted(ErrorCodes::InternalError, "producer failed to prepare");
         }
@@ -94,6 +101,10 @@ public:
 
     void open(bool reOpen) final {
         _commonStats.opens++;
+        if (_fail && _failIn == FailIn::kOpen) {
+            _failures->fetch_add(1);
+            uasserted(ErrorCodes::InternalError, "producer failed to open");
+        }
         _children[0]->open(reOpen);
     }
 
@@ -124,6 +135,7 @@ public:
 
 private:
     const std::shared_ptr<std::atomic<int>> _failures;
+    const FailIn _failIn;
     const bool _fail;
 };
 
@@ -131,6 +143,79 @@ private:
 
 class ExchangeGatherTest : public PlanStageTestFixture {
 public:
+    void tearDown() override {
+        // Every plan of the test is gone by now, and so are the locks of its producers.
+        assertProducersHoldNoLocks();
+        PlanStageTestFixture::tearDown();
+    }
+
+    // Returns a description of every lock held by the operations of the producers leased by the
+    // current thread, i.e. by the worker Clients named after it (see
+    // ExchangeWorkerPool::acquire()). Only meant to be called while the producers are idle, e.g.
+    // right after close(): a producer must never keep a lock outside of its jobs, even once the
+    // plan is closed, since a closed plan can stay around (e.g. until its cursor is destroyed)
+    // while the consumer has yielded its own.
+    std::vector<std::string> locksHeldByProducers() {
+        const auto workerPrefix = std::string{getThreadName()} + "-";
+        std::vector<std::string> held;
+        ServiceContext::LockedClientsCursor cursor(getServiceContext());
+        while (auto* client = cursor.next()) {
+            if (client == Client::getCurrent() || !client->desc().starts_with(workerPrefix)) {
+                continue;
+            }
+            ClientLock lk(client);
+            auto* opCtx = client->getOperationContext();
+            if (!opCtx) {
+                // The worker has been given back to the pool.
+                continue;
+            }
+            auto lockerInfo = shard_role_details::getLocker(opCtx)->getLockerInfo(boost::none);
+            for (const auto& lock : lockerInfo.locks) {
+                held.push_back(str::stream()
+                               << client->desc() << " holds " << toStringForLogging(lock.resourceId)
+                               << " in mode " << modeName(lock.mode));
+            }
+        }
+        return held;
+    }
+
+    // Waits until none of the producers leased by the current thread holds the global lock, and
+    // returns false if they still do after 'timeout'. Unlike locksHeldByProducers(), it can be
+    // called while the producers are running, as it only reads their lockers' atomic client state.
+    bool waitForProducersToReleaseTheGlobalLock(Milliseconds timeout) {
+        const auto workerPrefix = std::string{getThreadName()} + "-";
+        Timer timer;
+        while (true) {
+            bool anyHolding = false;
+            ServiceContext::LockedClientsCursor cursor(getServiceContext());
+            while (auto* client = cursor.next()) {
+                if (client == Client::getCurrent() || !client->desc().starts_with(workerPrefix)) {
+                    continue;
+                }
+                ClientLock lk(client);
+                if (auto* opCtx = client->getOperationContext(); opCtx &&
+                    shard_role_details::getLocker(opCtx)->getClientState() !=
+                        Locker::ClientState::kInactive) {
+                    anyHolding = true;
+                }
+            }
+            if (!anyHolding) {
+                return true;
+            }
+            if (timer.elapsed() >= timeout) {
+                return false;
+            }
+            sleepmillis(1);
+        }
+    }
+
+    void assertProducersHoldNoLocks() {
+        auto held = locksHeldByProducers();
+        std::string joined;
+        str::joinStringDelim(held, &joined, ';');
+        ASSERT_TRUE(held.empty()) << "producers still hold locks: " << joined;
+    }
+
     std::unique_ptr<PlanStage> makeExchangeGather(std::unique_ptr<PlanStage> input,
                                                   value::SlotVector inputVals,
                                                   size_t dop) {
@@ -154,6 +239,7 @@ public:
         // valid until the operation is killed.
         OperationContext* queryOpCtxPtr = nullptr;
         Status queryStatus = Status::OK();
+        std::vector<std::string> producerLocks;
         Notification<void> started;
 
         stdx::thread queryThread([&] {
@@ -171,6 +257,7 @@ public:
                 queryStatus = ex.toStatus();
             }
             stage->close();
+            producerLocks = locksHeldByProducers();
             stage->detachFromOperationContext();
             stage.reset();
         });
@@ -188,6 +275,7 @@ public:
         queryThread.join();
         ASSERT_LT(timer.elapsed(), Seconds(10));
         ASSERT_EQ(queryStatus, ErrorCodes::Interrupted);
+        ASSERT_TRUE(producerLocks.empty()) << "producers still hold locks after close()";
     }
 
     // Runs a parallel query whose originating operation holds the global lock in 'queryMode', while
@@ -209,6 +297,7 @@ public:
 
         auto* serviceContext = getServiceContext();
         Status queryStatus = Status::OK();
+        std::vector<std::string> producerLocks;
         Notification<void> started;
 
         stdx::thread queryThread([&] {
@@ -226,6 +315,7 @@ public:
                 queryStatus = ex.toStatus();
             }
             stage->close();
+            producerLocks = locksHeldByProducers();
             stage->detachFromOperationContext();
             stage.reset();
         });
@@ -237,6 +327,7 @@ public:
         queryThread.join();
         ASSERT_LT(timer.elapsed(), Seconds(5));
         ASSERT_EQ(queryStatus, ErrorCodes::ExceededTimeLimit);
+        ASSERT_TRUE(producerLocks.empty()) << "producers still hold locks after close()";
     }
 
     // Creates 'nss' with 'docs' in it.
@@ -348,6 +439,7 @@ TEST_F(ExchangeGatherTest, CloneProducesAnIndependentlyUsableCopy) {
     ASSERT_SBE_VALUE_EQ(results.tag(), results.value(), expected.tag(), expected.value());
 
     clone->close();
+    assertProducersHoldNoLocks();
 }
 
 TEST_F(ExchangeGatherTest, ParallelVirtualScanClonesInheritYieldPolicy) {
@@ -385,6 +477,7 @@ TEST_F(ExchangeGatherTest, StatsReportRequestedAndActualDop) {
     ASSERT_EQ(stats->debugInfo["actualDop"].numberLong(), 1);
 
     stage->close();
+    assertProducersHoldNoLocks();
 }
 
 TEST_F(ExchangeGatherTest, GathersAllValuesSingleThreadedFallback) {
@@ -471,6 +564,7 @@ TEST_F(ExchangeGatherTest, NonExistentMainCollectionRunsSingleThreaded) {
         const auto actualDop =
             stage->getStats(/*includeDebugInfo=*/true)->debugInfo["actualDop"].numberLong();
         stage->close();
+        assertProducersHoldNoLocks();
         return actualDop;
     };
 
@@ -520,6 +614,7 @@ TEST_F(ExchangeGatherTest, ProducersUseTheirOwnAcquisitions) {
             consumerResources.collectionAcquisitionReferences - referencesBefore;
         const auto dop = actualDop(*root);
         root->close();
+        assertProducersHoldNoLocks();
         return {references, dop};
     };
 
@@ -592,6 +687,7 @@ TEST_F(ExchangeGatherTest, NonYieldingConsumerPolicyFallsBackToSingleThreaded) {
     ASSERT_EQ(exhaustStage(root.get(), accessor), static_cast<size_t>(kNumDocs));
     ASSERT_EQ(actualDop(*root), 1);
     root->close();
+    assertProducersHoldNoLocks();
 }
 
 // With a YIELD_AUTO consumer and the yield knobs set to fire on every getNext(), the producers
@@ -647,6 +743,7 @@ TEST_F(ExchangeGatherTest, ParallelScanWithYieldingProducers) {
         results.push_back(value::bitcastTo<int32_t>(val));
     }
     root->close();
+    assertProducersHoldNoLocks();
 
     // Every document must be returned exactly once, in no particular order.
     std::sort(results.begin(), results.end());
@@ -686,6 +783,7 @@ TEST_F(ExchangeGatherTest, ProducersYieldResourcesBetweenBatches) {
     }
     ASSERT_GT(yields, 0) << "producers never yielded their resources between batches";
     root->close();
+    assertProducersHoldNoLocks();
 }
 
 // Each namespace in the producers' MultipleCollectionAccessor must map to its own collection: the
@@ -741,6 +839,7 @@ void ExchangeGatherTest::runParallelScanWithSecondaries(bool scanSecondary) {
         results.push_back(value::bitcastTo<int32_t>(aVal));
     }
     root->close();
+    assertProducersHoldNoLocks();
 
     std::sort(results.begin(), results.end());
     std::vector<int> expected(kNumDocs);
@@ -769,7 +868,7 @@ TEST_F(ExchangeGatherTest, ProducerPreparationFailureFallsBackToSingleThreaded) 
     auto failures = std::make_shared<std::atomic<int>>(0);
     // dop (4) is lower than the number of input rows (8), so the producers are created.
     auto stage = makeExchangeGather(
-        std::make_unique<FailProducerPrepareStage>(std::move(scanStage), failures), scanSlots, 4);
+        std::make_unique<FailProducerStage>(std::move(scanStage), failures), scanSlots, 4);
 
     auto ctx = makeCompileCtx();
     stage->attachToOperationContext(operationContext());
@@ -793,6 +892,7 @@ TEST_F(ExchangeGatherTest, ProducerPreparationFailureFallsBackToSingleThreaded) 
         results.push_back(value::bitcastTo<int32_t>(aVal));
     }
     stage->close();
+    assertProducersHoldNoLocks();
 
     std::sort(results.begin(), results.end());
     ASSERT_EQ(results, expected);
@@ -805,13 +905,14 @@ TEST_F(ExchangeGatherTest, InterruptionWhilePreparingProducersIsPropagated) {
         generateVirtualScan(BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8));
     auto failures = std::make_shared<std::atomic<int>>(0);
     // dop (4) is lower than the number of input elements (8), so the producers are created.
-    auto stage = makeExchangeGather(
-        std::make_unique<FailProducerPrepareStage>(std::move(scanStage), failures),
-        value::SlotVector{scanSlot},
-        4);
+    auto stage =
+        makeExchangeGather(std::make_unique<FailProducerStage>(std::move(scanStage), failures),
+                           value::SlotVector{scanSlot},
+                           4);
 
     auto* serviceContext = getServiceContext();
     Status openStatus = Status::OK();
+    std::vector<std::string> producerLocks;
     // Killing the fixture's OperationContext would break the rest of the test, so the query runs
     // on its own.
     stdx::thread queryThread([&] {
@@ -830,11 +931,13 @@ TEST_F(ExchangeGatherTest, InterruptionWhilePreparingProducersIsPropagated) {
             openStatus = ex.toStatus();
         }
         stage->close();
+        producerLocks = locksHeldByProducers();
         stage->detachFromOperationContext();
     });
     queryThread.join();
 
     ASSERT_EQ(openStatus, ErrorCodes::Interrupted);
+    ASSERT_TRUE(producerLocks.empty()) << "producers still hold locks after close()";
 }
 
 TEST_F(ExchangeGatherTest, GathersAllValuesWithFilter) {
@@ -899,6 +1002,179 @@ TEST_F(ExchangeGatherTest, ProducerExceedingTheMemoryLimitFailsTheOperation) {
     // The stage can be closed without hanging on the other producers.
     stage->close();
     ASSERT_LT(timer.elapsed(), Seconds(10));
+    assertProducersHoldNoLocks();
+}
+
+// A producer that fails to open its plan has re-acquired the locks it yielded after preparing, and
+// skips the yield that ends a successful open. It must release them anyway: the plan is closed or
+// reopened later, possibly while the consumer has yielded its own locks.
+TEST_F(ExchangeGatherTest, ProducerOpenFailureDoesNotKeepLocks) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    // The policy must be created after acquiring, or it is downgraded to INTERRUPT_ONLY and the
+    // stage runs single-threaded.
+    resetYieldPolicy();
+    // The scan keeps the producer's acquisition, and so its locks, alive for as long as the plan.
+    auto aSlot = generateSlotId();
+    auto scan = makeS<ScanStage>(uuid,
+                                 _nss.dbName(),
+                                 /*recordSlot=*/boost::none,
+                                 /*recordIdSlot=*/boost::none,
+                                 /*snapshotIdSlot=*/boost::none,
+                                 /*indexIdentSlot=*/boost::none,
+                                 /*indexKeySlot=*/boost::none,
+                                 /*indexKeyPatternSlot=*/boost::none,
+                                 std::vector<std::string>{"a"},
+                                 value::SlotVector{aSlot},
+                                 /*minRecordIdSlot=*/boost::none,
+                                 /*maxRecordIdSlot=*/boost::none,
+                                 /*forward=*/true,
+                                 /*yieldPolicy=*/nullptr,
+                                 kEmptyPlanNodeId,
+                                 /*scanOpenCallback=*/nullptr,
+                                 /*participateInTrialRunTracking=*/false);
+    auto failures = std::make_shared<std::atomic<int>>(0);
+    auto root =
+        makeS<ExchangeGather>(std::make_unique<FailProducerStage>(
+                                  std::move(scan), failures, FailProducerStage::FailIn::kOpen),
+                              value::SlotVector{aSlot},
+                              /*dop=*/4,
+                              getYieldPolicy(),
+                              kEmptyPlanNodeId,
+                              /*participateInTrialRunTracking=*/false);
+
+    auto ctx = makeCompileCtx();
+    // prepareTree() opens the plan after preparing it.
+    ASSERT_THROWS_CODE(
+        prepareTree(ctx.get(), root.get(), aSlot), DBException, ErrorCodes::InternalError);
+    ASSERT_EQ(failures->load(), 1);
+    ASSERT_GTE(actualDop(*root), 2) << "the producers could not acquire the collection";
+
+    // open() has waited for every producer to be done, so none of them may hold a lock now, before
+    // close() gets a chance to release anything.
+    assertProducersHoldNoLocks();
+    root->close();
+}
+
+// A producer that fails in the middle of a batch skips the yield that ends a successful one. It
+// must release its locks anyway, without waiting for close(): the consumer may yield its own locks
+// before closing the plan, or keep the failed plan around for a while.
+TEST_F(ExchangeGatherTest, ProducerGetNextFailureDoesNotKeepLocks) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    // The policy must be created after acquiring, or it is downgraded to INTERRUPT_ONLY and the
+    // stage runs single-threaded.
+    resetYieldPolicy();
+    // The scan keeps the producer's acquisition, and so its locks, alive for as long as the plan.
+    auto aSlot = generateSlotId();
+    auto scan = makeS<ScanStage>(uuid,
+                                 _nss.dbName(),
+                                 /*recordSlot=*/boost::none,
+                                 /*recordIdSlot=*/boost::none,
+                                 /*snapshotIdSlot=*/boost::none,
+                                 /*indexIdentSlot=*/boost::none,
+                                 /*indexKeySlot=*/boost::none,
+                                 /*indexKeyPatternSlot=*/boost::none,
+                                 std::vector<std::string>{"a"},
+                                 value::SlotVector{aSlot},
+                                 /*minRecordIdSlot=*/boost::none,
+                                 /*maxRecordIdSlot=*/boost::none,
+                                 /*forward=*/true,
+                                 /*yieldPolicy=*/nullptr,
+                                 kEmptyPlanNodeId,
+                                 /*scanOpenCallback=*/nullptr,
+                                 /*participateInTrialRunTracking=*/false);
+    // Every producer fails on its first row.
+    auto filter =
+        makeS<FilterStage<false>>(std::move(scan),
+                                  makeE<EFail>(ErrorCodes::InternalError, "the producer failed"),
+                                  kEmptyPlanNodeId);
+    auto root = makeS<ExchangeGather>(std::move(filter),
+                                      value::SlotVector{aSlot},
+                                      /*dop=*/4,
+                                      getYieldPolicy(),
+                                      kEmptyPlanNodeId,
+                                      /*participateInTrialRunTracking=*/false);
+
+    auto ctx = makeCompileCtx();
+    prepareTree(ctx.get(), root.get(), aSlot);
+    ASSERT_GTE(actualDop(*root), 2) << "the producers could not acquire the collection";
+
+    ASSERT_THROWS_CODE(root->getNext(), DBException, ErrorCodes::InternalError);
+    // The other producers may still be failing on their own threads, but none of them must be left
+    // holding the global lock once they are done.
+    ASSERT_TRUE(waitForProducersToReleaseTheGlobalLock(Seconds(10)))
+        << "a producer kept the global lock after failing";
+    root->close();
+}
+
+// A producer that fails in the middle of a batch skips the yield that ends a successful one, so it
+// still holds the locks of its own acquisitions. Closing the stage must release them anyway, even
+// if the plan itself is not destroyed yet.
+TEST_F(ExchangeGatherTest, ProducerFailureDoesNotKeepLocksAfterClose) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    // The policy must be created after acquiring, or it is downgraded to INTERRUPT_ONLY and the
+    // stage runs single-threaded.
+    resetYieldPolicy();
+    // The scan keeps the producer's acquisition, and so its locks, alive for as long as the plan.
+    auto aSlot = generateSlotId();
+    auto scan = makeS<ScanStage>(uuid,
+                                 _nss.dbName(),
+                                 /*recordSlot=*/boost::none,
+                                 /*recordIdSlot=*/boost::none,
+                                 /*snapshotIdSlot=*/boost::none,
+                                 /*indexIdentSlot=*/boost::none,
+                                 /*indexKeySlot=*/boost::none,
+                                 /*indexKeyPatternSlot=*/boost::none,
+                                 std::vector<std::string>{"a"},
+                                 value::SlotVector{aSlot},
+                                 /*minRecordIdSlot=*/boost::none,
+                                 /*maxRecordIdSlot=*/boost::none,
+                                 /*forward=*/true,
+                                 /*yieldPolicy=*/nullptr,
+                                 kEmptyPlanNodeId,
+                                 /*scanOpenCallback=*/nullptr,
+                                 /*participateInTrialRunTracking=*/false);
+    auto filter =
+        makeS<FilterStage<false>>(std::move(scan),
+                                  makeE<EFail>(ErrorCodes::InternalError, "the producer failed"),
+                                  kEmptyPlanNodeId);
+    auto root = makeS<ExchangeGather>(std::move(filter),
+                                      value::SlotVector{aSlot},
+                                      /*dop=*/4,
+                                      getYieldPolicy(),
+                                      kEmptyPlanNodeId,
+                                      /*participateInTrialRunTracking=*/false);
+
+    auto ctx = makeCompileCtx();
+    prepareTree(ctx.get(), root.get(), aSlot);
+    ASSERT_GTE(actualDop(*root), 2) << "the producers could not acquire the collection";
+
+    ASSERT_THROWS_CODE(root->getNext(), DBException, ErrorCodes::InternalError);
+    root->close();
+    assertProducersHoldNoLocks();
 }
 
 TEST_F(ExchangeGatherTest, GathersMultipleSlotsTogether) {
@@ -1033,6 +1309,7 @@ TEST_F(ExchangeGatherTest, MemoryTrackingContinuesAcrossGetMores) {
         ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
 
         stage->close();
+        assertProducersHoldNoLocks();
         stage->detachFromOperationContext();
 
         // The stage outlives this OperationContext, so the tracker must not stay attached.
@@ -1061,6 +1338,7 @@ TEST_F(ExchangeGatherTest, ReopenAfterPartialConsumptionDoesNotReturnStaleRows) 
 
         if (closeBeforeReopen) {
             stage->close();
+            assertProducersHoldNoLocks();
             stage->open(false);
         } else {
             stage->open(true);
@@ -1078,7 +1356,38 @@ TEST_F(ExchangeGatherTest, ReopenAfterPartialConsumptionDoesNotReturnStaleRows) 
             << "closeBeforeReopen: " << closeBeforeReopen;
 
         stage->close();
+        assertProducersHoldNoLocks();
     }
+}
+
+// A closed producer gives its locks back like an idle one, so reopening the plan must bring them
+// back, and restore the plan that close() saved, before scanning the collection again.
+TEST_F(ExchangeGatherTest, ReopenAfterCloseRestoresTheProducersResources) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    resetYieldPolicy();
+    auto aSlot = generateSlotId();
+    auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot}, getYieldPolicy());
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), root.get(), aSlot);
+    ASSERT_GTE(actualDop(*root), 2) << "the producers could not acquire the collection";
+
+    // Close after a partial consumption, so that the producers have open cursors to drop.
+    ASSERT_EQ(root->getNext(), PlanState::ADVANCED);
+    root->close();
+    assertProducersHoldNoLocks();
+
+    root->open(false);
+    ASSERT_EQ(exhaustStage(root.get(), accessor), static_cast<size_t>(kNumDocs));
+    root->close();
+    assertProducersHoldNoLocks();
 }
 
 // Destroying a running parallel plan without calling close() must not crash, hang or leak worker
@@ -1165,6 +1474,7 @@ void ExchangeGatherTest::runConflictingLockTest(LockMode queryMode,
     Notification<void> lockAcquired;
     Status queryStatus = Status::OK();
     std::vector<int32_t> results;
+    std::vector<std::string> producerLocks;
 
     stdx::thread queryThread([&] {
         Client::initThread("ExchangeGatherQuery", serviceContext->getService());
@@ -1214,6 +1524,7 @@ void ExchangeGatherTest::runConflictingLockTest(LockMode queryMode,
         }
         goClose.get();
         stage->close();
+        producerLocks = locksHeldByProducers();
         stage.reset();
     });
 
@@ -1290,6 +1601,7 @@ void ExchangeGatherTest::runConflictingLockTest(LockMode queryMode,
     ASSERT_OK(queryStatus);
     std::sort(results.begin(), results.end());
     ASSERT_EQ(results, (std::vector<int32_t>{1, 2, 3, 4, 5, 6, 7, 8}));
+    ASSERT_TRUE(producerLocks.empty()) << "producers still hold locks after close()";
 }
 
 TEST_F(ExchangeGatherTest, ConflictingLockRequestDoesNotDeadlockQuery) {

@@ -157,6 +157,11 @@ private:
             }
         }
 
+        // Like yield(), for a job that is failing: never throws, so that the job reports its own
+        // failure. A job that throws skips the yield ending a successful one, and would otherwise
+        // keep the worker's locks until the plan is destroyed.
+        void yieldAfterFailure();
+
         // Starts a job: if the previous job yielded the worker's resources, re-acquires them and
         // (unless closing) restores the plan they were saved with.
         void unyield(bool close) {
