@@ -245,9 +245,18 @@ void upgradeDowngradeViewlessTimeseriesInShardedCluster(OperationContext* opCtx,
                             "isUpgrade"_attr = isUpgrade,
                             logAttrs(nss));
             } catch (const ExceptionFor<ErrorCodes::CommandNotSupportedOnView>&) {
-                // Collection was dropped and a plain (non-timeseries) view was created with the
-                // same name since enumeration. The namespace is no longer a convertible timeseries
-                // collection, so skip it.
+                // The namespace is a plain (non-timeseries) view.
+                // - On upgrade, this happens when legacy buckets exist under a plain view's name
+                // (e.g. a  buckets collection was renamed there). Retrying won't resolve it and the
+                // buckets are re-enumerated on every iteration, so permanently skip it; otherwise
+                // setFCV fails after kMaxRetries.
+                // - On downgrade, only namespaces with timeseries options are enumerated, so a
+                // plain view here can only come from a concurrent drop and create since
+                // enumeration. Don't skip it: if a viewless collection is renamed back under this
+                // name, the next enumeration finds it and it must still be converted.
+                if (isUpgrade) {
+                    namespacesWithInconsistentMetadata.insert(nss);
+                }
                 LOGV2_DEBUG(12585001,
                             2,
                             "Skipping timeseries conversion for namespace that became a plain view",
