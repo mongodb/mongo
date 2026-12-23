@@ -19,10 +19,26 @@ namespace {
 using InternalInternalAssertDataAssumptionsStageTest = AggregationContextFixture;
 using InternalInternalAssertDataAssumptionsStageDeathTest = AggregationContextFixture;
 
+DocumentSourceInternalAssertDataAssumptions::PathTypes nonArrayTypes(
+    std::initializer_list<std::string_view> paths) {
+    std::set<BSONType> allowed;
+    for (int code = static_cast<int>(BSONType::minKey); code <= static_cast<int>(BSONType::maxKey);
+         ++code) {
+        if (isValidBSONType(code) && code != static_cast<int>(BSONType::eoo) &&
+            code != static_cast<int>(BSONType::array)) {
+            allowed.insert(static_cast<BSONType>(code));
+        }
+    }
+    DocumentSourceInternalAssertDataAssumptions::PathTypes result;
+    for (auto path : paths) {
+        result.emplace(FieldPath(path), allowed);
+    }
+    return result;
+}
+
 TEST_F(InternalInternalAssertDataAssumptionsStageTest, EmptyPathSetAllowsAllDocuments) {
     auto expCtx = getExpCtx();
-    auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::set<FieldPath>{});
+    auto validateSource = DocumentSourceInternalAssertDataAssumptions::create(expCtx, {});
 
     auto mockStage = exec::agg::MockStage::createForTest({"{a: 1}", "{a: [1, 2]}"}, expCtx);
     auto query = exec::agg::buildStageAndStitch(validateSource, mockStage);
@@ -35,9 +51,8 @@ TEST_F(InternalInternalAssertDataAssumptionsStageTest, EmptyPathSetAllowsAllDocu
 
 TEST_F(InternalInternalAssertDataAssumptionsStageTest, ScalarFieldsPassValidation) {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("a"), FieldPath("b"), FieldPath("c.d")};
-    auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+    auto validateSource = DocumentSourceInternalAssertDataAssumptions::create(
+        expCtx, nonArrayTypes({"a", "b", "c.d"}));
 
     auto mockStage = exec::agg::MockStage::createForTest(
         {"{a: 1, b: 'string', c: {d: 42}}", "{a: 2, b: 'another', c: {d: 100}}"}, expCtx);
@@ -51,9 +66,8 @@ TEST_F(InternalInternalAssertDataAssumptionsStageTest, ScalarFieldsPassValidatio
 
 TEST_F(InternalInternalAssertDataAssumptionsStageTest, MissingFieldsPassValidation) {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("nonExistent"), FieldPath("another")};
-    auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+    auto validateSource = DocumentSourceInternalAssertDataAssumptions::create(
+        expCtx, nonArrayTypes({"nonExistent", "another"}));
 
     auto mockStage = exec::agg::MockStage::createForTest({"{a: 1}", "{b: 2}"}, expCtx);
     auto query = exec::agg::buildStageAndStitch(validateSource, mockStage);
@@ -66,26 +80,23 @@ TEST_F(InternalInternalAssertDataAssumptionsStageTest, MissingFieldsPassValidati
 
 DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
              ArrayFieldFailsValidation,
-             "canPathBeArray") {
+             "type validation failed") {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("a")};
     auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+        DocumentSourceInternalAssertDataAssumptions::create(expCtx, nonArrayTypes({"a"}));
 
     auto mockStage = exec::agg::MockStage::createForTest({"{a: [1, 2]}"}, expCtx);
     auto query = exec::agg::buildStageAndStitch(validateSource, mockStage);
 
-    // This should trigger an assertion failure with error code 12508302
     query->getNext();
 }
 
 DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
              NestedArrayFieldFailsValidation,
-             "canPathBeArray") {
+             "type validation failed") {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("a.b.c")};
     auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+        DocumentSourceInternalAssertDataAssumptions::create(expCtx, nonArrayTypes({"a.b.c"}));
 
     auto mockStage = exec::agg::MockStage::createForTest({"{a: {b: {c: [1]}}}"}, expCtx);
     auto query = exec::agg::buildStageAndStitch(validateSource, mockStage);
@@ -96,9 +107,8 @@ DEATH_TEST_F(InternalInternalAssertDataAssumptionsStageDeathTest,
 
 TEST_F(InternalInternalAssertDataAssumptionsStageTest, MultipleFieldsValidation) {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("x"), FieldPath("y"), FieldPath("z.nested")};
-    auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+    auto validateSource = DocumentSourceInternalAssertDataAssumptions::create(
+        expCtx, nonArrayTypes({"x", "y", "z.nested"}));
 
     auto mockStage = exec::agg::MockStage::createForTest(
         {"{x: 1, y: 'text', z: {nested: 42}}", "{x: 2, y: 'more', z: {nested: 100}}"}, expCtx);
@@ -112,7 +122,6 @@ TEST_F(InternalInternalAssertDataAssumptionsStageTest, MultipleFieldsValidation)
 
 TEST_F(InternalInternalAssertDataAssumptionsStageTest, PresentTypesAndMissingFieldsPassValidation) {
     auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
-        paths: ["a"],
         types: [{path: "a", bsonTypes: ["int", "string"]},
                 {path: "b.c", bsonTypes: ["null", "object"]},
                 {path: "array", bsonTypes: ["array"]}]

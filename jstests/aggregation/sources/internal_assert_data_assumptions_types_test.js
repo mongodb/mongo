@@ -34,7 +34,6 @@ describe("$_internalAssertDataAssumptions type assertions", function () {
                     .aggregate([
                         {
                             $_internalAssertDataAssumptions: {
-                                paths: ["a"],
                                 types: [
                                     {path: "a", bsonTypes: ["double", "string"]},
                                     {path: "b", bsonTypes: ["string"]},
@@ -71,7 +70,7 @@ describe("$_internalAssertDataAssumptions type assertions", function () {
                             ])
                             .toArray(),
                     );
-                    assert.commandFailedWithCode(error, 14085001);
+                    assert.commandFailedWithCode(error, 14170401);
                     assert(error.message.includes(path), "Expected path in error", {error});
                     assert(
                         error.message.includes("getPathType"),

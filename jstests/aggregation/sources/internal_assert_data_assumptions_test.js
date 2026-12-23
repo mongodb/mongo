@@ -2,6 +2,8 @@
  * Tests for the $_internalAssertDataAssumptions stage's arrayness assertions.
  *
  * @tags: [
+ *   # Older binaries do not support the types assertion.
+ *   multiversion_incompatible,
  *   requires_fcv_90,
  *   # This stage is test-only and requires test commands
  *   requires_non_retryable_commands,
@@ -13,6 +15,31 @@ import {runWithKnobs} from "jstests/libs/query/knob_utils.js";
 
 describe("$_internalAssertDataAssumptions", function () {
     const coll = db[jsTestName()];
+    const nonArrayTypes = [
+        "minKey",
+        "double",
+        "string",
+        "object",
+        "binData",
+        "undefined",
+        "objectId",
+        "bool",
+        "date",
+        "null",
+        "regex",
+        "dbPointer",
+        "javascript",
+        "symbol",
+        "javascriptWithScope",
+        "int",
+        "timestamp",
+        "long",
+        "decimal",
+        "maxKey",
+    ];
+    const nonArrayAssertions = (...paths) => ({
+        types: paths.map((path) => ({path, bsonTypes: nonArrayTypes})),
+    });
 
     before(function () {
         coll.drop();
@@ -30,7 +57,7 @@ describe("$_internalAssertDataAssumptions", function () {
             db,
             () => {
                 const result = coll
-                    .aggregate([{$_internalAssertDataAssumptions: {paths: []}}])
+                    .aggregate([{$_internalAssertDataAssumptions: {types: []}}])
                     .toArray();
 
                 assert.eq(result.length, 3, "Expected all documents to pass with empty path set");
@@ -46,7 +73,7 @@ describe("$_internalAssertDataAssumptions", function () {
                 const result = coll
                     .aggregate([
                         {$match: {_id: {$lte: 2}}},
-                        {$_internalAssertDataAssumptions: {paths: ["a", "b", "c.d"]}},
+                        {$_internalAssertDataAssumptions: nonArrayAssertions("a", "b", "c.d")},
                     ])
                     .toArray();
 
@@ -65,7 +92,12 @@ describe("$_internalAssertDataAssumptions", function () {
                 const result = coll
                     .aggregate([
                         {$match: {_id: 1}},
-                        {$_internalAssertDataAssumptions: {paths: ["nonExistent", "alsoMissing"]}},
+                        {
+                            $_internalAssertDataAssumptions: nonArrayAssertions(
+                                "nonExistent",
+                                "alsoMissing",
+                            ),
+                        },
                     ])
                     .toArray();
 
@@ -88,7 +120,7 @@ describe("$_internalAssertDataAssumptions", function () {
                         .explain()
                         .aggregate([
                             {$match: {_id: 100}},
-                            {$_internalAssertDataAssumptions: {paths: ["a"]}},
+                            {$_internalAssertDataAssumptions: nonArrayAssertions("a")},
                         ]);
                     assert(
                         tojson(explain).includes("$_internalAssertDataAssumptions"),
@@ -99,18 +131,18 @@ describe("$_internalAssertDataAssumptions", function () {
                     const error = assert.throws(() => {
                         coll.aggregate([
                             {$match: {_id: 100}},
-                            {$_internalAssertDataAssumptions: {paths: ["a"]}},
+                            {$_internalAssertDataAssumptions: nonArrayAssertions("a")},
                         ]).toArray();
                     });
 
                     assert.commandFailedWithCode(
                         error,
-                        12508302,
+                        14170401,
                         "Expected validation to fail for array field",
                     );
                     assert(
-                        error.message.includes("canPathBeArray"),
-                        "Error message should mention canPathBeArray: " + error.message,
+                        error.message.includes("getPathType"),
+                        "Error message should mention getPathType: " + error.message,
                     );
                     assert(
                         error.message.includes("field 'a'"),
@@ -132,13 +164,13 @@ describe("$_internalAssertDataAssumptions", function () {
                 const error = assert.throws(() => {
                     coll.aggregate([
                         {$match: {_id: 3}},
-                        {$_internalAssertDataAssumptions: {paths: ["c.e"]}},
+                        {$_internalAssertDataAssumptions: nonArrayAssertions("c.e")},
                     ]).toArray();
                 });
 
                 assert.commandFailedWithCode(
                     error,
-                    12508302,
+                    14170401,
                     "Expected validation to fail for nested array",
                 );
                 assert(
@@ -157,7 +189,7 @@ describe("$_internalAssertDataAssumptions", function () {
                 const result = coll
                     .aggregate([
                         {$match: {_id: {$lte: 2}}},
-                        {$_internalAssertDataAssumptions: {paths: ["a", "b", "c.d"]}},
+                        {$_internalAssertDataAssumptions: nonArrayAssertions("a", "b", "c.d")},
                     ])
                     .toArray();
 
@@ -174,9 +206,9 @@ describe("$_internalAssertDataAssumptions", function () {
                 const result = coll
                     .aggregate([
                         {$match: {_id: {$lte: 2}}},
-                        {$_internalAssertDataAssumptions: {paths: ["a"]}},
+                        {$_internalAssertDataAssumptions: nonArrayAssertions("a")},
                         {$project: {a: 1, b: 1}},
-                        {$_internalAssertDataAssumptions: {paths: ["b"]}},
+                        {$_internalAssertDataAssumptions: nonArrayAssertions("b")},
                         {$sort: {_id: 1}},
                     ])
                     .toArray();
@@ -205,13 +237,13 @@ describe("$_internalAssertDataAssumptions", function () {
                     const error = assert.throws(() => {
                         coll.aggregate([
                             {$match: {_id: 200}},
-                            {$_internalAssertDataAssumptions: {paths: ["a"]}},
+                            {$_internalAssertDataAssumptions: nonArrayAssertions("a")},
                         ]).toArray();
                     });
 
                     assert.commandFailedWithCode(
                         error,
-                        12508302,
+                        14170401,
                         "Validation should fail during normal execution",
                     );
 
@@ -220,7 +252,7 @@ describe("$_internalAssertDataAssumptions", function () {
                         .explain()
                         .aggregate([
                             {$match: {_id: 200}},
-                            {$_internalAssertDataAssumptions: {paths: ["a"]}},
+                            {$_internalAssertDataAssumptions: nonArrayAssertions("a")},
                         ]);
                     assert(explain, "Explain should succeed even though document has array");
 
@@ -294,7 +326,7 @@ describe("$_internalAssertDataAssumptions", function () {
             () => {
                 // With auto-injection enabled, the dependency graph inserts validation stages based
                 // on canPathBeArray(). Before the fix, canPathBeArray("a") incorrectly returned
-                // false, so this query failed with code 12508302.
+                // false, so this query failed validation.
                 const result = numericColl.aggregate([{$match: {"a.0.x": 1}}]).toArray();
 
                 assert.eq(result.length, 1, "Expected the array document to be returned");

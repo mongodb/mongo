@@ -101,7 +101,6 @@ TEST_F(GraphValidationRulesTest, InsertsInferredTypesAndMissing) {
     ASSERT_TRUE(isValidationStage(source));
     ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
                       fromjson(R"({$_internalAssertDataAssumptions: {
-                          paths: ["a", "c"],
                           types: [{path: "a", bsonTypes: ["int"]},
                                   {path: "c", bsonTypes: []}]
                       }})"));
@@ -121,7 +120,7 @@ TEST_F(GraphValidationRulesTest, MissingValuePassesInferredPresentTypeAssertion)
     ASSERT_TRUE(isValidationStage(source));
     ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
                       fromjson(R"({$_internalAssertDataAssumptions: {
-                          paths: ["a"], types: [{path: "a", bsonTypes: ["int"]}]
+                          types: [{path: "a", bsonTypes: ["int"]}]
                       }})"));
     auto mock = exec::agg::MockStage::createForTest("{}", getExpCtx());
     auto stage = exec::agg::buildStageAndStitch(source, mock);
@@ -145,7 +144,7 @@ DEATH_TEST_F(GraphValidationRulesDeathTest,
     ASSERT_TRUE(isValidationStage(source));
     ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
                       fromjson(R"({$_internalAssertDataAssumptions: {
-                          paths: ["a"], types: [{path: "a", bsonTypes: []}]
+                          types: [{path: "a", bsonTypes: []}]
                       }})"));
     auto mock = exec::agg::MockStage::createForTest("{a: 1}", getExpCtx());
     auto stage = exec::agg::buildStageAndStitch(source, mock);
@@ -166,9 +165,56 @@ TEST_F(GraphValidationRulesTest, InsertsInferredUnionTypesButSkipsUnrestrictedPa
     ASSERT_TRUE(isValidationStage(source));
     ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
                       fromjson(R"({$_internalAssertDataAssumptions: {
-                          paths: ["a"],
                           types: [{path: "a", bsonTypes: ["string", "int"]}]
                       }})"));
+}
+
+DEATH_TEST_F(GraphValidationRulesDeathTest,
+             InferredTypeAssertionRejectsArrayWithoutRedundantPath,
+             "type validation failed") {
+    unittest::ServerParameterGuard flagGuard("featureFlagQueryTypeInference", true);
+    auto pipeline = makePipeline({
+        R"({$match: {a: {$type: "int", $not: {$type: "array"}}}})",
+        R"({$project: {_id: 0, a: 1}})",
+    });
+
+    pipeline_optimization::insertArraynessValidationStages(*pipeline);
+    ASSERT_EQ(pipeline->getSources().size(), 3u);
+    const auto& source = *std::next(pipeline->getSources().begin());
+    ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
+                      fromjson(R"({$_internalAssertDataAssumptions: {
+                          types: [{path: "a", bsonTypes: ["int"]}]
+                      }})"));
+    auto mock = exec::agg::MockStage::createForTest("{a: [1]}", getExpCtx());
+    auto stage = exec::agg::buildStageAndStitch(source, mock);
+    stage->getNext();
+}
+
+TEST_F(GraphValidationRulesTest, RetainsNonArrayOnlyAssertionAlongsideInferredTypes) {
+    unittest::ServerParameterGuard flagGuard("featureFlagQueryTypeInference", true);
+    markFieldNonArray("a");
+    auto pipeline = makePipeline({
+        R"({$match: {b: {$type: "int", $not: {$type: "array"}}}})",
+        R"({$project: {_id: 0, a: 1, b: 1}})",
+    });
+
+    pipeline_optimization::insertArraynessValidationStages(*pipeline);
+    ASSERT_EQ(pipeline->getSources().size(), 3u);
+    const auto& source = *std::next(pipeline->getSources().begin());
+    auto* validation = dynamic_cast<DocumentSourceInternalAssertDataAssumptions*>(source.get());
+    ASSERT_TRUE(validation);
+    const auto& assertions = validation->getPathTypes();
+    ASSERT_EQ(assertions.size(), 2u);
+    const auto& allowedTypes = assertions.at(FieldPath("a"));
+    for (int typeCode = static_cast<int>(BSONType::minKey);
+         typeCode <= static_cast<int>(BSONType::maxKey);
+         ++typeCode) {
+        if (isValidBSONType(typeCode) && typeCode != static_cast<int>(BSONType::eoo)) {
+            ASSERT_EQ(allowedTypes.contains(static_cast<BSONType>(typeCode)),
+                      typeCode != static_cast<int>(BSONType::array));
+        }
+    }
+    ASSERT_EQ(assertions.at(FieldPath("b")), std::set<BSONType>{BSONType::numberInt});
 }
 
 TEST_F(GraphValidationRulesTest, PreservesArraynessValidationWithTypeInferenceDisabled) {
@@ -181,8 +227,13 @@ TEST_F(GraphValidationRulesTest, PreservesArraynessValidationWithTypeInferenceDi
     ASSERT_EQ(pipeline->getSources().size(), 3u);
     const auto& source = *std::next(pipeline->getSources().begin());
     ASSERT_TRUE(isValidationStage(source));
-    ASSERT_BSONOBJ_EQ(source->serialize().getDocument().toBson(),
-                      fromjson(R"({$_internalAssertDataAssumptions: {paths: ["a"]}})"));
+    auto* validation = dynamic_cast<DocumentSourceInternalAssertDataAssumptions*>(source.get());
+    ASSERT_TRUE(validation);
+    const auto& assertions = validation->getPathTypes();
+    ASSERT_EQ(assertions.size(), 1u);
+    const auto& allowedTypes = assertions.at(FieldPath("a"));
+    ASSERT_FALSE(allowedTypes.contains(BSONType::array));
+    ASSERT_TRUE(allowedTypes.contains(BSONType::numberInt));
 }
 
 // Validation stages are runtime-only and must not be inserted during explain.

@@ -208,7 +208,8 @@ const aggModel = getAggPipelineArb({
 // PBT test
 //
 
-const kArraynessValidationFailed = 12508302;
+const kTypeValidationFailed = 14170401;
+const kLegacyArraynessValidationFailed = 12508302;
 const numRuns = 20;
 const numQueriesPerRun = 100;
 
@@ -236,11 +237,14 @@ function pipelineDoesNotViolateDataAssumptions(
             try {
                 collection.aggregate(pipeline, options).toArray();
             } catch (e) {
-                if (e.code === kArraynessValidationFailed) {
+                if (
+                    e.code === kTypeValidationFailed ||
+                    e.code === kLegacyArraynessValidationFailed
+                ) {
                     return {
                         passed: false,
                         message:
-                            "A path the dependency graph proved to be non-array held an array.",
+                            "A path violated the dependency graph's inferred type constraints.",
                         collection: collection.getName(),
                         query: {pipeline, options},
                         error: e,

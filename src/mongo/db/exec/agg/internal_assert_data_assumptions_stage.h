@@ -21,7 +21,6 @@ public:
     InternalAssertDataAssumptionsStage(
         std::string_view stageName,
         const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
-        std::set<FieldPath> nonArrayPaths,
         DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes);
 
     bool isEOF() const final {
@@ -31,7 +30,6 @@ public:
 private:
     GetNextResult doGetNext() final;
 
-    std::set<FieldPath> _nonArrayPaths;
     DocumentSourceInternalAssertDataAssumptions::PathTypes _pathTypes;
 };
 

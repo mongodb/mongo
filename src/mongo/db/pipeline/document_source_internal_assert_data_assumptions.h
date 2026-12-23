@@ -47,11 +47,11 @@ public:
 
 /**
  * $_internalAssertDataAssumptions is a test-only internal stage that validates the dependency
- * graph's arrayness and type analysis. It accepts non-array paths in 'paths' and optional type
- * assertions in 'types': [{path: "a.b", bsonTypes: ["int", "string"]}]. For each input document,
- * it asserts that non-array paths do not contain arrays and present typed paths have an allowed
- * BSON type. Missing fields always pass. Type checks do not inspect object shapes or array
- * elements. An empty bsonTypes array permits only missing values. This stage is used in conjunction
+ * graph's arrayness and type analysis. It accepts type assertions in
+ * 'types': [{path: "a.b", bsonTypes: ["int", "string"]}]. For each input document, it asserts
+ * that present paths have an allowed BSON type. Missing fields always pass. Type checks do not
+ * inspect object shapes or array elements. An empty bsonTypes array permits only missing values.
+ * This stage is used in conjunction
  * with the internalEnableDependencyGraphValidation query knob and is automatically inserted by a
  * pipeline rewrite pass before stages where the dependency graph reports canPathBeArray() == false
  * or getPathType() restricts the BSON types for certain fields.
@@ -76,18 +76,14 @@ public:
         BSONElement elem, const boost::intrusive_ptr<ExpressionContext>& expCtx);
 
     /**
-     * Creates a DocumentSourceInternalAssertDataAssumptions with the given set of field paths
-     * that must not contain arrays and optional allowed BSON types for field paths.
+     * Creates a DocumentSourceInternalAssertDataAssumptions with allowed BSON types for field
+     * paths.
      */
     static boost::intrusive_ptr<DocumentSourceInternalAssertDataAssumptions> create(
-        const boost::intrusive_ptr<ExpressionContext>& expCtx,
-        std::set<FieldPath> nonArrayPaths,
-        PathTypes pathTypes = {});
+        const boost::intrusive_ptr<ExpressionContext>& expCtx, PathTypes pathTypes);
 
     DocumentSourceInternalAssertDataAssumptions(
-        const boost::intrusive_ptr<ExpressionContext>& expCtx,
-        std::set<FieldPath> nonArrayPaths,
-        PathTypes pathTypes = {});
+        const boost::intrusive_ptr<ExpressionContext>& expCtx, PathTypes pathTypes);
 
     std::string_view getSourceName() const final {
         return kStageName;
@@ -123,17 +119,11 @@ public:
     Value serialize(const query_shape::SerializationOptions& opts =
                         query_shape::SerializationOptions{}) const final;
 
-    const std::set<FieldPath>& getNonArrayPaths() const {
-        return _nonArrayPaths;
-    }
-
     const PathTypes& getPathTypes() const {
         return _pathTypes;
     }
 
 private:
-    // Set of field paths that must not contain arrays in any document
-    std::set<FieldPath> _nonArrayPaths;
     PathTypes _pathTypes;
 };
 

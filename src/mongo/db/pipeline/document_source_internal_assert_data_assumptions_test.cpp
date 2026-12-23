@@ -18,24 +18,26 @@ using DocumentSourceInternalAssertDataAssumptionsTest = AggregationContextFixtur
 
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, SerializeForCloning) {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("a"), FieldPath("b.c")};
+    DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes = {
+        {FieldPath("a"), {BSONType::numberInt}}, {FieldPath("b.c"), {BSONType::string}}};
     auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(pathTypes));
 
     query_shape::SerializationOptions opts;
     opts.serializeForCloning = true;
 
     auto serialized = validateSource->serialize(opts).getDocument().toBson();
-    ASSERT_BSONOBJ_EQ(
-        serialized,
-        BSON("$_internalAssertDataAssumptions" << BSON("paths" << BSON_ARRAY("a" << "b.c"))));
+    ASSERT_BSONOBJ_EQ(serialized, fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: ["int"]}, {path: "b.c", bsonTypes: ["string"]}]
+    }})"));
 }
 
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, SerializeWithRedaction) {
     auto expCtx = getExpCtx();
-    std::set<FieldPath> nonArrayPaths = {FieldPath("a"), FieldPath("b.c")};
+    DocumentSourceInternalAssertDataAssumptions::PathTypes pathTypes = {
+        {FieldPath("a"), {BSONType::numberInt}}, {FieldPath("b.c"), {BSONType::string}}};
     auto validateSource =
-        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(nonArrayPaths));
+        DocumentSourceInternalAssertDataAssumptions::create(expCtx, std::move(pathTypes));
 
     query_shape::SerializationOptions opts;
     opts.transformIdentifiers = true;
@@ -44,15 +46,17 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, SerializeWithRedaction) 
     };
 
     auto serialized = validateSource->serialize(opts).getDocument().toBson();
-    ASSERT_BSONOBJ_EQ(serialized,
-                      BSON("$_internalAssertDataAssumptions"
-                           << BSON("paths" << BSON_ARRAY("HASH(a)" << "HASH(b).HASH(c)"))));
+    ASSERT_BSONOBJ_EQ(serialized, fromjson(R"json({$_internalAssertDataAssumptions: {
+        types: [{path: "HASH(a)", bsonTypes: ["int"]},
+                {path: "HASH(b).HASH(c)", bsonTypes: ["string"]}]
+    }})json"));
 }
 
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, CreateFromBson) {
     auto expCtx = getExpCtx();
-    BSONObj spec =
-        BSON("$_internalAssertDataAssumptions" << BSON("paths" << BSON_ARRAY("a" << "b.c")));
+    BSONObj spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "a", bsonTypes: ["int"]}]
+    }})");
 
     auto stage =
         DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(), expCtx);
@@ -62,7 +66,6 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, CreateFromBson) {
 
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRoundTrip) {
     auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
-        paths: ["a"],
         types: [{path: "b.c", bsonTypes: ["string", "int"]},
                 {path: "missing", bsonTypes: []}]
     }})");
@@ -76,6 +79,20 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRoundTrip)
     auto reparsed = DocumentSourceInternalAssertDataAssumptions::createFromBson(
         serialized.firstElement(), getExpCtx());
     ASSERT_BSONOBJ_EQ(reparsed->serialize(opts).getDocument().toBson(), spec);
+}
+
+TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, SkipsInvalidAutoInsertedFieldPaths) {
+    auto spec = fromjson(R"({$_internalAssertDataAssumptions: {
+        types: [{path: "$invalid", bsonTypes: ["int"]},
+                {path: "valid", bsonTypes: ["string"]}]
+    }})");
+    auto stage = DocumentSourceInternalAssertDataAssumptions::createFromBson(spec.firstElement(),
+                                                                             getExpCtx());
+
+    ASSERT_BSONOBJ_EQ(stage->serialize().getDocument().toBson(),
+                      fromjson(R"({$_internalAssertDataAssumptions: {
+                          types: [{path: "valid", bsonTypes: ["string"]}]
+                      }})"));
 }
 
 TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRedactOnlyPaths) {
@@ -92,7 +109,6 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, TypeAssertionsRedactOnly
 
     ASSERT_BSONOBJ_EQ(stage->serialize(opts).getDocument().toBson(),
                       fromjson(R"json({$_internalAssertDataAssumptions: {
-                          paths: [],
                           types: [{path: "HASH(a).HASH(b)", bsonTypes: ["int"]}]
                       }})json"));
 }
@@ -112,6 +128,9 @@ TEST_F(DocumentSourceInternalAssertDataAssumptionsTest, RejectsMalformedTypeAsse
                            ErrorCodes::TypeMismatch);
     }
     for (auto spec : {
+             R"({})",
+             R"({paths: ["a"]})",
+             R"({types: [], paths: ["a"]})",
              R"({types: [{bsonTypes: ["int"]}]})",
              R"({types: [{path: "a"}]})",
              R"({types: [{path: "a", bsonTypes: ["int"], typo: true}]})",
