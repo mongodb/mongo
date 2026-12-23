@@ -343,6 +343,11 @@ std::string_view CardinalityEstimator::getPath(const MatchExpression* node) {
 
 CEResult CardinalityEstimator::estimate(const MatchExpression* node, const bool isFilterRoot) {
     if (isFilterRoot && _ceMode == QueryCBRCEModeEnum::kSamplingCE) {
+        if (node->isTriviallyTrue()) {
+            // Every document matches, so there is no need to consult the sample.
+            return _inputCard;
+        }
+
         // Sample the entire filter and scale it to the child's input cardinality.
         // The sampling estimator returns cardinality estimates scaled to the collection
         // cardinality, however this MatchExpression maybe appear in the context of a plan fragment

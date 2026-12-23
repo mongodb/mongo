@@ -1151,13 +1151,16 @@ TEST(CardinalityEstimator, SamplingCECompareIndexWithSample) {
     }
 }
 
-// Mock sampling estimator that counts scalar calls to estimateRIDs and estimateKeysScanned.
+// Mock sampling estimator that counts calls to estimateCardinality and scalar calls to estimateRIDs
+// and estimateKeysScanned.
 class CountingEstimator : public ce::SamplingEstimator {
 public:
+    mutable size_t estimateCardinalityCallCount = 0;
     mutable size_t estimateRIDsCallCount = 0;
     mutable size_t estimateKeysScannedCallCount = 0;
 
     CardinalityEstimate estimateCardinality(const MatchExpression*) const override {
+        ++estimateCardinalityCallCount;
         return makeCard(10.0);
     }
     CardinalityEstimate estimateKeysScanned(const IndexBounds&, const IndexEntry&) const override {
@@ -1260,6 +1263,31 @@ TEST(CardinalityEstimator, DoesNotCacheEstimateWhenTotalIntervalsAboveLimit) {
 
     // Cache is never used: estimateRIDs called on every invocation.
     ASSERT_EQ(mockEstimator.estimateRIDsCallCount, 4u);
+}
+
+TEST(CardinalityEstimator, SamplingCEDoesNotConsultSampleForTriviallyTrueFilter) {
+    CountingEstimator mockEstimator;
+    const CollectionInfo collInfo = buildCollectionInfo({}, makeCollStats(100.0));
+    EstimateMap qsnEstimates;
+    CardinalityEstimator estimator{
+        collInfo, &mockEstimator, qsnEstimates, QueryCBRCEModeEnum::kSamplingCE, testIFRContext()};
+
+    for (const auto& bson : {fromjson("{}"), fromjson("{$alwaysTrue: 1}")}) {
+        const auto filter = parse(bson);
+        ASSERT_TRUE(filter->isTriviallyTrue());
+        const auto ce = estimator.estimateFilter(filter.get());
+        ASSERT_OK(ce.getStatus());
+        // The estimate is the collection cardinality itself, not one scaled from the sample.
+        ASSERT_EQ(ce.getValue().toDouble(), mockEstimator.getCollCard().toDouble());
+        ASSERT_EQ(ce.getValue().source(), mockEstimator.getCollCard().source());
+    }
+    ASSERT_EQ(mockEstimator.estimateCardinalityCallCount, 0u);
+
+    // Any other filter is still estimated from the sample.
+    const auto bson = fromjson("{a: {$lt: 5}}");
+    const auto filter = parse(bson);
+    ASSERT_OK(estimator.estimateFilter(filter.get()).getStatus());
+    ASSERT_EQ(mockEstimator.estimateCardinalityCallCount, 1u);
 }
 
 TEST(CardinalityEstimator, PartialIndexSupportRequiresFeatureFlag) {
