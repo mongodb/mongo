@@ -6,8 +6,8 @@
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/service_context.h"
+#include "mongo/db/storage/record_store_slicer.h"
 #include "mongo/db/validate/collection_validation.h"
-#include "mongo/db/validate/record_store_slicer.h"
 #include "mongo/db/validate/validate_gen.h"
 #include "mongo/db/validate/validate_results.h"
 #include "mongo/db/validate/validate_state.h"
@@ -200,12 +200,11 @@ void ValidateAdaptorParallel::traverseRecordStore(OperationContext* opCtx,
         getKeyBasedIndexConsistency().canMergeResults() && !hashDrillDown && sliceCount > 1;
 
     const auto slicePivotResults = parallelEligible
-        ? collection_validation::computeSlicePivots(opCtx,
-                                                    *shard_role_details::getRecoveryUnit(opCtx),
-                                                    *coll->getRecordStore(),
-                                                    sliceCount)
-        : collection_validation::SlicePivotResults{{},
-                                                   collection_validation::SliceStrategy::kOneSlice};
+        ? computeRecordStoreSlicePivots(opCtx,
+                                        *shard_role_details::getRecoveryUnit(opCtx),
+                                        *coll->getRecordStore(),
+                                        sliceCount)
+        : RecordStoreSlicePivots{{}, RecordStoreSliceStrategy::kOneSlice};
     const std::vector<RecordId>& rsSlicePivots = slicePivotResults.pivots;
     if (rsSlicePivots.size() <= 1) {
         traverseRecordStoreSerial(opCtx, validateResults, validationVersion);

@@ -919,6 +919,7 @@ storage_engine_integration:
     - src/mongo/db/op_observer/batched_write*
     - src/mongo/db/stats/storage_stats*
     - src/mongo/db/storage/mdb_catalog*
+    - src/mongo/db/storage/record_store_slicer*
     - src/mongo/dbtests/dbhelper_tests.cpp
     - src/mongo/dbtests/dbtests*
     - src/mongo/dbtests/storage_debug_util*

@@ -1,7 +1,7 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
-#include "mongo/db/validate/record_store_slicer.h"
+#include "mongo/db/storage/record_store_slicer.h"
 
 #include "mongo/db/record_id.h"
 #include "mongo/db/repl/optime.h"
@@ -22,7 +22,6 @@
 #include <fmt/format.h>
 
 namespace mongo {
-namespace collection_validation {
 namespace {
 
 using testing::ElementsAre;
@@ -62,13 +61,13 @@ protected:
         }
     }
 
-    SlicePivotResults slice(size_t sliceCount) {
+    RecordStoreSlicePivots slice(size_t sliceCount) {
         auto* opCtx = operationContext();
         const AutoGetCollection coll(opCtx, kNss, MODE_IS);
-        return computeSlicePivots(opCtx,
-                                  *shard_role_details::getRecoveryUnit(opCtx),
-                                  *coll->getRecordStore(),
-                                  sliceCount);
+        return computeRecordStoreSlicePivots(opCtx,
+                                             *shard_role_details::getRecoveryUnit(opCtx),
+                                             *coll->getRecordStore(),
+                                             sliceCount);
     }
 
     std::vector<RecordId> pivots(size_t sliceCount) {
@@ -82,7 +81,7 @@ TEST_F(RecordStoreSlicerTest, EvenlyDivisibleRangeIsStridedEvenly) {
     insertDocuments(101);
     const auto result = slice(4);
     EXPECT_THAT(result.pivots, ElementsAre(RecordId(1), RecordId(26), RecordId(51), RecordId(76)));
-    EXPECT_EQ(result.strategy, SliceStrategy::kArithmeticStride);
+    EXPECT_EQ(result.strategy, RecordStoreSliceStrategy::kArithmeticStride);
 }
 
 TEST_F(RecordStoreSlicerTest, StrideFloorsAndFinalSliceAbsorbsRemainder) {
@@ -111,7 +110,7 @@ TEST_F(RecordStoreSlicerTest, RangeNarrowerThanSliceCountYieldsSingleSlice) {
     insertDocuments(4);
     const auto result = slice(8);
     EXPECT_THAT(result.pivots, ElementsAre(RecordId(1)));
-    EXPECT_EQ(result.strategy, SliceStrategy::kOneSlice);
+    EXPECT_EQ(result.strategy, RecordStoreSliceStrategy::kOneSlice);
 }
 
 TEST_F(RecordStoreSlicerTest, SingleRecordYieldsSingleSlice) {
@@ -119,7 +118,7 @@ TEST_F(RecordStoreSlicerTest, SingleRecordYieldsSingleSlice) {
     insertDocuments(1);
     const auto result = slice(4);
     EXPECT_THAT(result.pivots, ElementsAre(RecordId(1)));
-    EXPECT_EQ(result.strategy, SliceStrategy::kOneSlice);
+    EXPECT_EQ(result.strategy, RecordStoreSliceStrategy::kOneSlice);
 }
 
 TEST_F(RecordStoreSlicerTest, OneSliceRequestedYieldsSingleSlice) {
@@ -128,7 +127,8 @@ TEST_F(RecordStoreSlicerTest, OneSliceRequestedYieldsSingleSlice) {
     for (size_t sliceCount : {1, 0}) {
         const auto result = slice(sliceCount);
         EXPECT_THAT(result.pivots, ElementsAre(RecordId(1))) << "sliceCount: " << sliceCount;
-        EXPECT_EQ(result.strategy, SliceStrategy::kOneSlice) << "sliceCount: " << sliceCount;
+        EXPECT_EQ(result.strategy, RecordStoreSliceStrategy::kOneSlice)
+            << "sliceCount: " << sliceCount;
     }
 }
 
@@ -138,7 +138,7 @@ TEST_F(RecordStoreSlicerTest, EmptyRecordStoreYieldsNoPivots) {
     // there is nothing to traverse, so it describes no slices at all.
     const auto result = slice(4);
     EXPECT_THAT(result.pivots, IsEmpty());
-    EXPECT_EQ(result.strategy, SliceStrategy::kEmptyStore);
+    EXPECT_EQ(result.strategy, RecordStoreSliceStrategy::kEmptyStore);
 }
 
 TEST_F(RecordStoreSlicerTest, SinglePageStringRecordIdsStartAtFirstRecord) {
@@ -185,7 +185,8 @@ TEST_F(RecordStoreSlicerTest, StringRecordIdsWithoutRandomCursorYieldSingleSlice
 
     // Without random sampling there is nothing to place interior pivots with, so the whole record
     // store is described by a single slice starting at the first record.
-    EXPECT_THAT(computeSlicePivots(opCtx, ru, store, 8).pivots, ElementsAre(ids.front()));
+    EXPECT_THAT(computeRecordStoreSlicePivots(opCtx, ru, store, 8).pivots,
+                ElementsAre(ids.front()));
 }
 
 TEST_F(RecordStoreSlicerTest, StringRecordsUseRandomCursorStrategy) {
@@ -193,11 +194,11 @@ TEST_F(RecordStoreSlicerTest, StringRecordsUseRandomCursorStrategy) {
     // Enough data to span many leaf pages, so a sampled pivot can land on different pages.
     insertDocuments(5000, /*paddingBytes=*/100);
     const auto [_, strategy] = slice(8);
-    ASSERT_EQ(strategy, collection_validation::SliceStrategy::kRandomCursorDistribution);
+    ASSERT_EQ(strategy, RecordStoreSliceStrategy::kRandomCursorDistribution);
 }
 
 /**
- * This reproduces how validate_adaptor.cpp turns pivots into slices for testing.
+ * This reproduces how validate_adaptor_parallel.cpp turns pivots into slices for testing.
  */
 class RecordStoreSliceCoverageTest : public RecordStoreSlicerTest {
 protected:
@@ -331,5 +332,4 @@ TEST_F(RecordStoreSliceCoverageTest, StringRecordIdsAreCoveredExactlyOnce) {
 }
 
 }  // namespace
-}  // namespace collection_validation
 }  // namespace mongo

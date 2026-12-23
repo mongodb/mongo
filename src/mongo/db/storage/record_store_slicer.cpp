@@ -1,7 +1,7 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
-#include "mongo/db/validate/record_store_slicer.h"
+#include "mongo/db/storage/record_store_slicer.h"
 
 #include "mongo/db/storage/record_store.h"
 #include "mongo/util/assert_util.h"
@@ -11,35 +11,34 @@
 #include <utility>
 
 namespace mongo {
-namespace collection_validation {
 
-std::string_view toString(SliceStrategy strategy) {
+std::string_view toString(RecordStoreSliceStrategy strategy) {
     switch (strategy) {
-        case SliceStrategy::kArithmeticStride:
+        case RecordStoreSliceStrategy::kArithmeticStride:
             return "arithmeticStride";
-        case SliceStrategy::kRandomCursorDistribution:
+        case RecordStoreSliceStrategy::kRandomCursorDistribution:
             return "randomCursorDistribution";
-        case SliceStrategy::kOneSlice:
+        case RecordStoreSliceStrategy::kOneSlice:
             return "oneSlice";
-        case SliceStrategy::kEmptyStore:
+        case RecordStoreSliceStrategy::kEmptyStore:
             return "emptyStore";
     }
     MONGO_UNREACHABLE;
 }
 
-SlicePivotResults computeSlicePivots(OperationContext* opCtx,
-                                     RecoveryUnit& ru,
-                                     const RecordStore& recordStore,
-                                     size_t sliceCount) {
+RecordStoreSlicePivots computeRecordStoreSlicePivots(OperationContext* opCtx,
+                                                     RecoveryUnit& ru,
+                                                     const RecordStore& recordStore,
+                                                     size_t sliceCount) {
     // An empty record store has no first record, so a forward cursor that comes back empty is how
     // emptiness is detected. There is nothing to traverse, so describe no slices at all.
     const auto forwardCursor = recordStore.getCursor(opCtx, ru, /*forward=*/true);
     const auto firstRecord = forwardCursor->next();
     if (!firstRecord) {
-        return {{}, SliceStrategy::kEmptyStore};
+        return {{}, RecordStoreSliceStrategy::kEmptyStore};
     }
 
-    SliceStrategy strategy{SliceStrategy::kOneSlice};
+    RecordStoreSliceStrategy strategy{RecordStoreSliceStrategy::kOneSlice};
     if (sliceCount <= 1) {
         return {{firstRecord->id}, strategy};
     }
@@ -49,7 +48,7 @@ SlicePivotResults computeSlicePivots(OperationContext* opCtx,
         // Attempt to open a random cursor. If the API returns a null cursor, fallthrough to return
         // only the first recordId as a pivot.
         if (const auto randomCursor = recordStore.getRandomCursor(opCtx, ru)) {
-            strategy = SliceStrategy::kRandomCursorDistribution;
+            strategy = RecordStoreSliceStrategy::kRandomCursorDistribution;
             // Ask for one sample per interior boundary so the cursor spreads them across the store
             // rather than drawing each independently. Samples arrive unordered and may repeat.
             pivots.reserve(sliceCount);
@@ -73,7 +72,7 @@ SlicePivotResults computeSlicePivots(OperationContext* opCtx,
             return {pivots, strategy};
         }
 
-        strategy = SliceStrategy::kArithmeticStride;
+        strategy = RecordStoreSliceStrategy::kArithmeticStride;
         pivots.reserve(sliceCount);
         for (size_t i = 1; i < sliceCount; ++i) {
             pivots.emplace_back(first + stride * static_cast<int64_t>(i));
@@ -84,5 +83,4 @@ SlicePivotResults computeSlicePivots(OperationContext* opCtx,
     return {pivots, strategy};
 }
 
-}  // namespace collection_validation
 }  // namespace mongo

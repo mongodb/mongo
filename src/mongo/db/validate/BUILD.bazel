@@ -46,6 +46,7 @@ mongo_cc_library(
         ":validate_options",
         ":validate_state",
         "//src/mongo/db:server_feature_flags",
+        "//src/mongo/db/storage:record_store_slicer",
     ],
 )
 
@@ -82,7 +83,6 @@ mongo_cc_library(
         "collection_validation.cpp",
         "concurrent_progress_meter.cpp",
         "key_string_index_consistency.cpp",
-        "record_store_slicer.cpp",
         "validate_adaptor.cpp",
         "validate_adaptor_factory.cpp",
         "validate_adaptor_parallel.cpp",
@@ -113,6 +113,7 @@ mongo_cc_library(
         "//src/mongo/db/shard_role/shard_catalog:collection_options",
         "//src/mongo/db/shard_role/shard_catalog:index_catalog",
         "//src/mongo/db/storage:record_store_base",
+        "//src/mongo/db/storage:record_store_slicer",
         "//src/mongo/db/storage/key_string",
         "//src/mongo/db/timeseries:timeseries_options",
         "//src/mongo/db/timeseries/bucket_catalog",
@@ -154,7 +155,6 @@ mongo_cc_unit_test(
         "collection_validation_test.cpp",
         "concurrent_progress_meter_test.cpp",
         "key_string_index_consistency_test.cpp",
-        "record_store_slicer_test.cpp",
         "size_limited_bsonobj_heap_test.cpp",
         "validate_adaptor_factory_test.cpp",
         "validate_adaptor_parallel_test.cpp",

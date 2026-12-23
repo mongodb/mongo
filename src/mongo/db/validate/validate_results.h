@@ -9,6 +9,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/record_id.h"
 #include "mongo/db/replicated_fast_count/collection_hash.h"
+#include "mongo/db/storage/record_store_slicer.h"
 #include "mongo/db/validate/size_limited_bsonobj_heap.h"
 #include "mongo/db/validate/validate_state.h"
 #include "mongo/util/duration.h"
@@ -28,10 +29,8 @@
 
 namespace mongo {
 namespace collection_validation {
-// forwards declaring RepairMode and SliceStrategy to avoid adding validate_option and
-// record_store_slicer to core headers
+// forwards declaring RepairMode to avoid adding validate_option to core headers
 enum class RepairMode;
-enum class SliceStrategy;
 }  // namespace collection_validation
 
 class ValidateResultsIf {
@@ -156,7 +155,7 @@ using ValidateResultsMap = std::map<std::string, IndexValidateResults>;
  * Sizes are record counts.
  */
 struct RecordStoreTraversalParallelMetrics {
-    collection_validation::SliceStrategy sliceStrategy{};
+    RecordStoreSliceStrategy sliceStrategy{};
     long long sliceCount = 0;
     long long minSliceSize = 0;
     long long maxSliceSize = 0;

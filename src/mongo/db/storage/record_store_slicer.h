@@ -7,15 +7,15 @@
 #include "mongo/db/record_id.h"
 #include "mongo/db/storage/record_store.h"
 #include "mongo/db/storage/recovery_unit.h"
+#include "mongo/util/modules.h"
 
 #include <cstddef>
 #include <string_view>
 #include <vector>
 
 namespace mongo {
-namespace collection_validation {
 
-enum class SliceStrategy {
+enum class [[MONGO_MOD_PUBLIC]] RecordStoreSliceStrategy {
     kEmptyStore,        // Record store is empty
     kOneSlice,          // Record store cannot be sliced
     kArithmeticStride,  // Integer-keyed slices are computed by using the min and max record ID and
@@ -24,11 +24,11 @@ enum class SliceStrategy {
                                // distribution
 };
 
-std::string_view toString(SliceStrategy strategy);
+[[MONGO_MOD_PUBLIC]] std::string_view toString(RecordStoreSliceStrategy strategy);
 
-struct SlicePivotResults {
+struct [[MONGO_MOD_PUBLIC]] RecordStoreSlicePivots {
     std::vector<RecordId> pivots;
-    SliceStrategy strategy;
+    RecordStoreSliceStrategy strategy;
 };
 
 /**
@@ -41,10 +41,7 @@ struct SlicePivotResults {
  * implementation that does not support slicing. Returns an empty vector when the record store holds
  * no records at all, since there is then nothing to traverse and no slice to describe.
  */
-[[nodiscard]] SlicePivotResults computeSlicePivots(OperationContext* opCtx,
-                                                   RecoveryUnit& ru,
-                                                   const RecordStore& recordStore,
-                                                   size_t sliceCount);
+[[nodiscard]] [[MONGO_MOD_PUBLIC]] RecordStoreSlicePivots computeRecordStoreSlicePivots(
+    OperationContext* opCtx, RecoveryUnit& ru, const RecordStore& recordStore, size_t sliceCount);
 
-}  // namespace collection_validation
 }  // namespace mongo

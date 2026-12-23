@@ -42,7 +42,6 @@
 #include "mongo/db/throttle_cursor.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/validate/key_string_index_consistency.h"
-#include "mongo/db/validate/record_store_slicer.h"
 #include "mongo/db/validate/validate_gen.h"
 #include "mongo/db/validate/validate_timeseries.h"
 #include "mongo/logv2/log.h"

@@ -58,6 +58,16 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "record_store_slicer",
+    srcs = [
+        "record_store_slicer.cpp",
+    ],
+    deps = [
+        ":record_store_base",
+    ],
+)
+
+mongo_cc_library(
     name = "storage_oplog_manager",
     srcs = [
         "storage_oplog_manager.cpp",
@@ -694,6 +704,7 @@ mongo_cc_unit_test(
         "index_entry_comparison_test.cpp",
         "lazy_record_store_test.cpp",
         "mdb_catalog_test.cpp",
+        "record_store_slicer_test.cpp",
         "spill_table_test.cpp",
         "spill_util_test.cpp",
         "storage_engine_impl_test.cpp",
@@ -713,6 +724,7 @@ mongo_cc_unit_test(
         ":checkpointer",
         ":disk_space_monitor",
         ":record_store_base",
+        ":record_store_slicer",
         ":record_store_write_conflict_fail_points",
         ":spill_table",
         ":spill_util",

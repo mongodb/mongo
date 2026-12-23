@@ -672,7 +672,8 @@ TEST_P(CollectionValidationAdaptorTest, ValidateResultObjOmitsMetrics) {
 }
 
 // Enough records that a small target per slice yields many slices, and that the RecordId stride
-// between pivots stays above one so computeSlicePivots() does not collapse them into one slice.
+// between pivots stays above one so computeRecordStoreSlicePivots() does not collapse them into one
+// slice.
 constexpr int64_t kRecordsForParallelTraversal{300};
 constexpr int64_t kTargetRecordsPerSliceForTest{10};
 
