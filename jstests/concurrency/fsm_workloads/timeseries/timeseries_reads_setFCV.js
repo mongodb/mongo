@@ -21,8 +21,9 @@
  */
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
+import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
 
 // Errors that are expected transiently while reads run concurrently with FCV transitions:
 //  - InterruptedDueToTimeseriesUpgradeDowngrade: a concurrent FCV transition interrupted the read.
@@ -179,6 +180,7 @@ export const $config = (function () {
     }
 
     const setup = function (db, collName, cluster) {
+        this.originalFCV = getCurrentFCV(db);
         // Work with multiple collections to maximize the chance we find upgrade/downgrade issues
         // by spending a bigger fraction on time of setFCV on timeseries upgrade/downgrade.
         for (let i = 0; i < numCollections; i++) {
@@ -206,7 +208,7 @@ export const $config = (function () {
             configureFailPoint(adminDb, "hangBeforePublishingCatalogUpdates", {}, "off");
         });
 
-        setFCVWithRetryOnBackgroundOpInProgress(db, latestFCV);
+        restoreFCV(db, this.originalFCV);
     };
 
     return {

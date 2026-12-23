@@ -6,3 +6,6 @@ filters:
   - "handle_setFCV_errors.js":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
+  - "restore_fcv.js":
+    approvers:
+      - 10gen/server-catalog-and-routing-routing-and-topology

@@ -22,8 +22,9 @@
 import {extendWorkload} from "jstests/concurrency/fsm_libs/extend_workload.js";
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
 import {$config as $baseConfig} from "jstests/concurrency/fsm_workloads/timeseries/timeseries_create_indexes.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
+import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
 
 export const $config = extendWorkload($baseConfig, function ($config, $super) {
     $config.states.setFCV = function (db, collName) {
@@ -43,9 +44,14 @@ export const $config = extendWorkload($baseConfig, function ($config, $super) {
 
     $config.transitions = uniformDistTransitions($config.states);
 
+    $config.setup = function setup(db, collName, cluster) {
+        this.originalFCV = getCurrentFCV(db);
+        $super.setup.apply(this, arguments);
+    };
+
     $config.teardown = function teardown(db, collName, cluster) {
         // TODO(SERVER-114573): Remove once v9.0 is last LTS and viewless timeseries upgrade/downgrade doesn't happen.
-        setFCVWithRetryOnBackgroundOpInProgress(db, latestFCV);
+        restoreFCV(db, this.originalFCV);
         $super.teardown.apply(this, arguments);
     };
 

@@ -18,8 +18,9 @@
  */
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
 import {isShardedTimeseries} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
+import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
 
 export const $config = (function () {
     const indexSpec = {temp: 1};
@@ -73,6 +74,7 @@ export const $config = (function () {
     };
 
     const setup = function (db, collName, cluster) {
+        this.originalFCV = getCurrentFCV(db);
         db[collName].drop();
         assert.commandWorked(
             db.createCollection(collName, {timeseries: {timeField: "t", metaField: "m"}}),
@@ -81,7 +83,7 @@ export const $config = (function () {
     };
     const teardown = function (db, collName, cluster) {
         // TODO(SERVER-114573): Remove once v9.0 is last LTS and viewless timeseries upgrade/downgrade doesn't happen.
-        setFCVWithRetryOnBackgroundOpInProgress(db, latestFCV);
+        restoreFCV(db, this.originalFCV);
     };
 
     return {

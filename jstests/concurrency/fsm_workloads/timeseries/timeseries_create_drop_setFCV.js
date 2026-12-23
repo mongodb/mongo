@@ -16,7 +16,8 @@
  */
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
+import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
 
 export const $config = (function () {
     const states = {
@@ -44,12 +45,16 @@ export const $config = (function () {
         },
     };
 
+    const setup = function (db, collName) {
+        this.originalFCV = getCurrentFCV(db);
+    };
+
     const teardown = function (db, collName) {
         // Verify that all collections have been fully dropped.
         const remaining = db.getCollectionInfos({name: {$regex: new RegExp(jsTestName())}});
         assert.eq(remaining.length, 0, tojson(remaining));
 
-        setFCVWithRetryOnBackgroundOpInProgress(db, latestFCV);
+        restoreFCV(db, this.originalFCV);
     };
 
     return {
@@ -58,6 +63,7 @@ export const $config = (function () {
         startState: "init",
         states,
         transitions: uniformDistTransitions(states),
+        setup,
         teardown,
     };
 })();

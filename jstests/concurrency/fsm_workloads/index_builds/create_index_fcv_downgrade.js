@@ -35,8 +35,8 @@
  */
 
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
 import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
 
 export const $config = (function () {
     // Each createIndex/dropIndex iteration picks one of these specs at random. The 2dsphere
@@ -157,7 +157,7 @@ export const $config = (function () {
         try {
             db.dropDatabase();
         } finally {
-            setFCVWithRetryOnBackgroundOpInProgress(db, this.originalFCV);
+            restoreFCV(db, this.originalFCV);
         }
     }
 

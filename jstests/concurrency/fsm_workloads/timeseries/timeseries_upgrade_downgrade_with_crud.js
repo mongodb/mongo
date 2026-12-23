@@ -24,8 +24,9 @@
  */
 
 import {handleRandomSetFCVErrors} from "jstests/concurrency/fsm_workload_helpers/fcv/handle_setFCV_errors.js";
+import {restoreFCV} from "jstests/concurrency/fsm_workload_helpers/fcv/restore_fcv.js";
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
-import {setFCVWithRetryOnBackgroundOpInProgress} from "jstests/libs/set_fcv_helpers.js";
+import {getCurrentFCV} from "jstests/libs/feature_compatibility_version.js";
 
 const timeFieldName = "t_field";
 const metaFieldName = "m_field";
@@ -191,6 +192,7 @@ export const $config = (function () {
     }
 
     let setup = function (db, collName, cluster) {
+        this.originalFCV = getCurrentFCV(db);
         setReplicatedFastCountFailPoint(cluster, "alwaysOn");
         const collNames = getCollNames();
         for (const collName of collNames) {
@@ -203,7 +205,7 @@ export const $config = (function () {
     };
 
     let teardown = function (db, collName) {
-        setFCVWithRetryOnBackgroundOpInProgress(db, latestFCV);
+        restoreFCV(db, this.originalFCV);
     };
 
     return {
