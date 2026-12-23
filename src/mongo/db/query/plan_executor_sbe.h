@@ -185,6 +185,10 @@ private:
     std::vector<NamespaceStringOrUUID> _secondaryNssVector{};
     bool _mustReturnOwnedBson;
 
+    // The _root holds a direct pointer to the _yieldPolicy, so this object has to be declared
+    // before it to ensure it's destroyed after _root.
+    std::unique_ptr<PlanYieldPolicySBE> _yieldPolicy;
+
     // CompileCtx owns the instance pointed by _env, so we must keep it around.
     const std::unique_ptr<sbe::PlanStage> _root;
     stage_builder::PlanStageData _rootData;
@@ -212,8 +216,6 @@ private:
     Status _killStatus = Status::OK();
 
     std::unique_ptr<CanonicalQuery> _cq;
-
-    std::unique_ptr<PlanYieldPolicySBE> _yieldPolicy;
 
     std::unique_ptr<PlanExplainer> _planExplainer;
 

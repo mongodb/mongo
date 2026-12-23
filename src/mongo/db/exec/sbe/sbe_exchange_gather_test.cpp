@@ -20,6 +20,7 @@
 #include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/query/plan_executor_sbe.h"
 #include "mongo/db/query/plan_yield_policy.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/stage_builder/sbe/gen_helpers.h"
@@ -40,6 +41,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -137,6 +139,69 @@ private:
     const std::shared_ptr<std::atomic<int>> _failures;
     const FailIn _failIn;
     const bool _fail;
+};
+
+/**
+ * Passes its child's rows through, and calls 'onDestroy' when destroyed, before its child is.
+ */
+class OnDestroyStage final : public PlanStage {
+public:
+    OnDestroyStage(std::unique_ptr<PlanStage> child, std::function<void()> onDestroy)
+        : PlanStage("on_destroy", nullptr, kEmptyPlanNodeId, false),
+          _onDestroy(std::move(onDestroy)) {
+        _children.emplace_back(std::move(child));
+    }
+
+    ~OnDestroyStage() override {
+        if (_onDestroy) {
+            _onDestroy();
+        }
+    }
+
+    std::unique_ptr<PlanStage> clone() const final {
+        return std::make_unique<OnDestroyStage>(_children[0]->clone(), nullptr);
+    }
+
+    void prepare(CompileCtx& ctx) final {
+        _children[0]->prepare(ctx);
+    }
+
+    value::SlotAccessor* getAccessor(CompileCtx& ctx, value::SlotId slot) final {
+        return _children[0]->getAccessor(ctx, slot);
+    }
+
+    void open(bool reOpen) final {
+        _commonStats.opens++;
+        _children[0]->open(reOpen);
+    }
+
+    PlanState getNext() final {
+        return trackPlanState(_children[0]->getNext());
+    }
+
+    void close() final {
+        trackClose();
+        _children[0]->close();
+    }
+
+    std::unique_ptr<PlanStageStats> getStats(bool includeDebugInfo) const final {
+        auto stats = std::make_unique<PlanStageStats>(_commonStats);
+        stats->children.emplace_back(_children[0]->getStats(includeDebugInfo));
+        return stats;
+    }
+
+    const SpecificStats* getSpecificStats() const final {
+        return nullptr;
+    }
+
+    void doDebugPrint(std::vector<DebugPrinter::Block>&, DebugPrintInfo&) const final {}
+
+    size_t estimateCompileTimeSize() const final {
+        return sizeof(*this) + _children[0]->estimateCompileTimeSize();
+    }
+
+private:
+    std::function<void()> _onDestroy;
 };
 
 }  // namespace
@@ -938,6 +1003,73 @@ TEST_F(ExchangeGatherTest, InterruptionWhilePreparingProducersIsPropagated) {
 
     ASSERT_EQ(openStatus, ErrorCodes::Interrupted);
     ASSERT_TRUE(producerLocks.empty()) << "producers still hold locks after close()";
+}
+
+// A plan that is prepared but never opened (e.g. by a queryPlanner explain) can be destroyed with
+// its PlanExecutor while its producers are still preparing. The executor must destruct the plan
+// ensuring that shared objects are kept alive until its users have been closed.
+TEST_F(ExchangeGatherTest, ConsumerYieldPolicyDestroyedWhileProducersArePreparing) {
+    // The executor needs a main collection, though the plan doesn't read it.
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    auto yieldPolicy = PlanYieldPolicySBE::make(operationContext(),
+                                                PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                                                &operationContext()->fastClockSource(),
+                                                0,
+                                                Milliseconds::zero());
+
+    auto [scanSlot, scanStage] =
+        generateVirtualScan(BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8));
+    // dop (4) is lower than the number of input elements (8), so the producers are created.
+    auto gather = std::make_unique<ExchangeGather>(std::move(scanStage),
+                                                   value::SlotVector{scanSlot},
+                                                   /*dop=*/4,
+                                                   yieldPolicy.get(),
+                                                   kEmptyPlanNodeId);
+    auto* gatherPtr = gather.get();
+    // The fail point can't be interrupted, and the ExchangeGather waits for its producers when it
+    // is destroyed: release them once the executor has started destroying the plan tree, i.e. after
+    // whatever it destroys before the tree and before the ExchangeGather itself.
+    boost::optional<FailPointEnableBlock> hangPreparation;
+    hangPreparation.emplace("hangExchangeGatherProducerPreparation");
+    auto root =
+        std::make_unique<OnDestroyStage>(std::move(gather), [&] { hangPreparation.reset(); });
+
+    auto ctx = makeCompileCtx();
+    root->attachToOperationContext(operationContext());
+    root->prepare(*ctx);
+    const FailPoint::EntryCountT dop = actualDop(*gatherPtr);
+    ASSERT_GTE(dop, 2);
+
+    // A plan that is prepared but never opened, as for a queryPlanner explain.
+    sbe::plan_ranker::CandidatePlan plan{
+        .root = std::move(root),
+        .data = {.stageData = stage_builder::PlanStageData{
+                     stage_builder::Environment{std::make_unique<RuntimeEnvironment>()},
+                     std::make_shared<stage_builder::PlanStageStaticData>()}}};
+    auto exec = std::make_unique<PlanExecutorSBE>(operationContext(),
+                                                  /*cq=*/nullptr,
+                                                  std::move(plan),
+                                                  /*returnOwnedBson=*/false,
+                                                  _nss,
+                                                  /*isOpen=*/false,
+                                                  std::move(yieldPolicy),
+                                                  /*cachedPlanHash=*/boost::none,
+                                                  /*remoteCursors=*/nullptr,
+                                                  /*remoteExplains=*/nullptr,
+                                                  /*classicRuntimePlannerStage=*/nullptr,
+                                                  mca);
+
+    // Every producer is about to prepare its plan.
+    hangPreparation->wait(dop);
+    // Destroy the executor that in turns destroys plan and yieldPolicy.
+    exec.reset();
+    ASSERT_FALSE(hangPreparation);
+    assertProducersHoldNoLocks();
 }
 
 TEST_F(ExchangeGatherTest, GathersAllValuesWithFilter) {

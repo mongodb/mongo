@@ -62,12 +62,12 @@ PlanExecutorSBE::PlanExecutorSBE(OperationContext* opCtx,
       _nss(std::move(nss)),
       _collection(mca.getMainCollectionAcquisition()),
       _mustReturnOwnedBson(returnOwnedBson),
+      _yieldPolicy(std::move(yieldPolicy)),
       _root{std::move(plan.root)},
       _rootData{std::move(plan.data.stageData)},
       _solution{std::move(plan.solution)},
       _stash{std::move(plan.results)},
       _cq{std::move(cq)},
-      _yieldPolicy(std::move(yieldPolicy)),
       _remoteCursors(std::move(remoteCursors)),
       _remoteExplains(std::move(remoteExplains)) {
     tassert(11321400, "nss must not be empty", !_nss.isEmpty());

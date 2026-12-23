@@ -18,6 +18,7 @@
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/notification.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/future.h"
 #include "mongo/util/future_util.h"
 #include "mongo/util/scopeguard.h"
@@ -32,6 +33,8 @@
 
 namespace mongo::sbe {
 using namespace std::literals::string_view_literals;
+
+MONGO_FAIL_POINT_DEFINE(hangExchangeGatherProducerPreparation);
 
 namespace {
 // A producer keeps reading ahead (buffering the rows it produces) for as long as the
@@ -261,6 +264,7 @@ void ExchangeGather::submitProducerPreparation(const CompileCtx& ctx) {
                                        inputVals = &_inputVals,
                                        precision = _commonStats.executionTime.precision] {
                 try {
+                    hangExchangeGatherProducerPreparation.pauseWhileSet();
                     auto* producerOpCtx = producerPtr->worker->opCtxHolder.get();
                     {
                         // Each stage copies the acquisition it needs during prepare(), and those
