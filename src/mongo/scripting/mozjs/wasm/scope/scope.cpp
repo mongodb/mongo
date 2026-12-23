@@ -602,7 +602,8 @@ bool WasmtimeImplScope::isKillPending() const {
 
 bool WasmtimeImplScope::hasOutOfMemoryException() {
     invariant(_bridge);
-    return _bridge->hasTrapped() || _bridge->hasOomError();
+    // A kill also traps the bridge, but is not an OOM.
+    return _bridge->hasOomError() || (_bridge->hasTrapped() && !_bridge->isKillPending());
 }
 
 void WasmtimeImplScope::_installHelpers() {

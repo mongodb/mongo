@@ -85,4 +85,16 @@ tests.forEach(function (testCase) {
     testCase.err(cursor);
 });
 
+// An interrupted JS query must not block future JS queries from running, and must not be treated as
+// OOM (which would clear every idle JS scope, logging 22777).
+assert.commandWorked(
+    db.adminCommand({setParameter: 1, internalQueryJavaScriptFnTimeoutMillis: 100}),
+);
+assert.commandFailedWithCode(
+    coll.runCommand("find", {filter: {$where: "while (true) {}"}}),
+    ErrorCodes.Interrupted,
+);
+assert.eq(1000, coll.find({$where: "return true;"}).itcount());
+assert(checkLog.checkContainsWithCountJson(conn, 22777, {}, 0));
+
 MongoRunner.stopMongod(conn);

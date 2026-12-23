@@ -42,6 +42,19 @@ TEST(WasmtimeScope, OOM_SetOnJsHeapOom) {
     ASSERT_TRUE(scope->hasOutOfMemoryException());
 }
 
+// A killed scope traps the bridge but is not OOM; ScopeCache flushes every idle scope on OOM.
+TEST(WasmtimeScope, OOM_NotSetOnKill) {
+    GlobalEngineGuard engineGuard;
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+
+    ScriptingFunction fn = scope->createFunction("function() { while (true) {}; return true; }");
+
+    ASSERT_THROWS_CODE(scope->invoke(fn, nullptr, nullptr, /*timeoutMs=*/200),
+                       DBException,
+                       ErrorCodes::Interrupted);
+    ASSERT_FALSE(scope->hasOutOfMemoryException());
+}
+
 // reset() clears the OOM flag.
 TEST(WasmtimeScope, OOM_ResetClearsFlag) {
     GlobalEngineGuard engineGuard;
