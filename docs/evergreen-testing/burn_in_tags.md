@@ -26,3 +26,18 @@ The `! Run All Affected JStests` variant has a single `burn_in_tags_gen` task. T
 end result is that any jstests that have been modified in the patch will run on all required and
 suggested variants. This should give users a clear signal on whether their jstests changes have
 introduced a failure that could potentially lead to a revert or follow-up bug fix commit.
+
+## Limiting what runs
+
+Two patch parameters limit the variants that `burn_in_tags_gen` activates. Without them it activates
+all of them.
+
+- `burn_in_tags_variants`: a space-separated list of variants, without the
+  `-generated-by-burn-in-tags` suffix. It selects both the burn-in generated for a variant and the
+  burn-in of bazel suites, which runs on the variant itself.
+- `burn_in_tags_max_cost_usd`: an estimated cost in dollars. Burn-in is activated from the cheapest
+  variant to the most expensive, and a variant that would exceed the limit is skipped whole. A job
+  is counted as $0.05, or as $0.02 if it runs a bazel suite. Compile tasks that burn-in depends on
+  are not counted.
+
+The log of `burn_in_tags_gen` lists the burn-in that was selected and what did not fit the limit.

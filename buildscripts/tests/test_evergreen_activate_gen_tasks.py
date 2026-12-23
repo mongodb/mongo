@@ -338,6 +338,108 @@ class TestBurnInTags(unittest.TestCase):
         self.assertEqual(fake.activated_task_ids, [])
 
 
+def burn_in_build(build_id, jobs, job_name="burn_in:suite_{}", others=()):
+    """The tasks of a variant with burn-in: the display task, its jobs, and any other tasks."""
+    display_id = f"{build_id}_display"
+    return MockResponse(
+        [
+            {**build_task(job_name.format(i), f"{build_id}_job_{i}"), "parent_task_id": display_id}
+            for i in range(jobs)
+        ]
+        + [build_task(name, f"{build_id}_{name}") for name in others]
+        + [build_task("burn_in_tests", display_id)]
+    )
+
+
+class TestBurnInLimits(unittest.TestCase):
+    """A patch can limit which burn-in variants 'burn_in_tags_gen' activates, and their cost."""
+
+    def activated(self, builds, **limits):
+        """Activate with one build per (variant, jobs) pair; its id is the variant's name."""
+        # Builds of variants that are not selected by name are never requested.
+        allowed = limits.get("burn_in_tags_variants", "").split()
+        fake = FakeUrlopen(
+            [version_doc(*((f"{name}-generated-by-burn-in-tags", name) for name, _ in builds))]
+            + [burn_in_build(name, jobs) for name, jobs in builds if not allowed or name in allowed]
+        )
+        run(fake, {"task_name": "burn_in_tags_gen", **limits})
+        return fake.activated_task_ids
+
+    def test_only_the_listed_variants_are_activated(self):
+        self.assertEqual(
+            self.activated([("a", 1), ("b", 1), ("a-long", 1)], burn_in_tags_variants="a  c"),
+            ["a_display"],
+        )
+
+    def test_the_cheapest_variants_are_activated_up_to_the_cost_limit(self):
+        # 200 jobs are estimated at $10: "small" and "medium" fit exactly, "large" does not.
+        self.assertEqual(
+            self.activated(
+                [("large", 120), ("medium", 110), ("small", 90)], burn_in_tags_max_cost_usd="10"
+            ),
+            ["small_display", "medium_display"],
+        )
+
+    def test_a_variant_that_fits_exactly_is_not_lost_to_rounding(self):
+        # Neither 0.05 * 3 + 0.05 * 197 nor 0.05 * 3 is exact in floating point.
+        for limit, builds in (("10", [("a", 3), ("b", 197)]), ("0.15", [("a", 1), ("b", 2)])):
+            with self.subTest(limit=limit):
+                self.assertEqual(
+                    self.activated(builds, burn_in_tags_max_cost_usd=limit),
+                    ["a_display", "b_display"],
+                )
+
+    def test_nothing_is_activated_when_no_variant_fits(self):
+        self.assertEqual(self.activated([("a", 201)], burn_in_tags_max_cost_usd="10"), [])
+
+    def test_both_limits_apply_together(self):
+        self.assertEqual(
+            self.activated(
+                [("a", 150), ("b", 100), ("c", 1)],
+                burn_in_tags_variants="a b",
+                burn_in_tags_max_cost_usd="10",
+            ),
+            ["b_display"],
+        )
+
+    def test_empty_parameters_mean_no_limit(self):
+        self.assertEqual(
+            self.activated(
+                [("a", 300), ("b", 300)], burn_in_tags_variants="", burn_in_tags_max_cost_usd=""
+            ),
+            ["a_display", "b_display"],
+        )
+
+    def test_burn_in_on_the_variant_itself_counts_only_its_burn_in_jobs(self):
+        """Bazel burn-in is part of the real variant, next to the suites the variant always runs."""
+
+        def activated(limit):
+            fake = FakeUrlopen(
+                [
+                    version_doc(("rbe", "rbe"), ("other", "other")),
+                    burn_in_build(
+                        "rbe",
+                        100,
+                        job_name="//jstests/suites:suite_{}",
+                        others=[f"//jstests/suites:regular_{i}" for i in range(500)],
+                    ),
+                ]
+            )
+            run(
+                fake,
+                {
+                    "task_name": "burn_in_tags_gen",
+                    "burn_in_tags_variants": "rbe",
+                    "burn_in_tags_max_cost_usd": limit,
+                },
+            )
+            return fake.activated_task_ids
+
+        # 100 bazel jobs are estimated at $2.
+        self.assertEqual(activated("2"), ["rbe_display"])
+        self.assertEqual(activated("1.99"), [])
+
+
 class TestEvgExpansions(unittest.TestCase):
     def test_missing_expansions_are_reported(self):
         with self.assertRaises(KeyError) as err:

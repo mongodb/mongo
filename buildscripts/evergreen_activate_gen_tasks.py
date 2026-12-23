@@ -29,6 +29,12 @@ DEFAULT_API_SERVER = "https://evergreen.mongodb.com/api"
 BURN_IN_TAGS = "burn_in_tags"
 BURN_IN_TESTS = "burn_in_tests"
 BURN_IN_VARIANT_SUFFIX = "generated-by-burn-in-tags"
+# What one burn-in job is assumed to cost when a patch caps its burn-in cost. Measured averages were
+# $0.02 to $0.06 depending on the variant, so this is high enough that the cap usually holds.
+BURN_IN_JOB_COST_CENTS = 5
+# A job of a bazel suite runs remotely. It costs under $0.01 on Evergreen, and at most about $0.01
+# for ten minutes on the largest remote test worker, which Evergreen does not report.
+BURN_IN_BAZEL_JOB_COST_CENTS = 2
 
 
 class EvgExpansions(NamedTuple):
@@ -41,6 +47,8 @@ class EvgExpansions(NamedTuple):
     api_user: Evergreen API user.
     api_key: Evergreen API key.
     api_server: Evergreen API server.
+    burn_in_variants: Variants burn_in_tags may activate burn-in for. Empty means all of them.
+    burn_in_max_cost_usd: Estimated cost burn_in_tags may activate. None means no limit.
     """
 
     build_id: str
@@ -49,6 +57,8 @@ class EvgExpansions(NamedTuple):
     api_user: str
     api_key: str
     api_server: str
+    burn_in_variants: Tuple[str, ...] = ()
+    burn_in_max_cost_usd: Optional[float] = None
 
     @classmethod
     def from_environ(cls, environ: Dict[str, str]) -> "EvgExpansions":
@@ -69,6 +79,7 @@ class EvgExpansions(NamedTuple):
         ]
         if missing:
             raise KeyError(f"Missing required expansion(s) in the environment: {sorted(missing)}")
+        max_cost = environ_lowercase.get("burn_in_tags_max_cost_usd")
         return cls(
             build_id=environ_lowercase["build_id"],
             version_id=environ_lowercase["version_id"],
@@ -76,6 +87,8 @@ class EvgExpansions(NamedTuple):
             api_user=environ_lowercase["evergreen_api_user"],
             api_key=environ_lowercase["evergreen_api_key"],
             api_server=environ_lowercase.get("evergreen_api_server") or DEFAULT_API_SERVER,
+            burn_in_variants=tuple(environ_lowercase.get("burn_in_tags_variants", "").split()),
+            burn_in_max_cost_usd=float(max_cost) if max_cost else None,
         )
 
     @property
@@ -84,19 +97,73 @@ class EvgExpansions(NamedTuple):
         return remove_gen_suffix(self.task_name)
 
 
+def _is_burn_in_task(build_variant: str, task: "Task") -> bool:
+    """
+    Report whether the task is a variant's burn-in.
+
+    Burn-in runs either on a variant generated for it, or, for bazel suites, on the variant itself.
+    """
+    if build_variant.endswith(BURN_IN_VARIANT_SUFFIX):
+        return task.display_name == BURN_IN_TESTS
+    return re.match(BURN_IN_TESTS, task.display_name) is not None
+
+
+def _burn_in_job_cost_cents(job: "Task") -> int:
+    """Estimate the cost of one burn-in job. Jobs of bazel suites are named after their target."""
+    if job.display_name.startswith("//"):
+        return BURN_IN_BAZEL_JOB_COST_CENTS
+    return BURN_IN_JOB_COST_CENTS
+
+
+def _get_limited_burn_in_tasks(
+    expansions: "EvgExpansions", evg_api: "SimpleEvergreenApi"
+) -> Iterator["Task"]:
+    """
+    Yield the burn-in tasks that fit the patch's burn-in limits, cheapest first.
+
+    The jobs of every variant are already generated, so they can be counted before any of them runs.
+    A variant's burn-in is activated whole or not at all.
+    """
+    candidates = []
+    version = evg_api.version_by_id(expansions.version_id)
+    for build_variant, build_id in version.build_variants_map.items():
+        source_variant = build_variant
+        if build_variant.endswith(BURN_IN_VARIANT_SUFFIX):
+            source_variant = build_variant[: -len(f"-{BURN_IN_VARIANT_SUFFIX}")]
+        if expansions.burn_in_variants and source_variant not in expansions.burn_in_variants:
+            continue
+        tasks = list(evg_api.tasks_by_build(build_id))
+        for task in tasks:
+            if _is_burn_in_task(build_variant, task):
+                jobs = [job for job in tasks if job.parent_task_id == task.task_id]
+                cost = sum(_burn_in_job_cost_cents(job) for job in jobs)
+                candidates.append((cost, len(jobs), build_variant, task))
+
+    total = 0
+    limit = expansions.burn_in_max_cost_usd
+    for cost, jobs, build_variant, task in sorted(candidates):
+        summary = f"burn-in on {build_variant}: {jobs} jobs, about ${cost / 100:.2f}"
+        if limit is not None and total + cost > round(limit * 100):
+            print(f"Skipping {summary}, which would exceed the ${limit:.2f} limit")
+            continue
+        total += cost
+        print(f"Selected {summary}")
+        yield task
+
+
 def _get_tasks_to_activate(
     expansions: "EvgExpansions", evg_api: "SimpleEvergreenApi"
 ) -> Iterator["Task"]:
     """Yield matching tasks, including burn-in tasks across the version's variants."""
-    if expansions.task == BURN_IN_TAGS:
+    if expansions.task == BURN_IN_TAGS and (
+        expansions.burn_in_variants or expansions.burn_in_max_cost_usd is not None
+    ):
+        yield from _get_limited_burn_in_tasks(expansions, evg_api)
+    elif expansions.task == BURN_IN_TAGS:
         version = evg_api.version_by_id(expansions.version_id)
         for build_variant, build_id in version.build_variants_map.items():
-            is_generated_variant = build_variant.endswith(BURN_IN_VARIANT_SUFFIX)
             for task in evg_api.tasks_by_build(build_id):
-                if is_generated_variant:
-                    if task.display_name == BURN_IN_TESTS:
-                        yield task
-                elif re.match(BURN_IN_TESTS, task.display_name):
+                if _is_burn_in_task(build_variant, task):
                     yield task
     else:
         for task in evg_api.tasks_by_build(expansions.build_id):
@@ -158,6 +225,8 @@ class Task(NamedTuple):
 
     display_name: str
     task_id: str
+    # The display task this task is part of, if any.
+    parent_task_id: str = ""
 
 
 class Version(NamedTuple):
@@ -281,7 +350,11 @@ class SimpleEvergreenApi:
         for _ in range(MAX_PAGES):
             page, next_url = self._request_with_retries(url)
             for task in page or []:
-                yield Task(display_name=task["display_name"], task_id=task["task_id"])
+                yield Task(
+                    display_name=task["display_name"],
+                    task_id=task["task_id"],
+                    parent_task_id=task.get("parent_task_id") or "",
+                )
             if not next_url:
                 return
             url = next_url
