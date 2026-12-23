@@ -807,8 +807,8 @@ err_code_t MozJSScriptEngine::invokeFunction(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(argsObject.objsize());
-
+    // 'argsObject' is borrowed (see the generation guard below), so its bytes are not pinned by
+    // the proxies over it and are not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
 
     ExecutionCheck chk(_cx, err);
@@ -821,9 +821,9 @@ err_code_t MozJSScriptEngine::invokeFunction(uint64_t handle,
     // caller frees once this export returns, so wrappers over it must be invalidated when this
     // call ends, not merely when the next one begins.
     //
-    // TODO SERVER-135290: only invokeFunction borrows its input today, so only invokeFunction
-    // needs this. Standardize the rule across the other BSON-taking entry points so a call that
-    // later stops copying is covered without anyone having to remember.
+    // TODO SERVER-135290: only invokeFunction, invokePredicate and invokeMap borrow their input
+    // today, so only they need this. Standardize the rule across the other BSON-taking entry
+    // points so a call that later stops copying is covered without anyone having to remember.
     auto generationGuard = _advanceGenerationOnExit();
 
     const int nargs = argsObject.nFields();
@@ -967,14 +967,17 @@ err_code_t MozJSScriptEngine::invokePredicate(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(document.objsize());
-
+    // 'document' is borrowed (see below), so it is not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
     ExecutionCheck chk(_cx, err);
 
     // Advance generation so any unowned BSONHolder retained from a prior invokeFunction call
     // is detected as stale if accessed during this predicate.
     ++_generation;
+    // The document is not owned: its buffer is freed when this call returns. Advance again on
+    // exit so a BSON-backed `this` retained past the call is detected as stale before any other
+    // entry point (e.g. getGlobal) can read the freed buffer.
+    auto generationGuard = _advanceGenerationOnExit();
 
     JS::RootedValue smrecv(_cx);
     if (!document.isEmpty())
@@ -1023,14 +1026,15 @@ err_code_t MozJSScriptEngine::invokeMap(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(document.objsize());
-
+    // 'document' is borrowed (see below), so it is not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
     ExecutionCheck chk(_cx, err);
 
     // Advance generation so any unowned BSONHolder retained from a prior invokeFunction call
     // is detected as stale if accessed during this map invocation.
     ++_generation;
+    // The document is not owned: see invokePredicate().
+    auto generationGuard = _advanceGenerationOnExit();
 
     JS::RootedValue smrecv(_cx);
     if (!document.isEmpty())

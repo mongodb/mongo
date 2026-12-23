@@ -404,8 +404,10 @@ private:
     int64_t _emitByteLimit = 16 * 1024 * 1024;  // default 16 MB
 
     // Host-supplied BSON bytes pinned by live BSONHolder proxies since the last GC.
-    // ValueReader wraps argument/global BSON in lazy proxies whose holders keep the
-    // owned buffer alive until the proxy is finalized — which only happens at GC.
+    // ValueReader wraps global BSON in lazy proxies whose holders keep the owned buffer
+    // alive until the proxy is finalized — which only happens at GC. Borrowed invocation
+    // inputs (invokeFunction args, invokePredicate/invokeMap documents) pin nothing, since
+    // their buffers are freed when the call returns, so they are not counted.
     // SpiderMonkey never sees these malloc bytes (no AddAssociatedMemory accounting),
     // so without help the GC feels no pressure and dead proxies pin their buffers
     // indefinitely. In WASM that pinned memory can never be returned to the OS (linear
@@ -413,7 +415,7 @@ private:
     // below. See _notePinnedHostBytes().
     int64_t _pinnedHostBytesSinceGc = 0;
 
-    // Mid-request bound: force a GC once this many argument bytes have been pinned.
+    // Mid-request bound: force a GC once this many host bytes have been pinned.
     // ~32 MB keeps the worst-case dead-proxy backlog under 3% of the 1210 MB store cap
     // while amortising the ~1 ms full-GC cost over ~100 large-document invocations.
     static constexpr int64_t kPinnedBytesGcThreshold = 32 * 1024 * 1024;

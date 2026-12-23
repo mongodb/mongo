@@ -2180,7 +2180,6 @@ TEST_F(WasmMozJSBridgeTest, SetGlobalValueDoesNotInvokeScriptSetter) {
 // invoke-function arguments are wrapped without an owned copy, over a buffer the bindings free
 // when the export returns, so a retained wrapper must be rejected on *any* later access,
 // including a host read of a global before the next invocation.
-//
 TEST_F(WasmMozJSBridgeTest, RetainedArgWrapperIsRejectedAfterItsInvocationReturns) {
     // Retain the lazy wrapper over the argument buffer without resolving it: reading a field
     // here would populate the JS object while the buffer is still mapped.
@@ -3236,6 +3235,81 @@ TEST_F(WasmMozJSBridgeTest, InvokeFunction_StalesBsonArgFromPriorInvocation) {
     // Invocation 2: invokeFunction auto-increments generation, making __saved__ stale.
     auto read = createFunction("function() { return globalThis.__saved__.x; }");
     ASSERT_THROWS_CODE(invokeFunction(read, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+// invokePredicate does not copy the document: its buffer is freed when the call returns. A
+// `this` retained in a global must be stale as soon as the call returns, so reading it from
+// another entry point fails instead of reading the freed buffer.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StalesThisOnReturn) {
+    auto save = createFunction("function() { globalThis.__savedThis__ = this; return true; }");
+    ASSERT_TRUE(invokePredicate(save, BSON("x" << 42 << "pad" << std::string(4096, 'p'))));
+    ASSERT_THROWS_CODE(getGlobal("__savedThis__"), DBException, ErrorCodes::BadValue);
+}
+
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StalesThisFromPriorDocument) {
+    auto check = createFunction(
+        "function() {"
+        "  if (globalThis.__first__ === undefined) { globalThis.__first__ = this; return true; }"
+        "  return globalThis.__first__.x === this.x;"
+        "}");
+    ASSERT_TRUE(invokePredicate(check, BSON("x" << 1)));
+    ASSERT_THROWS_CODE(invokePredicate(check, BSON("x" << 1)), DBException, ErrorCodes::BadValue);
+}
+
+// Every way JS can read a retained `this` must hit the staleness check, not the freed buffer.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StaleThisFailsOnEveryReadPath) {
+    auto save = createFunction(
+        "function() { globalThis.__savedThis__ = this; globalThis.__savedSub__ = this.sub; "
+        "return true; }");
+    const auto doc = BSON("x" << 42 << "sub" << BSON("y" << 7) << "pad" << std::string(4096, 'p'));
+    for (const auto* read : {
+             "JSON.stringify(globalThis.__savedThis__)",
+             "tojson(globalThis.__savedThis__)",
+             "Object.keys(globalThis.__savedThis__).length",
+             "Object.getOwnPropertyNames(globalThis.__savedThis__).length",
+             "({...globalThis.__savedThis__}).x",
+             "(function() { var n = 0; for (var k in globalThis.__savedThis__) ++n; return n; })()",
+             "'x' in globalThis.__savedThis__",
+             "globalThis.__savedThis__.hasOwnProperty('x')",
+             "globalThis.__savedThis__.sub.y",
+             "globalThis.__savedSub__.y",
+             "JSON.stringify(globalThis.__savedSub__)",
+         }) {
+        ASSERT_TRUE(invokePredicate(save, doc));
+        auto reader = createFunction(std::string("function() { return ") + read + "; }");
+        ASSERT_THROWS_CODE(invokeFunction(reader, BSONObj()), DBException, ErrorCodes::BadValue)
+            << read;
+    }
+    ASSERT_TRUE(invokePredicate(save, doc));
+    ASSERT_THROWS_CODE(getGlobal("__savedSub__"), DBException, ErrorCodes::BadValue);
+}
+
+// invokeMap does not copy the document either.
+TEST_F(WasmMozJSBridgeTest, InvokeMap_StalesThisOnReturn) {
+    setupEmit(boost::none);
+    auto map = createFunction("function() { globalThis.__savedThis__ = this; emit(this.k, 1); }");
+    invokeMap(map, BSON("k" << "a" << "pad" << std::string(4096, 'p')));
+    ASSERT_THROWS_CODE(getGlobal("__savedThis__"), DBException, ErrorCodes::BadValue);
+    auto reader = createFunction("function() { return globalThis.__savedThis__.pad; }");
+    ASSERT_THROWS_CODE(invokeFunction(reader, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+// A field read during the call was copied into a JS property, so it stays readable after the
+// call without touching the freed buffer; fields not read yet are stale.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_FieldsReadDuringTheCallStayReadable) {
+    auto save =
+        createFunction("function() { globalThis.__savedThis__ = this; return this.x > 0; }");
+    ASSERT_TRUE(invokePredicate(save, BSON("x" << 42 << "y" << 1)));
+    auto readX = createFunction("function() { return globalThis.__savedThis__.x; }");
+    ASSERT_EQ(42, invokeFunction(readX, BSONObj())["__value"].numberInt());
+    auto readY = createFunction("function() { return globalThis.__savedThis__.y; }");
+    ASSERT_THROWS_CODE(invokeFunction(readY, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_ThisIsValidWithinTheCall) {
+    auto read =
+        createFunction("function() { var t = this; return t.x === 7 && t.pad.length === 4096; }");
+    ASSERT_TRUE(invokePredicate(read, BSON("x" << 7 << "pad" << std::string(4096, 'p'))));
 }
 
 TEST_F(WasmMozJSBridgeTest, InvokeFunction_FreshArgInNewInvocationIsValid) {
