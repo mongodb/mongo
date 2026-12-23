@@ -34,6 +34,9 @@ selector:
       # Too resource intensive.
       - disagg_pali_chaos_key
       - disagg_pali_chaos
+      # Requires the TPC-H dataset to be fetched beforehand.
+      - query_golden_join_optimization_plan_stability
+      - concurrency_join_plan_cache
     # Exclude list of etc/evergreen.yml task names.
     exclude_tasks:
     # Exclude list of jstests file names.
