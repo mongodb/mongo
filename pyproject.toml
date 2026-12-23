@@ -278,7 +278,8 @@ testing = [
     "toml>=0.10.2,<0.11",
     "filelock>=3.18.0,<4",
     "numpy==2.2.6 ; platform_machine != 's390x' and platform_machine != 'ppc64le'",
-    "oscrypto>=1.3.0,<2 ; platform_machine != 's390x' and platform_machine != 'ppc64le'",
+    # Pinned to an unreleased upstream commit via [tool.uv.sources] below.
+    "oscrypto>=1.3.0,<2",
     # Werkzeug is needed for ocsp tests in ocsp_mock.py.
     "Werkzeug<=3.1.6",
     "PyGithub>=1.58,<2",
@@ -344,6 +345,10 @@ rapidyaml = { index = "mdb-build-public" }
 # re-run to refresh the committed hash; alternatively mirror the sdist to
 # mdb-build-public like the cryptography wheels.
 pykmip = { url = "https://github.com/mongodb-forks/PyKMIP/archive/c48cb01635819e478b573e3245ef840a11d78865.tar.gz" }
+# oscrypto 1.3.0 (the latest PyPI release) can't parse OpenSSL version strings
+# with multi-digit components (e.g. "OpenSSL 3.0.13"). The fix (wbond/oscrypto@d5f3437) was never
+# released, so pin upstream master by archive tarball.
+oscrypto = { url = "https://github.com/wbond/oscrypto/archive/76bfdcb7285d856c44f8d0fbafe0ecca1c6d2f8b.tar.gz" }
 # Pre-built cryptography wheels for s390x / ppc64le. PyPI carries no
 # wheels for those archs and the sdist needs a Rust toolchain that
 # pip.parse's hermetic sandbox can't see — see

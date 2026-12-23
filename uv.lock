@@ -1483,7 +1483,7 @@ testing = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
     { name = "opentelemetry-sdk" },
-    { name = "oscrypto", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
+    { name = "oscrypto" },
     { name = "packaging" },
     { name = "pexpect" },
     { name = "pkce" },
@@ -1674,7 +1674,7 @@ testing = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
     { name = "opentelemetry-sdk" },
-    { name = "oscrypto", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'", specifier = ">=1.3.0,<2" },
+    { name = "oscrypto", url = "https://github.com/wbond/oscrypto/archive/76bfdcb7285d856c44f8d0fbafe0ecca1c6d2f8b.tar.gz" },
     { name = "packaging", specifier = ">=25.0,<26" },
     { name = "pexpect", specifier = ">=4.9.0,<5" },
     { name = "pkce", specifier = ">=1.0.3,<2" },
@@ -1981,14 +1981,14 @@ wheels = [
 [[package]]
 name = "oscrypto"
 version = "1.3.0"
-source = { registry = "https://pypi.org/simple" }
+source = { url = "https://github.com/wbond/oscrypto/archive/76bfdcb7285d856c44f8d0fbafe0ecca1c6d2f8b.tar.gz" }
 dependencies = [
     { name = "asn1crypto" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/06/81/a7654e654a4b30eda06ef9ad8c1b45d1534bfd10b5c045d0c0f6b16fecd2/oscrypto-1.3.0.tar.gz", hash = "sha256:6f5fef59cb5b3708321db7cca56aed8ad7e662853351e7991fcf60ec606d47a4", size = 184590, upload-time = "2022-03-18T01:53:26.889Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/7c/fa07d3da2b6253eb8474be16eab2eadf670460e364ccc895ca7ff388ee30/oscrypto-1.3.0-py2.py3-none-any.whl", hash = "sha256:2b2f1d2d42ec152ca90ccb5682f3e051fb55986e1b170ebde472b133713e7085", size = 194553, upload-time = "2022-03-18T01:53:24.559Z" },
-]
+sdist = { hash = "sha256:b7813b07db7100ef7b75e8e2206d815387882e0af406df16eb783c618b75e814" }
+
+[package.metadata]
+requires-dist = [{ name = "asn1crypto", specifier = ">=1.5.1" }]
 
 [[package]]
 name = "outcome"

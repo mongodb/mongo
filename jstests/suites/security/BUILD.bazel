@@ -158,7 +158,6 @@ resmoke_suite_test(
     tags = [
         "ci-all-variants",
         "encrypt",
-        "incompatible_oscrypto",
         "ocsp",
         "patch_build",
         "release_critical",
@@ -536,7 +535,6 @@ resmoke_suite_test(
     tags = [
         "ci-all-variants",
         "incompatible_debian",
-        "incompatible_oscrypto",
         "incompatible_with_bazel_remote_test",  # Connects to external AWS resources.
         "release_critical",
     ],
