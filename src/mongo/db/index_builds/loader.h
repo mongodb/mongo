@@ -60,9 +60,6 @@ struct IndexState {
  */
 struct Callbacks {
     std::function<Status(const RecordId&)> onDuplicateRecord;
-    std::function<void(
-        const Timer&, int64_t* keys, int64_t* bytes, Microseconds* lastUpdated, bool force)>
-        updateMetrics;
     // Called for a duplicate key that is inserted because duplicates are allowed.
     std::function<Status(const CollectionPtr&, const key_string::View&)> onDuplicateKeyInserted;
     // Number of key insertions between calls to 'yield'. Zero means never yield.

@@ -9,6 +9,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/ordering.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/index/index_access_method.h"
 #include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/namespace_string.h"
@@ -86,6 +87,15 @@ private:
     size_t _pos = 0;
 };
 
+/**
+ *  Returns the serverStatus value at metrics.indexBuilds.bulkLoad.<metric>.
+ */
+int64_t readBulkLoadMetric(std::string_view metric) {
+    BSONObjBuilder bob;
+    globalMetricTreeSet()[ClusterRole::None].appendTo(bob);
+    return bob.obj()["metrics"]["indexBuilds"]["bulkLoad"][metric].numberLong();
+}
+
 class LoaderTest : public ServiceContextMongoDTest {
 protected:
     struct Run {
@@ -158,7 +168,6 @@ protected:
 
         Callbacks callbacks{
             .onDuplicateRecord = run.onDuplicateRecord,
-            .updateMetrics = [](const Timer&, int64_t*, int64_t*, Microseconds*, bool) {},
             .onDuplicateKeyInserted =
                 [&](const CollectionPtr&, const key_string::View& key) {
                     ++run.duplicateKeyInsertedCalls;
@@ -229,6 +238,23 @@ TEST_F(LoaderTest, LoadsInBatchesAndFlushesTheRemainder) {
     ASSERT_OK(load(run));
     EXPECT_EQ(run.batchSizes, (std::vector<size_t>{3, 3, 1}));
     EXPECT_EQ(run.indexEntries, 7);
+}
+
+TEST_F(LoaderTest, RecordsBulkLoadMetrics) {
+    const int64_t keysBefore = readBulkLoadMetric("keysProcessed");
+    const int64_t bytesBefore = readBulkLoadMetric("bytesProcessed");
+
+    Run run;
+    run.keys = makeKeys(7);
+    run.keyBatchSize = 3;
+    ASSERT_OK(load(run));
+
+    int64_t expectedBytes = 0;
+    for (const auto& key : run.keys) {
+        expectedBytes += key.getSize();
+    }
+    EXPECT_EQ(readBulkLoadMetric("keysProcessed") - keysBefore, 7);
+    EXPECT_EQ(readBulkLoadMetric("bytesProcessed") - bytesBefore, expectedBytes);
 }
 
 TEST_F(LoaderTest, ByteThresholdEndsABatch) {

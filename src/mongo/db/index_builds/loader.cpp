@@ -6,6 +6,7 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/db/collection_crud/container_write.h"
 #include "mongo/db/curop.h"
+#include "mongo/db/index_builds/index_build_key_metrics.h"
 #include "mongo/db/record_id_helpers.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
@@ -237,7 +238,12 @@ Status loadSortedKeys(OperationContext* opCtx,
                                    static_cast<int64_t>(bytesInBatch));
         batch.clear();
         bytesInBatch = 0;
-        callbacks.updateMetrics(timer, &keysCounted, &bytesCounted, &durationLastUpdated, false);
+        updateProcessedMetrics(IndexBuildPhaseEnum::kBulkLoad,
+                               timer,
+                               &keysCounted,
+                               &bytesCounted,
+                               &durationLastUpdated,
+                               false);
         if (nKeys >= callbacks.onNKeysLoadedFnInterval) {
             callbacks.onNKeysLoaded();
             nKeys = 0;
@@ -245,7 +251,12 @@ Status loadSortedKeys(OperationContext* opCtx,
     };
 
     ON_BLOCK_EXIT([&] {
-        callbacks.updateMetrics(timer, &keysCounted, &bytesCounted, &durationLastUpdated, true);
+        updateProcessedMetrics(IndexBuildPhaseEnum::kBulkLoad,
+                               timer,
+                               &keysCounted,
+                               &bytesCounted,
+                               &durationLastUpdated,
+                               true);
     });
 
     while (it.more()) {

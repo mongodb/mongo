@@ -419,11 +419,25 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_library(
+    name = "index_build_key_metrics",
+    srcs = [
+        "index_build_key_metrics.cpp",
+    ],
+    deps = [
+        ":resumable_index_builds_idl",
+        "//src/mongo:base",
+        "//src/mongo/db/commands/server_status:server_status_core",
+        "//src/mongo/otel/metrics:otel_metrics_service",
+    ],
+)
+
+mongo_cc_library(
     name = "loader",
     srcs = [
         "loader.cpp",
     ],
     deps = [
+        ":index_build_key_metrics",
         "//src/mongo/db:record_id_helpers",
         "//src/mongo/db:server_base",
         "//src/mongo/db:service_context",
