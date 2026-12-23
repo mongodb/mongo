@@ -2,7 +2,7 @@
  * Ensure that authorization system collections' indexes are correctly generated.
  *
  * This test requires users to persist across a restart.
- * @tags: [requires_persistence]
+ * @tags: [requires_persistence, requires_standalone]
  */
 
 let conn = MongoRunner.runMongod();

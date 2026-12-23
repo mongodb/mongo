@@ -1,6 +1,8 @@
 /**
  * Tests that out-of-order keys are detected by validation with
  * collHash:true / revealHashedIds:[...]
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn = MongoRunner.runMongod();

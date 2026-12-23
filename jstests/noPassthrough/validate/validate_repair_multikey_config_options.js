@@ -1,5 +1,7 @@
 /**
  * Tests validate's 'repair' and 'fixMultikey' configuration options.
+ *
+ * @tags: [requires_standalone]
  */
 
 import {ReplSetTest} from "jstests/libs/replsettest.js";

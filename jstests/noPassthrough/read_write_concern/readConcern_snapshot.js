@@ -50,16 +50,25 @@ if (!sessionDb.serverStatus().storageEngine.supportsSnapshotReadConcern) {
 session.endSession();
 rst.stopSet();
 
-// readConcern 'snapshot' is not allowed on a standalone.
-const conn = MongoRunner.runMongod();
-session = conn.startSession({causalConsistency: false});
-sessionDb = session.getDatabase(dbName);
-assert.neq(null, conn, "mongod was unable to start up");
-session.startTransaction({readConcern: {level: "snapshot"}});
-assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), ErrorCodes.IllegalOperation);
-assert.commandFailedWithCode(session.abortTransaction_forTesting(), ErrorCodes.IllegalOperation);
-session.endSession();
-MongoRunner.stopMongod(conn);
+// Standalone mode is unsupported under disaggregated storage.
+if (!TestData?.disaggregatedStorageOverride) {
+    // readConcern 'snapshot' is not allowed on a standalone.
+    const conn = MongoRunner.runMongod();
+    session = conn.startSession({causalConsistency: false});
+    sessionDb = session.getDatabase(dbName);
+    assert.neq(null, conn, "mongod was unable to start up");
+    session.startTransaction({readConcern: {level: "snapshot"}});
+    assert.commandFailedWithCode(
+        sessionDb.runCommand({find: collName}),
+        ErrorCodes.IllegalOperation,
+    );
+    assert.commandFailedWithCode(
+        session.abortTransaction_forTesting(),
+        ErrorCodes.IllegalOperation,
+    );
+    session.endSession();
+    MongoRunner.stopMongod(conn);
+}
 
 // readConcern 'snapshot' is allowed on a replica set primary.
 rst = new ReplSetTest({nodes: 2});

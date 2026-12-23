@@ -1,5 +1,7 @@
 /**
  * Verifies that metadata hash is computed correctly when using {collHash: true} for validation.
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn1 = MongoRunner.runMongod();

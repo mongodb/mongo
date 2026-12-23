@@ -1,5 +1,7 @@
 /**
  * Test that validate detects and properly reports multikey inconsistencies and fix multikey.
+ *
+ * @tags: [requires_standalone]
  */
 const baseName = "validate_multikey_failures";
 const dbpath = MongoRunner.dataPath + baseName + "/";

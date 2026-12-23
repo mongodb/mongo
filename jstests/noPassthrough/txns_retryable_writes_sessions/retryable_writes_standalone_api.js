@@ -1,5 +1,7 @@
 /*
  * Verify behavior of retryable write commands on a standalone mongod.
+ *
+ * @tags: [requires_standalone]
  */
 const standalone = MongoRunner.runMongod();
 const testDB = standalone.getDB("test");

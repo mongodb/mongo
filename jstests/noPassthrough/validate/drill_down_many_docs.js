@@ -1,6 +1,8 @@
 /**
  * Runs drill down on just one node with many documents. Rather than having a second node
  * to compare against, we use a reference collection with a single document.
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn = MongoRunner.runMongod();

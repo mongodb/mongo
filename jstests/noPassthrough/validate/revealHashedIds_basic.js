@@ -1,5 +1,7 @@
 /**
  * Verifies the 'revealHashedIds' field for the validate command returns results as expected.
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn = MongoRunner.runMongod();

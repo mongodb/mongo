@@ -1,5 +1,7 @@
 /**
  * Runs drill down to find the differing document.
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn1 = MongoRunner.runMongod();

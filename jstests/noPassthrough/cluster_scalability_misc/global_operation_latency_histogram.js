@@ -16,23 +16,26 @@ import {ShardingTest} from "jstests/libs/shardingtest.js";
 const latencyName = "opLatencyHistogramTest";
 const workingTimeName = "opWorkingTimeHistogramTest";
 
-// Run tests against mongod.
-const mongod = MongoRunner.runMongod();
-let testDB = mongod.getDB(jsTestName());
-let testColl = testDB[latencyName + "coll"];
-testColl.drop();
-runTests(getLatencyHistogramStats, testDB, testColl, false);
+// Standalone mode is unsupported under disaggregated storage (reIndex is standalone-only).
+if (!TestData?.disaggregatedStorageOverride) {
+    // Run tests against mongod.
+    const mongod = MongoRunner.runMongod();
+    let testDB = mongod.getDB(jsTestName());
+    let testColl = testDB[latencyName + "coll"];
+    testColl.drop();
+    runTests(getLatencyHistogramStats, testDB, testColl, false);
 
-testColl = testDB[workingTimeName + "coll"];
-testColl.drop();
-runTests(getWorkingTimeHistogramStats, testDB, testColl, false);
+    testColl = testDB[workingTimeName + "coll"];
+    testColl.drop();
+    runTests(getWorkingTimeHistogramStats, testDB, testColl, false);
 
-MongoRunner.stopMongod(mongod);
+    MongoRunner.stopMongod(mongod);
+}
 
 // Run tests against mongos.
 const st = new ShardingTest({config: 1, shards: 1});
-testDB = st.s.getDB(jsTestName());
-testColl = testDB[latencyName + "coll"];
+let testDB = st.s.getDB(jsTestName());
+let testColl = testDB[latencyName + "coll"];
 testColl.drop();
 runLatencyComparisonTest(opLatencies, st, testDB, testColl);
 runTests(getLatencyHistogramStats, testDB, testColl, true);

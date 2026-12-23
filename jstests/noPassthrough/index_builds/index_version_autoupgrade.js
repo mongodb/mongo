@@ -1,6 +1,8 @@
 /**
  * Tests whether various MongoDB commands automatically upgrade the index version of existing
  * indexes when they are rebuilt on a collection.
+ *
+ * @tags: [requires_standalone]
  */
 import {IndexCatalogHelpers} from "jstests/libs/index_catalog_helpers.js";
 

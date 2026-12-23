@@ -1,5 +1,7 @@
 /**
  * Verifies that the inputs to hashPrefixes and revealHashedIds ignore case.
+ *
+ * @tags: [requires_standalone]
  */
 
 const conn = MongoRunner.runMongod();

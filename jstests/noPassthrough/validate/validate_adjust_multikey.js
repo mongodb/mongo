@@ -1,5 +1,7 @@
 /**
  * Tests foreground validation's ability to fix up allowable multikey metadata problems.
+ *
+ * @tags: [requires_standalone]
  */
 import {getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
 
