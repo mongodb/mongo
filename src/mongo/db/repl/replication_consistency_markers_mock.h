@@ -76,6 +76,7 @@ public:
         OperationContext* opCtx) const override;
     void reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) override;
     void clearRecordIdsGroupId(OperationContext* opCtx, RecordIdsGroupIdClearMode mode) override;
+    void ensureFastCountOnRecordIdsGroupId(OperationContext* opCtx) override;
 
     /**
      * Replaces the stored recordIdsGroupId document without touching the effective membership, as

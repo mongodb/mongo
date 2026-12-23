@@ -862,5 +862,41 @@ void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* 
     LOGV2(13992101, "Dropped the recordIdsGroupId collection");
 }
 
+void ReplicationConsistencyMarkersImpl::ensureFastCountOnRecordIdsGroupId(OperationContext* opCtx) {
+    LOGV2_DEBUG(14231500,
+                3,
+                "Updating cached fast-count on recordIdsGroupId collection in case a reverted "
+                "mint or clear caused it to become incorrect",
+                "recordIdsGroupIdNamespace"_attr = _recordIdsGroupIdNss);
+
+    auto result = _storageInterface->findSingleton(opCtx, _recordIdsGroupIdNss);
+
+    if (result.getStatus() == ErrorCodes::NamespaceNotFound) {
+        return;
+    }
+
+    if (result.getStatus() == ErrorCodes::CollectionIsEmpty) {
+        // A mint reverted by rollback-to-stable can leave the count set to one with no document.
+        invariant(_storageInterface->setCollectionCount(opCtx, _recordIdsGroupIdNss, 0));
+        return;
+    }
+
+    if (result.getStatus() == ErrorCodes::TooManyMatchingDocuments) {
+        fassert(14231501,
+                {result.getStatus().code(),
+                 str::stream()
+                     << "More than one document was found in the '"
+                     << NamespaceString::kDefaultRecordIdsGroupIdNamespace.toStringForErrorMsg()
+                     << "' collection. The collection holds a singleton marker and is "
+                        "only written through setRecordIdsGroupId."});
+    }
+    fassert(14231502, result.getStatus());
+
+    // A clear reverted by rollback-to-stable can resurrect the document while leaving the count
+    // at zero. We can safely set a count of one. We know that we only ever write one document,
+    // and the success of findSingleton above confirms only one document exists in the collection.
+    invariant(_storageInterface->setCollectionCount(opCtx, _recordIdsGroupIdNss, 1));
+}
+
 }  // namespace repl
 }  // namespace mongo

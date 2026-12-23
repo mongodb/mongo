@@ -455,6 +455,55 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
 }
 
+TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EnsureFastCountOnRecordIdsGroupId) {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+
+    // With no collection on disk (feature flag off at startup, or a persistence provider that
+    // mandates replicated RecordIds), the reconcile is a no-op and does not create it.
+    consistencyMarkers.ensureFastCountOnRecordIdsGroupId(opCtx);
+    ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+    ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+
+    // A mint reverted by rollback-to-stable leaves no document but a stale count of one. The
+    // reconcile resets it to zero. The wrong count stands in for the buffered fast count that a
+    // shutdown-time or startup-time rollback-to-stable does not revert.
+    ASSERT_OK(getStorageInterface()->setCollectionCount(opCtx, kRecordIdsGroupIdNss, 1));
+    consistencyMarkers.ensureFastCountOnRecordIdsGroupId(opCtx);
+    ASSERT_EQ(
+        unittest::assertGet(getStorageInterface()->getCollectionCount(opCtx, kRecordIdsGroupIdNss)),
+        0);
+
+    // A clear reverted by rollback-to-stable resurrects the document but leaves a stale count of
+    // zero. The reconcile resets it to one and leaves the marker untouched.
+    auto groupId = UUID::gen();
+    OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    inTimestampedWriteUnitOfWork(opCtx, foundingOpTime.getTimestamp(), [&] {
+        consistencyMarkers.setRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+    });
+    ASSERT_OK(getStorageInterface()->setCollectionCount(opCtx, kRecordIdsGroupIdNss, 0));
+    consistencyMarkers.ensureFastCountOnRecordIdsGroupId(opCtx);
+    ASSERT_EQ(
+        unittest::assertGet(getStorageInterface()->getCollectionCount(opCtx, kRecordIdsGroupIdNss)),
+        1);
+    auto doc = consistencyMarkers.getRecordIdsGroupId(opCtx);
+    ASSERT_TRUE(doc);
+    ASSERT_EQ(doc->getGroupId(), groupId);
+    ASSERT_EQ(doc->getFoundingOpTime(), foundingOpTime);
+
+    // A reconcile with nothing wrong is a no-op.
+    consistencyMarkers.ensureFastCountOnRecordIdsGroupId(opCtx);
+    ASSERT_EQ(
+        unittest::assertGet(getStorageInterface()->getCollectionCount(opCtx, kRecordIdsGroupIdNss)),
+        1);
+}
+
 TEST_F(ReplicationConsistencyMarkersRecordIdsTest, AdoptRecordIdsGroupIdAfterTheFoundingOpTime) {
     ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
                                                          kMinValidNss,

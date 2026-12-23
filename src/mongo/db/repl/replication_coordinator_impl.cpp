@@ -483,6 +483,11 @@ bool ReplicationCoordinatorImpl::_startLoadLocalConfig(
     // matches the collection contents.
     _replicationProcess->getConsistencyMarkers()->ensureFastCountOnOplogTruncateAfterPoint(opCtx);
 
+    // Same for the recordIdsGroupId collection: its timestamped mint and clear are reverted by
+    // rollback-to-stable, and the shutdown-time and startup-time rollback-to-stable paths run no
+    // recount, so the buffered fast count can be left out of sync with the collection contents.
+    _replicationProcess->getConsistencyMarkers()->ensureFastCountOnRecordIdsGroupId(opCtx);
+
     _replicationProcess->getConsistencyMarkers()->initializeMinValidDocument(opCtx);
 
     fassert(51240, _externalState->createLocalLastVoteCollection(opCtx));

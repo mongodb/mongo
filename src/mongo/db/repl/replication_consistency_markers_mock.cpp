@@ -200,6 +200,9 @@ bool ReplicationConsistencyMarkersMock::recordIdsGroupIdCollectionExists_forTest
     return _recordIdsGroupIdCollectionExists;
 }
 
+void ReplicationConsistencyMarkersMock::ensureFastCountOnRecordIdsGroupId(OperationContext* opCtx) {
+}
+
 void ReplicationConsistencyMarkersMock::replaceStoredRecordIdsGroupId_forTest(
     const boost::optional<RecordIdsGroupMembership>& membership) {
     std::lock_guard<std::mutex> lock(_recordIdsGroupIdMutex);

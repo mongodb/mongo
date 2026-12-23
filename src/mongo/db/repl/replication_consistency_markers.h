@@ -434,6 +434,23 @@ public:
      * requires aborting the fencing entry's other writes as well.
      */
     virtual void clearRecordIdsGroupId(OperationContext* opCtx, RecordIdsGroupIdClearMode mode) = 0;
+
+    /**
+     * Ensures that the fast-count counter for the recordIdsGroupId collection matches its
+     * contents. Document writes to this collection are timestamped (see setRecordIdsGroupId), so
+     * rollback-to-stable reverts them, but the fast count lives in a buffered store that
+     * rollback-to-stable never touches (see ensureFastCountOnOplogTruncateAfterPoint). A reverted
+     * mint leaves the count at one with no document. A reverted clear resurrects the document but
+     * leaves the count at zero. Classic rollback recounts the collection itself. This covers the
+     * other rollback-to-stable paths (a clean or unclean shutdown), which run no such recount and
+     * would otherwise leave the wrong count on disk indefinitely.
+     *
+     * This reads from storage by scanning, so it is safe to call at startup before replication
+     * starts. The collection holds at most one document, so the scan is trivial. It is a no-op
+     * when the collection does not exist (the recordIdsReplicated feature flag disabled, or the
+     * persistence provider mandating replicated RecordIds).
+     */
+    virtual void ensureFastCountOnRecordIdsGroupId(OperationContext* opCtx) = 0;
 };
 
 }  // namespace repl
