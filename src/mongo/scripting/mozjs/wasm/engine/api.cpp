@@ -237,25 +237,7 @@ extern "C" bool exports_mongo_mozjs_mozjs_reset_engine(
             int64_t rc = mongo::mozjs::wasm::g_engine.reset(&e);
             if (rc == mongo::mozjs::wasm::SM_OK) {
                 // reset() (reset-engine) preserves compiled function handles in _slots;
-                // only reset the count when slots are actually cleared (reset-realm or shutdown).
-                if (ret)
-                    *ret = 0;
-                return true;
-            }
-            return return_err(err, &e);
-        },
-        err);
-}
-
-extern "C" bool exports_mongo_mozjs_mozjs_reset_realm(
-    exports_mongo_mozjs_mozjs_ok_t* ret, exports_mongo_mozjs_mozjs_wasm_mozjs_error_t* err) {
-    return run_safely(
-        [&]() -> bool {
-            mongo::mozjs::wasm::wasm_mozjs_error_t e{};
-            int64_t rc = mongo::mozjs::wasm::g_engine.resetRealm(&e);
-            if (rc == mongo::mozjs::wasm::SM_OK) {
-                // All function handles are invalid after a realm reset.
-                g_function_count = 0;
+                // only reset the count when slots are actually cleared (shutdown).
                 if (ret)
                     *ret = 0;
                 return true;

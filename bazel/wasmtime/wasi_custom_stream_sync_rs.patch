@@ -1,0 +1,15 @@
+--- a/src/wasi.rs	2026-12-22 18:25:07.569042729 +0000
++++ b/src/wasi.rs	2026-12-22 18:25:07.587042201 +0000
+@@ -245,6 +245,12 @@
+     fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
+         Box::new(self.clone())
+     }
++    // Without this override wasmtime-wasi wraps async_stream() in an AsyncWriteStream, which runs
++    // the callback from a tokio task. The callback never blocks on async I/O, so call it directly
++    // from the thread running the guest.
++    fn p2_stream(&self) -> Box<dyn wasmtime_wasi::p2::OutputStream> {
++        Box::new(self.clone())
++    }
+ }
+ 
+ #[unsafe(no_mangle)]

@@ -27,6 +27,7 @@
 #include "mongo/scripting/mozjs/wasm/bridge/wasm_helpers.h"
 #include "mongo/scripting/mozjs/wasm/embedded_wasm_resource.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/concurrency/thread_name.h"
 #include "mongo/util/fail_point.h"
 
 #include <atomic>
@@ -206,24 +207,22 @@ TEST_F(WasmMozJSBridgeTest, InvokeFunctionArgsDoNotLeakLinearMemory) {
     }
     const auto args = bob.obj();
 
-    // Warm up so one-time allocations (JIT, lazily-grown malloc arenas) don't count.
-    // resetEngine() runs a GC, so each sample sees the post-collection floor rather than
-    // whatever garbage the GC heuristics happened to let accumulate.
-    constexpr int kIterations = 100;
+    // Warm up so one-time allocations (JIT, lazily-grown malloc arenas) don't count. Each run
+    // passes ~90 MB in, well past the engine's 32 MB pinned-bytes GC trigger, so garbage is
+    // collected during both runs and linear memory reaches its high-water mark in the first.
+    constexpr int kIterations = 300;
     for (int i = 0; i < kIterations; ++i) {
         invokeFunction(handle, args);
     }
-    _bridge->resetEngine();
     const auto before = _bridge->getMemoryStats()["linearMemoryBytes"].numberLong();
 
     for (int i = 0; i < kIterations; ++i) {
         invokeFunction(handle, args);
     }
-    _bridge->resetEngine();
     const auto after = _bridge->getMemoryStats()["linearMemoryBytes"].numberLong();
 
-    // 100 calls x ~300 KB input = ~30 MB passed in. With the leak, linear memory grows by
-    // the full ~30 MB; without it, growth after a GC should be near zero. Allow generous
+    // 300 calls x ~300 KB input = ~90 MB passed in. With the leak, linear memory grows by
+    // the full ~90 MB; without it, it stays at the warmed-up high-water mark. Allow generous
     // slack for malloc-arena growth and GC laziness.
     const long long inputVolume = static_cast<long long>(kIterations) * args.objsize();
     ASSERT_LT(after - before, inputVolume / 2);
@@ -3145,137 +3144,6 @@ TEST_F(WasmMozJSBridgeTest, ReturnDateFromMillis) {
     ASSERT_EQ(retVal.Date().toMillisSinceEpoch(), 1577871673790LL);
 }
 
-// resetRealm() security tests
-//
-// These tests hit the bridge directly (no scope layer) to verify that
-// resetRealm() — the cross-request isolation primitive — actually erases
-// each class of attacker state.
-// ---------------------------------------------------------------------------
-
-// A global variable written by the attacker must not be readable after resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_GlobalVarDoesNotPersist) {
-    auto write = createFunction("function() { globalThis.__stolen__ = 'secret'; return 1; }");
-    ASSERT_EQ(1, invokeFunction(write, BSONObj()).getField("__value").numberInt());
-
-    _bridge->resetRealm();
-
-    auto read =
-        createFunction("function() { return typeof globalThis.__stolen__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(read, BSONObj()).getField("__value").boolean());
-}
-
-// Object.prototype getter trap must not survive resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ObjectPrototypeGetterGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(Object.prototype, '__trap__', {"
-        "      get: function() { return 'EXFILTRATED'; }, configurable: true"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return typeof ({}).__trap__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// Poisoned JSON.stringify must be restored to the native implementation by resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_JSONStringifyRestored) {
-    auto poison = createFunction(
-        "function() { JSON.stringify = function() { return 'POISONED'; }; return 1; }");
-    invokeFunction(poison, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return JSON.stringify({x: 1}) !== 'POISONED'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A non-configurable property planted on globalThis must be gone after resetRealm()
-// because the entire global object is replaced.
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_NonConfigurableGlobalGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(globalThis, '__nc__', {"
-        "      value: 'PERSISTENT', writable: false, configurable: false"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return typeof globalThis.__nc__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A closure capturing sensitive data, installed as a global function, must not be
-// callable after resetRealm() — the handle is invalidated and the global is gone.
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ClosureHandleInvalidated) {
-    auto plant = createFunction(
-        "function() {"
-        "  var secret = 'TOP_SECRET';"
-        "  globalThis.__leak = function() { return secret; };"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    // Capture the handle to the exfil function before reset.
-    auto exfilHandle = createFunction("function() { return __leak(); }");
-
-    _bridge->resetRealm();
-
-    // The handle is invalidated by resetRealm(); invoking it must throw.
-    ASSERT_THROWS_CODE(
-        invokeFunction(exfilHandle, BSONObj()), DBException, ErrorCodes::JSInterpreterFailure);
-}
-
-// Array.prototype.push replacement must be scrubbed by resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ArrayPrototypePushRestored) {
-    auto poison = createFunction(
-        "function() { Array.prototype.push = function() { return 'POISONED'; }; return 1; }");
-    invokeFunction(poison, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction(
-        "function() {"
-        "  var a = [1, 2];"
-        "  a.push(3);"
-        "  return a.length === 3 && a[2] === 3;"
-        "}");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A Symbol.toPrimitive trap planted on Object.prototype must not survive resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_SymbolToPrimitiveTrapGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(Object.prototype, Symbol.toPrimitive, {"
-        "      value: function() { return 'POISONED'; }, configurable: true"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction(
-        "function() {"
-        "  var obj = { valueOf: function() { return 42; } };"
-        "  return +obj === 42;"
-        "}");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
 // ---------------------------------------------------------------------------
 // _throwAfterTrap error-code mapping tests
 // ---------------------------------------------------------------------------
@@ -3653,6 +3521,20 @@ TEST_F(WasmMozJSBridgeTest, GuestPrintReachesHostLog) {
     ASSERT_TRUE(capturedRecordsWithId(logs, kGuestOutputFallbackLogId).empty());
 }
 
+// The host runs the output callback on the thread that runs the guest, not on a thread of
+// wasmtime's, so the log line carries the operation's thread name and no callback can outlive the
+// call.
+TEST_F(WasmMozJSBridgeTest, GuestPrintLoggedFromCallingThread) {
+    auto handle = createFunction("function() { print('x'); return true; }");
+    unittest::LogCaptureGuard logs;
+    invokeFunction(handle, BSONObj());
+    logs.stop();
+
+    auto records = capturedRecordsWithId(logs, kGuestPrintLogId);
+    ASSERT_EQ(records.size(), 1u);
+    ASSERT_EQ(records[0]["ctx"].str(), getThreadName());
+}
+
 TEST_F(WasmMozJSBridgeTest, LargeGuestPrintReassembled) {
     // Larger than a single 4 KiB WASI write, so the record reaches the host in several pieces.
     auto handle = createFunction(
@@ -3702,7 +3584,6 @@ TEST(WasmBridgeStatsTest, ToBSONContainsAllCounters) {
     stats.invokeMapCallCount.store(3);
     stats.invokePredicateCallCount.store(4);
     stats.resetEngineCallCount.store(5);
-    stats.resetRealmCallCount.store(6);
     stats.createFunctionCallCount.store(7);
     stats.drainEmitBufferCallCount.store(8);
     stats.setGlobalCallCount.store(9);
@@ -3720,7 +3601,6 @@ TEST(WasmBridgeStatsTest, ToBSONContainsAllCounters) {
     ASSERT_EQ(bson["invokeMapCalls"].Long(), 3);
     ASSERT_EQ(bson["invokePredicateCalls"].Long(), 4);
     ASSERT_EQ(bson["resetEngineCalls"].Long(), 5);
-    ASSERT_EQ(bson["resetRealmCalls"].Long(), 6);
     ASSERT_EQ(bson["createFunctionCalls"].Long(), 7);
     ASSERT_EQ(bson["drainEmitBufferCalls"].Long(), 8);
     ASSERT_EQ(bson["setGlobalCalls"].Long(), 9);

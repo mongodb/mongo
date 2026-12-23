@@ -870,6 +870,7 @@ crate.annotation(
         "//bazel/wasmtime:config_wasm_backtrace_rs.patch",
         "//bazel/wasmtime:config_wasm_backtrace_h.patch",
         "//bazel/wasmtime:config_wasm_backtrace_hh.patch",
+        "//bazel/wasmtime:wasi_custom_stream_sync_rs.patch",
     ],
 )
 

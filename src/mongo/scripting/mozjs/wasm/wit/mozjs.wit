@@ -101,15 +101,8 @@ interface mozjs {
   /// Reset JS state without destroying the Store or JSContext.
   /// Clears user-defined globals and emit buffer; preserves compiled function handles.
   /// Much cheaper than shutdown + initialize for normal (non-kill) scope resets.
+  /// Fails with e-not-supported if some state cannot be removed; the instance must then be dropped.
   reset-engine: func() -> result<ok, wasm-mozjs-error>;
-
-  /// Create a fresh SpiderMonkey Realm (new global object) without tearing down the
-  /// JSContext or JSRuntime. InitSelfHostedCode is NOT re-run; only
-  /// InitRealmStandardClasses runs for the new global.  All cached function handles
-  /// become invalid and must be recompiled. Provides complete constructor-level
-  /// isolation (Array, Object, etc. are brand-new) at the cost of ~InitRealmStandardClasses
-  /// per call instead of the cheap property-scrub done by reset-engine.
-  reset-realm: func() -> result<ok, wasm-mozjs-error>;
 
   /// Set up the emit() built-in for mapReduce. Resets the emit buffer.
   /// Optional byte-limit caps total emitted bytes (default 16 MiB).

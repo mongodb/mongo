@@ -1,5 +1,5 @@
 {
-  "checksum": "005d2f24b942fc500b3c54a9932a3bdc3b791c983594cc6f8b91a0bdae9107b4",
+  "checksum": "6c7ab4b007fae2f807b81673505feea7e2cc7c25ac4b38e11fa7d7dfcb04fc25",
   "crates": {
     "addr2line 0.26.1": {
       "name": "addr2line",
@@ -17577,7 +17577,8 @@
             "@@//bazel/wasmtime:store_rs.patch",
             "@@//bazel/wasmtime:store_rs_resource_limiter.patch",
             "@@//bazel/wasmtime:val_raw_u8_list_h.patch",
-            "@@//bazel/wasmtime:val_raw_u8_list_rs.patch"
+            "@@//bazel/wasmtime:val_raw_u8_list_rs.patch",
+            "@@//bazel/wasmtime:wasi_custom_stream_sync_rs.patch"
           ]
         }
       },
