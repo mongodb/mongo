@@ -9,6 +9,7 @@ import bisect
 import os.path
 import sys
 from collections import defaultdict, namedtuple
+from dataclasses import dataclass
 from functools import reduce
 from optparse import OptionParser
 from pathlib import Path
@@ -24,8 +25,31 @@ except ImportError:
     import re  # type: ignore
 
 MAXIMUM_CODE = 99999999  # JIRA Ticket + XX
-MIN_EXTENSION_RESERVED_CODE = 65000
-MAX_EXTENSION_RESERVED_CODE = 71000
+
+
+@dataclass(frozen=True)
+class ReservedRange:
+    """A range of codes reserved for a code base other than the server."""
+
+    low: int  # Inclusive.
+    high: int  # Exclusive.
+    owner: str
+    help: str
+
+
+RESERVED_RANGES = (
+    # Used by search extensions, which live in another repository (SERVER-113382).
+    ReservedRange(65000, 71000, "search extensions", "Reserved for search extensions."),
+    # Used by log IDs of a code base that lives in a separate branch and only reaches master at
+    # release, so server code cannot see those IDs: it must stay out of the range.
+    ReservedRange(80000000, 81000000, "private code base", "Reserved for another code base."),
+)
+
+
+def reserved_range_for(code: int) -> ReservedRange | None:
+    """Return the reserved range containing `code`, if any."""
+    return next((r for r in RESERVED_RANGES if r.low <= code < r.high), None)
+
 
 codes = []  # type: ignore
 
@@ -194,7 +218,7 @@ def read_error_codes(src_root="src/mongo"):
         if code > MAXIMUM_CODE:
             malformed.append(assert_loc)
             errors.append(assert_loc)
-        elif code >= MIN_EXTENSION_RESERVED_CODE and code < MAX_EXTENSION_RESERVED_CODE:
+        elif reserved_range_for(code):
             reserved.append(assert_loc)
             errors.append(assert_loc)
 
@@ -230,7 +254,8 @@ def read_error_codes(src_root="src/mongo"):
 
     for loc in reserved:
         line, col = get_line_and_column_for_position(loc)
-        print("USE OF ALREADY RESERVED ID: %s" % loc.code)
+        reserved_range = reserved_range_for(int(loc.code))
+        print("USE OF ALREADY RESERVED ID: %s (%s)" % (loc.code, reserved_range.help))
         print("  %s:%d:%d:%s" % (loc.sourceFile, line, col, loc.lines))
 
     return (codes, errors, seen)

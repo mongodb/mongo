@@ -39,6 +39,21 @@ class TestErrorcodes(unittest.TestCase):
         self.assertEqual(2, int(errors[0].code))
         self.assertEqual(2, int(errors[1].code))
 
+    def test_reserved_ranges(self):
+        """Test that server code cannot use reserved codes."""
+        _, errors, _ = errorcodes.read_error_codes(TESTDATA_DIR + "reserved_ranges/")
+        self.assertEqual([70999, 80037500, 80999999], sorted(int(e.code) for e in errors))
+
+    def test_reserved_range_owner(self):
+        """Test `reserved_range_for`."""
+        self.assertIsNone(errorcodes.reserved_range_for(64999))
+        self.assertEqual("search extensions", errorcodes.reserved_range_for(65000).owner)
+        self.assertEqual("search extensions", errorcodes.reserved_range_for(70999).owner)
+        self.assertIsNone(errorcodes.reserved_range_for(71000))
+        self.assertEqual("private code base", errorcodes.reserved_range_for(80000000).owner)
+        self.assertEqual("private code base", errorcodes.reserved_range_for(80999999).owner)
+        self.assertIsNone(errorcodes.reserved_range_for(81000000))
+
     def test_generate_next_code(self):
         """Test `get_next_code`."""
         _, _, seen = errorcodes.read_error_codes(TESTDATA_DIR + "generate_next_code/")
