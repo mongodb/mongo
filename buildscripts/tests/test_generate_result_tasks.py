@@ -1,6 +1,8 @@
 """Unit tests for buildscripts/generate_result_tasks.py query construction."""
 
 import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -238,8 +240,8 @@ class TestVariantCqueryFlagsAutoReverter(unittest.TestCase):
         self.assertEqual(pattern, "//jstests/suites/replication:...")
 
 
-class TestQueryTargetTags(unittest.TestCase):
-    def test_parses_streamed_jsonproto_tags(self):
+class TestQueryTargetInfo(unittest.TestCase):
+    def test_parses_streamed_jsonproto_attributes(self):
         lines = [
             json.dumps(
                 {
@@ -258,22 +260,106 @@ class TestQueryTargetTags(unittest.TestCase):
                     }
                 }
             ),
-            json.dumps({"rule": {"name": "@@//x:y", "attribute": []}}),
+            json.dumps(
+                {
+                    "rule": {
+                        "name": "@@//x:y",
+                        "attribute": [{"name": "shard_count", "intValue": -1}],
+                    }
+                }
+            ),
         ]
         completed = mock.Mock(stdout="\n".join(lines) + "\n")
         with mock.patch.object(g.subprocess, "run", return_value=completed):
-            tags = g.query_target_tags(["//jstests/suites/replication:replica_sets", "//x:y"])
+            info = g.query_target_info(["//jstests/suites/replication:replica_sets", "//x:y"])
         self.assertEqual(
-            tags["//jstests/suites/replication:replica_sets"],
-            ["requires_large_host", "resources:memory:14336"],
+            info["//jstests/suites/replication:replica_sets"],
+            g.TargetInfo(["requires_large_host", "resources:memory:14336"], shard_count=40),
         )
         # @@ / @ repo prefixes are stripped so keys match the query target names.
-        self.assertEqual(tags["//x:y"], [])
+        self.assertEqual(info["//x:y"], g.TargetInfo([], shard_count=1))
 
     def test_empty_targets_skips_bazel(self):
         with mock.patch.object(g.subprocess, "run") as run:
-            self.assertEqual(g.query_target_tags([]), {})
+            self.assertEqual(g.query_target_info([]), {})
         run.assert_not_called()
+
+
+class TestSplitAcrossHosts(FakeOwnershipMixin, unittest.TestCase):
+    INFO = g.TargetInfo(["ci-all-variants", "split_across_3_hosts"], shard_count=40)
+
+    def _exec_vars(self, task):
+        return next(
+            c["vars"]
+            for c in task["commands"]
+            if c.get("func") == "execute resmoke tests via bazel"
+        )
+
+    def test_one_task_per_host(self):
+        tasks = g.make_local_results_tasks("//x:y", self.INFO)
+        self.assertEqual(
+            [task["name"] for task in tasks],
+            ["//x:y_host_0_of_3", "//x:y_host_1_of_3", "//x:y_host_2_of_3"],
+        )
+        for index, task in enumerate(tasks):
+            # The runner activates them by tag, like any other local task.
+            self.assertIn(g.LOCAL_TASK_TAG, task["tags"])
+            ev = self._exec_vars(task)
+            self.assertEqual(ev["targets"], "//x:y")
+            self.assertEqual(ev["resmoke_host_shard_index"], str(index))
+            self.assertEqual(ev["resmoke_host_shard_count"], "3")
+            self.assertEqual(ev["resmoke_shards_per_host"], "14")
+
+    def test_untagged_suite_is_one_plain_task(self):
+        (task,) = g.make_local_results_tasks("//x:y", g.TargetInfo(["other"], shard_count=40))
+        self.assertEqual(task, g.make_local_results_task("//x:y"))
+        self.assertNotIn("resmoke_host_shard_count", self._exec_vars(task))
+
+    def test_auto_reverter_reruns_the_suite_of_a_host_task(self):
+        context = json.dumps({"failing_task": "//x:y_host_2_of_3"})
+        self.assertEqual(
+            g.get_auto_reverter_failing_task({"auto_reverter_context": context}), "//x:y"
+        )
+        self.assertEqual(g.strip_host_shard_suffix("//x:multi_host_y"), "//x:multi_host_y")
+
+    def test_generated_project(self):
+        variant = _FakeVariant("v", xlarge_distro_name="huge")
+        info = {
+            "//x:y": g.TargetInfo([*self.INFO.tags, g.REQUIRES_XLARGE_HOST_TAG], 40),
+            "//x:z": g.TargetInfo([]),
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            mock.patch.dict(g.os.environ, {"BUILD_WORKSPACE_DIRECTORY": "."}),
+            mock.patch.object(g, "read_config_file", return_value={}),
+            mock.patch.object(g, "parse_evergreen_file"),
+            mock.patch.object(
+                g, "select_resmoke_variant_tasks", return_value=[(variant, _FakeTask())]
+            ),
+            mock.patch.object(
+                g,
+                "query_targets",
+                side_effect=lambda *_, resmoke_disable_rbe: sorted(info)
+                if resmoke_disable_rbe
+                else [],
+            ),
+            mock.patch.object(g, "query_target_info", return_value=info),
+        ):
+            outfile = os.path.join(tmpdir, "out.json")
+            g.main(outfile)
+            with open(outfile) as f:
+                project = json.load(f)
+
+        (build_variant,) = project["buildvariants"]
+        hosts = [f"//x:y_host_{i}_of_3" for i in range(3)]
+        self.assertEqual([ref["name"] for ref in build_variant["tasks"]], [*hosts, "//x:z"])
+        self.assertEqual(
+            [ref.get("run_on") for ref in build_variant["tasks"]], [["huge"]] * 3 + [None]
+        )
+        self.assertEqual(
+            build_variant["display_tasks"], [{"name": "//x:y", "execution_tasks": hosts}]
+        )
+        self.assertEqual(sorted(t["name"] for t in project["tasks"]), sorted([*hosts, "//x:z"]))
 
 
 if __name__ == "__main__":

@@ -278,5 +278,42 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
         self.assertIn("deprecated", stderr.getvalue())
 
 
+class TestHostShardOptions(unittest.TestCase):
+    """Bad host shard options must fail, as they could otherwise run nothing and pass."""
+
+    def setUp(self):
+        for name in ("HOST_SHARD_INDEX", "HOST_SHARD_COUNT"):
+            self.addCleanup(setattr, _config, name, getattr(_config, name))
+
+    def _parse(self, *args):
+        with patch("pathlib.Path.exists", return_value=True):
+            parse_command_line(
+                ["run", "--suite=my_suite", *args, "my_test.js"], should_configure_otel=False
+            )
+
+    def test_valid_options(self):
+        self._parse("--hostShardIndex=2", "--hostShardCount=3")
+        self.assertEqual((_config.HOST_SHARD_INDEX, _config.HOST_SHARD_COUNT), (2, 3))
+
+    def test_off_by_default(self):
+        self._parse()
+        self.assertEqual((_config.HOST_SHARD_INDEX, _config.HOST_SHARD_COUNT), (None, None))
+
+    def test_invalid_options_are_rejected(self):
+        for args in (
+            ["--hostShardIndex=0"],
+            ["--hostShardCount=3"],
+            ["--hostShardIndex=3", "--hostShardCount=3"],
+            ["--hostShardIndex=-1", "--hostShardCount=3"],
+            ["--hostShardIndex=0", "--hostShardCount=0"],
+            ["--hostShardIndex=one", "--hostShardCount=3"],
+        ):
+            stderr = io.StringIO()
+            with self.subTest(args=args), redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    self._parse(*args)
+                self.assertIn("--hostShardIndex", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

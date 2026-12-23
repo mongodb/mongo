@@ -19,7 +19,7 @@ from bazel.wrapper_hook.quality_checks import (
     run_quality_checks,
 )
 from bazel.wrapper_hook.wrapper_debug import wrapper_debug
-from bazel.wrapper_hook.wrapper_util import get_terminal_stream
+from bazel.wrapper_hook.wrapper_util import add_bazel_option, get_terminal_stream
 
 wrapper_debug(f"wrapper hook script is using {sys.executable}")
 
@@ -158,7 +158,7 @@ def _prepare_bazel_configuration(
     # resmoke_suite_test tests get their shard count from a rule transition that sets
     # --test_sharding_strategy, which would silently overrule the requested strategy.
     if any(arg.startswith("--test_sharding_strategy") for arg in configured_args):
-        configured_args.append("--//bazel/resmoke:support_extended_shard_count=False")
+        add_bazel_option(configured_args, "--//bazel/resmoke:support_extended_shard_count=False")
 
     from bazel.wrapper_hook.release_distro import check_evergreen_release_distro
 

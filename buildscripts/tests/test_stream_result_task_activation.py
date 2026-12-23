@@ -348,6 +348,7 @@ class TestEndOfRunSkipsStreamedTasks(unittest.TestCase):
             task.display_name = name
             task.task_id = f"id-{name}"
             task.activated = True
+            task.display_only = False
             task.tags = []
             tasks.append(task)
 

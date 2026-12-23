@@ -69,6 +69,20 @@ flowchart TD
     class L,LT loc;
 ```
 
+### Splitting a local suite over hosts
+
+A local suite runs on one host, which only fits so many of its shards at a time. Tag the target
+`split_across_<N>_hosts` to run it on `N` hosts instead. The generator then emits one task per host,
+named `<target>_host_<i>_of_<N>`, under a display task with the target's own name.
+
+Each host first takes its share of the tests, by a hash of each test's name, and then divides that
+over `shard_count / N` Bazel shards. The hosts must agree on the split, or a test could be left out
+of all of them, so it doesn't use the historic runtimes or the test selection, which every host
+fetches for itself. To run one host's share locally, pass
+`--test_arg=--hostShardIndex=<i> --test_arg=--hostShardCount=<N>`.
+
+Every extra host repeats the setup, so only split suites that are the last to finish in a patch.
+
 ## Execution
 
 The runner starts the local tasks **early** so they run while the remote batch runs. The RBE result

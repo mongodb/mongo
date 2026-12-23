@@ -490,6 +490,25 @@ class TestGetTestsForKind(unittest.TestCase):
         actual.sort()
         self.assertEqual(actual, tests)
 
+    def test_host_sharding_runs_every_test_on_one_host(self):
+        tests = [f"jstests/noPassthrough/{i}.js" for i in range(1000)]
+        shares = [self.suite.filter_tests_for_host(tests, 3, host) for host in range(3)]
+        self.assertEqual(sorted(sum(shares, [])), sorted(tests))
+        for share in shares:
+            self.assertAlmostEqual(len(share), len(tests) / 3, delta=60)
+
+    def test_host_sharding_does_not_depend_on_the_other_tests(self):
+        # Hosts fetch their test selection separately, so they may start from different lists.
+        tests = [f"{i}.js" for i in range(100)]
+        share = self.suite.filter_tests_for_host(tests, 3, 1)
+        reduced = [test for test in reversed(tests) if test not in ("0.js", "50.js")]
+        self.assertEqual(
+            set(self.suite.filter_tests_for_host(reduced, 3, 1)), set(share) - {"0.js", "50.js"}
+        )
+
+    def test_host_sharding_is_off_by_default(self):
+        self.assertEqual(self.suite.filter_tests_for_host(["1.js"], None, None), ["1.js"])
+
     def test_runtime_sharding(self):
         tests = ["1.js", "2.js", "3.js", "4.js"]
         runtimes = [

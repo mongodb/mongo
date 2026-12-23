@@ -2050,6 +2050,18 @@ class RunPlugin(PluginInterface):
         parser.add_argument("--shardCount", dest="shard_count", help="The total shard count.")
 
         parser.add_argument(
+            "--hostShardIndex",
+            dest="host_shard_index",
+            help="Which host's share of the suite's tests to run, when it is split over hosts.",
+        )
+
+        parser.add_argument(
+            "--hostShardCount",
+            dest="host_shard_count",
+            help="How many hosts the suite's tests are split over. Applied before --shardCount.",
+        )
+
+        parser.add_argument(
             "--historicTestRuntimes",
             dest="historic_test_runtimes",
             help='JSON containing historic test runtime, like [{"test_name": test.js, "avg_duration_pass": 1.4}]',

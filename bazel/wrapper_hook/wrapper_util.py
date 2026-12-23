@@ -13,6 +13,11 @@ _EXISTING_TERMINAL_STDOUT = None
 _EXISTING_TERMINAL_STDERR = None
 
 
+def add_bazel_option(args: list[str], option: str) -> None:
+    """Add an option to a Bazel command line, before the `--` that ends its options, if any."""
+    args.insert(args.index("--") if "--" in args else len(args), option)
+
+
 def get_terminal_stream(fd_env_var: str):
     """Return a Python file object for the original terminal FD."""
     fd_str = os.environ.get(fd_env_var)

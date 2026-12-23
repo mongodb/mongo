@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+import zlib
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from typing import Any, Optional
@@ -335,6 +336,9 @@ class Suite(object):
         self._tss_skipped_tests = tss_excluded
         excluded.extend(tss_excluded)
 
+        tests = self.filter_tests_for_host(
+            tests, _config.HOST_SHARD_COUNT, _config.HOST_SHARD_INDEX
+        )
         tests = self.filter_tests_for_shard(tests, _config.SHARD_COUNT, _config.SHARD_INDEX)
 
         # Always group tests at the end
@@ -709,6 +713,24 @@ class Suite(object):
         if self.return_code is not None:
             attributes[Suite.METRIC_NAMES.RETURN_CODE] = self.return_code
         return attributes
+
+    @staticmethod
+    def filter_tests_for_host(
+        tests: list[str], host_count: Optional[int], host_index: Optional[int]
+    ) -> list[str]:
+        """Filter tests to only include this host's share of a suite that is split over hosts.
+
+        The share only depends on the names of the tests. Each host fetches its historic runtimes
+        and test selection on its own, so a split based on those could differ between hosts and
+        leave a test out of all of them.
+        """
+        if host_index is None or host_count is None:
+            return tests
+        return [
+            test
+            for test in tests
+            if zlib.crc32(str(test).encode("utf-8")) % host_count == host_index
+        ]
 
     @staticmethod
     def filter_tests_for_shard(

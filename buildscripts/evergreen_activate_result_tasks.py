@@ -52,6 +52,9 @@ def get_executed_test_labels(build_events_file: str) -> set[str]:
 def get_result_tasks(evg_api, build_id):
     tasks = []
     for task in evg_api.tasks_by_build(build_id):
+        # The display task of a suite that is split over hosts. Its tasks are standalone local ones.
+        if task.display_only:
+            continue
         # Result tasks are bazel targets that start with "//"
         if task.display_name.startswith("//") and "_burn_in_" not in task.display_name:
             # Standalone local-exec tasks are activated early by the runner, not in the late RBE

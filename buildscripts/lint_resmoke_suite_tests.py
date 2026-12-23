@@ -103,6 +103,7 @@ BAZEL_EXEMPT_PATTERNS = (
     "local",
     "requires_large_host*",
     "requires_xlarge_host*",
+    "split_across_*",
     "resmoke_suite_test",
     "resources:*",
     "ci-development-critical-single-variant",  # jsCore is special in that it is tagged default, but also needs to be included in the commit-queue variant by this tag.

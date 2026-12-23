@@ -202,6 +202,27 @@ def _load_external_module_config(config_path: str):
             autoloader.load_all_modules(name=package_name, path=[full_path])
 
 
+def _host_shard_error(index: Optional[str], count: Optional[str]) -> Optional[str]:
+    """Return what is wrong with --hostShardIndex and --hostShardCount, if anything.
+
+    An index that no test maps to would run nothing and still pass.
+    """
+    if index is None and count is None:
+        return None
+    if index is None or count is None:
+        return "Must specify both or neither of --hostShardCount and --hostShardIndex"
+    try:
+        valid = 0 <= int(index) < int(count)
+    except ValueError:
+        valid = False
+    if not valid:
+        return (
+            "--hostShardIndex must be a number from 0 up to, but not including, --hostShardCount;"
+            f" got index {index} and count {count}"
+        )
+    return None
+
+
 def _validate_options(parser: argparse.ArgumentParser, args: dict):
     """Do preliminary validation on the options and error on any invalid options."""
 
@@ -280,6 +301,10 @@ def _validate_options(parser: argparse.ArgumentParser, args: dict):
         parser.error("Must specify both or neither of --shardCount and --shardIndex")
     if (args["shard_count"] is not None) and (args["shard_index"] is not None) and args["jobs"]:
         parser.error("Cannot specify --shardCount and --shardIndex in combination with --jobs.")
+
+    host_shard_error = _host_shard_error(args["host_shard_index"], args["host_shard_count"])
+    if host_shard_error:
+        parser.error(host_shard_error)
 
     if (args["archive_mode"] != "directory") ^ (args["archive_directory"] is None):
         parser.error(
@@ -762,6 +787,11 @@ flags in common: {common_set}
     shard_count = config.pop("shard_count")
     _config.SHARD_INDEX = int(shard_index) if shard_index is not None else None
     _config.SHARD_COUNT = int(shard_count) if shard_count is not None else None
+
+    host_shard_index = config.pop("host_shard_index")
+    host_shard_count = config.pop("host_shard_count")
+    _config.HOST_SHARD_INDEX = int(host_shard_index) if host_shard_index is not None else None
+    _config.HOST_SHARD_COUNT = int(host_shard_count) if host_shard_count is not None else None
 
     _config.HISTORIC_TEST_RUNTIMES = config.pop("historic_test_runtimes")
     _config.TSS_TEST_LIST = config.pop("tss_test_list")

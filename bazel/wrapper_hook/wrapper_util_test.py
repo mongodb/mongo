@@ -11,6 +11,21 @@ from unittest import mock
 from bazel.wrapper_hook import wrapper_util
 
 
+class AddBazelOptionTest(unittest.TestCase):
+    def test_option_is_never_added_after_the_end_of_the_options(self):
+        for args, expected in (
+            (["test", "//a:b"], ["test", "//a:b", "--x"]),
+            (
+                ["test", "--y", "--", "//a:b", "-//a:c"],
+                ["test", "--y", "--x", "--", "//a:b", "-//a:c"],
+            ),
+            (["run", "//a:b", "--", "--", "z"], ["run", "//a:b", "--x", "--", "--", "z"]),
+        ):
+            with self.subTest(args=args):
+                wrapper_util.add_bazel_option(args, "--x")
+                self.assertEqual(args, expected)
+
+
 class TerminalStreamTest(unittest.TestCase):
     def setUp(self):
         for name in ("_EXISTING_TERMINAL_STDOUT", "_EXISTING_TERMINAL_STDERR"):

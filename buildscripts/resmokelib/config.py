@@ -141,6 +141,8 @@ DEFAULTS = {
     "service_executor": None,
     "shard_count": None,
     "shard_index": None,
+    "host_shard_count": None,
+    "host_shard_index": None,
     "shell_conn_string": None,
     "historic_test_runtimes": None,
     "tss_test_list": None,
@@ -792,6 +794,12 @@ SHARD_COUNT = None
 
 # The shard index of the shard to run.
 SHARD_INDEX = None
+
+# How many hosts the suite is split over, each of which shards its own share of the tests.
+HOST_SHARD_COUNT = None
+
+# Which host's share of the tests to run.
+HOST_SHARD_INDEX = None
 
 # JSON containing historic test runtimes
 HISTORIC_TEST_RUNTIMES = None

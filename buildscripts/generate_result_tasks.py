@@ -17,12 +17,14 @@ Options:
 """
 
 import json
+import math
 import os
 import re
 import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import cache
 from typing import Optional
 
@@ -85,8 +87,51 @@ _HOST_SIZE_TAGS = (
 )
 
 
-def query_target_tags(targets: list[str]) -> dict[str, list[str]]:
-    """Return the bazel `tags` attribute for each target."""
+# Bazel-target tag that splits a local suite over several hosts, like "split_across_3_hosts". Each
+# host runs its own share of the suite's tests in its own task.
+_SPLIT_HOSTS_TAG = re.compile(r"^split_across_(\d+)_hosts$")
+
+# Suffix of the tasks of a split suite, like "//jstests/noPassthrough:no_passthrough_host_0_of_3".
+_HOST_SHARD_SUFFIX = re.compile(r"_host_\d+_of_\d+$")
+
+
+def split_host_count(tags: list[str]) -> int:
+    """Return how many hosts a local suite runs on, which is 1 unless it is tagged to be split."""
+    counts = [int(match.group(1)) for tag in tags if (match := _SPLIT_HOSTS_TAG.match(tag))]
+    return max(counts, default=1)
+
+
+def host_shard_task_name(target: str, host_index: int, host_count: int) -> str:
+    """The task that runs one host's share of a target, or the target itself if it isn't split."""
+    if host_count <= 1:
+        return target
+    return f"{target}_host_{host_index}_of_{host_count}"
+
+
+def strip_host_shard_suffix(task_name: str) -> str:
+    """Return the bazel target that a result task runs."""
+    return _HOST_SHARD_SUFFIX.sub("", task_name)
+
+
+@dataclass(frozen=True)
+class TargetInfo:
+    """The attributes of a local target that decide how its tasks are generated."""
+
+    tags: list[str]
+    shard_count: int = 1
+
+    @property
+    def host_count(self) -> int:
+        return split_host_count(self.tags)
+
+    @property
+    def shards_per_host(self) -> int:
+        """Bazel shards on each host, which keeps the size of a shard about the same as unsplit."""
+        return math.ceil(self.shard_count / self.host_count)
+
+
+def query_target_info(targets: list[str]) -> dict[str, TargetInfo]:
+    """Return the bazel `tags` and `shard_count` attributes of each target."""
     if not targets:
         return {}
     target_set = "set(" + " ".join(targets) + ")"
@@ -95,7 +140,7 @@ def query_target_tags(targets: list[str]) -> dict[str, list[str]]:
         capture_output=True,
         text=True,
     )
-    tags_by_target: dict[str, list[str]] = {}
+    info_by_target: dict[str, TargetInfo] = {}
     for line in result.stdout.splitlines():
         line = line.strip()
         if not line:
@@ -104,13 +149,13 @@ def query_target_tags(targets: list[str]) -> dict[str, list[str]]:
         name = rule.get("name", "").removeprefix("@@").removeprefix("@")
         if not name:
             continue
-        tags: list[str] = []
-        for attr in rule.get("attribute", []):
-            if attr.get("name") == "tags":
-                tags = attr.get("stringListValue", [])
-                break
-        tags_by_target[name] = tags
-    return tags_by_target
+        attrs = {attr.get("name"): attr for attr in rule.get("attribute", [])}
+        info_by_target[name] = TargetInfo(
+            tags=attrs.get("tags", {}).get("stringListValue", []),
+            # An unset shard_count is -1.
+            shard_count=max(1, attrs.get("shard_count", {}).get("intValue", 1)),
+        )
+    return info_by_target
 
 
 def make_results_task(
@@ -174,14 +219,23 @@ def _result_artifact_uploads() -> list:
     ]
 
 
-def make_local_results_task(target: str) -> dict:
-    """A standalone task that runs one incompatible_with_bazel_remote_test suite locally."""
+def make_local_results_task(
+    target: str, host_index: int = 0, host_count: int = 1, shards_per_host: int = 1
+) -> dict:
+    """A standalone task that runs one incompatible_with_bazel_remote_test suite locally.
+
+    With a host_count above 1, the task only runs the host_index'th share of the suite's tests.
+    """
     execute_params = {
         "targets": target,
         "result_task": True,
         "resmoke_disable_rbe": "true",
         "resmoke_bazel_test_incompatible_filter": LOCAL_INCOMPATIBLE_FILTER,
     }
+    if host_count > 1:
+        execute_params["resmoke_host_shard_index"] = str(host_index)
+        execute_params["resmoke_host_shard_count"] = str(host_count)
+        execute_params["resmoke_shards_per_host"] = str(shards_per_host)
     commands = (
         _make_setup_group("resmoke_tests", resmoke_disable_rbe=True)
         + [BuiltInCommand("shell.exec", {"script": "rm -rf build/ results/ report.json"})]
@@ -191,9 +245,17 @@ def make_local_results_task(target: str) -> dict:
         ]
         + _result_artifact_uploads()
     )
-    task = Task(target, commands).as_dict()
+    task = Task(host_shard_task_name(target, host_index, host_count), commands).as_dict()
     task["tags"] = [LOCAL_TASK_TAG, get_assignment_tag(target)]
     return task
+
+
+def make_local_results_tasks(target: str, info: TargetInfo) -> list[dict]:
+    """The standalone tasks that run a local suite: one, or one per host if the suite is split."""
+    return [
+        make_local_results_task(target, host_index, info.host_count, info.shards_per_host)
+        for host_index in range(info.host_count)
+    ]
 
 
 def _make_setup_group(resmoke_task: str, resmoke_disable_rbe: bool) -> list:
@@ -551,7 +613,7 @@ def get_auto_reverter_context(expansions: dict) -> dict:
 
 def get_auto_reverter_failing_task(expansions: dict) -> str:
     """Return the failing task's bazel target from the auto_reverter_context expansion, if set."""
-    return get_auto_reverter_context(expansions).get("failing_task") or ""
+    return strip_host_shard_suffix(get_auto_reverter_context(expansions).get("failing_task") or "")
 
 
 def select_resmoke_variant_tasks(
@@ -753,18 +815,24 @@ def main(outfile: Annotated[str, typer.Option()]):
         "omit_generated_tasks": True,
     }
 
-    # Fetch the bazel tags for every remote incompatible target in one query, so per-variant task refs
-    # can be scheduled on the variant's large/xlarge distro when the suite is tagged
-    # requires_large_host / requires_xlarge_host.
+    # Fetch the bazel attributes of every remote incompatible target in one query, so per-variant
+    # task refs can be scheduled on the variant's large/xlarge distro when the suite is tagged
+    # requires_large_host / requires_xlarge_host, and split over hosts when it is tagged
+    # split_across_<N>_hosts.
     local_targets_union: set[str] = set()
     for _, local_targets in targets_per_variant:
         local_targets_union.update(local_targets)
-    local_target_tags = query_target_tags(sorted(local_targets_union))
+    local_target_info = query_target_info(sorted(local_targets_union))
+    local_target_tags = {target: info.tags for target, info in local_target_info.items()}
+
+    def local_info(target: str) -> TargetInfo:
+        return local_target_info.get(target, TargetInfo(tags=[]))
 
     rbe_targets_all: set[str] = set()
     local_targets_all: set[str] = set()
     for (variant, _), (rbe_targets, local_targets) in zip(variant_tasks, targets_per_variant):
         task_refs = []
+        display_tasks = []
 
         # RBE-compatible suites: a task group whose tasks fetch results from the runner's batched
         # remote execution (activated late, after the runner produces build_events.json).
@@ -787,24 +855,36 @@ def main(outfile: Annotated[str, typer.Option()]):
             compile_variant = variant.expansion("compile_variant") or variant.name
             local_dep = {"name": "archive_dist_test", "variant": compile_variant}
             for target in local_targets:
-                task_ref = {"name": target, "activate": False, "depends_on": [gen_dep, local_dep]}
                 # A suite tagged requires_large_host / requires_xlarge_host runs on this variant's
                 # large / xlarge distro. Set run_on on
                 # the task ref (not the shared standalone task) so each variant gets its own distro.
                 large_distro_name = resolve_large_host_distro(variant, target, local_target_tags)
-                if large_distro_name:
-                    task_ref["run_on"] = [large_distro_name]
-                task_refs.append(task_ref)
+                host_count = local_info(target).host_count
+                names = [host_shard_task_name(target, i, host_count) for i in range(host_count)]
+                for name in names:
+                    task_ref = {"name": name, "activate": False, "depends_on": [gen_dep, local_dep]}
+                    if large_distro_name:
+                        task_ref["run_on"] = [large_distro_name]
+                    task_refs.append(task_ref)
+                # The hosts' tasks show up as one task, named after the suite like any other.
+                if host_count > 1:
+                    display_tasks.append({"name": target, "execution_tasks": names})
 
         if task_refs:
             build_variant = BuildVariant(name=variant.name).as_dict()
             build_variant["tasks"] = task_refs
+            if display_tasks:
+                build_variant["display_tasks"] = display_tasks
             project["buildvariants"].append(build_variant)
 
     project["tasks"] = [
         make_results_task(target, resmoke_disable_rbe=False, virtual=True)
         for target in rbe_targets_all
-    ] + [make_local_results_task(target) for target in local_targets_all]
+    ] + [
+        task
+        for target in local_targets_all
+        for task in make_local_results_tasks(target, local_info(target))
+    ]
 
     with open(outfile, "w") as f:
         f.write(json.dumps(project, indent=4))

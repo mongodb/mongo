@@ -20,6 +20,8 @@ fi
 # resmoke_test_targets the task was configured with down to that single target.
 if [[ -n "${auto_reverter_context:-}" ]]; then
     auto_reverter_target="$(jq -r '.failing_task // empty' <<<"${auto_reverter_context}")"
+    # A suite that is split over hosts fails in a task like <target>_host_0_of_3.
+    auto_reverter_target="$(sed -E 's/_host_[0-9]+_of_[0-9]+$//' <<<"${auto_reverter_target}")"
     if [[ -n "${auto_reverter_target}" ]]; then
         echo "auto_reverter_context set; running only ${auto_reverter_target}."
         targets="${auto_reverter_target}"
@@ -87,6 +89,14 @@ build_ci_flags() {
 
     if [[ "${resmoke_disable_rbe}" == "true" ]]; then
         ci_flags+=" --//bazel/resmoke:installed_dist_test"
+    fi
+
+    # Run only this host's share of a suite that is split over several hosts, with fewer shards than
+    # the suite has as a whole.
+    if [[ -n "${resmoke_host_shard_count:-}" ]]; then
+        ci_flags+=" --test_sharding_strategy=forced=${resmoke_shards_per_host}"
+        ci_flags+=" --test_arg=--hostShardIndex=${resmoke_host_shard_index}"
+        ci_flags+=" --test_arg=--hostShardCount=${resmoke_host_shard_count}"
     fi
 
     # Thread the mongot expansions to the flags consumed by
