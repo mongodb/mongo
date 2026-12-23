@@ -9,7 +9,6 @@
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/generic_argument_util.h"
-#include "mongo/db/global_catalog/ddl/placement_history_commands_gen.h"
 #include "mongo/db/global_catalog/ddl/sharding_catalog_manager.h"
 #include "mongo/db/global_catalog/ddl/sharding_coordinator.h"
 #include "mongo/db/global_catalog/ddl/sharding_coordinator_gen.h"
@@ -578,19 +577,6 @@ private:
             }
         }
 
-        // The content of config.placementHistory needs to be recomputed after ensuring that all
-        // shards (including a possible embedded config server) reached the kComplete FCV phase, so
-        // that the routine has to be invoked here (rather than embedding it within
-        // _upgradeServerMetadata()).
-        // Such a choice takes also into account the possibility that a series of config server
-        // stepdown events causes the cluster to reach the "FCV upgraded" state without never
-        // executing _resetPlacementHistory(): if this occurs, change stream readers will still have
-        // the capability of detecting the issue at targeting time and lazily remediate it.
-        // TODO (SERVER-98118): Remove once v9.0 become last-lts.
-        if (isConfigsvr) {
-            _resetPlacementHistory(opCtx, requestedVersion);
-        }
-
         // TODO (SERVER-97816): Remove once 9.0 becomes last lts.
         if (isConfigsvr &&
             feature_flags::gUseTopologyChangeCoordinators.isEnabledOnVersion(requestedVersion)) {
@@ -610,28 +596,6 @@ private:
             // and the legacy cache collections are no longer read from, so they can be dropped.
             dropLegacyShardCacheCollections(opCtx);
         }
-    }
-
-    // TODO (SERVER-98118): Remove once v9.0 become last-lts.
-    void _resetPlacementHistory(OperationContext* opCtx, const FCV requestedVersion) {
-        if (!feature_flags::gFeatureFlagChangeStreamPreciseShardTargeting.isEnabledOnVersion(
-                requestedVersion)) {
-            return;
-        }
-
-        ConfigsvrResetPlacementHistory configsvrRequest;
-        configsvrRequest.setDbName(DatabaseName::kAdmin);
-        configsvrRequest.setWriteConcern(defaultMajorityWriteConcern());
-
-        const auto& configShard = ShardingCatalogManager::get(opCtx)->localConfigShard();
-        const auto response =
-            configShard->runCommand(opCtx,
-                                    ReadPreferenceSetting{ReadPreference::PrimaryOnly},
-                                    DatabaseName::kAdmin,
-                                    configsvrRequest.toBSON(),
-                                    Shard::RetryPolicy::kIdempotent);
-
-        uassertStatusOK(Shard::CommandResponse::getEffectiveStatus(response));
     }
 
     /**
