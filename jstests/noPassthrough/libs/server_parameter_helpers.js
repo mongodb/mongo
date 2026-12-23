@@ -46,7 +46,9 @@ export function setParameters(conn, paramsToSet) {
 export function setParameterOnAllNonConfigNodes(conn, field, value) {
     assert(
         !(TestData.addRemoveShard || TestData.hasRandomShardsAddedRemoved),
-        "Cannot safely execute setParameterOnAllNonConfigNodes in a test suite where the cluster topology is unstable (e.g., shards are being added or removed). Please add the assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
+        "Cannot safely execute setParameterOnAllNonConfigNodes in a test suite where the cluster " +
+            "topology is unstable (e.g., shards are being added or removed). Please add the " +
+            "assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
     );
     const hostList = DiscoverTopology.findNonConfigNodes(conn);
     for (let host of hostList) {
@@ -58,7 +60,9 @@ export function setParameterOnAllNonConfigNodes(conn, field, value) {
 export function setParametersOnAllNonConfigNodes(conn, paramsToSet) {
     assert(
         !(TestData.addRemoveShard || TestData.hasRandomShardsAddedRemoved),
-        "Cannot safely execute setParametersOnAllNonConfigNodes in a test suite where the cluster topology is unstable (e.g., shards are being added or removed). Please add the assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
+        "Cannot safely execute setParametersOnAllNonConfigNodes in a test suite where the " +
+            "cluster topology is unstable (e.g., shards are being added or removed). Please add " +
+            "the assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
     );
     const hostList = DiscoverTopology.findNonConfigNodes(conn);
     for (let host of hostList) {
@@ -67,24 +71,129 @@ export function setParametersOnAllNonConfigNodes(conn, paramsToSet) {
     }
 }
 
-export function runWithParamsAllNonConfigNodes(db, paramsToSet, fn) {
-    let paramsToGet = {};
-    for (const flag of Object.keys(paramsToSet)) {
-        assert.neq(flag, "setParameter");
-        paramsToGet[flag] = 1;
+/**
+ * Commits and clears any transaction the multi_stmt_txn passthrough override has pending on the
+ * caller's connection. That override tracks pending transaction operations in shell-global state
+ * and force-commits them on whatever connection the next transaction-incompatible command arrives
+ * on (see setupTransactionCommand in network_error_and_txn_override.js). The per-node setParameter
+ * commands issued by runWithParamsAllNonConfigNodes run on direct node connections, so without
+ * this flush a pending commit would be misdirected to a shard node and fail with
+ * NoSuchTransaction or NotWritablePrimary. ping does not support transactions, so it triggers the
+ * commit on the correct connection; afterwards the per-node commands pass through untouched. A
+ * best-effort flush is enough: if the caller's connection is unreachable there is nothing pending
+ * to commit on it.
+ */
+function flushPendingTxnOnCallerConn(db) {
+    if (!TestData.networkErrorAndTxnOverrideConfig?.wrapCRUDinTransactions) {
+        return;
     }
-    let prevVals = assert.commandWorked(db.adminCommand({getParameter: 1, ...paramsToGet}));
     try {
-        setParametersOnAllNonConfigNodes(db.getMongo(), paramsToSet);
+        assert.commandWorked(db.adminCommand({ping: 1}));
+    } catch (e) {
+        if (!isNetworkError(e)) {
+            throw e;
+        }
+        jsTest.log.info("Skipping pending-transaction flush on unreachable caller connection", {
+            error: tojson(e),
+        });
+    }
+}
+
+/**
+ * Restores parameters on a single host in reverse application order so any intra-node parameter
+ * dependencies unwind cleanly. fn() may have stopped or restarted the node, so this opens a fresh
+ * connection instead of reusing one from when the parameters were captured, and skips the host if
+ * it is no longer reachable.
+ */
+function restoreParamsOnNode(host, priorValues) {
+    let node;
+    let currentParam;
+    try {
+        node = new Mongo(host);
+        for (const [name, value] of Object.entries(priorValues).reverse()) {
+            currentParam = name;
+            assert.commandWorked(node.adminCommand({setParameter: 1, [name]: value}));
+        }
+    } catch (e) {
+        // There is nothing to restore on a host that is no longer reachable. Other command
+        // failures should still fail the test.
+        if (!isNetworkError(e)) {
+            throw e;
+        }
+        jsTest.log.info("Skipping restore on unreachable node", {
+            host,
+            param: currentParam,
+            error: tojson(e),
+        });
+    } finally {
+        node?.close();
+    }
+}
+
+/**
+ * Temporarily sets each server parameter in 'paramsToSet' on every non-config node in the cluster,
+ * invokes 'fn()', and restores each node to its own prior values before returning (even if 'fn()'
+ * throws). Prior values are captured and restored per node because nodes (e.g. mongos vs. shards)
+ * can start with different settings.
+ *
+ * Requires a stable shard list (assumes_stable_shard_list) and forbids including 'setParameter' in
+ * 'paramsToSet'. Restores reconnect per host and skip nodes that are no longer reachable.
+ */
+export function runWithParamsAllNonConfigNodes(db, paramsToSet, fn) {
+    assert(
+        !(TestData.addRemoveShard || TestData.hasRandomShardsAddedRemoved),
+        "Cannot safely execute runWithParamsAllNonConfigNodes in a test suite where the cluster " +
+            "topology is unstable (e.g., shards are being added or removed). Please add the " +
+            "assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
+    );
+    const fields = Object.keys(paramsToSet);
+    assert(!fields.includes("setParameter"), "paramsToSet must not include setParameter");
+
+    // The capture/set loop below issues commands on direct per-node connections; make sure no
+    // multi_stmt_txn override transaction is pending on the caller's connection first.
+    flushPendingTxnOnCallerConn(db);
+
+    const nodeStates = [];
+    try {
+        for (const host of DiscoverTopology.findNonConfigNodes(db.getMongo())) {
+            // fn() may stop or restart this node, invalidating any connection opened here.
+            // Remember the host instead and reconnect for the restore.
+            const state = {host, priorValues: {}};
+            nodeStates.push(state);
+            const node = new Mongo(host);
+            try {
+                // setParameter reports the previous value only when a single parameter is set, so
+                // set them one at a time. Taking the prior value from the same command that changes
+                // it keeps each node's restore independent of the values on any other node.
+                for (const [name, value] of Object.entries(paramsToSet)) {
+                    const response = assert.commandWorked(
+                        node.adminCommand({setParameter: 1, [name]: value}),
+                    );
+                    if (response.hasOwnProperty("was")) {
+                        state.priorValues[name] = response.was;
+                    }
+                }
+            } finally {
+                node.close();
+            }
+        }
         return fn();
     } finally {
-        // Only restore parameters that were originally in paramsToSet
-        let paramsToRestore = Object.fromEntries(
-            Object.keys(paramsToSet)
-                .filter((flag) => prevVals.hasOwnProperty(flag))
-                .map((flag) => [flag, prevVals[flag]]),
-        );
-        setParametersOnAllNonConfigNodes(db.getMongo(), paramsToRestore);
+        // Restore each node to the value it actually had, even if fn() throws.
+        restoreParamsOnAllNodes(db, nodeStates);
+    }
+}
+
+/**
+ * Restores every node's captured parameter values. Nodes are independent, so they are restored in
+ * capture order while parameters within each node are restored in reverse order. fn() may have left
+ * a multi_stmt_txn override transaction pending on the caller's connection; commit it there before
+ * touching per-node connections (see flushPendingTxnOnCallerConn).
+ */
+function restoreParamsOnAllNodes(db, nodeStates) {
+    flushPendingTxnOnCallerConn(db);
+    for (const {host, priorValues} of nodeStates) {
+        restoreParamsOnNode(host, priorValues);
     }
 }
 
