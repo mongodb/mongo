@@ -2,12 +2,12 @@
  * Tests that serverStatus contains a catalogStats section.
  * @tags: [
  *   requires_persistence,
- *   requires_profiling,
  *   requires_replication,
  * ]
  */
 import {areViewlessTimeseriesEnabled} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {PersistenceProviderUtil} from "jstests/libs/server-rss/persistence_provider_util.js";
 
 const replSet = new ReplSetTest({nodes: 2});
 replSet.startSet();
@@ -16,6 +16,14 @@ replSet.initiate();
 let primary = replSet.getPrimary();
 let db1 = primary.getDB("db1");
 let db2 = primary.getDB("db2");
+
+// Disaggregated storage does not support local collections (including system.profile / profiling level > 0).
+const supportsProfiling = PersistenceProviderUtil.allNodesHavePropertyWithValue(
+    primary,
+    "supportsLocalCollections",
+    true,
+);
+const expectedSystemProfileCount = supportsProfiling ? 1 : 0;
 
 const assertCatalogStats = (db, assertFn) => {
     assertFn(db.serverStatus().catalogStats);
@@ -50,19 +58,21 @@ if (!areViewlessTimeseriesEnabled(db1)) {
     internalCollectionsCreated += 1;
 }
 
-// Create the profile collection.
-assert.commandWorked(db1.setProfilingLevel(2, 0));
-assert.eq(1, db1.coll.find({}).itcount());
-internalCollectionsCreated += 1;
+if (supportsProfiling) {
+    // Create the profile collection.
+    assert.commandWorked(db1.setProfilingLevel(2, 0));
+    assert.eq(1, db1.coll.find({}).itcount());
+    internalCollectionsCreated += 1;
 
-// Turn off profiler to avoid creating extra collections.
-assert.commandWorked(db1.setProfilingLevel(0, 100));
+    // Turn off profiler to avoid creating extra collections.
+    assert.commandWorked(db1.setProfilingLevel(0, 100));
+}
 
 assertCatalogStats(db1, (stats) => {
     assert.eq(1, stats.capped);
     assert.eq(1, stats.clustered);
     assert.eq(3, stats.collections);
-    assert.eq(1, stats.systemProfile);
+    assert.eq(expectedSystemProfileCount, stats.systemProfile);
     assert.eq(1, stats.timeseries);
     assert.eq(1, stats.views);
     assert.eq(internalCollectionsAtStart + internalCollectionsCreated, stats.internalCollections);
@@ -75,7 +85,7 @@ assertCatalogStats(db1, (stats) => {
     assert.eq(1, stats.capped);
     assert.eq(1, stats.clustered);
     assert.eq(3, stats.collections);
-    assert.eq(1, stats.systemProfile);
+    assert.eq(expectedSystemProfileCount, stats.systemProfile);
     assert.eq(1, stats.timeseries);
     assert.eq(1, stats.views);
     assert.eq(internalCollectionsAtStart + internalCollectionsCreated, stats.internalCollections);
@@ -102,7 +112,7 @@ assertCatalogStats(db1, (stats) => {
     assert.eq(2, stats.capped);
     assert.eq(2, stats.clustered);
     assert.eq(6, stats.collections);
-    assert.eq(1, stats.systemProfile);
+    assert.eq(expectedSystemProfileCount, stats.systemProfile);
     assert.eq(2, stats.timeseries);
     assert.eq(2, stats.views);
     assert.eq(internalCollectionsAtStart + internalCollectionsCreated, stats.internalCollections);
@@ -120,7 +130,7 @@ assertCatalogStats(db1, (stats) => {
     assert.eq(2, stats.capped);
     assert.eq(2, stats.clustered);
     assert.eq(6, stats.collections);
-    assert.eq(1, stats.systemProfile);
+    assert.eq(expectedSystemProfileCount, stats.systemProfile);
     assert.eq(2, stats.timeseries);
     assert.eq(2, stats.views);
     assert.eq(internalCollectionsAtStart + internalCollectionsCreated, stats.internalCollections);
@@ -142,7 +152,7 @@ assertCatalogStats(db1, (stats) => {
     assert.eq(1, stats.capped);
     assert.eq(1, stats.clustered);
     assert.eq(3, stats.collections);
-    assert.eq(1, stats.systemProfile);
+    assert.eq(expectedSystemProfileCount, stats.systemProfile);
     assert.eq(1, stats.timeseries);
     assert.eq(1, stats.views);
     assert.eq(internalCollectionsAtStart + internalCollectionsCreated, stats.internalCollections);
@@ -151,8 +161,8 @@ assertCatalogStats(db1, (stats) => {
 
 db1.dropDatabase();
 
-// The system.views and system.profile collections should be dropped.
-internalCollectionsCreated -= 2;
+// The system.views (and system.profile if created) collections should be dropped.
+internalCollectionsCreated -= 1 + expectedSystemProfileCount;
 
 assertCatalogStats(db1, (stats) => {
     assert.eq(1, stats.capped);
