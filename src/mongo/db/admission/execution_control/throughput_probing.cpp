@@ -11,6 +11,7 @@
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/processinfo.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/testing_proctor.h"
 
 #include <algorithm>
@@ -276,10 +277,12 @@ void ThroughputProbing::_probeDown(OperationContext* opCtx, double throughput) {
     _stats.timesProbedDown.fetchAndAdd(1);
 }
 
-void ThroughputProbing::_resize(OperationContext* opCtx,
-                                TicketHolder* ticketholder,
-                                int newTickets) {
+ThroughputProbing::ResizeOutcome ThroughputProbing::_resize(OperationContext* opCtx,
+                                                             TicketHolder* ticketholder,
+                                                             int newTickets) {
     Timer timer;
+    const int before = ticketholder->outof();
+    const bool shrinking = newTickets < before;
     auto finishedBefore = ticketholder->numFinishedProcessing();
     auto deadline = Date_t::now() + Milliseconds(gStallDetectionTimeoutMs.load());
 
@@ -288,31 +291,87 @@ void ThroughputProbing::_resize(OperationContext* opCtx,
     auto elapsed = timer.elapsed();
     _stats.resizeDurationMicros.fetchAndAdd(durationCount<Microseconds>(elapsed));
 
-    if (!success) {
-        auto throughput = ticketholder->numFinishedProcessing() - finishedBefore;
-        const auto desc = ticketholder == _readTicketHolder ? "reads" : "writes";
-        LOGV2_WARNING(8373000,
-                      "Unable to acquire a ticket within deadline, which indicates the "
-                      "system is stalled",
-                      "ticketPool"_attr = desc,
-                      "total"_attr = ticketholder->outof(),
-                      "target"_attr = newTickets,
-                      "throughput"_attr = throughput,
-                      "queued"_attr = ticketholder->queued(),
-                      "stalled"_attr = elapsed);
-
-        if (TestingProctor::instance().isEnabled()) {
-            dumpLockManager();
-        }
+    if (success) {
+        return ResizeOutcome::kCompleted;
     }
+
+    auto throughput = ticketholder->numFinishedProcessing() - finishedBefore;
+    const auto desc = ticketholder == _readTicketHolder ? "reads" : "writes";
+    LOGV2_WARNING(8373000,
+                  "Unable to acquire a ticket within deadline, which indicates the "
+                  "system is stalled",
+                  "ticketPool"_attr = desc,
+                  "total"_attr = ticketholder->outof(),
+                  "target"_attr = newTickets,
+                  "throughput"_attr = throughput,
+                  "queued"_attr = ticketholder->queued(),
+                  "stalled"_attr = elapsed);
+
+    if (TestingProctor::instance().isEnabled()) {
+        dumpLockManager();
+    }
+
+    // Completions per microsecond, matching _stableThroughput. A shrink that cannot take a ticket
+    // back while work is still completing at the stable rate is the wrong direction: the pool is
+    // full and the host is still making progress. A collapse in that rate is saturation, and the
+    // caller must not open the pool.
+    const auto elapsedMicros = durationCount<Microseconds>(elapsed);
+    const double rate = elapsedMicros > 0 ? static_cast<double>(throughput) / elapsedMicros : 0;
+    if (shrinking && _stableThroughput > 0 && rate >= _stableThroughput) {
+        return ResizeOutcome::kStalledProgressing;
+    }
+    return ResizeOutcome::kStalledSaturated;
+}
+
+void ThroughputProbing::_applyTargets(OperationContext* opCtx, int newRead, int newWrite) {
+    const auto readOutcome = _resize(opCtx, _readTicketHolder, newRead);
+    const auto writeOutcome = _resize(opCtx, _writeTicketHolder, newWrite);
+    if (_reversingStall || (readOutcome != ResizeOutcome::kStalledProgressing &&
+                            writeOutcome != ResizeOutcome::kStalledProgressing)) {
+        return;
+    }
+
+    // The failed acquire already consumed the stall deadline on this tick. Open the pool by
+    // releasing tickets only. _increaseConcurrency targets stable * (1 + step), which can sit
+    // below the current pool after a failed shrink and would block again inside acquire.
+    _reversingStall = true;
+    ScopeGuard clearReversing([&] { _reversingStall = false; });
+
+    auto [probeRead, probeWrite] =
+        newReadWriteConcurrencies(_stableConcurrency, 1 + gStepMultiple.load());
+    const int readNow = _readTicketHolder->outof();
+    const int writeNow = _writeTicketHolder->outof();
+    if (probeRead == readNow) {
+        ++probeRead;
+    }
+    if (probeWrite == writeNow) {
+        ++probeWrite;
+    }
+    if (probeRead < readNow) {
+        probeRead = readNow;
+    }
+    if (probeWrite < writeNow) {
+        probeWrite = writeNow;
+    }
+    if (probeRead == readNow && probeWrite == writeNow) {
+        return;
+    }
+
+    _state = ProbingState::kUp;
+    LOGV2_DEBUG(14224200,
+                3,
+                "Throughput Probing: stalled shrink while completions held, probing up",
+                "stableThroughput"_attr = _stableThroughput,
+                "readConcurrency"_attr = probeRead,
+                "writeConcurrency"_attr = probeWrite);
+    _applyTargets(opCtx, probeRead, probeWrite);
 }
 
 void ThroughputProbing::_resetConcurrency(OperationContext* opCtx) {
     auto [newReadConcurrency, newWriteConcurrency] =
         newReadWriteConcurrencies(_stableConcurrency, 1);
 
-    _resize(opCtx, _readTicketHolder, newReadConcurrency);
-    _resize(opCtx, _writeTicketHolder, newWriteConcurrency);
+    _applyTargets(opCtx, newReadConcurrency, newWriteConcurrency);
 
     LOGV2_DEBUG(7796900,
                 3,
@@ -332,8 +391,7 @@ void ThroughputProbing::_increaseConcurrency(OperationContext* opCtx) {
         ++newWriteConcurrency;
     }
 
-    _resize(opCtx, _readTicketHolder, newReadConcurrency);
-    _resize(opCtx, _writeTicketHolder, newWriteConcurrency);
+    _applyTargets(opCtx, newReadConcurrency, newWriteConcurrency);
 
     LOGV2_DEBUG(7796901,
                 3,
@@ -353,8 +411,7 @@ void ThroughputProbing::_decreaseConcurrency(OperationContext* opCtx) {
         --newWriteConcurrency;
     }
 
-    _resize(opCtx, _readTicketHolder, newReadConcurrency);
-    _resize(opCtx, _writeTicketHolder, newWriteConcurrency);
+    _applyTargets(opCtx, newReadConcurrency, newWriteConcurrency);
 
     LOGV2_DEBUG(7796902,
                 3,

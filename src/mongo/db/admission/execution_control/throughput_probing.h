@@ -84,7 +84,20 @@ private:
     void _increaseConcurrency(OperationContext* opCtx);
     void _decreaseConcurrency(OperationContext* opCtx);
 
-    void _resize(OperationContext* opCtx, TicketHolder* ticketholder, int newTickets);
+    // Result of one TicketHolder resize. A shrink that cannot acquire a ticket before the stall
+    // deadline is either still completing work (kStalledProgressing) or no longer completing work
+    // (kStalledSaturated).
+    enum class ResizeOutcome {
+        kCompleted,
+        kStalledProgressing,
+        kStalledSaturated,
+    };
+
+    ResizeOutcome _resize(OperationContext* opCtx, TicketHolder* ticketholder, int newTickets);
+
+    // Applies the read and write targets. When a shrink stalls but operations kept completing at
+    // the stable rate, cancels the shrink in this tick and probes up instead.
+    void _applyTargets(OperationContext* opCtx, int newRead, int newWrite);
 
     void _initState();
 
@@ -100,6 +113,9 @@ private:
     int64_t _prevNumFinishedProcessing = -1;
 
     Timer _timer;
+
+    // Guards the stall-to-probe-up path so the increase it triggers does not reverse again.
+    bool _reversingStall = false;
 
     struct Stats {
         void serialize(BSONObjBuilder& builder) const;
