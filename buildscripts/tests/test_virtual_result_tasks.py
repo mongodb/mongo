@@ -439,6 +439,11 @@ class TestUploadToTrunk(_TmpDirTest):
         self.assertEqual(env["TRUNK_API_V2_TOKEN"], "token")
         self.assertEqual(env["TRUNK_ORG_URL_SLUG"], "mongodb")
 
+    def test_uses_the_tasks_trunk_cli_dir(self):
+        with patch.dict(os.environ, {"TRUNK_CLI_DIR": "/task/trunk-cli"}):
+            vrt.upload_to_trunk(self.ctx, self.staged)
+        self.assertEqual(self.run.call_args.kwargs["env"]["TRUNK_CLI_DIR"], "/task/trunk-cli")
+
     def test_logs_to_the_staging(self):
         vrt.upload_to_trunk(self.ctx, self.staged)
         stdout = self.run.call_args.kwargs["stdout"]
