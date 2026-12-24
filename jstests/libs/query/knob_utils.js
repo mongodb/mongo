@@ -94,12 +94,12 @@ function restoreSettingsOnNode(
             );
         }
     } catch (e) {
-        // There is nothing to restore on a host that is no longer reachable. Other command
-        // failures should still fail the test.
-        if (!isNetworkError(e)) {
+        // There is nothing to restore on a host that is unreachable or shutting down. Other
+        // command failures should still fail the test.
+        if (!isNetworkError(e) && !ErrorCodes.isShutdownError(e?.code)) {
             throw e;
         }
-        jsTest.log.info("Skipping restore on unreachable node", {
+        jsTest.log.info("Skipping restore on unreachable or shutting-down node", {
             host,
             error: tojson(e),
         });
