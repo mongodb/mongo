@@ -105,9 +105,10 @@ export const $config = (function () {
                 acceptedErrorCodes.push(ErrorCodes.ShardNotFound);
             }
             // Both config shard transitions and random shard removals can run a concurrent
-            // movePrimary while draining a shard.
+            // movePrimary while draining a shard. Joining the hook's movePrimary coordinator can
+            // also surface 9046501 from movePrimaryFailIfNeedToCloneMovableCollections.
             if (TestData.shardsAddedRemoved || TestData.hasRandomShardsAddedRemoved) {
-                acceptedErrorCodes.push(ErrorCodes.ConflictingOperationInProgress);
+                acceptedErrorCodes.push(ErrorCodes.ConflictingOperationInProgress, 9046501);
             }
 
             jsTestLog("Executing movePrimary to shard: " + toShard);
