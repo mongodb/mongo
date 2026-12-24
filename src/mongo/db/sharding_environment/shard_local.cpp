@@ -57,7 +57,8 @@ StatusWith<Shard::CommandResponse> ShardLocal::_runCommand(
     const TargetingMetadata& targetingMetadata,
     const DatabaseName& dbName,
     Milliseconds maxTimeMSOverrideUnused,
-    const BSONObj& cmdObj) {
+    const BSONObj& cmdObj,
+    TimeoutPolicy /* timeoutPolicy */) {
     return _rsLocalClient.runCommandOnce(opCtx, dbName, cmdObj);
 }
 

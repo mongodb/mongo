@@ -401,17 +401,24 @@ public:
                                            const BSONObj& cmdObj,
                                            RetryPolicy retryPolicy);
 
+    enum class TimeoutPolicy {
+        kMaxTimeMS,
+        kNetworkTimeout,
+    };
+
     /**
-     * Same as runCommandWithIndefiniteRetries, but will only retry failed operations up to 3
-     * times, regardless of the retryPolicy or the remaining maxTimeMs.
-     * Wherever possible this method should be avoided in favor of runCommandWithIndefiniteRetries.
+     * Like runCommand above, with a timeout override for each attempt. With kNetworkTimeout, a
+     * request that hits the override locally returns NetworkTimeout to the retry policy. An
+     * earlier OperationContext deadline or a timeout returned by the remote command retains
+     * its original semantics.
      */
     StatusWith<CommandResponse> runCommand(OperationContext* opCtx,
                                            const ReadPreferenceSetting& readPref,
                                            const DatabaseName& dbName,
                                            const BSONObj& cmdObj,
                                            Milliseconds maxTimeMSOverride,
-                                           RetryPolicy retryPolicy);
+                                           RetryPolicy retryPolicy,
+                                           TimeoutPolicy timeoutPolicy = TimeoutPolicy::kMaxTimeMS);
 
     /**
      * Schedules the command to be sent to the shard asynchronously. Does not provide any guarantee
@@ -547,13 +554,15 @@ protected:
                                                     RetryPolicy retryPolicy);
 
 private:
-    StatusWith<CommandResponse> _runCommandImpl(OperationContext* opCtx,
-                                                const ReadPreferenceSetting& readPref,
-                                                const DatabaseName& dbName,
-                                                const BSONObj& cmdObj,
-                                                Milliseconds maxTimeMSOverride,
-                                                RetryPolicy retryPolicy,
-                                                std::int32_t maxRetryAttempt);
+    StatusWith<CommandResponse> _runCommandImpl(
+        OperationContext* opCtx,
+        const ReadPreferenceSetting& readPref,
+        const DatabaseName& dbName,
+        const BSONObj& cmdObj,
+        Milliseconds maxTimeMSOverride,
+        RetryPolicy retryPolicy,
+        std::int32_t maxRetryAttempt,
+        TimeoutPolicy timeoutPolicy = TimeoutPolicy::kMaxTimeMS);
     /**
      * Runs the specified command against the shard backed by this object with a timeout set to
      * the minimum of maxTimeMSOverride or the timeout of the OperationContext.
@@ -562,12 +571,14 @@ private:
      *
      * NOTE: LocalShard implementation will not return a valid host and so should be ignored.
      */
-    virtual StatusWith<CommandResponse> _runCommand(OperationContext* opCtx,
-                                                    const ReadPreferenceSetting& readPref,
-                                                    const TargetingMetadata& targetingMetadata,
-                                                    const DatabaseName& dbname,
-                                                    Milliseconds maxTimeMSOverride,
-                                                    const BSONObj& cmdObj) = 0;
+    virtual StatusWith<CommandResponse> _runCommand(
+        OperationContext* opCtx,
+        const ReadPreferenceSetting& readPref,
+        const TargetingMetadata& targetingMetadata,
+        const DatabaseName& dbname,
+        Milliseconds maxTimeMSOverride,
+        const BSONObj& cmdObj,
+        TimeoutPolicy timeoutPolicy = TimeoutPolicy::kMaxTimeMS) = 0;
 
     virtual RetryStrategy::Result<QueryResponse> _runExhaustiveCursorCommand(
         OperationContext* opCtx,

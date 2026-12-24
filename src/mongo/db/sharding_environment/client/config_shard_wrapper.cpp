@@ -74,11 +74,17 @@ StatusWith<Shard::CommandResponse> ConfigShardWrapper::_runCommand(
     const ReadPreferenceSetting& readPref,
     const TargetingMetadata& targetingMetadata,
     const DatabaseName& dbName,
-    Milliseconds maxTimeMSOverrideUnused,
-    const BSONObj& cmdObj) {
+    Milliseconds maxTimeMSOverride,
+    const BSONObj& cmdObj,
+    TimeoutPolicy timeoutPolicy) {
     const auto readPrefWithConfigTime = _attachConfigTimeToMinClusterTime(opCtx, readPref);
-    return _configShard->_runCommand(
-        opCtx, readPrefWithConfigTime, targetingMetadata, dbName, maxTimeMSOverrideUnused, cmdObj);
+    return _configShard->_runCommand(opCtx,
+                                     readPrefWithConfigTime,
+                                     targetingMetadata,
+                                     dbName,
+                                     maxTimeMSOverride,
+                                     cmdObj,
+                                     timeoutPolicy);
 }
 
 RetryStrategy::Result<Shard::QueryResponse> ConfigShardWrapper::_runExhaustiveCursorCommand(
