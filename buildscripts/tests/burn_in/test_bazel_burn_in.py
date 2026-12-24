@@ -54,6 +54,32 @@ MOCK_LIST_COMPREHENSION = """[
 ]"""
 
 
+class TestParseBurnInTargets(unittest.TestCase):
+    """Test that parse_burn_in_targets undoes burn_in_target_name."""
+
+    def test_finds_the_suite_and_test_of_each_target(self):
+        tests = {"jstests/core/find.js", "jstests/core/find_one.js", "src/mongo/x/jstests/find.js"}
+        expected = {
+            under_test.BurnInTargetInfo(under_test.burn_in_target_name(suite, test), suite, test)
+            for suite in ("//jstests/suites/a:core", "//jstests/suites/a:core_burn_in_suite")
+            for test in tests
+        }
+        names = [target.burn_in_target for target in expected]
+        self.assertEqual(under_test.parse_burn_in_targets(names, tests), expected)
+
+    def test_target_name(self):
+        self.assertEqual(
+            under_test.burn_in_target_name("//jstests/suites/a:core", "jstests/core/find.js"),
+            "//jstests/suites/a:core_burn_in_jstests_core_find.js",
+        )
+
+    def test_unknown_test_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "other.js"):
+            under_test.parse_burn_in_targets(
+                ["//jstests:core_burn_in_jstests_core_other.js"], {"jstests/core/find.js"}
+            )
+
+
 class TestParseBazelTarget(unittest.TestCase):
     """Tests for parse_bazel_target function."""
 
@@ -179,7 +205,7 @@ class TestCreateBurnInTarget(unittest.TestCase):
 
         under_test.create_burn_in_target(target_original, target_burn_in, "jstests/core/find.js")
 
-        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "1")
+        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "4")
 
     @patch(ns("buildozer.bd_move"))
     @patch(ns("buildozer.bd_remove"))
@@ -214,7 +240,7 @@ class TestCreateBurnInTarget(unittest.TestCase):
         mock_open_file.assert_called_once_with("jstests/BUILD.bazel", "a")
 
         mock_bd_set.assert_any_call([target_burn_in], "srcs", "//jstests/core:find.js")
-        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "1")
+        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "4")
 
         # Verify resmoke_args includes repeat parameters
         resmoke_args_calls = [
@@ -226,6 +252,7 @@ class TestCreateBurnInTarget(unittest.TestCase):
         self.assertIn("--repeatTestsMax=1000", resmoke_args_value)
         self.assertIn("--repeatTestsMin=2", resmoke_args_value)
         self.assertIn("--repeatTestsSecs=600.0", resmoke_args_value)
+        self.assertIn("--repeatTestsAcrossShards", resmoke_args_value)
 
     @patch(ns("buildozer.bd_move"))
     @patch(ns("buildozer.bd_remove"))
@@ -333,7 +360,7 @@ class TestCreateBurnInTarget(unittest.TestCase):
         # Assert - bd_set called 3 times for srcs, shard_count, and resmoke_args
         self.assertEqual(mock_bd_set.call_count, 3)
         mock_bd_set.assert_any_call([target_burn_in], "srcs", "//jstests/core:find.js")
-        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "1")
+        mock_bd_set.assert_any_call([target_burn_in], "shard_count", "4")
 
     @patch(ns("buildozer.bd_move"))
     @patch(ns("buildozer.bd_remove"))

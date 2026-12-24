@@ -161,16 +161,7 @@ maybe_generate_burn_in_targets() {
     fi
     echo "Generating burn-in test targets..."
     base_revision="$(git merge-base ${revision} HEAD)"
-    local build_status=0
-    bazel_evergreen_shutils::capture_bazel_phase build "$BAZEL_BINARY" \
-        build ${CONFIG_FLAGS} --remote_download_outputs=toplevel //... --build_tag_filters=resmoke_config || build_status=$?
-    # A burn-in runner can exit before the regular build-and-test cost report.
-    bazel_evergreen_shutils::report_remote_execution_cost
-    if [[ "$build_status" != 0 ]]; then
-        return "$build_status"
-    fi
-    bazel_evergreen_shutils::query_resmoke_configs "${BAZEL_BINARY}" "${CONFIG_FLAGS}" "resmoke_suite_configs.yml"
-    ${BAZEL_BINARY} run ${CONFIG_FLAGS} //buildscripts:bazel_burn_in -- generate-targets "$base_revision" || echo "Failed to generate burn-in targets"
+    ${BAZEL_BINARY} run ${CONFIG_FLAGS} //buildscripts:bazel_burn_in -- generate-targets "$base_revision" --targets "${targets}" || echo "Failed to generate burn-in targets"
 }
 
 # Targets whose build is deferred to the `bazel test` phase below, skipping the retried
@@ -224,6 +215,9 @@ VIRTUAL_TASK_FILES=(
 # execution; see log_remote_execution_cost.
 PREBUILD_BEP_FILE="build_events_prebuild.json"
 
+# BEP of a burn-in `bazel test` that failed before it finished the tests. Only read to price it.
+FIRST_TEST_BEP_FILE="build_events_first_test.json"
+
 # BEP files of the bazel invocations this execution ran, for log_remote_execution_cost. Tracked
 # rather than assumed: a result task starts with the runner's build_events.json already in place,
 # and it stays there if the pre-build fails before the test phase replaces it.
@@ -247,15 +241,65 @@ start_streaming_activation() {
     stream_pid=$!
 }
 
+# Run the tests, building whatever they still need. Leaves the result in the global RET.
+run_tests() {
+    local test_attempts=1
+
+    export RETRY_ON_FAIL=0
+    # Set the timeout for the test phase independently from the build phase:
+    build_timeout_seconds="${test_timeout_seconds:-${build_timeout_seconds:-}}"
+    export build_timeout_seconds
+
+    # Drop any BEP left by a previous execution of this task or by another bazel command, and the
+    # virtual task completions staged from it.
+    rm -f build_events.json engflow_links.json "$STREAMED_TASKS_FILE" "${VIRTUAL_TASK_FILES[@]}"
+    EXECUTED_BEP_FILES+=("build_events.json")
+
+    bazel_evergreen_shutils::retry_bazel_cmd $test_attempts "$BAZEL_BINARY" \
+        test ${ci_flags} ${bazel_args} ${bazel_compile_flags} ${task_compile_flags} ${patch_compile_flags} --build_event_json_file=build_events.json ${targets} &
+    local bazel_bg_pid=$!
+
+    start_streaming_activation "$bazel_bg_pid"
+
+    wait "$bazel_bg_pid"
+    RET=$?
+
+    if [[ -n "${stream_pid:-}" ]]; then
+        # Let the watcher do its final pass; it exits on its own once the bazel
+        # process above is gone.
+        wait "$stream_pid" || echo "WARNING: streaming activation watcher exited with an error."
+    fi
+}
+
 # Build with retries, then test. Leaves the result in the global RET.
 run_build_and_test() {
     local build_attempts=3
-    local test_attempts=1
     if [[ "${resmoke_disable_rbe}" == "true" ]]; then
         # Local exec runs a full suite serially on a single host, extend the
         # bazel-level timeout well beyond the remote-exec default so the run can finish.
         test_timeout_seconds=14400
         export test_timeout_seconds
+    fi
+
+    # Burn-in targets are almost always built from cached actions, but checking those takes minutes
+    # and would happen in both phases below. So run the tests right away, and only go through the
+    # phases if something other than a test failed.
+    if [[ "${generate_burn_in_targets}" == "true" ]]; then
+        local build_phase_timeout="${build_timeout_seconds:-}"
+        run_tests
+        case "$RET" in
+        0 | 3 | 4 | 124)
+            report_test_errors
+            return
+            ;;
+        esac
+        echo "bazel test failed with exit code $RET before finishing the tests. Building the targets with retries."
+        build_timeout_seconds="$build_phase_timeout"
+        # run_tests replaces build_events.json, so keep a copy to price this attempt.
+        EXECUTED_BEP_FILES=()
+        if cp build_events.json "$FIRST_TEST_BEP_FILE"; then
+            EXECUTED_BEP_FILES+=("$FIRST_TEST_BEP_FILE")
+        fi
     fi
 
     # Build the test targets before running them, retrying genuine build failures. `bazel
@@ -302,31 +346,11 @@ run_build_and_test() {
         echo "All requested targets are deferred to the test phase; skipping the pre-build."
     fi
 
-    export RETRY_ON_FAIL=0
-    # Set the timeout for the test phase independently from the build phase above:
-    build_timeout_seconds="${test_timeout_seconds:-${build_timeout_seconds:-}}"
-    export build_timeout_seconds
+    run_tests
+    report_test_errors
+}
 
-    # Drop any BEP left by a previous execution of this task or by another bazel command, and the
-    # virtual task completions staged from it.
-    rm -f build_events.json engflow_links.json "$STREAMED_TASKS_FILE" "${VIRTUAL_TASK_FILES[@]}"
-    EXECUTED_BEP_FILES+=("build_events.json")
-
-    bazel_evergreen_shutils::retry_bazel_cmd $test_attempts "$BAZEL_BINARY" \
-        test ${ci_flags} ${bazel_args} ${bazel_compile_flags} ${task_compile_flags} ${patch_compile_flags} --build_event_json_file=build_events.json ${targets} &
-    local bazel_bg_pid=$!
-
-    start_streaming_activation "$bazel_bg_pid"
-
-    wait "$bazel_bg_pid"
-    RET=$?
-
-    if [[ -n "${stream_pid:-}" ]]; then
-        # Let the watcher do its final pass; it exits on its own once the bazel
-        # process above is gone.
-        wait "$stream_pid" || echo "WARNING: streaming activation watcher exited with an error."
-    fi
-
+report_test_errors() {
     if [[ "$RET" -eq 124 ]]; then
         echo "Bazel timed out after ${build_timeout_seconds:-<unspecified>} seconds."
     elif [[ "$RET" != "0" ]]; then

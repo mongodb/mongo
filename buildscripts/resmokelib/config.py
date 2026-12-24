@@ -127,6 +127,7 @@ DEFAULTS = {
     "repeat_tests_max": None,
     "repeat_tests_min": None,
     "repeat_tests_secs": None,
+    "repeat_tests_across_shards": False,
     "replay_file": None,
     "report_file": None,
     "run_all_feature_flag_tests": False,
@@ -675,6 +676,9 @@ REPEAT_TESTS_MIN = None
 
 # If set, then each test is repeated the specified time (seconds) inside the suites.
 REPEAT_TESTS_SECS = None
+
+# If set, then every shard runs all tests, for its part of the repeats.
+REPEAT_TESTS_ACROSS_SHARDS = False
 
 # If set, then resmoke.py will write out a report file with the status of each test that ran.
 REPORT_FILE = None

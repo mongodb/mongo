@@ -278,6 +278,72 @@ class TestEnableUnreleasedRolloutFlags(unittest.TestCase):
         self.assertIn("deprecated", stderr.getvalue())
 
 
+class TestRepeatTestsAcrossShards(unittest.TestCase):
+    """The shards together must repeat the tests at least as often as a single shard would."""
+
+    REPEATS = ("--repeatTestsSecs=600", "--repeatTestsMin=2", "--repeatTestsMax=1000")
+
+    def setUp(self):
+        for name in (
+            "SHARD_INDEX",
+            "SHARD_COUNT",
+            "REPEAT_TESTS_SECS",
+            "REPEAT_TESTS_MIN",
+            "REPEAT_TESTS_MAX",
+            "REPEAT_TESTS_ACROSS_SHARDS",
+        ):
+            self.addCleanup(setattr, _config, name, getattr(_config, name))
+
+    def _repeats(self, *args):
+        with patch("pathlib.Path.exists", return_value=True):
+            parse_command_line(
+                ["run", "--suite=my_suite", *self.REPEATS, *args, "my_test.js"],
+                should_configure_otel=False,
+            )
+        return (_config.REPEAT_TESTS_SECS, _config.REPEAT_TESTS_MIN, _config.REPEAT_TESTS_MAX)
+
+    def test_divides_the_repeats_and_rounds_up(self):
+        self.assertEqual(
+            self._repeats("--repeatTestsAcrossShards", "--shardIndex=1", "--shardCount=4"),
+            (150, 1, 250),
+        )
+        self.assertEqual(
+            self._repeats("--repeatTestsAcrossShards", "--shardIndex=1", "--shardCount=3"),
+            (200, 1, 334),
+        )
+
+    def test_first_shard_keeps_the_minimum(self):
+        self.assertEqual(
+            self._repeats("--repeatTestsAcrossShards", "--shardIndex=0", "--shardCount=4"),
+            (150, 2, 250),
+        )
+
+    def test_first_shard_keeps_the_minimum_with_a_low_maximum(self):
+        args = ("--repeatTestsAcrossShards", "--repeatTestsMax=2", "--shardCount=4")
+        self.assertEqual(self._repeats(*args, "--shardIndex=0"), (150, 2, 2))
+        self.assertEqual(self._repeats(*args, "--shardIndex=1"), (150, 1, 1))
+
+    def test_minimum_above_the_maximum_is_an_error(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self._repeats(
+                "--repeatTestsAcrossShards",
+                "--repeatTestsMin=3",
+                "--repeatTestsMax=2",
+                "--shardIndex=0",
+                "--shardCount=4",
+            )
+
+    def test_a_single_shard_does_all_repeats(self):
+        self.assertEqual(
+            self._repeats("--repeatTestsAcrossShards", "--shardIndex=0", "--shardCount=1"),
+            (600, 2, 1000),
+        )
+        self.assertEqual(self._repeats("--repeatTestsAcrossShards"), (600, 2, 1000))
+
+    def test_off_by_default(self):
+        self.assertEqual(self._repeats("--shardIndex=1", "--shardCount=4"), (600, 2, 1000))
+
+
 class TestHostShardOptions(unittest.TestCase):
     """Bad host shard options must fail, as they could otherwise run nothing and pass."""
 

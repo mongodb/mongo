@@ -6,6 +6,7 @@ import configparser
 import datetime
 import glob
 import json
+import math
 import os
 import os.path
 import platform
@@ -310,6 +311,22 @@ def _validate_options(parser: argparse.ArgumentParser, args: dict):
         parser.error(
             "--archiveMode=directory must be used in combination with --archiveDirectory=DIR"
         )
+
+
+def _divide_repeats_over_shards(shard_index: int, shard_count: int):
+    """Give this shard its part of the repeats, rounded up so that the total does not shrink.
+
+    The first shard keeps the whole minimum, so that even a slow test still runs repeatedly on the
+    same fixture. That finds tests that don't clean up after themselves.
+    """
+    if _config.REPEAT_TESTS_SECS:
+        _config.REPEAT_TESTS_SECS /= shard_count
+    if _config.REPEAT_TESTS_MIN and shard_index != 0:
+        _config.REPEAT_TESTS_MIN = math.ceil(_config.REPEAT_TESTS_MIN / shard_count)
+    if _config.REPEAT_TESTS_MAX:
+        # Leave room for the whole minimum, unless it was already above the maximum.
+        needed = min(_config.REPEAT_TESTS_MIN or 0, _config.REPEAT_TESTS_MAX)
+        _config.REPEAT_TESTS_MAX = max(math.ceil(_config.REPEAT_TESTS_MAX / shard_count), needed)
 
 
 def _validate_config(parser: argparse.ArgumentParser):
@@ -972,6 +989,9 @@ flags in common: {common_set}
     _config.REPEAT_TESTS_MAX = config.pop("repeat_tests_max")
     _config.REPEAT_TESTS_MIN = config.pop("repeat_tests_min")
     _config.REPEAT_TESTS_SECS = config.pop("repeat_tests_secs")
+    _config.REPEAT_TESTS_ACROSS_SHARDS = config.pop("repeat_tests_across_shards")
+    if _config.REPEAT_TESTS_ACROSS_SHARDS and _config.SHARD_COUNT:
+        _divide_repeats_over_shards(_config.SHARD_INDEX, _config.SHARD_COUNT)
     _config.REPORT_FILE = config.pop("report_file")
     _config.SERVICE_EXECUTOR = config.pop("service_executor")
     _config.EXPORT_MONGOD_CONFIG = config.pop("export_mongod_config")

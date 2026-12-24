@@ -490,6 +490,12 @@ class TestGetTestsForKind(unittest.TestCase):
         actual.sort()
         self.assertEqual(actual, tests)
 
+    def test_repeating_tests_across_shards_runs_every_test_in_each_shard(self):
+        tests = ["1.js", "2.js", "3.js"]
+        with patch.object(under_test._config, "REPEAT_TESTS_ACROSS_SHARDS", True):
+            for shard in range(2):
+                self.assertEqual(self.suite.filter_tests_for_shard(tests, 2, shard), tests)
+
     def test_host_sharding_runs_every_test_on_one_host(self):
         tests = [f"jstests/noPassthrough/{i}.js" for i in range(1000)]
         shares = [self.suite.filter_tests_for_host(tests, 3, host) for host in range(3)]

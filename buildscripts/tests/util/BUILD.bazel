@@ -19,6 +19,18 @@ py_test(
 )
 
 py_test(
+    name = "test_buildozer_utils",
+    srcs = [
+        "__init__.py",
+        "test_buildozer_utils.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//buildscripts/util",
+    ],
+)
+
+py_test(
     name = "test_evergreen_retry",
     srcs = [
         "__init__.py",

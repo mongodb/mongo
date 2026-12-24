@@ -580,6 +580,30 @@ test_retry_bazel_cmd_does_not_retry_test_timeouts() {
     PATH="$old_path"
 }
 
+test_retry_bazel_cmd_reports_a_force_killed_timeout_as_a_timeout() {
+    local old_path="$PATH"
+    local seconds
+
+    # Only a kill after the full timeout is a timeout. An earlier one is e.g. an OOM kill.
+    for seconds in 1 0; do
+        setup_retry_test running
+        printf '%s\n' '#!/usr/bin/env bash' "sleep $seconds" 'exit 137' >"${RETRY_TMPDIR}/timeout"
+        chmod +x "${RETRY_TMPDIR}/timeout"
+        PATH="${RETRY_TMPDIR}:${old_path}"
+        build_timeout_seconds=$((seconds == 1 ? 1 : 100))
+
+        RETRY_STATUS=0
+        RETRY_OUTPUT="$(bazel_evergreen_shutils::retry_bazel_cmd 1 "$RETRY_FAKE_BAZEL" test //evergreen:fake_target 2>&1)" || RETRY_STATUS=$?
+        PATH="$old_path"
+
+        if [[ "$seconds" == 1 ]]; then
+            assert_eq "124" "$RETRY_STATUS" "a force-killed timeout should be reported as a timeout"
+        else
+            assert_eq "137" "$RETRY_STATUS" "a kill before the timeout should keep its exit code"
+        fi
+    done
+}
+
 test_windows_cross_rbe_enablement_preserves_other_hosts_and_rollback() {
     local actual
     actual=$(
@@ -1092,6 +1116,7 @@ test_provenance_build_invocation_file_selection
 test_toolchain_capture_preserves_analysis_only_target_modes
 test_timeout_prefix_uses_the_expected_fallback_for_each_execution_mode
 test_retry_bazel_cmd_does_not_retry_test_timeouts
+test_retry_bazel_cmd_reports_a_force_killed_timeout_as_a_timeout
 test_compute_local_arg_keeps_cross_rbe_for_ibm_run_mode
 test_windows_unittests_do_not_use_linux_remote_test_runner
 test_windows_cross_rbe_enablement_preserves_other_hosts_and_rollback

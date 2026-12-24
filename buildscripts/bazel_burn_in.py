@@ -19,6 +19,9 @@ Usage:
     # Generate burn-in test targets in BUILD.bazel files:
     python buildscripts/bazel_burn_in.py generate-targets <origin_rev>
 
+    # Or only some of them, which doesn't need the resmoke configs:
+    python buildscripts/bazel_burn_in.py generate-targets <origin_rev> --targets "<target> <target>"
+
     # Generate Evergreen tasks for burn-in tests:
     python buildscripts/bazel_burn_in.py generate-tasks <origin_rev> --outfile=generated_tasks.json
 """
@@ -28,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from functools import cache
 from typing import NamedTuple
 
@@ -58,6 +62,13 @@ from buildscripts.util import buildozer_utils as buildozer
 from buildscripts.util.read_config import read_config_file
 
 BAZEL_BURN_IN_TESTS = r"resmoke_tests_burn_in_*"
+
+# Separates the suite and the changed test in the name of a burn-in target.
+BURN_IN_INFIX = "_burn_in_"
+
+# Every shard of a burn-in target runs the same test, for its part of the repeats. The test runs as
+# often as in a single shard, but finishes sooner.
+BURN_IN_SHARDS = 4
 
 
 def parse_bazel_target(target: str) -> tuple[str, str]:
@@ -232,7 +243,7 @@ def create_burn_in_target(target_original: str, target_burn_in: str, test: str):
     except:
         pass
     buildozer.bd_set([target_burn_in], "srcs", test_label)
-    buildozer.bd_set([target_burn_in], "shard_count", "1")
+    buildozer.bd_set([target_burn_in], "shard_count", str(BURN_IN_SHARDS))
 
     # Add burn-in arguments to the suite to repeat the test.
     # rule_original always contains the full rule text (from buildozer or the BUILD-file
@@ -250,6 +261,7 @@ def create_burn_in_target(target_original: str, target_burn_in: str, test: str):
             "--repeatTestsMax=1000",
             "--repeatTestsMin=2",
             "--repeatTestsSecs=600.0",
+            "--repeatTestsAcrossShards",
         ]
     )
     resmoke_args_str = "[" + ",".join(['"' + arg + '"' for arg in resmoke_args]) + "]"
@@ -280,16 +292,48 @@ def get_resmoke_configs():
         return yaml.safe_load(f)
 
 
-def query_targets_to_burn_in(
-    origin_rev: str, test_changed_files: str | None = None
-) -> set[BurnInTargetInfo]:
+def find_changed_tests(origin_rev: str, test_changed_files: str | None = None) -> set[str]:
+    """Return the tests that changed since origin_rev."""
     # Use MockFileChangeDetector if test files are provided (for testing purposes)
     if test_changed_files:
         changed_files = {f.strip() for f in test_changed_files.split(",")}
         change_detector = MockFileChangeDetector(changed_files)
     else:
         change_detector = LocalFileChangeDetector(origin_rev)
-    tests_changed = change_detector.find_changed_tests([Repo(".")])
+    return change_detector.find_changed_tests([Repo(".")])
+
+
+def burn_in_target_name(original_target: str, test: str) -> str:
+    """Return the name of the target that burns in a test of a suite."""
+    return (
+        original_target
+        + BURN_IN_INFIX
+        + test.replace("/", "_").replace("\\", "_").removeprefix("_")
+    )
+
+
+def parse_burn_in_targets(names: Iterable[str], tests_changed: set[str]) -> set[BurnInTargetInfo]:
+    """Find the suite and the changed test that each burn-in target was named after.
+
+    This needs no suite configs, unlike query_targets_to_burn_in.
+    """
+    targets = set()
+    for name in names:
+        for test in sorted(tests_changed):
+            original_target = name.removesuffix(burn_in_target_name("", test))
+            if original_target != name:
+                targets.add(BurnInTargetInfo(name, original_target, test))
+                break
+        else:
+            raise ValueError(f"No changed test matches the burn-in target {name}")
+    return targets
+
+
+def query_targets_to_burn_in(
+    origin_rev: str, test_changed_files: str | None = None
+) -> set[BurnInTargetInfo]:
+    """Return the burn-in targets of all suites that select a changed test."""
+    tests_changed = find_changed_tests(origin_rev, test_changed_files)
 
     with open(SELECTOR_FILE, "r") as f:
         exclusions = yaml.safe_load(f)
@@ -316,15 +360,11 @@ def query_targets_to_burn_in(
             if _test_matches_patterns(test, selector.get("exclude_files") or []):
                 continue
 
-            burn_in_target = (
-                test_label
-                + "_burn_in_"
-                + test.replace("/", "_").replace("\\", "_").removeprefix("_")
-            )
-
             targets.add(
                 BurnInTargetInfo(
-                    burn_in_target=burn_in_target, original_target=test_label, test=test
+                    burn_in_target=burn_in_target_name(test_label, test),
+                    original_target=test_label,
+                    test=test,
                 )
             )
 
@@ -471,6 +511,14 @@ app = typer.Typer(pretty_exceptions_show_locals=False)
 @app.command()
 def generate_targets(
     origin_rev: str,
+    only_targets: Annotated[
+        str | None,
+        typer.Option(
+            "--targets",
+            help="Space-separated burn-in targets to generate. By default, those of all suites that"
+            " select a changed test are generated, which needs the resmoke configs.",
+        ),
+    ] = None,
     test_changed_files: Annotated[
         str | None,
         typer.Option(hidden=True, help="Comma-separated list of changed files (for testing)"),
@@ -479,7 +527,11 @@ def generate_targets(
     """Generate burn-in test targets for changed test files."""
     os.chdir(os.environ.get("BUILD_WORKSPACE_DIRECTORY", "."))
 
-    targets = query_targets_to_burn_in(origin_rev, test_changed_files)
+    if only_targets:
+        tests_changed = find_changed_tests(origin_rev, test_changed_files)
+        targets = parse_burn_in_targets(only_targets.split(), tests_changed)
+    else:
+        targets = query_targets_to_burn_in(origin_rev, test_changed_files)
     print(f"\nFound {len(targets)} burn-in targets to generate\n")
 
     for burn_in_name, original_target, test in targets:

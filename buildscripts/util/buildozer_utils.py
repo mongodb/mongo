@@ -1,5 +1,9 @@
 import subprocess
 
+# buildozer exits with this code if the commands succeeded without changing a file, e.g. because an
+# attribute already has the value that it was set to.
+_EXIT_NO_CHANGES = 3
+
 
 class BuildozerRuleNotFoundError(Exception):
     """Raised when buildozer cannot locate a named rule, e.g. rules defined via list comprehensions."""
@@ -18,7 +22,7 @@ def _bd_command(cmd: str, labels: list[str]):
         text=True,
         check=False,
     )
-    if p.returncode != 0:
+    if p.returncode not in (0, _EXIT_NO_CHANGES):
         print(p.stdout, p.stderr)
         if "not found" in p.stderr:
             raise BuildozerRuleNotFoundError(p.stderr.strip())

@@ -740,6 +740,10 @@ class Suite(object):
         if shard_index is None or shard_count is None:
             return tests
 
+        if _config.REPEAT_TESTS_ACROSS_SHARDS:
+            # The shards divide the repeats of the tests, not the tests.
+            return tests
+
         if _config.HISTORIC_TEST_RUNTIMES:
             with open(_config.HISTORIC_TEST_RUNTIMES, "rt") as f:
                 runtimes = json.load(f)

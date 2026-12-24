@@ -947,7 +947,7 @@ bazel_evergreen_shutils::retry_bazel_cmd() {
 #   $3: bazel binary
 #   $4..: full bazel subcommand + args (e.g. "build --verbose_failures ...")
 # Special handling:
-#   - exit 124/137 -> timeout; only build commands retry after a timeout
+#   - exit 124/137 -> timeout, returned as 124; only build commands retry after a timeout
 #   - server death (pid missing) -> restart, then retry
 # Returns with global RET set.
 bazel_evergreen_shutils::_retry_bazel_cmd() {
@@ -1077,6 +1077,8 @@ bazel_evergreen_shutils::_retry_bazel_cmd() {
         if bazel_evergreen_shutils::is_timeout_exit_code "$RET" "$timeout_str" "$timeout_duration" "$attempt_elapsed_seconds"; then
             if [[ $RET -eq 137 ]]; then
                 echo "Bazel timed out and was force-killed after SIGQUIT." >&2
+                # Callers can't tell this from an OOM kill, so report it like any other timeout.
+                RET=124
             else
                 echo "Bazel timed out." >&2
                 if ! bazel_evergreen_shutils::is_windows; then

@@ -1799,6 +1799,15 @@ class RunPlugin(PluginInterface):
         )
 
         parser.add_argument(
+            "--repeatTestsAcrossShards",
+            dest="repeat_tests_across_shards",
+            action="store_true",
+            help="Run every test in each shard, and divide --repeatTestsSecs, --repeatTestsMin and"
+            " --repeatTestsMax over the shards instead of dividing the tests. The first shard keeps"
+            " the whole --repeatTestsMin.",
+        )
+
+        parser.add_argument(
             "--seed",
             type=int,
             dest="seed",
