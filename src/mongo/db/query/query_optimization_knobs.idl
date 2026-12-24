@@ -1142,6 +1142,22 @@ server_parameters:
             query_knob:
                 wire_name: samplingByStrides
 
+    internalQueryDisablePersistentStats:
+        description: >-
+            Disables using persistent statistics during query planning and rejects persisted
+            stat types in analyze without dropping existing statistics.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQueryDisablePersistentStats"
+        cpp_vartype: Atomic<bool>
+        default: false
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: disablePersistentStats
+                pqs_settable: true
+                fcv:
+                    min: "9.1"
+
     internalQueryEnablePersistentNDVStats:
         description: >-
             Enables consulting persistent NDV (number of distinct values) statistics, built by the

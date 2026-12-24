@@ -73,7 +73,7 @@ public:
     /**
      * Returns either:
      * - the matching persisted sample if one exists (skipped if the spec explicitly asks for
-     * an on-the-fly sample).
+     * an on-the-fly sample or internalQueryDisablePersistentStats is enabled).
      * - a sample generated on the fly.
      * depending on the provided specifications.
      *

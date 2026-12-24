@@ -416,7 +416,7 @@ protected:
     // this.
     boost::optional<Sample> _sample;
     // Lazily computed on the first estimateNDV() call: whether persisted NDV statistics may be
-    // served (feature flag and knob).
+    // served (feature flag and knobs).
     mutable boost::optional<bool> _persistentNDVEnabled;
     // Caches loaded statistics documents and memoized estimates for this estimator.
     mutable PersistedNDVStatsCache _persistedNDVCache;
@@ -438,8 +438,9 @@ private:
     auto withKeystringSampler(const IndexEntry& indexEntry, const T& callback) const;
 
     /**
-     * Whether persisted NDV statistics may be served, i.e. featureFlagPersistentStats and the
-     * internalQueryEnablePersistentNDVStats knob are both enabled. Computed once per instance.
+     * Whether persisted NDV statistics may be served, i.e. featureFlagPersistentStats and
+     * internalQueryEnablePersistentNDVStats are enabled and internalQueryDisablePersistentStats is
+     * disabled. Computed once per instance.
      */
     bool persistentNDVStatsEnabled() const;
 

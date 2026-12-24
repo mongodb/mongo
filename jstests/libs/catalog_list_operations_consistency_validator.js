@@ -788,10 +788,13 @@ export function assertCatalogListOperationsConsistencyForDb(db, tenantId) {
             throw ex;
         }
 
-        // $listCatalog can see shard-local system.profile entries outside the database primary.
+        // $listCatalog can see shard-local system.profile and system.stats.* entries outside the
+        // database primary.
         if (isMongos) {
-            collInfo = collInfo.filter((c) => c.name !== "system.profile");
-            catalogInfo = catalogInfo.filter((c) => c.name !== "system.profile");
+            const isShardLocalSystemColl = (c) =>
+                c.name === "system.profile" || c.name.startsWith("system.stats.");
+            collInfo = collInfo.filter((c) => !isShardLocalSystemColl(c));
+            catalogInfo = catalogInfo.filter((c) => !isShardLocalSystemColl(c));
         } else if (
             // TODO(SERVER-97721): A replica set can hide system.profile in a profiler-only database.
             collInfo.length === 0 &&

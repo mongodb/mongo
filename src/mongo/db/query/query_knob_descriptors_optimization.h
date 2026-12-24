@@ -202,6 +202,10 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalQuerySamplingCEMaxKeystringsPerDocumentName,                            \
          internalQuerySamplingCEMaxKeystringsPerDocument,                                 \
          getSamplingCEMaxKeystringsPerDocument)                                           \
+    KNOB(kDisablePersistentStats,                                                         \
+         kInternalQueryDisablePersistentStatsName,                                        \
+         internalQueryDisablePersistentStats,                                             \
+         getDisablePersistentStats)                                                       \
     KNOB(kEnablePersistentNDVStats,                                                       \
          kInternalQueryEnablePersistentNDVStatsName,                                      \
          internalQueryEnablePersistentNDVStats,                                           \

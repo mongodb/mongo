@@ -122,6 +122,10 @@ selector:
     # this test asserts that the sample is drawn on the fly at the configured size.
     - jstests/core/query/persistent_stats_config_sample_size.js
 
+    # The override's sample metadata assertions conflict with this test's explicit persisted and
+    # on-the-fly sample checks.
+    - jstests/core/query/disable_persistent_stats.js
+
     # w:0 writes are unacknowledged; the override misses them, leaving an unanalyzed non-empty
     # namespace.
     - jstests/core/query/batch_write/batch_write_command_w0.js

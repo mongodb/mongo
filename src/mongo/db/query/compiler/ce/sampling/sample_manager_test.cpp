@@ -1087,6 +1087,29 @@ TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoSampleIsPers
     ASSERT_EQ(sample.size(), 2u);
 }
 
+TEST_F(SamplingEstimatorTest, SampleManagerSkipsPersistedLoadAndPersistenceRequestWhenDisabled) {
+    ScopedEnablePSAME psameEnabled;
+    unittest::ServerParameterGuard disabled{"internalQueryDisablePersistentStats", true};
+    insertDocuments(_kTestNss,
+                    {BSON("_id" << 1 << "tag" << "live"),
+                     BSON("_id" << 2 << "tag" << "live"),
+                     BSON("_id" << 3 << "tag" << "live")});
+    persistSampleForTest(operationContext(),
+                         _kTestNss,
+                         SamplingTechniqueEnum::kRandom,
+                         /*requestedSampleSize=*/2,
+                         /*numDocs=*/2);
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    // StrictMock fails if tryPush() is called.
+    auto sample = loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue);
+    ASSERT_FALSE(sample.isPersisted());
+    ASSERT_EQ(sample.size(), 2u);
+    for (const auto& doc : sample.docs()) {
+        ASSERT_EQ(doc.getStringField("tag"), "live");
+    }
+}
+
 TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoGenerationIsComplete) {
     ScopedEnablePSAME psameEnabled;
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});

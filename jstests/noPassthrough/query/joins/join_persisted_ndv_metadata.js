@@ -17,6 +17,7 @@ import {
     joinTestWrapper,
     setNonArrayValidator,
 } from "jstests/libs/query/join_utils.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 describe("persistedNdv in join explain", function () {
     before(function () {
@@ -199,6 +200,144 @@ describe("persistedNdv in join explain", function () {
                 persistedNdv,
             });
         });
+    });
+
+    it("bypasses and restores persisted composite NDV and samples when the knob is toggled", function () {
+        const orders = this.db[jsTestName() + "_orders_composite_toggle"];
+        const products = this.db[jsTestName() + "_products_composite_toggle"];
+        const sampleSize = 10;
+        assert.commandWorked(
+            orders.insertMany(
+                Array.from({length: 100}, (_, i) => ({_id: i, productId: i % 10, region: i % 2})),
+            ),
+        );
+        // Both join keys are non-unique, individually and as a pair, so the join optimizer
+        // requests the composite NDV instead of shortcutting through index uniqueness.
+        assert.commandWorked(
+            products.insertMany(
+                Array.from({length: 20}, (_, i) => ({_id: i, sku: i % 5, region: i % 2})),
+            ),
+        );
+        setNonArrayValidator(orders, ["productId", "region"]);
+        setNonArrayValidator(products, ["sku", "region"]);
+
+        // Two equality predicates on one join edge: both are $expr equalities, selecting the
+        // strict tuple variant of the composite statistic.
+        const pipeline = [
+            {
+                $lookup: {
+                    from: products.getName(),
+                    as: "product",
+                    let: {p: "$productId", r: "$region"},
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $and: [{$eq: ["$sku", "$$p"]}, {$eq: ["$region", "$$r"]}],
+                                },
+                            },
+                        },
+                    ],
+                },
+            },
+            {$unwind: "$product"},
+        ];
+
+        runWithParamsAllNonConfigNodes(
+            this.db,
+            {
+                // internalQueryDisablePersistentStats via setParameter is not part of the plan
+                // cache key and only affects fresh planning; disable the join plan cache so each
+                // toggle re-plans.
+                internalEnableJoinPlanCache: false,
+                internalSamplingSizeOverride: sampleSize,
+                internalJoinPlanSamplingSize: sampleSize,
+            },
+            () => {
+                // Deliberately unsorted key order; the persisted statistic is canonically sorted.
+                assert.commandWorked(
+                    this.db.runCommand({
+                        analyze: products.getName(),
+                        statType: "compoundNdv",
+                        key: ["sku", "region"],
+                    }),
+                );
+                for (const coll of [orders, products]) {
+                    assert.commandWorked(
+                        this.db.runCommand({analyze: coll.getName(), statType: "sample"}),
+                    );
+                }
+
+                joinTestWrapper(this.db, () => {
+                    assert.commandWorked(
+                        this.db.adminCommand({
+                            setParameter: 1,
+                            internalEnableJoinOptimization: true,
+                        }),
+                    );
+
+                    const explainJoin = () => {
+                        const queryPlanner = getQueryPlanner(orders.explain().aggregate(pipeline));
+                        assert(
+                            queryPlanner.winningPlan.usedJoinOptimization,
+                            "expected join optimization",
+                            {
+                                winningPlan: queryPlanner.winningPlan,
+                            },
+                        );
+                        return queryPlanner;
+                    };
+                    const assertSampleSources = (queryPlanner, expectedSource) => {
+                        for (const coll of [orders, products]) {
+                            const sampleMeta =
+                                queryPlanner.ceSamplingMetadata?.[coll.getFullName()];
+                            assert.eq(
+                                sampleMeta?.sampleSource,
+                                expectedSource,
+                                `expected ${expectedSource} sample for ${coll.getFullName()}`,
+                                {sampleMeta, queryPlanner},
+                            );
+                        }
+                    };
+                    const assertPersistedStats = () => {
+                        const queryPlanner = explainJoin();
+                        const persistedNdv =
+                            queryPlanner.fieldStatsMetadata?.[products.getFullName()]?.ndv;
+                        // Explain records only statistics actually served to the optimizer.
+                        assert(persistedNdv, "expected composite ndv metadata", {queryPlanner});
+                        assert.eq(persistedNdv.length, 1, "expected one served entry", {
+                            persistedNdv,
+                        });
+                        assert.eq(
+                            persistedNdv[0].fieldPaths,
+                            ["region", "sku"],
+                            "unexpected fieldPaths",
+                            {
+                                persistedNdv,
+                            },
+                        );
+                        assertSampleSources(queryPlanner, "persisted");
+                    };
+
+                    assertPersistedStats();
+                    runWithParamsAllNonConfigNodes(
+                        this.db,
+                        {internalQueryDisablePersistentStats: true},
+                        () => {
+                            const queryPlanner = explainJoin();
+                            assert(
+                                !queryPlanner.fieldStatsMetadata?.[products.getFullName()]?.ndv,
+                                "expected no persisted composite NDV when internalQueryDisablePersistentStats is true",
+                                {queryPlanner},
+                            );
+                            assertSampleSources(queryPlanner, "onTheFly");
+                        },
+                    );
+                    // The same persisted statistics must be usable again without analyze or data changes.
+                    assertPersistedStats();
+                });
+            },
+        );
     });
 
     it("serves the all-match composite statistic when costing an index scan for INLJ", function () {

@@ -12,8 +12,9 @@
  * ]
  */
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
-import {getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
+import {getQueryPlanner, getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
 import {ceEqual, setPlanRankerConfig} from "jstests/libs/query/cbr_utils.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 const kNumDocs = 10000;
 const kFrequentCount = 6000;
@@ -60,6 +61,32 @@ describe("mcvNdvCE", function () {
 
     it("estimates an equality on a frequent value from the MCV list", function () {
         const plan = this.winningPlan({a: 0});
+        assert.eq(plan.estimatesMetadata.ceSource, "McvNdv", "expected an MCV estimate", {plan});
+        assert(ceEqual(plan.cardinalityEstimate, kFrequentCount), "expected the MCV count", {plan});
+    });
+
+    it("bypasses and restores persisted MCV estimates when the knob is toggled", function () {
+        const filter = {a: 0};
+        runWithParamsAllNonConfigNodes(this.db, {internalQueryDisablePersistentStats: true}, () => {
+            const explain = this.coll.find(filter).explain();
+            const plan = getWinningPlanFromExplain(explain);
+            assert.eq(
+                plan.estimatesMetadata.ceSource,
+                "Sampling",
+                "expected sampling when internalQueryDisablePersistentStats is true",
+                {plan},
+            );
+            const sampleMeta =
+                getQueryPlanner(explain).ceSamplingMetadata?.[this.coll.getFullName()];
+            assert.eq(
+                sampleMeta?.sampleSource,
+                "onTheFly",
+                "expected on-the-fly sampling when internalQueryDisablePersistentStats is true",
+                {sampleMeta},
+            );
+        });
+        // Fresh planning can use the original stats without another analyze or any data changes.
+        const plan = this.winningPlan(filter);
         assert.eq(plan.estimatesMetadata.ceSource, "McvNdv", "expected an MCV estimate", {plan});
         assert(ceEqual(plan.cardinalityEstimate, kFrequentCount), "expected the MCV count", {plan});
     });

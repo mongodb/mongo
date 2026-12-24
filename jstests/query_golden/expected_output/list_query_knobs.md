@@ -34,7 +34,7 @@ The C++ server parameter name, the default value, and pqsSettable are projected 
 they are not part of the PQS wire contract and can change without breaking compatibility.
 
 ## 2. Output
-Number of PQS-settable knobs: 82
+Number of PQS-settable knobs: 83
 
 ### cbrCEMode
 ```json
@@ -206,6 +206,14 @@ Number of PQS-settable knobs: 82
 {
 	"type" : "bool",
 	"wireName" : "disableLookupExecutionUsingHashJoin"
+}
+```
+
+### disablePersistentStats
+```json
+{
+	"type" : "bool",
+	"wireName" : "disablePersistentStats"
 }
 ```
 

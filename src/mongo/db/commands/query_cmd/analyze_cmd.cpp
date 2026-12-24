@@ -477,20 +477,32 @@ std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
 }
 
 /** Rejects the command unless persistent statistics are enabled. */
-void uassertFieldStatsEnabled(OperationContext* opCtx, std::string_view statTypeName) {
+void uassertPersistentStatsEnabled(OperationContext* opCtx,
+                                   const QueryKnobConfiguration& knobs,
+                                   std::string_view statTypeName) {
     uassert(ErrorCodes::CommandNotSupported,
             str::stream() << "The analyze command with the " << statTypeName
                           << " statType requires featureFlagPersistentStats to be enabled",
             feature_flags::gFeatureFlagPersistentStats.isEnabled(
                 VersionContext::getDecoration(opCtx),
                 serverGlobalParams.featureCompatibility.acquireFCVSnapshot()));
+    uassert(ErrorCodes::CommandNotSupported,
+            "The analyze command cannot persist statistics while "
+            "internalQueryDisablePersistentStats is enabled",
+            !knobs.getDisablePersistentStats());
+}
+
+/** Rejects the command unless persistent field statistics are enabled. */
+void uassertFieldStatsEnabled(OperationContext* opCtx, std::string_view statTypeName) {
+    const auto& knobs = QueryKnobConfiguration::get(opCtx);
+    uassertPersistentStatsEnabled(opCtx, knobs, statTypeName);
     // The knob gates the whole persistent-NDV feature: while it is off, statistics are neither
     // collected nor consumed.
     uassert(ErrorCodes::CommandNotSupported,
             str::stream() << "The analyze command with the " << statTypeName
                           << " statType requires internalQueryEnablePersistentNDVStats to be "
                              "enabled",
-            QueryKnobConfiguration(query_settings::QuerySettings{}).getEnablePersistentNDVStats());
+            knobs.getEnablePersistentNDVStats());
 }
 
 /** Validates and parses each of 'paths'. */
@@ -644,14 +656,8 @@ void runSample(OperationContext* opCtx, const NamespaceString& nss) {
     auto* tickSource = opCtx->getServiceContext()->getTickSource();
     auto startTicks = tickSource->getTicks();
 
-    uassert(ErrorCodes::CommandNotSupported,
-            "The analyze command with the sample statType requires featureFlagPersistentStats to "
-            "be enabled",
-            feature_flags::gFeatureFlagPersistentStats.isEnabled(
-                VersionContext::getDecoration(opCtx),
-                serverGlobalParams.featureCompatibility.acquireFCVSnapshot()));
-
-    QueryKnobConfiguration qkc(query_settings::QuerySettings{});
+    const auto& qkc = QueryKnobConfiguration::get(opCtx);
+    uassertPersistentStatsEnabled(opCtx, qkc, "sample");
 
     const auto [collUuid, persistentStatsConfig] = readPersistentStatsConfig(opCtx, nss);
 

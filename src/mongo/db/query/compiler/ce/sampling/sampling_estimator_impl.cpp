@@ -715,8 +715,9 @@ bool SamplingEstimatorImpl::persistentNDVStatsEnabled() const {
             VersionContext::getDecoration(_opCtx),
             serverGlobalParams.featureCompatibility.acquireFCVSnapshot());
         // The operation's knob configuration, which reflects any query settings overrides.
-        _persistentNDVEnabled =
-            flagEnabled && QueryKnobConfiguration::get(_opCtx).getEnablePersistentNDVStats();
+        const auto& knobs = QueryKnobConfiguration::get(_opCtx);
+        _persistentNDVEnabled = flagEnabled && !knobs.getDisablePersistentStats() &&
+            knobs.getEnablePersistentNDVStats();
     }
     return *_persistentNDVEnabled;
 }

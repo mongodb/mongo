@@ -426,23 +426,33 @@ Sample SampleManager::load(OperationContext* opCtx,
 boost::optional<Sample> SampleManager::tryLoad(OperationContext* opCtx,
                                                const MultipleCollectionAccessor& collections,
                                                const SampleSpec& spec) {
-    // Try to load a persisted sample if one exists. If unsuccessful, load a new sample on the fly.
-    if (spec.samplingSource == SamplingSourceEnum::kPersistentSample) {
-        std::unique_ptr<PersistentSampleLoader> loader =
-            makePersistentSampleLoader(opCtx, collections, _yieldPolicy, _customerQueryExpCtx);
-        auto loadStatus = loader->tryLoad(spec);
-        if (loadStatus.isOK()) {
-            return std::move(loadStatus.getValue());
-        }
+    // Try to load a persisted sample only when requested and enabled. Disabling it is not a miss
+    // that should enqueue refresh work.
+    // TODO SERVER-142447: Add serverStatus observability for bypasses caused by the kill-switch,
+    // including per-operation PQS overrides.
+    const bool shouldLoadPersistedSample =
+        spec.samplingSource == SamplingSourceEnum::kPersistentSample &&
+        !QueryKnobConfiguration::get(opCtx).getDisablePersistentStats();
+    if (!shouldLoadPersistedSample) {
+        return loadOnTheFly(opCtx, collections, spec);
+    }
 
-        if (loadStatus.getStatus().code() == ErrorCodes::NoSuchKey) {
-            scheduleSamplePersistence(opCtx, collections, spec, _psameQueue);
-        } else {
-            LOGV2_WARNING(12432806,
-                          "Persistent sample not usable; falling back to on-the-fly sampling",
-                          "nss"_attr = spec.nss.toStringForErrorMsg(),
-                          "error"_attr = loadStatus.getStatus());
-        }
+    std::unique_ptr<PersistentSampleLoader> loader =
+        makePersistentSampleLoader(opCtx, collections, _yieldPolicy, _customerQueryExpCtx);
+    auto loadStatus = loader->tryLoad(spec);
+    if (loadStatus.isOK()) {
+        return std::move(loadStatus.getValue());
+    }
+
+    if (loadStatus.getStatus().code() == ErrorCodes::NoSuchKey) {
+        scheduleSamplePersistence(opCtx, collections, spec, _psameQueue);
+    } else {
+        // TODO SERVER-142448: Decide whether unusable persisted samples should trigger a refresh,
+        // deletion, or an assertion failure.
+        LOGV2_WARNING(12432806,
+                      "Persistent sample not usable; falling back to on-the-fly sampling",
+                      "nss"_attr = spec.nss.toStringForErrorMsg(),
+                      "error"_attr = loadStatus.getStatus());
     }
 
     return loadOnTheFly(opCtx, collections, spec);

@@ -92,10 +92,13 @@ std::unique_ptr<ce::FieldStatsEstimator> makeFieldStatsEstimator(
     OperationContext* opCtx,
     const CanonicalQuery& query,
     const MultipleCollectionAccessor& collections) {
+    const auto& knobs = query.getExpCtx()->getQueryKnobConfiguration();
+    // TODO SERVER-142449: Unify persistent-stats enablement checks across cbr_plan_ranking,
+    // sampling_estimator_impl, sample_manager, and analyze_cmd.
     const bool enabled = feature_flags::gFeatureFlagPersistentStats.isEnabled(
                              VersionContext::getDecoration(opCtx),
                              serverGlobalParams.featureCompatibility.acquireFCVSnapshot()) &&
-        query.getExpCtx()->getQueryKnobConfiguration().getEnablePersistentNDVStats();
+        !knobs.getDisablePersistentStats() && knobs.getEnablePersistentNDVStats();
     const CollectionPtr& collection = collections.getMainCollection();
     if (!enabled || !collection) {
         return nullptr;
