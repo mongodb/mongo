@@ -111,7 +111,7 @@ typedef enum {
     WT_VERIFY_STATE_CKPT_LIST_SET,
     WT_VERIFY_STATE_BM_END,
     WT_VERIFY_STATE_CLEANUP
-} WT_VERFIY_STATE;
+} WT_VERIFY_STATE;
 
 /* An invalid btree file ID value. ID 0 is reserved for the metadata file. */
 #define WT_BTREE_ID_INVALID UINT32_MAX

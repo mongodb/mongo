@@ -353,8 +353,10 @@ err:
 int
 __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
 {
+    WT_DECL_RET;
+
     WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_META_CONSISTENCY);
-    WT_RET(__verify_unique_btree_ids(session));
+    WT_ERR(__verify_unique_btree_ids(session));
 
     /*
      * The shared metadata is only reachable on a disaggregated leader; followers rely on the
@@ -362,9 +364,12 @@ __wt_verify_metadata_consistency(WT_SESSION_IMPL *session)
      */
     if (__wt_conn_is_disagg(session) &&
       __wt_atomic_load_bool_relaxed(&S2C(session)->layered_table_manager.leader))
-        WT_RET(__verify_unique_shared_ids(session));
+        WT_ERR(__verify_unique_shared_ids(session));
 
-    return (0);
+err:
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
+
+    return (ret);
 }
 
 /*
@@ -426,7 +431,7 @@ int
 __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
 {
     WT_CONNECTION_IMPL *conn;
-    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
+    WT_DECL_RET;
     uint64_t database_size, total_size;
 
     /*
@@ -437,10 +442,11 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
     if (!__wt_disagg_has_picked_up_checkpoint(session))
         return (0);
 
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_DISAGG_DB_SIZE);
     conn = S2C(session);
     database_size = conn->disaggregated_storage.database_size;
 
-    WT_RET(__wt_disagg_get_database_size(session, &total_size));
+    WT_ERR(__wt_disagg_get_database_size(session, &total_size));
 
     /*
      * Three cases to consider after the metadata walk:
@@ -464,13 +470,16 @@ __wt_verify_disagg_database_size(WT_SESSION_IMPL *session)
         total_size += WT_DISAGG_CHECKPOINT_SIZE_BUFFER;
 
         if (total_size != database_size)
-            WT_RET_MSG(session, WT_ERROR,
+            WT_ERR_MSG(session, WT_ERROR,
               "database size mismatch: sum of btree checkpoint sizes %" PRIu64
               " does not match stored database size %" PRIu64,
               total_size, database_size);
     }
 
-    return (0);
+err:
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_INACTIVE);
+
+    return (ret);
 }
 
 /*
@@ -495,6 +504,8 @@ __verify_one_checkpoint(
 
     size_t root_addr_size;
     uint8_t root_addr[WT_ADDR_MAX_COOKIE];
+
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LOAD);
     WT_RET(bm->checkpoint_load(
       bm, session, ckpt->raw.data, ckpt->raw.size, root_addr, &root_addr_size, true));
 
@@ -616,6 +627,7 @@ err:
     }
 
     /* Unload the checkpoint. */
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_UNLOAD);
     WT_TRET(bm->checkpoint_unload(bm, session));
 
     return (ret);
@@ -678,6 +690,7 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
      * Get a list of the checkpoints for this file. Empty objects and ingest tables have no
      * checkpoints, in which case there's no work to do.
      */
+    WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_GET);
     WT_ERR_NOTFOUND_OK(__wt_meta_ckptlist_get(session, name, false, &ckptbase, NULL), true);
     if (ret == WT_NOTFOUND) {
         ret = 0;
@@ -732,8 +745,10 @@ __wt_verify(WT_SESSION_IMPL *session, const char *cfg[])
      * If any checkpoint's size was corrected, write the updated checkpoint list back to the
      * metadata.
      */
-    if (vs->size_fixed)
+    if (vs->size_fixed) {
+        WT_STAT_CONN_SET(session, verify_state, WT_VERIFY_STATE_CKPT_LIST_SET);
         WT_ERR(__wt_meta_ckptlist_set(session, session->dhandle, ckptbase, NULL));
+    }
 
 done:
 err:

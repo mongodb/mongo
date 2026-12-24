@@ -201,7 +201,6 @@ static int
 __layered_clear_ingest_table(WT_SESSION_IMPL *session, const char *uri)
 {
     WT_DECL_RET;
-    uint32_t orig_flags;
     u_int retries;
 
     WT_ASSERT(session, WT_URI_IS_INGEST(uri));
@@ -209,14 +208,7 @@ __layered_clear_ingest_table(WT_SESSION_IMPL *session, const char *uri)
     /*
      * Clearing the ingest table is final and owned by no transaction. The session flag makes the
      * truncate write globally visible tombstones that are immediately visible to every reader.
-     * Ignoring the cache size ensures the scan completes during step-up rather than being rolled
-     * back by application eviction.
-     *
-     * FIXME-WT-18058: Replace the whole-table clear with incremental per-page draining.
-     * FIXME-WT-18381: Remove the ignore cache size flag once the draining cache stuck is fixed.
      */
-    orig_flags = F_MASK(session, WT_SESSION_IGNORE_CACHE_SIZE);
-    F_SET(session, WT_SESSION_IGNORE_CACHE_SIZE);
     F_SET(session, WT_SESSION_NON_TRANSACTIONAL_TRUNCATE);
     /*
      * The truncate conflicts with its own globally visible tombstones: a restarted scan
@@ -229,8 +221,6 @@ __layered_clear_ingest_table(WT_SESSION_IMPL *session, const char *uri)
         WT_STAT_CONN_INCR(session, disagg_step_up_clear_ingest_retry);
     }
     F_CLR(session, WT_SESSION_NON_TRANSACTIONAL_TRUNCATE);
-    F_CLR(session, WT_SESSION_IGNORE_CACHE_SIZE);
-    F_SET(session, orig_flags);
 
     return (ret);
 }
@@ -1102,6 +1092,8 @@ err:
 /*
  * __layered_drain_worker_run --
  *     Run function for drain workers.
+ *
+ * FIXME-WT-18058: Replace the whole-table drain with incremental per-page draining.
  */
 static int
 __layered_drain_worker_run(WT_SESSION_IMPL *session, WT_THREAD *ctx)
@@ -1120,6 +1112,15 @@ __layered_drain_worker_run(WT_SESSION_IMPL *session, WT_THREAD *ctx)
     WT_ASSERT(session, work_item != NULL);
     TAILQ_REMOVE(&conn->layered_drain_data.work_queue, work_item, q);
     __wt_spin_unlock(session, &conn->layered_drain_data.queue_lock);
+
+    /*
+     * Ingest content cannot be evicted until its table is drained and cleared, so a drain that
+     * waits for eviction on a full cache never finishes.
+     *
+     * FIXME-WT-18381: Remove the ignore cache size flag once the draining cache stuck is fixed.
+     */
+    uint32_t orig_flags = F_MASK(session, WT_SESSION_IGNORE_CACHE_SIZE);
+    F_SET(session, WT_SESSION_IGNORE_CACHE_SIZE);
 
     const char *ingest_uri = work_item->ingest_dhandle->name;
     WT_ERR_MSG_CHK(session, __layered_drain_ingest_table_and_truncate_list(session, ingest_uri),
@@ -1143,6 +1144,8 @@ err:
      */
     WT_WITH_DHANDLE(session, work_item->ingest_dhandle, __wt_cursor_dhandle_decr_use(session));
     __wt_free(session, work_item);
+    F_CLR(session, WT_SESSION_IGNORE_CACHE_SIZE);
+    F_SET(session, orig_flags);
     return (ret);
 }
 
