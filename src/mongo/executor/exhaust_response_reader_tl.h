@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
 #include "mongo/db/baton.h"
 #include "mongo/executor/async_client_factory.h"
@@ -16,6 +17,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo::executor {
 
@@ -52,8 +55,8 @@ public:
          */
         Read startRead();
 
-        /** Releases the read's source. Does nothing if `id` is not the read in flight. */
-        void finishRead(uint64_t id);
+        /** Releases the source for `id` and returns whether its timer canceled the read. */
+        bool finishRead(uint64_t id);
 
         /** Cancels only the read `id`, if it is still in flight. */
         void cancelRead(uint64_t id);
@@ -65,12 +68,10 @@ public:
         void finish();
 
     private:
-        /** Removes and returns the in-flight source if it belongs to read `id`, else null. */
-        std::shared_ptr<CancellationSource> _consumeInFlight(uint64_t id);
-
         std::mutex _mutex;
         bool _canceled = false;
         bool _finished = false;
+        bool _timedOut = false;
         uint64_t _lastId = 0;
         uint64_t _inFlightId = 0;
         std::shared_ptr<CancellationSource> _inFlight;
@@ -86,7 +87,8 @@ public:
                             std::shared_ptr<AsyncClientFactory::AsyncClientHandle> conn,
                             std::shared_ptr<Baton> baton,
                             std::shared_ptr<transport::Reactor> reactor,
-                            const CancellationToken& token = CancellationToken::uncancelable());
+                            const CancellationToken& token = CancellationToken::uncancelable(),
+                            boost::optional<ErrorCodes::Error> responseTimeoutCode = boost::none);
 
     ~ExhaustResponseReaderTL() override;
     SemiFuture<RemoteCommandResponse> next() final;
@@ -107,6 +109,7 @@ private:
                                         std::shared_ptr<RpcLocalTiming> timing);
 
     RemoteCommandRequest _originatingRequest;
+    const boost::optional<ErrorCodes::Error> _responseTimeoutCode;
     boost::optional<RemoteCommandResponse> _initialResponse;
 
     Atomic<bool> _finished{false};

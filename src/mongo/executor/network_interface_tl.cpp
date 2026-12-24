@@ -48,6 +48,7 @@
 #include <mutex>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 
 #include <absl/container/node_hash_map.h>
 #include <absl/meta/type_traits.h>
@@ -168,18 +169,25 @@ NetworkInterfaceTL::NetworkInterfaceTL(std::string instanceName,
                                        std::shared_ptr<AsyncClientFactory> factory,
                                        std::unique_ptr<rpc::EgressMetadataHook> metadataHook,
                                        bool trackShardRequestCounts,
-                                       bool alwaysEmitFullReactorHistogram)
+                                       bool alwaysEmitFullReactorHistogram,
+                                       EgressConnectionCloserManager* connectionCloserManager,
+                                       bool isHealthMonitor)
     : _instanceName(std::move(instanceName)),
       _alwaysEmitFullReactorHistogram{alwaysEmitFullReactorHistogram},
       _clientFactory(std::move(factory)),
       _metadataHook(std::move(metadataHook)),
       _state(kDefault),
-      _trackShardRequestCounts{trackShardRequestCounts} {
+      _trackShardRequestCounts{trackShardRequestCounts},
+      _connectionCloserManager(connectionCloserManager),
+      _responseTimeoutCode(boost::make_optional(isHealthMonitor, ErrorCodes::NetworkTimeout)) {
     ObservableMutexRegistry::get().add(
         "networkInterfaceTlMutex", _mutex, std::string_view(_instanceName));
 }
 
 NetworkInterfaceTL::~NetworkInterfaceTL() {
+    if (_connectionCloserManager && hasGlobalServiceContext()) {
+        _connectionCloserManager->removeHostUnreachableListener(this);
+    }
     shutdown();
 
     {
@@ -225,7 +233,7 @@ std::string NetworkInterfaceTL::getHostName() {
 }
 
 void NetworkInterfaceTL::startup() {
-    std::lock_guard lk(_mutex);
+    std::unique_lock lk(_mutex);
     invariant(_state != kStarted, "NetworkInterface has already started");
 
     if (_state != kDefault) {
@@ -255,6 +263,10 @@ void NetworkInterfaceTL::startup() {
     });
 
     _state = kStarted;
+    lk.unlock();
+    if (_connectionCloserManager) {
+        _connectionCloserManager->addHostUnreachableListener(this);
+    }
 }
 
 void NetworkInterfaceTL::_run() {
@@ -468,8 +480,8 @@ void NetworkInterfaceTL::CommandStateBase::setTimer() {
         return;
     }
 
-    const auto timeoutCode =
-        request.timeoutCode.get_value_or(ErrorCodes::NetworkInterfaceExceededTimeLimit);
+    const auto timeoutCode = request.timeoutCode.get_value_or(
+        interface->_responseTimeoutCode.get_value_or(ErrorCodes::NetworkInterfaceExceededTimeLimit));
 
     if (auto maxTimeMsLocalBufferTimeMillis = Milliseconds(gMaxTimeMsLocalBufferTimeMillis.load());
         maxTimeMsLocalBufferTimeMillis > Milliseconds::zero()) {
@@ -583,7 +595,7 @@ ExecutorFuture<RemoteCommandResponse> NetworkInterfaceTL::CommandState::sendRequ
     return makeReadyFutureWith([this, req = std::move(req)] {
                const auto connAcquiredTimer = clientHandle->getAcquiredTimer();
                // This is a bit early, but lets err on the side of caution here.
-               isSentToRemote = true;
+               isSentToRemote.store(true);
                return clientHandle->getClient().runCommandRequest(std::move(req),
                                                                   baton,
                                                                   std::move(connAcquiredTimer),
@@ -615,7 +627,7 @@ void NetworkInterfaceTL::CommandStateBase::recordRpcLocalLatency() {
 ExecutorFuture<RemoteCommandResponse> NetworkInterfaceTL::ExhaustCommandState::sendRequestImpl(
     RemoteCommandRequest req) try {
     auto& client = clientHandle->getClient();
-    isSentToRemote = true;
+    isSentToRemote.store(true);
     return client.beginExhaustCommandRequest(req, baton, cancelSource.token(), rpcLocalTiming)
         .thenRunOn(makeGuaranteedExecutor());
 } catch (const DBException& ex) {
@@ -660,7 +672,8 @@ NetworkInterfaceTL::startExhaustCommand(const TaskExecutor::CallbackHandle& cbHa
                     std::exchange(cmdState->clientHandle, {}),
                     cmdState->baton,
                     _reactor,
-                    cancelToken);
+                    cancelToken,
+                    _responseTimeoutCode);
             })
             .semi();
     } catch (...) {
@@ -697,7 +710,7 @@ void NetworkInterfaceTL::_killOperation(CommandStateBase* cmdStateToKill) {
         auto operationKey = cmdStateToKill->request.operationKey;
         invariant(operationKey);
 
-        if (!cmdStateToKill->isSentToRemote) {
+        if (!cmdStateToKill->isSentToRemote.load()) {
             return;
         }
 
@@ -860,6 +873,44 @@ void NetworkInterfaceTL::dropConnections(const HostAndPort& target, const Status
     }
 
     _clientFactory->dropConnections(target, status);
+}
+
+void NetworkInterfaceTL::onHostUnreachable(const HostAndPort& target) {
+    std::vector<std::shared_ptr<CommandStateBase>> affected;
+    {
+        std::lock_guard lk(_mutex);
+        if (_state != kStarted) {
+            return;
+        }
+
+        for (const auto& entry : _inProgress) {
+            if (auto cmd = entry.second.lock()) {
+                // Keep the command alive until we release the lock used by _unregisterCommand.
+                affected.push_back(std::move(cmd));
+            }
+        }
+    }
+
+    std::erase_if(affected, [&target](const auto& cmd) {
+        return cmd->request.target != target || !cmd->isSentToRemote.load() ||
+            cmd->request.fireAndForget || cmd->request.isKillOp;
+    });
+
+    if (!affected.empty()) {
+        _reactor->schedule([affected = std::move(affected), target](Status status) {
+            if (!status.isOK()) {
+                return;
+            }
+            // SDAM already handled the failed check. A retryable timeout lets callers retarget
+            // without invalidating a newer successful server description.
+            const Status unreachable(
+                ErrorCodes::NetworkTimeout,
+                fmt::format("Replica set monitor reported {} unreachable", target.toString()));
+            for (const auto& cmd : affected) {
+                cmd->cancel(unreachable);
+            }
+        });
+    }
 }
 
 AsyncDBClient* NetworkInterfaceTL::LeasedStream::getClient() {

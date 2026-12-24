@@ -70,6 +70,7 @@ public:
         : _network(std::move(network)) {}
 
     void dropConnections(const HostAndPort& target, const Status& status) override;
+    void onHostUnreachable(const HostAndPort& target) override;
 
     // Not supported.
     void dropConnections(const Status& status) override {

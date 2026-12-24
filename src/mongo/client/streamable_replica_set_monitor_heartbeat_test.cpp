@@ -42,13 +42,6 @@ const HostAndPort kHost{"localhost", 27017};
 const BSONObj kSecondaryHelloReply = BSON("ok" << 1 << "secondary" << true << "setName"
                                                << "testSet");
 
-class NoOpConnectionManager : public executor::EgressConnectionCloser {
-public:
-    void dropConnections(const Status&) override {}
-    void dropConnections(const HostAndPort&, const Status&) override {}
-    void setKeepOpen(const HostAndPort&, bool) override {}
-};
-
 class RecordingConnectionManager : public executor::EgressConnectionCloser {
 public:
     void dropConnections(const Status&) override {
@@ -62,7 +55,12 @@ public:
 
     void setKeepOpen(const HostAndPort&, bool) override {}
 
+    void onHostUnreachable(const HostAndPort& host) override {
+        unreachableHosts.push_back(host);
+    }
+
     std::vector<HostAndPort> droppedHosts;
+    std::vector<HostAndPort> unreachableHosts;
     int dropAllCount = 0;
     Status lastStatus = Status::OK();
 };
@@ -83,7 +81,7 @@ public:
 
         const auto uri =
             uassertStatusOK(MongoURI::parse("mongodb://localhost:27017/?replicaSet=testSet"));
-        _connectionManager = std::make_shared<NoOpConnectionManager>();
+        _connectionManager = std::make_shared<RecordingConnectionManager>();
         auto stats = std::make_shared<ReplicaSetMonitorManagerStats>();
         _monitor = std::make_shared<StreamableReplicaSetMonitor>(
             uri, _executor, _connectionManager, [] {}, stats);
@@ -133,7 +131,7 @@ protected:
 
     sdam::TopologyManagerImpl* _topologyManagerImpl{nullptr};
     std::shared_ptr<StreamableReplicaSetMonitor> _monitor;
-    std::shared_ptr<NoOpConnectionManager> _connectionManager;
+    std::shared_ptr<RecordingConnectionManager> _connectionManager;
     std::shared_ptr<executor::ThreadPoolTaskExecutor> _executor;
     executor::NetworkInterfaceMock* _net{nullptr};
 };
@@ -148,9 +146,38 @@ TEST_F(OnServerHeartbeatFailureEventTest, NonRetriableErrorMarksServerUnknown) {
 TEST_F(OnServerHeartbeatFailureEventTest, NetworkErrorMarksServerUnknown) {
     triggerHeartbeatFailure(Status(ErrorCodes::SocketException, "socket error"), kHost, BSONObj());
     ASSERT_EQUALS(sdam::ServerType::kRSSecondary, getServerType(kHost));
+    EXPECT_THAT(_connectionManager->unreachableHosts, IsEmpty());
 
     triggerHeartbeatFailure(Status(ErrorCodes::SocketException, "socket error"), kHost, BSONObj());
     ASSERT_EQUALS(sdam::ServerType::kUnknown, getServerType(kHost));
+    EXPECT_THAT(_connectionManager->unreachableHosts, ElementsAre(kHost));
+}
+
+TEST_F(OnServerHeartbeatFailureEventTest, PublishesHeartbeatResponseTimeoutButNotCheckoutTimeout) {
+    triggerHeartbeatFailure(
+        {ErrorCodes::PooledConnectionAcquisitionExceededTimeLimit, "pool busy"}, kHost, BSONObj());
+    EXPECT_THAT(_connectionManager->unreachableHosts, IsEmpty());
+
+    triggerHeartbeatFailure(
+        {ErrorCodes::NetworkInterfaceExceededTimeLimit, "expired before send"}, kHost, BSONObj());
+    EXPECT_THAT(_connectionManager->unreachableHosts, IsEmpty());
+
+    triggerHeartbeatFailure({ErrorCodes::NetworkTimeout, "no heartbeat reply"}, kHost, BSONObj());
+    EXPECT_THAT(_connectionManager->unreachableHosts, IsEmpty());
+
+    triggerHeartbeatFailure({ErrorCodes::NetworkTimeout, "no heartbeat reply"}, kHost, BSONObj());
+    ASSERT_EQUALS(sdam::ServerType::kUnknown, getServerType(kHost));
+    EXPECT_THAT(_connectionManager->unreachableHosts, ElementsAre(kHost));
+}
+
+TEST_F(OnServerHeartbeatFailureEventTest, PingCanConfirmHeartbeatFailure) {
+    triggerHeartbeatFailure({ErrorCodes::NetworkTimeout, "no heartbeat reply"}, kHost, BSONObj());
+    EXPECT_THAT(_connectionManager->unreachableHosts, IsEmpty());
+
+    static_cast<sdam::TopologyListener*>(_monitor.get())
+        ->onServerPingFailedEvent(kHost, {ErrorCodes::NetworkTimeout, "no ping reply"});
+    ASSERT_EQUALS(sdam::ServerType::kUnknown, getServerType(kHost));
+    EXPECT_THAT(_connectionManager->unreachableHosts, ElementsAre(kHost));
 }
 
 // Any remote error marks the server as Unknown.
