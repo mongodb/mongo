@@ -4849,6 +4849,9 @@ WriteConcernFulfillmentMap ReplicationCoordinatorImpl::_makeWriteConcernFulfillm
 }
 
 void ReplicationCoordinatorImpl::_wakeReadyWaiters(LockGuard& lk) {
+    if (_topCoord->isSteppingDown()) {
+        _priorityHandoffProgress.notify_all();
+    }
     // Decide under _mutex, but wake off it: fulfilling a waiter's promise runs its continuation,
     // which must not happen while the most contended mutex in replication is held.
     lk.scheduleDeferredTask([this, fulfillmentMap = _makeWriteConcernFulfillmentMap(lk)]() mutable {
