@@ -368,6 +368,20 @@ server_parameters:
             lte: 64
         redact: false
 
+    wiredTigerEvictionThreadsFixed:
+        description: >-
+            The number of threads that the WiredTiger instance will use for cache eviction.
+            When provided, wiredTigerEvictionThreadsFixed overwrites the values of
+            wiredTigerEvictionThreadsMin and wiredTigerEvictionThreadsMax.
+        set_at: runtime
+        cpp_vartype: "Atomic<std::int32_t>"
+        cpp_varname: gWiredTigerEvictionThreadsFixed
+        on_update: "WiredTigerKVEngine::updateEvictionThreadsFixed"
+        validator:
+            gte: 1
+            lte: 64
+        redact: true
+
     spillWiredTigerEvictionThreadsMax:
         description: >-
             The maximum number of threads that the spill WiredTiger instance will use for cache

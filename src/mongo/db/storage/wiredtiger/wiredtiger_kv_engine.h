@@ -726,6 +726,8 @@ public:
 
     static Status updateEvictionThreadsMin(const int32_t& threadsMin);
 
+    static Status updateEvictionThreadsFixed(const int32_t& threads);
+
     int getMinSnapshotHistoryWindowInSeconds() const {
         return _provider.getMinSnapshotHistoryWindowInSeconds();
     }
@@ -735,6 +737,8 @@ private:
                                               const std::string& requestingServiceName,
                                               Timestamp requestedTimestamp,
                                               bool roundUpIfTooOld);
+    static Status _updateEvictionThreads(const boost::optional<const int32_t&>& minThreads,
+                                         const boost::optional<const int32_t&>& maxThreads);
 
 public:
     void unpinOldestTimestamp(const std::string& requestingServiceName) override;

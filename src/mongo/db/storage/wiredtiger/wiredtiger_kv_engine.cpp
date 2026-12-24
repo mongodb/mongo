@@ -2872,6 +2872,39 @@ StatusWith<Timestamp> WiredTigerKVEngine::_pinOldestTimestamp(
     return {requestedTimestamp};
 }
 
+Status WiredTigerKVEngine::_updateEvictionThreads(
+    const boost::optional<const int32_t&>& minThreads,
+    const boost::optional<const int32_t&>& maxThreads) {
+    if (minThreads.has_value() || maxThreads.has_value()) {
+        if (hasGlobalServiceContext()) {
+            ServiceContext* serviceContext = getGlobalServiceContext();
+
+            WiredTigerKVEngine* kvEngine =
+                static_cast<WiredTigerKVEngine*>(serviceContext->getStorageEngine()->getEngine());
+            std::unique_lock lk(kvEngine->_configUpdateMutex);
+            std::stringstream ss;
+            ss << "eviction=(";
+            if (minThreads.has_value()) {
+                gWiredTigerEvictionThreadsMin.store(minThreads.get());
+                kvEngine->_wtConfig.evictionThreadsMin = minThreads.get();
+                ss << "threads_min=" << minThreads.get();
+            }
+            if (maxThreads.has_value()) {
+                if (minThreads.has_value())
+                    ss << ",";
+                gWiredTigerEvictionThreadsMax.store(maxThreads.get());
+                kvEngine->_wtConfig.evictionThreadsMax = maxThreads.get();
+                ss << "threads_max=" << maxThreads.get();
+            }
+            ss << ")";
+            const int ret = uassertStatusOK(kvEngine->reconfigure(ss.str().c_str()));
+            uassertStatusOK(wtRCToStatus(ret, nullptr));
+        }
+    }
+
+    return Status::OK();
+}
+
 void WiredTigerKVEngine::unpinOldestTimestamp(const std::string& requestingServiceName) {
     std::lock_guard<std::mutex> lock(_oldestTimestampPinRequestsMutex);
     auto it = _oldestTimestampPinRequests.find(requestingServiceName);
@@ -3492,39 +3525,16 @@ WiredTigerKVEngineBase::WiredTigerConfig getWiredTigerConfigFromStartupOptions(
 }
 
 Status WiredTigerKVEngine::updateEvictionThreadsMax(const int32_t& threadsMax) {
-    if (hasGlobalServiceContext()) {
-        ServiceContext* serviceContext = getGlobalServiceContext();
-
-        WiredTigerKVEngine* kvEngine =
-            static_cast<WiredTigerKVEngine*>(serviceContext->getStorageEngine()->getEngine());
-        std::unique_lock lk(kvEngine->_configUpdateMutex);
-        kvEngine->_wtConfig.evictionThreadsMax = threadsMax;
-
-        std::stringstream ss;
-        ss << "eviction=(threads_max=" << threadsMax << ")";
-        const int ret = uassertStatusOK(kvEngine->reconfigure(ss.str().c_str()));
-        uassertStatusOK(wtRCToStatus(ret, nullptr));
-    }
-
-    return Status::OK();
+    return _updateEvictionThreads(boost::none, boost::optional<const int32_t&>{threadsMax});
 }
 
 Status WiredTigerKVEngine::updateEvictionThreadsMin(const int32_t& threadsMin) {
-    if (hasGlobalServiceContext()) {
-        ServiceContext* serviceContext = getGlobalServiceContext();
+    return _updateEvictionThreads(boost::optional<const int32_t&>{threadsMin}, boost::none);
+}
 
-        WiredTigerKVEngine* kvEngine =
-            static_cast<WiredTigerKVEngine*>(serviceContext->getStorageEngine()->getEngine());
-        std::unique_lock lk(kvEngine->_configUpdateMutex);
-        kvEngine->_wtConfig.evictionThreadsMin = threadsMin;
-
-        std::stringstream ss;
-        ss << "eviction=(threads_min=" << threadsMin << ")";
-        const int ret = uassertStatusOK(kvEngine->reconfigure(ss.str().c_str()));
-        uassertStatusOK(wtRCToStatus(ret, nullptr));
-    }
-
-    return Status::OK();
+Status WiredTigerKVEngine::updateEvictionThreadsFixed(const int32_t& threads) {
+    const boost::optional<const int&> maybeThreads{threads};
+    return _updateEvictionThreads(maybeThreads, maybeThreads);
 }
 
 }  // namespace mongo

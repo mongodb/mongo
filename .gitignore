@@ -193,6 +193,7 @@ debian/mongodb
 CMakeLists.txt
 !src/third_party/abseil-cpp/**/CMakeLists.txt
 !/src/third_party/snappy/**/CMakeLists.txt
+.clwb
 
 # XCode projects
 .xcworkspace
