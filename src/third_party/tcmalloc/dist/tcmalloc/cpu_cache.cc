@@ -14,6 +14,7 @@
 
 #include "tcmalloc/cpu_cache.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -41,8 +42,12 @@ std::string parseLineFromFile(const char* fname) {
 
     f = fopen(fname, "r");
     if (f != nullptr) {
-        if (fgets(fstr, 1023, f) != nullptr)
-            fstr[strlen(fstr) < 1 ? 0 : strlen(fstr) - 1] = '\0';
+        if (fgets(fstr, 1023, f) != nullptr) {
+            const size_t len = strlen(fstr);
+            if (len > 0 && fstr[len - 1] == '\n') {
+                fstr[len - 1] = '\0';
+            }
+        }
         fclose(f);
     }
 
@@ -66,11 +71,21 @@ unsigned long long getMemorySizeLimitInBytes() {
               "/sys/fs/cgroup/memory/memory.limit_in_bytes"  // cgroups v1
           }) {
 
-        unsigned long long groupMemBytes = 0;
         std::string groupLimit = parseLineFromFile(file);
-
-        if (!groupLimit.empty() ) {
-            return std::min(systemMemBytes, (unsigned long long)atoll(groupLimit.c_str()));
+        if (groupLimit.empty()) {
+            continue;
+        }
+        if (groupLimit == "max") {
+            break;
+        }
+        if (groupLimit[0] < '0' || groupLimit[0] > '9') {
+            continue;
+        }
+        char* end = nullptr;
+        errno = 0;
+        unsigned long long groupMemBytes = strtoull(groupLimit.c_str(), &end, 10);
+        if (errno == 0 && end != groupLimit.c_str() && *end == '\0') {
+            return std::min(systemMemBytes, groupMemBytes);
         }
     }
     return systemMemBytes;
