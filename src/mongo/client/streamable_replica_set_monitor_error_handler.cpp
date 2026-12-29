@@ -83,7 +83,13 @@ SdamErrorHandler::ErrorActions SdamErrorHandler::computeErrorActions(const HostA
             }
         }
     } else if (_isNetworkError(status)) {
-        if (isPreHandshakeEvent(triggerEvent)) {
+        // An RTT ping that timed out waiting for a reply used to report
+        // NetworkInterfaceExceededTimeLimit and mark the host unknown immediately. Preserve
+        // that behavior: after dropping the connection, subsequent pings may only report
+        // pool checkout timeouts, which cannot confirm a second network failure.
+        const bool pingResponseTimeout = triggerEvent == TriggerEvent::kPingFailure &&
+            status.code() == ErrorCodes::NetworkTimeout;
+        if (isPreHandshakeEvent(triggerEvent) || pingResponseTimeout) {
             setCreateServerDescriptionAction();
         } else if (isPostHandshakeEvent(triggerEvent)) {
             int errorCount = _getConsecutiveErrorsWithoutHelloOutcome(host);

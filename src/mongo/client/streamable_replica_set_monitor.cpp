@@ -466,9 +466,16 @@ void StreamableReplicaSetMonitor::_failedHost(const HostAndPort& host,
     if (_isDropped.load())
         return;
 
-    _doErrorActions(host,
-                    status.reason(),
-                    _errorHandler->computeErrorActions(host, status, triggerEvent, bson));
+    const auto actions = _errorHandler->computeErrorActions(host, status, triggerEvent, bson);
+    _doErrorActions(host, status.reason(), actions);
+
+    // Let SDAM apply the failed check before sending affected callers back through targeting.
+    // Heartbeats and RTT pings share SDAM's consecutive network failure count.
+    const bool failedHealthCheck = triggerEvent == TriggerEvent::kHeartbeatFailure ||
+        triggerEvent == TriggerEvent::kPingFailure;
+    if (failedHealthCheck && actions.helloOutcome && ErrorCodes::isNetworkError(status)) {
+        _connectionManager->onHostUnreachable(host);
+    }
 }
 
 void StreamableReplicaSetMonitor::_doErrorActions(

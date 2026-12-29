@@ -21,6 +21,7 @@
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/topology/cluster_role.h"
+#include "mongo/executor/egress_connection_closer_manager.h"
 #include "mongo/executor/mock_async_client_factory.h"
 #include "mongo/executor/network_interface.h"
 #include "mongo/executor/network_interface_test_common.h"
@@ -103,7 +104,12 @@ public:
     void startNet() {
         _factory = std::make_shared<MockAsyncClientFactory>();
         _net = std::make_unique<NetworkInterfaceTL>(
-            "NetworkInterfaceTLTest", _factory, nullptr, /*trackShardRequestCounts=*/false);
+            "NetworkInterfaceTLTest",
+            _factory,
+            nullptr,
+            /*trackShardRequestCounts=*/false,
+            /*alwaysEmitFullReactorHistogram=*/false,
+            &EgressConnectionCloserManager::get(getServiceContext()));
         _net->startup();
         _reactor = _tl->latestReactor();
         ASSERT(_reactor);
@@ -154,6 +160,7 @@ public:
     void testNoCustomCodeRequestTimeoutHit();
     void testCustomCodeRequestTimeoutHit();
     void testCancelBeforeConnection();
+    void testHostUnreachableDuringConnectionAcquisition();
     void testTimeoutWaitingToAcquireConnection();
     void testCustomCodeTimeoutWaitingToAcquireConnection();
     void testNonTimeoutAcquisitionErrorIsPassedThrough();
@@ -356,6 +363,27 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTLTest, CancelBeforeConnection) {
     ASSERT(result.elapsed);
     ASSERT_EQ(factory().requestCount(), 1);
     assertNumOps({.sent = 0u, .canceled = 1u, .timedOut = 0u, .failed = 0u, .succeeded = 0u});
+}
+
+TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTLTest, HostUnreachableDuringConnectionAcquisition) {
+    auto future = runCommand(makeTestCommand(Minutes(1), ErrorCodes::MaxTimeMSExpired));
+    auto acquisition = factory().request(0);
+    auto& manager = EgressConnectionCloserManager::get(getServiceContext());
+
+    manager.onHostUnreachable(HostAndPort("other-host", 27017));
+    const bool canceledByOtherHost = acquisition.token.isCanceled();
+
+    manager.onHostUnreachable(kTarget);
+    // Drain the baton even if the notification failed to cancel the checkout.
+    if (!acquisition.settled()) {
+        acquisition.fail(Status(ErrorCodes::InternalError, "Checkout was not canceled"));
+    }
+    auto result = std::move(future).get(interruptible());
+    ASSERT_FALSE(canceledByOtherHost);
+    ASSERT_TRUE(acquisition.token.isCanceled());
+    ASSERT_EQ(result.status, ErrorCodes::NetworkTimeout);
+    ASSERT_EQ(result.target, kTarget);
+    ASSERT_EQ(net().getCounters().sent, 0);
 }
 
 void NetworkInterfaceTLTest::runAcquireConnectionTimeoutTest(

@@ -10,6 +10,7 @@
 #include "mongo/db/baton.h"
 #include "mongo/db/service_context.h"
 #include "mongo/executor/async_client_factory.h"
+#include "mongo/executor/egress_connection_closer_manager.h"
 #include "mongo/executor/network_interface.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/remote_command_response.h"
@@ -49,13 +50,16 @@ namespace mongo {
 namespace executor {
 using namespace std::literals::string_view_literals;
 
-class [[MONGO_MOD_NEEDS_REPLACEMENT]] NetworkInterfaceTL : public NetworkInterface {
+class [[MONGO_MOD_NEEDS_REPLACEMENT]] NetworkInterfaceTL
+    : public NetworkInterface, private EgressConnectionCloserManager::HostUnreachableListener {
 public:
     NetworkInterfaceTL(std::string instanceName,
                        std::shared_ptr<AsyncClientFactory> factory,
                        std::unique_ptr<rpc::EgressMetadataHook> metadataHook,
                        bool trackShardRequestCounts,
-                       bool alwaysEmitFullReactorHistogram = false);
+                       bool alwaysEmitFullReactorHistogram = false,
+                       EgressConnectionCloserManager* connectionCloserManager = nullptr,
+                       bool isHealthMonitor = false);
     ~NetworkInterfaceTL() override;
 
     constexpr static Milliseconds kCancelCommandTimeout{1000};
@@ -135,6 +139,8 @@ public:
 
 private:
     class SynchronizedCounters;
+
+    void onHostUnreachable(const HostAndPort& target) override;
 
     /**
      * For an RPC, an instance of `CommandState` is created to capture the state of the
@@ -218,7 +224,7 @@ private:
 
         // Indicates whether or not this command has been sent to the remote, so that we know what
         // cleanup is required on failure.
-        bool isSentToRemote = false;
+        Atomic<bool> isSentToRemote{false};
     };
 
     struct CommandState final : public CommandStateBase {
@@ -327,6 +333,8 @@ private:
     State _state;
 
     const bool _trackShardRequestCounts{false};
+    EgressConnectionCloserManager* const _connectionCloserManager;
+    const boost::optional<ErrorCodes::Error> _responseTimeoutCode;
 
     stdx::thread _ioThread;
 
