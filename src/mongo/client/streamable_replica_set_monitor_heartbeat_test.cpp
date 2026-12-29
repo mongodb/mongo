@@ -153,6 +153,15 @@ TEST_F(OnServerHeartbeatFailureEventTest, NetworkErrorMarksServerUnknown) {
     ASSERT_EQUALS(sdam::ServerType::kUnknown, getServerType(kHost));
 }
 
+TEST_F(OnServerHeartbeatFailureEventTest, PingResponseTimeoutImmediatelyMarksSecondaryUnknown) {
+    auto* listener = static_cast<sdam::TopologyListener*>(_monitor.get());
+    listener->onServerPingFailedEvent(kHost, {ErrorCodes::NetworkTimeout, "no ping reply"});
+
+    // After a blackhole, subsequent pings can time out waiting for a connection. They
+    // cannot confirm the failure of the ping that was already sent.
+    ASSERT_EQUALS(sdam::ServerType::kUnknown, getServerType(kHost));
+}
+
 // Any remote error marks the server as Unknown.
 TEST_F(OnServerHeartbeatFailureEventTest, ShutdownErrorMarksServerUnknown) {
     const auto shutdownReply =
