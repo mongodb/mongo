@@ -446,14 +446,16 @@ StatusWith<Shard::CommandResponse> Shard::runCommand(OperationContext* opCtx,
                                                      const DatabaseName& dbName,
                                                      const BSONObj& cmdObj,
                                                      Milliseconds maxTimeMSOverride,
-                                                     RetryPolicy retryPolicy) {
+                                                     RetryPolicy retryPolicy,
+                                                     TimeoutPolicy timeoutPolicy) {
     return _runCommandImpl(opCtx,
                            readPref,
                            dbName,
                            cmdObj,
                            maxTimeMSOverride,
                            retryPolicy,
-                           gDefaultClientMaxRetryAttempts.load());
+                           gDefaultClientMaxRetryAttempts.load(),
+                           timeoutPolicy);
 }
 
 StatusWith<Shard::CommandResponse> Shard::_runCommandImpl(OperationContext* opCtx,
@@ -462,7 +464,8 @@ StatusWith<Shard::CommandResponse> Shard::_runCommandImpl(OperationContext* opCt
                                                           const BSONObj& cmdObj,
                                                           Milliseconds maxTimeMSOverride,
                                                           RetryPolicy retryPolicy,
-                                                          std::int32_t maxRetryAttempt) {
+                                                          std::int32_t maxRetryAttempt,
+                                                          TimeoutPolicy timeoutPolicy) {
     Shard::RetryStrategy::RequestStartTransactionState isStartTransaction =
         Shard::RetryStrategy::extractRequestTransactionState(cmdObj);
     auto retryStrategy = RetryStrategyWithFailureRetryHook{
@@ -474,8 +477,13 @@ StatusWith<Shard::CommandResponse> Shard::_runCommandImpl(OperationContext* opCt
         }};
     return runCommandWithRetryStrategy(
         opCtx, retryStrategy, [&](const TargetingMetadata& targetingMetadata) {
-            auto swResponse =
-                _runCommand(opCtx, readPref, targetingMetadata, dbName, maxTimeMSOverride, cmdObj);
+            auto swResponse = _runCommand(opCtx,
+                                          readPref,
+                                          targetingMetadata,
+                                          dbName,
+                                          maxTimeMSOverride,
+                                          cmdObj,
+                                          timeoutPolicy);
             auto effectiveStatus = CommandResponse::getEffectiveStatus(swResponse);
             return RunCommandResult{swResponse, effectiveStatus};
         });

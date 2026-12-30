@@ -92,6 +92,8 @@ const auto msmForCsr = CollectionShardingRuntime::declareDecoration<MigrationSou
 // Wait at most this much time for the recipient to catch up sufficiently so critical section can be
 // entered
 const Hours kMaxWaitToEnterCriticalSectionTimeout(6);
+constexpr Seconds kConfigCommitAttemptTimeout{10};
+constexpr Seconds kConfigCommitPhaseTimeout{30};
 const char kWriteConcernField[] = "writeConcern";
 
 /*
@@ -766,13 +768,33 @@ void MigrationSourceManager::commitChunkMetadataOnConfig() {
 
     Timer t;
 
+    const auto deadline =
+        _opCtx->getServiceContext()->getFastClockSource()->now() + kConfigCommitPhaseTimeout;
+
+    auto recoverCommit = [&] {
+        withChangelogErrMsg("Failed to acquire exclusive lock", [&] {
+            auto scopedCsr = CollectionShardingRuntime::acquireExclusive(_opCtx, nss());
+            scopedCsr->clearCollectionMetadata(_opCtx);
+        });
+        scopedGuard.dismiss();
+        auto ignored = _cleanup(false);
+        migrationutil::asyncRecoverMigrationUntilSuccessOrStepDown(_opCtx, nss())
+            .thenRunOn(Grid::get(_opCtx)->getExecutorPool()->getFixedExecutor())
+            .getAsync([](auto) {});
+    };
+
+    // Leave time for retargeting the commit if the old primary stops responding.
     auto commitChunkMigrationResponse =
-        Grid::get(_opCtx)->shardRegistry()->getConfigShard()->runCommand(
-            _opCtx,
-            ReadPreferenceSetting{ReadPreference::PrimaryOnly},
-            DatabaseName::kAdmin,
-            builder.obj(),
-            Shard::RetryPolicy::kIdempotent);
+        _opCtx->runWithDeadline(deadline, ErrorCodes::MaxTimeMSExpired, [&] {
+            return Grid::get(_opCtx)->shardRegistry()->getConfigShard()->runCommand(
+                _opCtx,
+                ReadPreferenceSetting{ReadPreference::PrimaryOnly},
+                DatabaseName::kAdmin,
+                builder.obj(),
+                kConfigCommitAttemptTimeout,
+                Shard::RetryPolicy::kIdempotent,
+                Shard::TimeoutPolicy::kNetworkTimeout);
+        });
 
     if (MONGO_unlikely(migrationCommitNetworkError.shouldFail())) {
         commitChunkMigrationResponse = Status(
@@ -783,17 +805,7 @@ void MigrationSourceManager::commitChunkMetadataOnConfig() {
         Shard::CommandResponse::getEffectiveStatus(commitChunkMigrationResponse);
 
     if (!migrationCommitStatus.isOK()) {
-        {
-            withChangelogErrMsg("Failed to acquire exclusive lock", [&] {
-                auto scopedCsr = CollectionShardingRuntime::acquireExclusive(_opCtx, nss());
-                scopedCsr->clearCollectionMetadata(_opCtx);
-            });
-        }
-        scopedGuard.dismiss();
-        auto ignored = _cleanup(false);
-        migrationutil::asyncRecoverMigrationUntilSuccessOrStepDown(_opCtx, nss())
-            .thenRunOn(Grid::get(_opCtx)->getExecutorPool()->getFixedExecutor())
-            .getAsync([](auto) {});
+        recoverCommit();
         uassertStatusOK(migrationCommitStatus);
     }
 
@@ -810,9 +822,11 @@ void MigrationSourceManager::commitChunkMetadataOnConfig() {
                             logAttrs(nss()),
                             "migrationId"_attr = _coordinator->getMigrationId());
 
-        FilteringMetadataCache::get(_opCtx)->forceCollectionMetadataRefresh_DEPRECATED(_opCtx,
-                                                                                       nss());
-        FilteringMetadataCache::get(_opCtx)->waitForCollectionFlush(_opCtx, nss());
+        _opCtx->runWithDeadline(deadline, ErrorCodes::MaxTimeMSExpired, [&] {
+            auto* metadataCache = FilteringMetadataCache::get(_opCtx);
+            metadataCache->forceCollectionMetadataRefresh_DEPRECATED(_opCtx, nss());
+            metadataCache->waitForCollectionFlush(_opCtx, nss());
+        });
 
         LOGV2_DEBUG_OPTIONS(4817405,
                             2,
@@ -828,14 +842,7 @@ void MigrationSourceManager::commitChunkMetadataOnConfig() {
                             logAttrs(nss()),
                             "migrationId"_attr = _coordinator->getMigrationId(),
                             "error"_attr = redact(ex));
-        {
-            withChangelogErrMsg("Failed to acquire exclusive lock", [&] {
-                auto scopedCsr = CollectionShardingRuntime::acquireExclusive(_opCtx, nss());
-                scopedCsr->clearCollectionMetadata(_opCtx);
-            });
-        }
-        scopedGuard.dismiss();
-        auto ignored = _cleanup(false);
+        recoverCommit();
         throw;
     }
 

@@ -75,7 +75,8 @@ private:
                                                    const TargetingMetadata& targetingMetadata,
                                                    const DatabaseName& dbName,
                                                    Milliseconds maxTimeMSOverrideUnused,
-                                                   const BSONObj& cmdObj) final;
+                                                   const BSONObj& cmdObj,
+                                                   TimeoutPolicy timeoutPolicy) final;
 
     RetryStrategy::Result<Shard::QueryResponse> _runExhaustiveCursorCommand(
         OperationContext* opCtx,

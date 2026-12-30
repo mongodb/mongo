@@ -148,7 +148,8 @@ StatusWith<Shard::CommandResponse> ShardRemote::_runCommand(
     const TargetingMetadata& targetingMetadata,
     const DatabaseName& dbName,
     Milliseconds maxTimeMSOverride,
-    const BSONObj& cmdObj) {
+    const BSONObj& cmdObj,
+    TimeoutPolicy timeoutPolicy) {
     boost::optional<RemoteCommandResponse> response;
     auto asyncStatus = _scheduleCommand(
         opCtx,
@@ -157,7 +158,8 @@ StatusWith<Shard::CommandResponse> ShardRemote::_runCommand(
         dbName,
         maxTimeMSOverride,
         cmdObj,
-        [&response](const RemoteCommandCallbackArgs& args) { response = args.response; });
+        [&response](const RemoteCommandCallbackArgs& args) { response = args.response; },
+        timeoutPolicy);
 
     if (!asyncStatus.isOK()) {
         return asyncStatus.getStatus();
@@ -547,7 +549,8 @@ StatusWith<ShardRemote::AsyncCmdHandle> ShardRemote::_scheduleCommand(
     const DatabaseName& dbName,
     Milliseconds maxTimeMSOverride,
     const BSONObj& cmdObj,
-    const TaskExecutor::RemoteCommandCallbackFn& cb) {
+    const TaskExecutor::RemoteCommandCallbackFn& cb,
+    TimeoutPolicy timeoutPolicy) {
 
     const auto swHost = _targeter->findHost(opCtx, readPref, targetingMetadata);
     if (!swHost.isOK()) {
@@ -557,9 +560,9 @@ StatusWith<ShardRemote::AsyncCmdHandle> ShardRemote::_scheduleCommand(
     AsyncCmdHandle asyncHandle;
     asyncHandle.hostTargetted = std::move(swHost.getValue());
 
-    const Milliseconds requestTimeout =
-        std::min(opCtx->getRemainingMaxTimeMillis(), maxTimeMSOverride);
-    auto hasMaxTimeMS = requestTimeout < Milliseconds::max();
+    const auto remainingTime = opCtx->getRemainingMaxTimeMillis();
+    const auto requestTimeout = std::min(remainingTime, maxTimeMSOverride);
+    const bool hasMaxTimeMS = requestTimeout < Milliseconds::max();
 
     RemoteCommandRequest request(asyncHandle.hostTargetted,
                                  dbName,
@@ -568,8 +571,13 @@ StatusWith<ShardRemote::AsyncCmdHandle> ShardRemote::_scheduleCommand(
                                  opCtx,
                                  hasMaxTimeMS ? requestTimeout : RemoteCommandRequest::kNoTimeout);
 
-    if (hasMaxTimeMS)
-        request.timeoutCode = boost::make_optional<ErrorCodes::Error>(ErrorCodes::MaxTimeMSExpired);
+    if (hasMaxTimeMS) {
+        if (timeoutPolicy == TimeoutPolicy::kMaxTimeMS) {
+            request.timeoutCode = ErrorCodes::MaxTimeMSExpired;
+        } else if (!request.timeoutCode && maxTimeMSOverride < remainingTime) {
+            request.timeoutCode = ErrorCodes::NetworkTimeout;
+        }
+    }
 
     auto executor = Grid::get(opCtx)->getExecutorPool()->getFixedExecutor();
     auto swHandle = executor->scheduleRemoteCommand(request, cb);
