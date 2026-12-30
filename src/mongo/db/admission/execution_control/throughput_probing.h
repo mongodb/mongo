@@ -84,9 +84,9 @@ private:
     void _increaseConcurrency(OperationContext* opCtx);
     void _decreaseConcurrency(OperationContext* opCtx);
 
-    // Result of one TicketHolder resize. A shrink that cannot acquire a ticket before the stall
-    // deadline is either still completing work (kStalledProgressing) or no longer completing work
-    // (kStalledSaturated).
+    // Result of one TicketHolder resize. A shrink that finds waiters already queued, or that
+    // cannot acquire a ticket before the stall deadline, is either still completing work
+    // (kStalledProgressing) or no longer completing work (kStalledSaturated).
     enum class ResizeOutcome {
         kCompleted,
         kStalledProgressing,
@@ -95,8 +95,9 @@ private:
 
     ResizeOutcome _resize(OperationContext* opCtx, TicketHolder* ticketholder, int newTickets);
 
-    // Applies the read and write targets. When a shrink stalls but operations kept completing at
-    // the stable rate, cancels the shrink in this tick and probes up instead.
+    // Applies the read and write targets. When a shrink cannot take a ticket back while work is
+    // still completing, cancels the shrink in this tick and probes up instead. A non-empty client
+    // queue does not wait out the stall deadline: that acquire would sit behind those waiters.
     void _applyTargets(OperationContext* opCtx, int newRead, int newWrite);
 
     void _initState();

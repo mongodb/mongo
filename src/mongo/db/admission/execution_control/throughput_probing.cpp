@@ -284,8 +284,28 @@ ThroughputProbing::ResizeOutcome ThroughputProbing::_resize(OperationContext* op
     const int before = ticketholder->outof();
     const bool shrinking = newTickets < before;
     auto finishedBefore = ticketholder->numFinishedProcessing();
-    auto deadline = Date_t::now() + Milliseconds(gStallDetectionTimeoutMs.load());
+    const auto desc = ticketholder == _readTicketHolder ? "reads" : "writes";
 
+    // A gradual shrink takes a ticket and does not release it. That acquire joins the same
+    // ordered queue as client operations, and a released ticket is handed to a waiter already
+    // queued. Waiting out the stall deadline cannot take the ticket back.
+    if (shrinking && ticketholder->queued() > 0) {
+        auto elapsed = timer.elapsed();
+        _stats.resizeDurationMicros.fetchAndAdd(durationCount<Microseconds>(elapsed));
+        LOGV2_WARNING(14224201,
+                      "Throughput probing shrink stayed behind queued operations",
+                      "ticketPool"_attr = desc,
+                      "total"_attr = before,
+                      "target"_attr = newTickets,
+                      "queued"_attr = ticketholder->queued(),
+                      "stableThroughput"_attr = _stableThroughput);
+        if (_stableThroughput > 0) {
+            return ResizeOutcome::kStalledProgressing;
+        }
+        return ResizeOutcome::kStalledSaturated;
+    }
+
+    auto deadline = Date_t::now() + Milliseconds(gStallDetectionTimeoutMs.load());
     auto success = ticketholder->resize(opCtx, newTickets, deadline);
 
     auto elapsed = timer.elapsed();
@@ -296,16 +316,26 @@ ThroughputProbing::ResizeOutcome ThroughputProbing::_resize(OperationContext* op
     }
 
     auto throughput = ticketholder->numFinishedProcessing() - finishedBefore;
-    const auto desc = ticketholder == _readTicketHolder ? "reads" : "writes";
-    LOGV2_WARNING(8373000,
-                  "Unable to acquire a ticket within deadline, which indicates the "
-                  "system is stalled",
-                  "ticketPool"_attr = desc,
-                  "total"_attr = ticketholder->outof(),
-                  "target"_attr = newTickets,
-                  "throughput"_attr = throughput,
-                  "queued"_attr = ticketholder->queued(),
-                  "stalled"_attr = elapsed);
+    if (throughput == 0) {
+        LOGV2_WARNING(8373000,
+                      "Unable to acquire a ticket within deadline, which indicates the "
+                      "system is stalled",
+                      "ticketPool"_attr = desc,
+                      "total"_attr = ticketholder->outof(),
+                      "target"_attr = newTickets,
+                      "throughput"_attr = throughput,
+                      "queued"_attr = ticketholder->queued(),
+                      "stalled"_attr = elapsed);
+    } else {
+        LOGV2_WARNING(14224201,
+                      "Throughput probing shrink stayed behind queued operations",
+                      "ticketPool"_attr = desc,
+                      "total"_attr = ticketholder->outof(),
+                      "target"_attr = newTickets,
+                      "throughput"_attr = throughput,
+                      "queued"_attr = ticketholder->queued(),
+                      "stalled"_attr = elapsed);
+    }
 
     if (TestingProctor::instance().isEnabled()) {
         dumpLockManager();
@@ -331,9 +361,8 @@ void ThroughputProbing::_applyTargets(OperationContext* opCtx, int newRead, int 
         return;
     }
 
-    // The failed acquire already consumed the stall deadline on this tick. Open the pool by
-    // releasing tickets only. _increaseConcurrency targets stable * (1 + step), which can sit
-    // below the current pool after a failed shrink and would block again inside acquire.
+    // Open the pool by releasing tickets only. A target below the current pool would enter
+    // acquire again, either behind the client queue or for another stall deadline.
     _reversingStall = true;
     ScopeGuard clearReversing([&] { _reversingStall = false; });
 

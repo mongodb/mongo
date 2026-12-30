@@ -532,6 +532,101 @@ TEST_F(ThroughputProbingTest, StalledShrinkProbesUpWhenThroughputHolds) {
     ASSERT_FALSE(held.empty());
 }
 
+// Waiters are already queued. The shrink must not join that queue and wait out the stall
+// deadline. Tickets keep completing, so this tick probes up.
+TEST_F(ThroughputProbingTest, StalledShrinkBehindQueueDoesNotWait) {
+    _establishStableThroughput();
+
+    auto client = getServiceContext()->getService()->makeClient("HoldWrites");
+    auto opCtx = client->makeOperationContext();
+    const auto writesBefore = writeTicketHolder().outof();
+    auto held = _holdAll(writeTicketHolder(), opCtx.get());
+
+    MockAdmissionContext waiterCtx;
+    std::atomic<bool> acquired{false};
+    std::thread waiter([&] {
+        auto waiterClient = getServiceContext()->getService()->makeClient("QueueWrite");
+        auto waiterOpCtx = waiterClient->makeOperationContext();
+        auto ticket = writeTicketHolder().waitForTicket(waiterOpCtx.get(), &waiterCtx);
+        acquired.store(true);
+        (void)ticket;
+    });
+    ScopeGuard joinWaiter([&] {
+        if (!acquired.load()) {
+            held.pop_back();
+        }
+        if (waiter.joinable()) {
+            waiter.join();
+        }
+    });
+    ASSERT_TRUE(waiterCtx.waitUntilQueued_forTest(Seconds(5)));
+
+    readTicketHolder().setPeakUsed_forTest(readTicketHolder().outof() - 1);
+    writeTicketHolder().setPeakUsed_forTest(writesBefore - 1);
+    // This interval is still completing work. _probeStable records that rate, then tries to shrink.
+    writeTicketHolder().setNumFinishedProcessing_forTest(
+        writeTicketHolder().numFinishedProcessing() + 1000);
+    _tick();
+
+    const auto previousTimeout = gStallDetectionTimeoutMs.load();
+    gStallDetectionTimeoutMs.store(2000);
+    ScopeGuard restoreTimeout([&] { gStallDetectionTimeoutMs.store(previousTimeout); });
+
+    const auto started = std::chrono::steady_clock::now();
+    _run();
+    const auto waited = std::chrono::steady_clock::now() - started;
+
+    ASSERT_LT(waited, std::chrono::milliseconds(500));
+    ASSERT_GT(writeTicketHolder().outof(), writesBefore);
+    ASSERT_EQ(throughputProbing()._state, ThroughputProbing::ProbingState::kUp);
+}
+
+// Waiters are queued, and the interval that led here completed nothing. Do not open the pool,
+// and do not wait out the stall deadline to learn that.
+TEST_F(ThroughputProbingTest, StalledShrinkBehindQueueDoesNotProbeUpWhenIdle) {
+    _establishStableThroughput();
+
+    auto client = getServiceContext()->getService()->makeClient("HoldWrites");
+    auto opCtx = client->makeOperationContext();
+    const auto writesBefore = writeTicketHolder().outof();
+    auto held = _holdAll(writeTicketHolder(), opCtx.get());
+
+    MockAdmissionContext waiterCtx;
+    std::atomic<bool> acquired{false};
+    std::thread waiter([&] {
+        auto waiterClient = getServiceContext()->getService()->makeClient("QueueWrite");
+        auto waiterOpCtx = waiterClient->makeOperationContext();
+        auto ticket = writeTicketHolder().waitForTicket(waiterOpCtx.get(), &waiterCtx);
+        acquired.store(true);
+        (void)ticket;
+    });
+    ScopeGuard joinWaiter([&] {
+        if (!acquired.load()) {
+            held.pop_back();
+        }
+        if (waiter.joinable()) {
+            waiter.join();
+        }
+    });
+    ASSERT_TRUE(waiterCtx.waitUntilQueued_forTest(Seconds(5)));
+
+    readTicketHolder().setPeakUsed_forTest(readTicketHolder().outof() - 1);
+    writeTicketHolder().setPeakUsed_forTest(writesBefore - 1);
+    _tick();
+
+    const auto previousTimeout = gStallDetectionTimeoutMs.load();
+    gStallDetectionTimeoutMs.store(2000);
+    ScopeGuard restoreTimeout([&] { gStallDetectionTimeoutMs.store(previousTimeout); });
+
+    const auto started = std::chrono::steady_clock::now();
+    _run();
+    const auto waited = std::chrono::steady_clock::now() - started;
+
+    ASSERT_LT(waited, std::chrono::milliseconds(500));
+    ASSERT_EQ(writeTicketHolder().outof(), writesBefore);
+    ASSERT_EQ(throughputProbing()._state, ThroughputProbing::ProbingState::kDown);
+}
+
 // The pool is already above the probe-up target. Reversing a stalled shrink must not try to
 // reach that lower target: acquire would block again.
 TEST_F(ThroughputProbingTest, StalledShrinkDoesNotShrinkWhenAlreadyAboveProbeUpTarget) {
