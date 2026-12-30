@@ -125,7 +125,8 @@ public:
         bool force,
         const Milliseconds& waitTime,
         const Milliseconds& stepdownTime,
-        boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none) override;
+        boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none,
+        boost::optional<PriorityTakeoverRequest> takeover = boost::none) override;
 
     bool isWritablePrimaryForReportingPurposes() override;
 

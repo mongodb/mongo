@@ -265,7 +265,8 @@ void ReplicationCoordinatorNoOp::stepDown(
     const bool,
     const Milliseconds&,
     const Milliseconds&,
-    boost::optional<int> fassertOnLockTimeoutForStepDownOverride) {
+    boost::optional<int> fassertOnLockTimeoutForStepDownOverride,
+    boost::optional<PriorityTakeoverRequest> takeover) {
     MONGO_UNREACHABLE;
 }
 

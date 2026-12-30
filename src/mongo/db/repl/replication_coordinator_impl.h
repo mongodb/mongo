@@ -184,7 +184,8 @@ public:
         bool force,
         const Milliseconds& waitTime,
         const Milliseconds& stepdownTime,
-        boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none) override;
+        boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none,
+        boost::optional<PriorityTakeoverRequest> takeover = boost::none) override;
 
     bool isWritablePrimaryForReportingPurposes() override;
 
@@ -927,6 +928,7 @@ private:
         std::unique_ptr<VoteRequester> _voteRequester;
         // Flag that indicates whether the election has been canceled.
         bool _isCanceled = false;
+        executor::TaskExecutor::CallbackHandle _priorityHandoff;
         // Event that the election code will signal when the in-progress election completes.
         executor::TaskExecutor::EventHandle _electionFinishedEvent;
 
@@ -1839,6 +1841,8 @@ private:
     // Shadow of the lastAppliedOpTime timestamp for lock-free reads in computeOperationTime.
     // Written under _mutex when lastAppliedOpTime changes, readable without _mutex.
     Atomic<unsigned long long> _lastAppliedTimestampShadow;  // (I)
+
+    stdx::condition_variable _priorityHandoffProgress;  // (M)
 
     // Used to signal threads waiting for changes to _memberState.
     stdx::condition_variable _memberStateChange;  // (M)

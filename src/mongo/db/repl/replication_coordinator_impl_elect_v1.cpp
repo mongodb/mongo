@@ -25,6 +25,7 @@
 #include "mongo/executor/task_executor.h"
 #include "mongo/logv2/log.h"
 #include "mongo/platform/compiler.h"
+#include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/duration.h"
@@ -140,6 +141,9 @@ ReplicationCoordinatorImpl::ElectionState::getElectionDryRunFinishedEvent(WithLo
 
 void ReplicationCoordinatorImpl::ElectionState::cancel(WithLock) {
     _isCanceled = true;
+    if (_priorityHandoff.isValid()) {
+        _replExecutor->cancel(_priorityHandoff);
+    }
     // This check is necessary because _voteRequester is only initialized in _startVoteRequester.
     // Since we don't hold mutex during the entire election process, it is possible to get here
     // before _startVoteRequester is ever called.
@@ -256,6 +260,54 @@ void ReplicationCoordinatorImpl::ElectionState::_processDryRunResult(
             return;
         case VoteRequester::Result::kSuccessfullyElected:
             break;
+    }
+
+    if (reason == StartElectionReasonEnum::kPriorityTakeover &&
+        _topCoord->getCurrentPrimaryIndex() < 0) {
+        // The incumbent disappeared during the dry run. The ordinary election timeout
+        // handles loss of a primary.
+        return;
+    }
+    if (reason == StartElectionReasonEnum::kPriorityTakeover &&
+        _topCoord->primarySupportsPriorityHandoff()) {
+        const auto& config = _repl->_rsConfig.unsafePeek();
+        const auto primary =
+            config.getMemberAt(_topCoord->getCurrentPrimaryIndex()).getHostAndPortPriority();
+        auto command =
+            BSON("replSetRequestPriorityHandoff"
+                 << 1 << "term" << originalTerm << "replicaSetId" << config.getReplicaSetId()
+                 << "configVersion" << config.getConfigVersion() << "configTerm"
+                 << config.getConfigTerm() << "candidateIndex" << _repl->_selfIndex);
+        executor::RemoteCommandRequest request(
+            primary, DatabaseName::kAdmin, command, nullptr, config.getElectionTimeoutPeriod() * 2);
+        // Keep this election in its original term until the incumbent has stopped writes,
+        // waited for us, and completed its non-forced stepdown.
+        auto scheduled = _replExecutor->scheduleRemoteCommand(
+            request,
+            [this, originalTerm, version = config.getConfigVersionAndTerm()](
+                const executor::TaskExecutor::RemoteCommandCallbackArgs& cb) {
+                std::lock_guard lock(_repl->_mutex);
+                LoseElectionDryRunGuardV1 guard(_repl);
+                const auto status = cb.response.status.isOK()
+                    ? getStatusFromCommandResult(cb.response.data)
+                    : cb.response.status;
+                if (!status.isOK() || _isCanceled || _topCoord->getTerm() != originalTerm ||
+                    _repl->_rsConfig.unsafePeek().getConfigVersionAndTerm() != version) {
+                    LOGV2_DEBUG(12016001,
+                                1,
+                                "Priority election handoff did not complete",
+                                "status"_attr = status);
+                    return;
+                }
+                _startRealElection(
+                    lock, originalTerm + 1, StartElectionReasonEnum::kPriorityTakeover);
+                guard.dismiss();
+            });
+        if (scheduled.isOK()) {
+            _priorityHandoff = scheduled.getValue();
+            lossGuard.dismiss();
+        }
+        return;
     }
 
     long long newTerm = originalTerm + 1;

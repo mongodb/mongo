@@ -132,7 +132,8 @@ public:
                   bool,
                   const Milliseconds&,
                   const Milliseconds&,
-                  boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none) final;
+                  boost::optional<int> fassertOnLockTimeoutForStepDownOverride = boost::none,
+                  boost::optional<PriorityTakeoverRequest> takeover = boost::none) final;
 
     SharedSemiFuture<void> awaitReplicationAsyncNoWTimeout(
         const OpTime& opTime, const WriteConcernOptions& writeConcern) final;

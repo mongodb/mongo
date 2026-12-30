@@ -981,6 +981,7 @@ StatusWith<bool> TopologyCoordinator::prepareHeartbeatResponseV1(
     response->setResponseDate(now);
 
     response->setState(myState.s);
+    response->setSupportsPriorityHandoff(myState.primary());
 
     if (myState.primary()) {
         response->setElectionTime(_electionTime);
@@ -3152,6 +3153,18 @@ bool TopologyCoordinator::isSafeToStepDown() {
     }
 
     return false;
+}
+
+bool TopologyCoordinator::primarySupportsPriorityHandoff() const {
+    return _currentPrimaryIndex >= 0 &&
+        _memberData.at(_currentPrimaryIndex).supportsPriorityHandoff();
+}
+
+bool TopologyCoordinator::isPriorityHandoffCandidateReady(int index) const {
+    const auto& member = _memberData.at(index);
+    return member.up() && !_getUnelectableReason(index) &&
+        member.getLastAppliedOpTime() >= getMyLastAppliedOpTime() &&
+        member.getLastWrittenOpTime() >= getMyLastWrittenOpTime();
 }
 
 int TopologyCoordinator::chooseElectionHandoffCandidate() {

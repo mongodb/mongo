@@ -54,6 +54,9 @@ public:
 
     MemberData();
 
+    bool supportsPriorityHandoff() const {
+        return _lastResponse.supportsPriorityHandoff();
+    }
     MemberState getState() const {
         return _lastResponse.getState();
     }
