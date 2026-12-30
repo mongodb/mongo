@@ -526,7 +526,9 @@ def upload_to_trunk(ctx: RunnerContext, staged: StagedTarget) -> None:
             # The runner's are of the runner task, not of the virtual task.
             "JOB_NAME": f"{staged.label}",
             "JOB_URL": SPRUCE_TASK_URL.format(task_id=staged.task_id, execution=staged.execution),
-            "TRUNK_CLI_DIR": os.path.join(ctx.staging_root, "trunk-cli"),
+            # The task's own cache, e.g. restored by cache.restore, else one for this runner.
+            "TRUNK_CLI_DIR": os.environ.get("TRUNK_CLI_DIR")
+            or os.path.join(ctx.staging_root, "trunk-cli"),
             "workdir": staged.workdir,
         }
     )

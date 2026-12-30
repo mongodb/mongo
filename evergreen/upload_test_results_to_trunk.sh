@@ -17,8 +17,9 @@
 #   TRUNK_CONVERTER      Path to evergreen_report_to_trunk_junit.py
 #   JOB_NAME, JOB_URL    Evergreen job name and Spruce task URL shown in Trunk
 #   TRUNK_CLI_DIR        Directory to cache the Trunk CLI in across calls, e.g. for each target a
-#                        resmoke_tests runner uploads on its virtual result tasks' behalf. Without it,
-#                        each call downloads the CLI.
+#                        resmoke_tests runner uploads on its virtual result tasks' behalf, or across
+#                        tasks with cache.restore and cache.save. A cached CLI is checked against the
+#                        same checksum as a download. Without it, each call downloads the CLI.
 #   TRUNK_REPO_URL, TRUNK_REPO_HEAD_AUTHOR_NAME, TRUNK_PR_NUMBER
 #                        Git metadata for tasks without a git checkout (the CLI reads these itself;
 #                        see `trunk-analytics-cli upload --help`). An empty PR number is ignored.
@@ -51,23 +52,25 @@ detect_platform() {
     esac
 }
 
-download_cli() {
+verify_cli() {
     local -r platform="$1"
-    local -r destination="$2"
+    local -r tarball="$2"
     local expected_sha256 actual_sha256
     expected_sha256="$(cli_sha256_for_platform "$platform")" || return 1
-    local -r tarball="${destination}/trunk-analytics-cli.tar.gz"
-
-    curl --silent --show-error --fail --location --retry 3 --connect-timeout 10 --max-time 60 \
-        --output "$tarball" \
-        "${TRUNK_RELEASES_URL}/${TRUNK_CLI_VERSION}/trunk-analytics-cli-${platform}.tar.gz" || return 1
-
     actual_sha256="$(openssl dgst -sha256 "$tarball" | awk '{print $NF}')"
     if [ "$actual_sha256" != "$expected_sha256" ]; then
         echo "Trunk CLI checksum mismatch for ${platform}: expected ${expected_sha256}, got ${actual_sha256}" >&2
         return 1
     fi
-    tar -xz -C "$destination" -f "$tarball"
+}
+
+download_cli() {
+    local -r platform="$1"
+    local -r tarball="$2"
+    curl --silent --show-error --fail --location --retry 3 --connect-timeout 10 --max-time 60 \
+        --output "$tarball" \
+        "${TRUNK_RELEASES_URL}/${TRUNK_CLI_VERSION}/trunk-analytics-cli-${platform}.tar.gz" || return 1
+    verify_cli "$platform" "$tarball"
 }
 
 suite_name() {
@@ -108,29 +111,38 @@ convert_report() {
     fi
 }
 
-# Prints the path of the Trunk CLI, downloaded into work_dir or cached in TRUNK_CLI_DIR.
+# Stores a verified tarball in TRUNK_CLI_DIR. The directory is made only here, so a cache.save of
+# it after a failed download finds nothing to save rather than caching an empty directory.
+cache_cli() {
+    local -r tarball="$1"
+    local -r cached="$2"
+    # Copied next to the cache and moved into place, for concurrent callers.
+    if ! { mkdir -p "$TRUNK_CLI_DIR" && cp "$tarball" "${cached}.$$" && mv -f "${cached}.$$" "$cached"; }; then
+        rm -f "${cached}.$$"
+        echo "Could not cache the Trunk CLI in '${TRUNK_CLI_DIR}'; continuing" >&2
+    fi
+}
+
+# Prints the path of the Trunk CLI, extracted into work_dir from a tarball downloaded or cached in
+# TRUNK_CLI_DIR.
 prepare_cli() {
     local -r platform="$1"
     local -r work_dir="$2"
-    if [ -z "${TRUNK_CLI_DIR:-}" ]; then
-        download_cli "$platform" "$work_dir" || return 1
-        echo "${work_dir}/trunk-analytics-cli"
-        return 0
-    fi
-    local -r cli="${TRUNK_CLI_DIR}/trunk-analytics-cli"
-    if [ ! -x "$cli" ]; then
-        mkdir -p "$TRUNK_CLI_DIR" || return 1
-        # Downloaded next to the cache and moved into place, for concurrent callers.
-        local download_dir
-        download_dir="$(mktemp -d "${TRUNK_CLI_DIR}/download.XXXXXX")" || return 1
-        if ! download_cli "$platform" "$download_dir"; then
-            rm -rf "$download_dir"
-            return 1
+    local tarball="${work_dir}/trunk-analytics-cli.tar.gz"
+    if [ -n "${TRUNK_CLI_DIR:-}" ]; then
+        # Named by version, so a cache restored from before a version bump is not used.
+        local -r cached="${TRUNK_CLI_DIR}/trunk-analytics-cli-${TRUNK_CLI_VERSION}-${platform}.tar.gz"
+        if [ -f "$cached" ] && verify_cli "$platform" "$cached"; then
+            tarball="$cached"
+        else
+            download_cli "$platform" "$tarball" || return 1
+            cache_cli "$tarball" "$cached"
         fi
-        mv -f "${download_dir}/trunk-analytics-cli" "$cli"
-        rm -rf "$download_dir"
+    else
+        download_cli "$platform" "$tarball" || return 1
     fi
-    echo "$cli"
+    tar -xz -C "$work_dir" -f "$tarball" || return 1
+    echo "${work_dir}/trunk-analytics-cli"
 }
 
 upload() {
