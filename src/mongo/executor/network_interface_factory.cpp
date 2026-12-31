@@ -55,7 +55,8 @@ std::unique_ptr<NetworkInterface> makeNetworkInterface(
         std::move(clientFactory),
         {.metadataHook = std::move(options.metadataHook),
          .trackRequestCounts = options.trackRequestCounts,
-         .alwaysEmitFullReactorHistogram = options.alwaysEmitFullReactorHistogram});
+         .alwaysEmitFullReactorHistogram = options.alwaysEmitFullReactorHistogram,
+         .isHealthMonitor = options.isHealthMonitor});
 }
 
 #ifdef MONGO_CONFIG_GRPC
@@ -72,11 +73,17 @@ std::unique_ptr<NetworkInterface> makeNetworkInterfaceWithClientFactory(
     std::string_view instanceName,
     std::shared_ptr<AsyncClientFactory> clientFactory,
     NetworkInterfaceOptions options) {
+    auto* connectionCloserManager =
+        !options.isHealthMonitor && hasGlobalServiceContext()
+        ? &EgressConnectionCloserManager::get(getGlobalServiceContext())
+        : nullptr;
     return std::make_unique<NetworkInterfaceTL>(makeInstanceName(instanceName),
                                                 std::move(clientFactory),
                                                 std::move(options.metadataHook),
                                                 options.trackRequestCounts,
-                                                options.alwaysEmitFullReactorHistogram);
+                                                options.alwaysEmitFullReactorHistogram,
+                                                connectionCloserManager,
+                                                options.isHealthMonitor);
 }
 
 }  // namespace executor

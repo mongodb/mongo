@@ -28,6 +28,13 @@ namespace executor {
  */
 class [[MONGO_MOD_PUBLIC]] EgressConnectionCloserManager {
 public:
+    class HostUnreachableListener {
+    public:
+        virtual ~HostUnreachableListener() = default;
+        // Called with the manager lock held. Dispatch work asynchronously.
+        virtual void onHostUnreachable(const HostAndPort& target) = 0;
+    };
+
     EgressConnectionCloserManager() = default;
 
     static EgressConnectionCloserManager& get(ServiceContext* svc);
@@ -43,12 +50,17 @@ public:
     void dropConnections(const HostAndPort& target, const Status& status);
     void dropConnections(const HostAndPort& target);
 
+    void onHostUnreachable(const HostAndPort& target);
+    void addHostUnreachableListener(HostUnreachableListener* listener);
+    void removeHostUnreachableListener(HostUnreachableListener* listener);
+
     // Mark keep open on all connections associated with a HostAndPort on all closers.
     void setKeepOpen(const HostAndPort& hostAndPort, bool keepOpen);
 
 private:
     std::mutex _mutex;
     stdx::unordered_set<EgressConnectionCloser*> _egressConnectionClosers;
+    stdx::unordered_set<HostUnreachableListener*> _hostUnreachableListeners;
 };
 
 }  // namespace executor

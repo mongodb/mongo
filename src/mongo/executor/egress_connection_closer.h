@@ -47,6 +47,9 @@ public:
     // Mark connections associated with a certain HostAndPort as to be kept open.
     virtual void setKeepOpen(const HostAndPort& target, bool keepOpen) = 0;
 
+    // Called when a background health check established that this host is unreachable.
+    virtual void onHostUnreachable(const HostAndPort&) {}
+
 protected:
     EgressConnectionCloser() {}
 };

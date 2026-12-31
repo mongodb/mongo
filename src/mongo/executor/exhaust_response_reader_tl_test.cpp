@@ -55,7 +55,7 @@ TEST_F(ExhaustResponseReaderTLTest, CancellationReachesActiveRead) {
 
 TEST_F(ExhaustResponseReaderTLTest, CompletedReadIsNotCanceled) {
     auto read = state.startRead();
-    state.finishRead(read.id);
+    ASSERT_FALSE(state.finishRead(read.id));
 
     state.cancel();
 
@@ -80,6 +80,7 @@ TEST_F(ExhaustResponseReaderTLTest, LocalCancellationDoesNotCancelLaterReads) {
     state.cancelRead(first.id);
 
     ASSERT_TRUE(first.token.isCanceled());
+    ASSERT_TRUE(state.finishRead(first.id));
     auto second = state.startRead();
     ASSERT_FALSE(second.token.isCanceled());
     ASSERT_TRUE(second.token.isCancelable());

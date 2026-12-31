@@ -22,6 +22,7 @@
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/wire_version.h"
 #include "mongo/executor/connection_pool_stats.h"
+#include "mongo/executor/egress_connection_closer_manager.h"
 #include "mongo/executor/executor_integration_test_connection_stats.h"
 #include "mongo/executor/network_connection_hook.h"
 #include "mongo/executor/network_interface.h"
@@ -271,6 +272,7 @@ public:
     // Test case definitions.
     void testCancelMissingOperation();
     void testCancelLocally();
+    void testHostUnreachableInterruptsInFlightCommand();
     void testCancelRemotely();
     void testCancelRemotelyRecordsEgressLatencyMetric();
     void testCancelRemotelyTimedOut();
@@ -387,6 +389,19 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, CancelLocally) {
     ASSERT(result.elapsed);
 
     assertNumOps({.canceled = 1u, .timedOut = 0u, .failed = 0u, .succeeded = 0u});
+}
+
+TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, HostUnreachableInterruptsInFlightCommand) {
+    auto fpGuard = configureFailCommand("echo", {}, Milliseconds(20'000));
+    auto request = makeTestCommand(kNoTimeout, makeEchoCmdObj());
+    auto deferred = runCommand(makeCallbackHandle(), request);
+    waitForCommandToStart("echo", kMaxWait);
+
+    auto& connectionCloserManager = EgressConnectionCloserManager::get(getGlobalServiceContext());
+    connectionCloserManager.onHostUnreachable(request.target);
+
+    ASSERT_EQ(deferred.get(interruptible()).status, ErrorCodes::NetworkTimeout);
+    assertCommandOK(DatabaseName::kAdmin, BSON("ping" << 1));
 }
 
 TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, CancelRemotely) {

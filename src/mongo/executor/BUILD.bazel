@@ -177,6 +177,7 @@ mongo_cc_library(
     ],
     deps = [
         ":async_client_factory",
+        ":egress_connection_closer_manager",
         ":egress_networking_parameters",
         ":network_interface",
         ":rpc_local_timing",
@@ -580,6 +581,7 @@ mongo_cc_integration_test(
         "thread_pool_task_executor_integration_test.cpp",
     ],
     deps = [
+        "egress_connection_closer_manager",
         "network_interface_fixture",
         "network_interface_tl",
         "rpc_local_timing",

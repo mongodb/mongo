@@ -26,6 +26,7 @@ struct ConnectionPoolNetworkInterfaceOptions {
     transport::TransportProtocol protocol = transport::TransportProtocol::MongoRPC;
     bool trackRequestCounts = false;
     bool alwaysEmitFullReactorHistogram = false;
+    bool isHealthMonitor = false;
 };
 
 /** Returns a new NetworkInterface that uses a connection pool. */
@@ -37,6 +38,8 @@ struct NetworkInterfaceOptions {
     std::unique_ptr<rpc::EgressMetadataHook> metadataHook;
     bool trackRequestCounts = false;
     bool alwaysEmitFullReactorHistogram = false;
+    // Monitoring checks detect unresponsive hosts and must continue checking for recovery.
+    bool isHealthMonitor = false;
 };
 
 #ifdef MONGO_CONFIG_GRPC

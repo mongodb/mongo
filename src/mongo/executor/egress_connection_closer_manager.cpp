@@ -65,6 +65,23 @@ void EgressConnectionCloserManager::dropConnections(const HostAndPort& target) {
         Status(ErrorCodes::PooledConnectionsDropped, "Drop all egress connections with a target"));
 }
 
+void EgressConnectionCloserManager::onHostUnreachable(const HostAndPort& target) {
+    std::lock_guard lk(_mutex);
+    for (auto listener : _hostUnreachableListeners) {
+        listener->onHostUnreachable(target);
+    }
+}
+
+void EgressConnectionCloserManager::addHostUnreachableListener(HostUnreachableListener* listener) {
+    std::lock_guard lk(_mutex);
+    _hostUnreachableListeners.insert(listener);
+}
+
+void EgressConnectionCloserManager::removeHostUnreachableListener(HostUnreachableListener* listener) {
+    std::lock_guard lk(_mutex);
+    _hostUnreachableListeners.erase(listener);
+}
+
 void EgressConnectionCloserManager::setKeepOpen(const HostAndPort& hostAndPort, bool keepOpen) {
     std::lock_guard<std::mutex> lk(_mutex);
 
