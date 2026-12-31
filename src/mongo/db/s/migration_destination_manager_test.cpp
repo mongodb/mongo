@@ -3,6 +3,16 @@
 
 #include "mongo/db/s/migration_destination_manager.h"
 
+#include "mongo/db/index_builds/index_builds_common.h"
+#include "mongo/db/op_observer/op_observer_noop.h"
+#include "mongo/db/op_observer/op_observer_registry.h"
+#include "mongo/db/shard_role/transaction_resources.h"
+#include "mongo/db/storage/recovery_unit.h"
+#include "mongo/db/storage/exceptions.h"
+#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
+#include "mongo/db/shard_role/shard_catalog/index_catalog.h"
+
+
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonmisc.h"
@@ -327,6 +337,118 @@ TEST_F(MigrationDestinationManagerTest, ErrorMessageIncludesMissingIndexNames) {
         ErrorCodes::CannotCreateCollection,
         "aborting, shard is missing 2 indexes and collection is not empty. Non-trivial index "
         "creation should be scheduled manually. Missing indexes: y_1, z_1");
+}
+
+
+class MigrationIndexConflictObserver : public OpObserverNoop {
+public:
+    explicit MigrationIndexConflictObserver(NamespaceString nss)
+        : _nss(std::move(nss)) {}
+
+    int attempts = 0;
+    int conflicts = 0;
+    int rollbacks = 0;
+    int commits = 0;
+
+    void onCreateIndex(OperationContext* opCtx,
+                       const NamespaceString& nss,
+                       const UUID& uuid,
+                       const IndexBuildInfo& indexBuildInfo,
+                       bool fromMigrate,
+                       bool isViewlessTimeseries) override {
+        if (nss != _nss || !fromMigrate) {
+            return;
+        }
+
+        ++attempts;
+
+        auto* ru = shard_role_details::getRecoveryUnit(opCtx);
+
+        ru->onRollback([this](OperationContext*) {
+            ++rollbacks;
+        });
+
+        ru->onCommit([this](OperationContext*, boost::optional<Timestamp>) {
+            ++commits;
+        });
+
+        if (attempts == 2) {
+            ++conflicts;
+            throwWriteConflictException(
+                "Injected conflict during second migration index creation");
+        }
+    }
+
+private:
+    const NamespaceString _nss;
+};
+
+TEST_F(MigrationDestinationManagerTest, ConflictDuringSecondIndexCreation) {
+    const auto nss =
+        NamespaceString::createNamespaceString_forTest("test.indexRetry");
+    auto* opCtx = operationContext();
+
+    createTestCollection(opCtx, nss);
+
+    auto uuid = CollectionCatalog::get(opCtx)->lookupUUIDByNSS(opCtx, nss);
+    ASSERT_TRUE(uuid);
+
+    auto observer = std::make_unique<MigrationIndexConflictObserver>(nss);
+    auto* observerPtr = observer.get();
+
+    auto* registry =
+        dynamic_cast<OpObserverRegistry*>(getServiceContext()->getOpObserver());
+    ASSERT_TRUE(registry);
+    registry->addObserver(std::move(observer));
+
+    CollectionOptionsAndIndexes options{
+        *uuid,
+        {
+            BSON("v" << 2 << "key" << BSON("a" << 1) << "name" << "a_1"),
+            BSON("v" << 2 << "key" << BSON("b" << 1) << "name" << "b_1"),
+            BSON("v" << 2 << "key" << BSON("c" << 1) << "name" << "c_1"),
+        },
+        BSON("v" << 2 << "key" << BSON("_id" << 1) << "name" << "_id_"),
+        BSONObj()};
+
+    MigrationDestinationManager::cloneCollectionIndexesAndOptions(
+        opCtx, nss, options);
+
+    ASSERT_EQ(observerPtr->conflicts, 1);
+    ASSERT_EQ(observerPtr->attempts, 5);
+    ASSERT_EQ(observerPtr->rollbacks, 2);
+    ASSERT_EQ(observerPtr->commits, 3);
+
+    ASSERT_EQ(*uuid,
+              *CollectionCatalog::get(opCtx)->lookupUUIDByNSS(opCtx, nss));
+
+    {
+        auto collection = acquireCollection(
+            opCtx,
+            CollectionAcquisitionRequest::fromOpCtx(
+                opCtx, nss, AcquisitionPrerequisites::kRead),
+            MODE_IS);
+
+        ASSERT_TRUE(collection.exists());
+
+        auto* catalog = collection.getCollectionPtr()->getIndexCatalog();
+
+        ASSERT_EQ(catalog->numIndexesTotal(), 4);
+        ASSERT_EQ(catalog->numIndexesReady(), 4);
+        ASSERT_EQ(catalog->numIndexesInProgress(), 0);
+
+        ASSERT_TRUE(catalog->findIndexByName(opCtx, "_id_"));
+        ASSERT_TRUE(catalog->findIndexByName(opCtx, "a_1"));
+        ASSERT_TRUE(catalog->findIndexByName(opCtx, "b_1"));
+        ASSERT_TRUE(catalog->findIndexByName(opCtx, "c_1"));
+    }
+
+    // Repeated preparation must not recreate existing indexes.
+    MigrationDestinationManager::cloneCollectionIndexesAndOptions(
+        opCtx, nss, options);
+
+    ASSERT_EQ(observerPtr->attempts, 5);
+    ASSERT_EQ(observerPtr->commits, 3);
 }
 
 // Shard key bounds reused across the PIT-reachable unowned chunk tests.
