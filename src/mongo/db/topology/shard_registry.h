@@ -68,26 +68,15 @@ public:
                                                 ShardFactory* shardFactory);
 
     /**
-     * Merges alreadyCachedData and configServerData into a new ShardRegistryData.
-     *
-     * The merged data is the same as configServerData, except that for the host and connection
-     * string based lookups, any values from alreadyCachedData will take precedence over those from
-     * configServerData.
-     *
-     * Called when reloading the shard registry. It is important to merge _hostLookup because
-     * reloading the shard registry can interleave with updates to the shard registry passed by the
-     * RSM.
+     * Keeps old address aliases for shards still in the catalog so remote requests already sent
+     * using those addresses can report their results to the replica set monitor.
      */
-    static ShardRegistryData mergeExisting(const ShardRegistryData& alreadyCachedData,
-                                           const ShardRegistryData& configServerData);
+    void retainAddressAliases(const ShardRegistryData& previousData);
 
     /**
-     * Create a duplicate of existingData, but additionally updates the shard for newConnString.
-     * Used when notified by the RSM of a new connection string from a shard.
+     * Updates the addresses of a replica set already present in this snapshot.
      */
-    static ShardRegistryData createFromExisting(const ShardRegistryData& existingData,
-                                                const ConnectionString& newConnString,
-                                                ShardFactory* shardFactory);
+    void updateReplSetHosts(const ConnectionString& connString, ShardFactory* shardFactory);
 
     /**
      * Returns the shard matching the given identifier, or nullptr if no such shard.
@@ -505,7 +494,7 @@ private:
      * Gets a causally-consistent (ie. latest-known) copy of the ShardRegistryData, refreshing from
      * the config servers if necessary.
      */
-    Cache::ValueHandle _getData(OperationContext* opCtx);
+    std::shared_ptr<const ShardRegistryData> _getData(OperationContext* opCtx);
 
     /**
      * Gets a causally-consistent (ie. latest-known) copy of the ShardRegistryData asynchronously,
@@ -533,14 +522,17 @@ private:
 
     /**
      * Gets the latest-cached copy of the ShardRegistryData.  Never fetches from the config servers.
-     * Only used by the "NoReload" accessors.
      * TODO SERVER-50206: Remove usage of this non-causally consistent accessor.
      */
     Cache::ValueHandle _getCachedData() const;
 
-    using LatestConnStrings = stdx::unordered_map<ShardId, ConnectionString, ShardId::Hasher>;
+    /**
+     * Applies local RSM updates to the latest catalog snapshot without changing its catalog time.
+     * Callers requiring latest-known catalog data must acquire it before using this view.
+     */
+    std::shared_ptr<const ShardRegistryData> _getRoutingData(Time* catalogTime = nullptr) const;
 
-    std::vector<LatestConnStrings::value_type> _getLatestConnStrings() const;
+    using LatestConnStrings = stdx::unordered_map<ShardId, ConnectionString, ShardId::Hasher>;
 
     void _removeReplicaSet(const std::string& setName);
 
@@ -589,7 +581,7 @@ private:
     ObservableMutex<std::mutex> _cacheMutex;
     std::unique_ptr<Cache> _cache;
 
-    // Protects the mutable state below
+    // Protects the mutable shard registry state below.
     mutable ObservableMutex<std::mutex> _mutex;
 
     // Set to true once one of the init methods have been called.
@@ -605,11 +597,14 @@ private:
     // its hasher).
     LatestConnStrings _latestConnStrings;
 
+    // Keep source handles alive so snapshots can be compared by identity.
+    mutable Cache::ValueHandle _routingCatalogData;
+    mutable Cache::ValueHandle _routingCatalogBeforeRecovery;
+    mutable std::shared_ptr<const ShardRegistryData> _routingData;
+    mutable bool _routingDataDirty{false};
+
     // Set to true in shutdown call to prevent calling it twice.
     Atomic<bool> _isShutdown{false};
-
-    // Set to true when in recovery mode
-    Atomic<bool> _isRecoveryMode{false};
 
     /**
      * Clears the cached latest connection strings and ReplicaSetMonitors.

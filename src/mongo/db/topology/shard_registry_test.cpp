@@ -307,6 +307,91 @@ TEST_F(ShardRegistryTest, GetDataDoesNoLookupAfterReloadWithShards) {
     assertShardIdsFromRegistry(getData()->getAllShardIds());
 }
 
+TEST_F(ShardRegistryTest, RsmUpdateDoesNotReloadCatalogOnWarmRouter) {
+    const ShardId shardId("0");
+    const ShardId otherShardId("1");
+    addShard(shardId, kAdvanceTopologyTime);
+    addShard(otherShardId, kAdvanceTopologyTime);
+    reloadAndWait();
+
+    const auto originalShard =
+        unittest::assertGet(shardRegistry()->getShard(operationContext(), shardId));
+    const auto originalConnString = originalShard->getConnString();
+    const auto catalogTime = makeTimeLatestKnown();
+
+    // Losing contact with a secondary can produce a confirmed update with the same addresses.
+    // No config.shards response is provided after either notification.
+    shardRegistry()->updateReplSetHosts(originalConnString,
+                                        ShardRegistry::ConnectionStringUpdateType::kConfirmed);
+    ASSERT_EQ(makeTimeLatestKnown(), catalogTime);
+
+    const HostAndPort newHost("newHost", kDummyPort);
+    const auto newConnString =
+        ConnectionString::forReplicaSet(originalConnString.getSetName(), {newHost});
+    shardRegistry()->updateReplSetHosts(newConnString,
+                                        ShardRegistry::ConnectionStringUpdateType::kConfirmed);
+    ASSERT_EQ(makeTimeLatestKnown(), catalogTime);
+
+    const auto shard = unittest::assertGet(shardRegistry()->getShard(operationContext(), shardId));
+    ASSERT_EQ(shard->getConnString(), newConnString);
+    ASSERT_OK(shardRegistry()->getShard(operationContext(), otherShardId));
+    ASSERT_EQ(shardRegistry()->getShardForHostNoReload(newHost), shard);
+    ASSERT_EQ(shardRegistry()->getShardForHostNoReload(HostAndPort("0", kDummyPort)),
+              originalShard);
+}
+
+TEST_F(ShardRegistryTest, RsmUpdateDuringCatalogRefreshUsesLatestAddresses) {
+    const ShardId shardId("0");
+    addShard(shardId, kAdvanceTopologyTime);
+    reloadAndWait();
+
+    const HostAndPort newHost("newHost", kDummyPort);
+    const auto newConnString = ConnectionString::forReplicaSet("0-replset", {newHost});
+
+    addShard({"1"}, kAdvanceTopologyTime);
+    auto future = launchAsync(
+        [&] { return unittest::assertGet(shardRegistry()->getShard(operationContext(), shardId)); });
+    onFindWithMetadataCommand([&](const executor::RemoteCommandRequest& request) {
+        ASSERT_EQ(request.cmdObj.firstElement().String(), "shards");
+        shardRegistry()->updateReplSetHosts(newConnString,
+                                            ShardRegistry::ConnectionStringUpdateType::kConfirmed);
+        return std::make_tuple(std::vector<BSONObj>{shards[0].toBSON(), shards[1].toBSON()},
+                               BSON(VectorClock::kTopologyTimeFieldName << configsvrTopologyTime));
+    });
+
+    ASSERT_EQ(future.default_timed_get()->getConnString(), newConnString);
+    assertShardIdsFromRegistry(shardRegistry()->getAllShardIds(operationContext()));
+}
+
+TEST_F(ShardRegistryTest, RsmUpdateCannotRestoreRemovedShard) {
+    const ShardId shardId("0");
+    addShard(shardId, kAdvanceTopologyTime);
+    addShard({"1"}, kAdvanceTopologyTime);
+    reloadAndWait();
+
+    const HostAndPort newHost("newHost", kDummyPort);
+    const auto newConnString = ConnectionString::forReplicaSet("0-replset", {newHost});
+    shardRegistry()->updateReplSetHosts(newConnString,
+                                        ShardRegistry::ConnectionStringUpdateType::kConfirmed);
+    ASSERT(shardRegistry()->getShardForHostNoReload(newHost));
+
+    removeShard(shardId, kAdvanceTopologyTime);
+    reloadAndWait();
+    shardRegistry()->updateReplSetHosts(newConnString,
+                                        ShardRegistry::ConnectionStringUpdateType::kConfirmed);
+
+    assertShardIdsFromRegistry(shardRegistry()->getAllShardIds(operationContext()));
+    ASSERT_FALSE(shardRegistry()->getShardForHostNoReload(newHost));
+
+    // A later catalog entry with the same replica set name must use its own addresses.
+    addShard(shardId, kAdvanceTopologyTime);
+    reloadAndWait();
+    const auto shard = unittest::assertGet(shardRegistry()->getShard(operationContext(), shardId));
+    const auto expected = shardIdToShardType(shardId);
+    ASSERT_EQ(shard->getConnString().toString(), expected.getHost());
+    ASSERT_FALSE(shardRegistry()->getShardForHostNoReload(newHost));
+}
+
 TEST_F(ShardRegistryTest, GetDataDoesLookupWithNewTopologyTime) {
     addShard({"0"}, kAdvanceTopologyTime);
     // The registry should reach out the CSRS, cache was empty.

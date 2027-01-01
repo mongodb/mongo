@@ -280,53 +280,15 @@ ShardRegistry::Cache::LookupResult ShardRegistry::_lookup(OperationContext* opCt
 
         auto lookupData = ShardRegistryData::buildFromShardDocs(shardDocs, _shardFactory.get());
 
-        // Merge with cached data or use lookup data directly.
-        // If the recovery mode flag is set, return the lookup data without merging with the
-        // cached data. This ensures that shard connection strings are fully refreshed from
-        // the config server. Since recovery mode is set only during recovery operations, which
-        // happen infrequently, there is no additional synchronization mechanism to ensure that
-        // it is executed only by reloadForRecovery(). If a normal lookup occurs after the
-        // recovery mode flag is set, a full refresh will be performed, which is expected
-        // behavior.
-        const bool isRecoveryMode = _isRecoveryMode.load();
-        ShardRegistryData returnData = [&] {
-            if (!cachedData || isRecoveryMode) {
-                if (isRecoveryMode) {
-                    LOGV2_WARNING(
-                        11032906,
-                        "Returning lookup data in recovery mode without merging with cache",
-                        "lookupData"_attr = lookupData.toBSON().toString(),
-                        "returnTopologyTime"_attr = returnTime.getTopologyTime());
-                    _isRecoveryMode.store(false);
-                }
-                return lookupData;
-            }
-            return ShardRegistryData::mergeExisting(*cachedData, lookupData);
-        }();
-
-        // Always apply the latest conn strings.
-        auto latestConnStrings = _getLatestConnStrings();
-
-        for (const auto& latestConnString : latestConnStrings) {
-            auto shard = returnData.findByRSName(latestConnString.first.toString());
-            if (shard == nullptr || shard->getConnString() == latestConnString.second) {
-                continue;
-            }
-
-            auto newData = ShardRegistryData::createFromExisting(
-                returnData, latestConnString.second, _shardFactory.get());
-            returnData = newData;
-        }
-
         LOGV2_DEBUG(11993902,
                     2,
                     "ShardRegistry lookup completing with",
-                    "returnData"_attr = returnData.toBSON(),
+                    "returnData"_attr = lookupData.toBSON(),
                     "returnTime"_attr = returnTime);
         LOGV2(11993903,
               "Completed ShardRegistry lookup",
               "numShards"_attr = cachedData ? cachedData->getAllShardIds().size() : 0);
-        return Cache::LookupResult{returnData, returnTime};
+        return Cache::LookupResult{std::move(lookupData), returnTime};
     } catch (const DBException&) {
         _stats.failedRefreshCount.fetchAndAdd(1);
         throw;
@@ -482,9 +444,9 @@ SemiFuture<std::shared_ptr<Shard>> ShardRegistry::getShard(
     // Fetch the shard registry data associated to the latest known topology time
     return _getDataAsync()
         .thenRunOn(executor)
-        .then([this, executor, shardId, allowNonShardIdIdentifiers](auto&& cachedData) {
+        .then([this, executor, shardId, allowNonShardIdIdentifiers](const auto&) {
             // First check if this is a non config shard lookup.
-            if (auto shard = cachedData->findShard(shardId, allowNonShardIdIdentifiers)) {
+            if (auto shard = _getRoutingData()->findShard(shardId, allowNonShardIdIdentifiers)) {
                 return SemiFuture<std::shared_ptr<Shard>>::makeReady(std::move(shard));
             }
 
@@ -506,9 +468,9 @@ SemiFuture<std::shared_ptr<Shard>> ShardRegistry::getShard(
             //    from disk and calls ShardRegistry::getShard
             return _reloadAsync()
                 .thenRunOn(executor)
-                .then([shardId,
-                       allowNonShardIdIdentifiers](auto&& reloadedData) -> std::shared_ptr<Shard> {
-                    auto shard = reloadedData->findShard(shardId, allowNonShardIdIdentifiers);
+                .then([this, shardId, allowNonShardIdIdentifiers](
+                          const auto&) -> std::shared_ptr<Shard> {
+                    auto shard = _getRoutingData()->findShard(shardId, allowNonShardIdIdentifiers);
                     uassert(ErrorCodes::ShardNotFound,
                             str::stream() << "Shard " << shardId << " not found",
                             shard);
@@ -542,15 +504,11 @@ int ShardRegistry::getNumShards(OperationContext* opCtx) {
     return getAllShardIds(opCtx).size();
 }
 
-std::vector<ShardRegistry::LatestConnStrings::value_type> ShardRegistry::_getLatestConnStrings()
-    const {
-    std::unique_lock lock(_mutex);
-    return {_latestConnStrings.begin(), _latestConnStrings.end()};
-}
-
 void ShardRegistry::_removeReplicaSet(const std::string& setName) {
     std::lock_guard lk(_mutex);
-    _latestConnStrings.erase(setName);
+    if (_latestConnStrings.erase(setName)) {
+        _routingDataDirty = true;
+    }
 }
 
 void ShardRegistry::_tearDownRemovedShards(
@@ -585,43 +543,46 @@ void ShardRegistry::updateReplSetHosts(const ConnectionString& givenConnString,
     invariant(givenConnString.type() == ConnectionString::ConnectionType::kReplicaSet ||
               givenConnString.type() == ConnectionString::ConnectionType::kCustom);  // For dbtests
 
-    auto setName = givenConnString.getSetName();
+    const auto& setName = givenConnString.getSetName();
+    std::unique_lock lk(_mutex);
+    const auto catalogData = _getCachedData();
+    const bool warmRouter =
+        serverGlobalParams.clusterRole.hasExclusively(ClusterRole::RouterServer) && catalogData;
 
-    {
-        std::lock_guard lk(_mutex);
-
-        ConnectionString newConnString =
-            (updateType == ConnectionStringUpdateType::kPossible &&
-             _latestConnStrings.find(setName) != _latestConnStrings.end())
-            ? _latestConnStrings[setName].makeUnionWith(givenConnString)
-            : givenConnString;
-
-        LOGV2_DEBUG(5123001,
-                    1,
-                    "Updating ShardRegistry connection string",
-                    "updateType"_attr = updateType == ConnectionStringUpdateType::kPossible
-                        ? "possible"
-                        : "confirmed",
-                    "currentConnString"_attr = _latestConnStrings[setName].toString(),
-                    "givenConnString"_attr = givenConnString.toString(),
-                    "newConnString"_attr = newConnString.toString());
-
-        _latestConnStrings[setName] = newConnString;
-
-        if (auto shard = _configShardData.findByRSName(setName)) {
-            auto newData = ShardRegistryData::createFromExisting(
-                _configShardData, newConnString, _shardFactory.get());
-            _configShardData = newData;
-        }
-
-        LOGV2_DEBUG(9310104,
-                    2,
-                    "Forcing a reload after receiving updated connection string",
-                    "newConnString"_attr = newConnString);
+    if (warmRouter && !catalogData->findByRSName(setName) &&
+        !_configShardData.findByRSName(setName)) {
+        // A notification can outlive the shard that owned this replica set.
+        return;
     }
 
-    // Schedule a lookup, to incorporate the new connection string.
-    _scheduleForcedLookup();
+    auto latest = _latestConnStrings.find(setName);
+    const auto newConnString =
+        updateType == ConnectionStringUpdateType::kPossible && latest != _latestConnStrings.end()
+        ? latest->second.makeUnionWith(givenConnString)
+        : givenConnString;
+
+    LOGV2_DEBUG(5123001,
+                1,
+                "Updating ShardRegistry connection string",
+                "updateType"_attr =
+                    updateType == ConnectionStringUpdateType::kPossible ? "possible" : "confirmed",
+                "currentConnString"_attr =
+                    latest == _latestConnStrings.end() ? "" : latest->second.toString(),
+                "givenConnString"_attr = givenConnString.toString(),
+                "newConnString"_attr = newConnString.toString());
+
+    if (latest == _latestConnStrings.end() || latest->second != newConnString) {
+        _latestConnStrings.insert_or_assign(setName, newConnString);
+        _routingDataDirty = true;
+    }
+    _configShardData.updateReplSetHosts(newConnString, _shardFactory.get());
+    lk.unlock();
+
+    // A warm router already knows which shards belong to the cluster. An RSM notification only
+    // updates the addresses of a replica set and does not invalidate that catalog snapshot.
+    if (!warmRouter) {
+        _scheduleForcedLookup();
+    }
 }
 
 std::unique_ptr<Shard> ShardRegistry::createConnection(const ConnectionString& connStr) const {
@@ -639,9 +600,10 @@ void ShardRegistry::toBSON(BSONObjBuilder* result) const {
     BSONObjBuilder map;
     BSONObjBuilder hosts;
     BSONObjBuilder connStrings;
-    if (auto data = _getCachedData()) {
+    Time catalogTime;
+    if (auto data = _getRoutingData(&catalogTime)) {
         data->toBSON(&map, &hosts, &connStrings);
-        result->append("timeInStore", data.getTime().toString());
+        result->append("timeInStore", catalogTime.toString());
     }
     {
         std::lock_guard lk(_mutex);
@@ -669,10 +631,6 @@ std::tuple<Timestamp, int64_t, Timestamp, int64_t> ShardRegistry::reloadForRecov
         cachedTimeBefore = beforeTime.getTopologyTime();
     }
     _clearForRecovery(opCtx);
-    // Set the recovery mode flag to true to prevent merging of connection strings with existing
-    // connection strings, ensuring a full refresh of shard connection strings from the config
-    // server.
-    _isRecoveryMode.store(true);
     reload(opCtx);
 
     cachedData = _getCachedData();
@@ -692,8 +650,10 @@ void ShardRegistry::_clearForRecovery(OperationContext* opCtx) {
 
     {
         std::lock_guard lk(_mutex);
-        // Clear the cached latest connection strings.
         _latestConnStrings.clear();
+        _routingData.reset();
+        _routingCatalogData = {};
+        _routingCatalogBeforeRecovery = _getCachedData();
     }
 
     // Helper lambda to safely remove an RSM
@@ -779,7 +739,7 @@ void ShardRegistry::scheduleReplicaSetUpdateOnConfigServerIfNeeded(
             return swRegistryData.getStatus();
         }
 
-        auto shard = swRegistryData.getValue()->findByRSName(connStr.getSetName());
+        auto shard = grid->shardRegistry()->_getRoutingData()->findByRSName(connStr.getSetName());
         if (!shard) {
             LOGV2_ERROR(6791402,
                         "Error updating replica set on config server. Couldn't find shard.",
@@ -850,8 +810,9 @@ void ShardRegistry::_updateTimeInStore(bool forceReload) {
     _cache->advanceTimeInStore(_kSingleton, newTime);
 }
 
-ShardRegistry::Cache::ValueHandle ShardRegistry::_getData(OperationContext* opCtx) {
-    return _getDataAsync().get(opCtx);
+std::shared_ptr<const ShardRegistryData> ShardRegistry::_getData(OperationContext* opCtx) {
+    _getDataAsync().get(opCtx);
+    return _getRoutingData();
 }
 
 bool ShardRegistry::isConfigServer(const HostAndPort& host) const {
@@ -860,10 +821,42 @@ bool ShardRegistry::isConfigServer(const HostAndPort& host) const {
     return std::find(configsvrHosts.begin(), configsvrHosts.end(), host) != configsvrHosts.end();
 }
 
-// TODO SERVER-50206: Remove usage of these non-causally consistent accessors.
-
 ShardRegistry::Cache::ValueHandle ShardRegistry::_getCachedData() const {
     return _cache->peekLatestCached(_kSingleton);
+}
+
+std::shared_ptr<const ShardRegistryData> ShardRegistry::_getRoutingData(Time* catalogTime) const {
+    std::lock_guard lk(_mutex);
+    auto catalogData = _getCachedData();
+    if (!catalogData) {
+        return nullptr;
+    }
+    if (catalogTime) {
+        *catalogTime = catalogData.getTime();
+    }
+
+    const bool sameCatalog = _routingCatalogData && _routingCatalogData.get() == catalogData.get();
+    if (sameCatalog && !_routingDataDirty) {
+        return _routingData;
+    }
+
+    auto data = sameCatalog ? *_routingData : *catalogData;
+    if (!sameCatalog && _routingData && !_routingCatalogBeforeRecovery) {
+        data.retainAddressAliases(*_routingData);
+    }
+    if (_routingCatalogBeforeRecovery &&
+        _routingCatalogBeforeRecovery.get() != catalogData.get()) {
+        // The first catalog snapshot after recovery must not inherit aliases from the old view.
+        _routingCatalogBeforeRecovery = {};
+    }
+    for (const auto& [setName, connString] : _latestConnStrings) {
+        data.updateReplSetHosts(connString, _shardFactory.get());
+    }
+
+    _routingData = std::make_shared<ShardRegistryData>(std::move(data));
+    _routingCatalogData = std::move(catalogData);
+    _routingDataDirty = false;
+    return _routingData;
 }
 
 boost::optional<bool> ShardRegistry::cachedClusterHasConfigShard() const {
@@ -883,7 +876,7 @@ std::shared_ptr<Shard> ShardRegistry::getShardForHostNoReload(const HostAndPort&
             return shard;
         }
     }
-    auto data = _getCachedData();
+    auto data = _getRoutingData();
     if (!data) {
         return nullptr;
     }
@@ -964,51 +957,30 @@ ShardRegistryData ShardRegistryData::buildFromShardDocs(
     return data;
 }
 
-ShardRegistryData ShardRegistryData::mergeExisting(const ShardRegistryData& alreadyCachedData,
-                                                   const ShardRegistryData& configServerData) {
-    ShardRegistryData mergedData(configServerData);
-
-    // For connstrings and hosts, prefer values from alreadyCachedData to whatever might have been
-    // fetched from the configsvrs.
-    for (auto it = alreadyCachedData._connStringLookup.begin();
-         it != alreadyCachedData._connStringLookup.end();
-         ++it) {
-        mergedData._connStringLookup[it->first] = it->second;
+void ShardRegistryData::retainAddressAliases(const ShardRegistryData& previousData) {
+    auto stillBelongsToShard = [&](const std::shared_ptr<Shard>& previous) {
+        auto current = _findByShardId(previous->getId());
+        return current &&
+            current->getConnString().getSetName() == previous->getConnString().getSetName();
+    };
+    for (const auto& [host, shard] : previousData._hostLookup) {
+        if (stillBelongsToShard(shard)) {
+            _hostLookup.try_emplace(host, shard);
+        }
     }
-    for (auto it = alreadyCachedData._hostLookup.begin(); it != alreadyCachedData._hostLookup.end();
-         ++it) {
-        mergedData._hostLookup[it->first] = it->second;
+    for (const auto& [connString, shard] : previousData._connStringLookup) {
+        if (stillBelongsToShard(shard)) {
+            _connStringLookup.try_emplace(connString, shard);
+        }
     }
-
-    LOGV2_DEBUG(9310101,
-                2,
-                "Merge ShardRegistryData",
-                "cached"_attr = alreadyCachedData.toBSON(),
-                "lookup"_attr = configServerData.toBSON(),
-                "merged"_attr = mergedData.toBSON());
-    return mergedData;
 }
 
-ShardRegistryData ShardRegistryData::createFromExisting(const ShardRegistryData& existingData,
-                                                        const ConnectionString& newConnString,
-                                                        ShardFactory* shardFactory) {
-    ShardRegistryData data(existingData);
-
-    LOGV2_DEBUG(9310102,
-                2,
-                "ShardRegistryData::createFromExisting",
-                "existing"_attr = existingData.toBSON(),
-                "newConnString"_attr = newConnString);
-
-    auto it = data._rsLookup.find(newConnString.getSetName());
-    if (it == data._rsLookup.end()) {
-        return data;
+void ShardRegistryData::updateReplSetHosts(const ConnectionString& connString,
+                                           ShardFactory* shardFactory) {
+    auto shard = findByRSName(connString.getSetName());
+    if (shard && shard->getConnString() != connString) {
+        _addShard(shardFactory->createShard(shard->getId(), connString));
     }
-    invariant(it->second);
-    auto updatedShard = shardFactory->createShard(it->second->getId(), newConnString);
-    data._addShard(updatedShard);
-
-    return data;
 }
 
 std::shared_ptr<Shard> ShardRegistryData::findByRSName(const std::string& name) const {
