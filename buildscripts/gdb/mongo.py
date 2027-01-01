@@ -524,8 +524,8 @@ class MongoDBDumpRecoveryUnits(gdb.Command):
         service_context = get_global_service_context()
         client_set = absl_get_nodes(service_context["_clients"])
 
-        for client_handle in client_set:
-            client = client_handle.dereference().dereference()
+        for client_kv in client_set:
+            client = client_kv["first"].dereference()
 
             # Prepare structured output doc
             client_name = str(client["_desc"])[1:-1]
